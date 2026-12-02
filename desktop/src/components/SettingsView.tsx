@@ -1,0 +1,816 @@
+import { useEffect, useState } from "react";
+import { Check, Download, KeyRound, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { api, formatBytes } from "../api";
+import type {
+  AppSettings,
+  CacheStats,
+  DepInstallProgress,
+  DependencyStatus,
+  SemanticModelStatus,
+  TasteStats,
+  TokenStatus,
+} from "../types";
+import { Select, SelectOption } from "./Select";
+import { MirrorLogo } from "./MirrorLogo";
+
+interface SettingsViewProps {
+  settings: AppSettings;
+  cacheStats: CacheStats;
+  tokenStatus: TokenStatus;
+  zoom: number;
+  mpvAvailable: boolean;
+  ffmpegAvailable: boolean;
+  embeddedCodecsReady: boolean;
+  dependencies: DependencyStatus | null;
+  depProgress: DepInstallProgress | null;
+  onRecheckDeps: () => void;
+  onInstallFfmpeg: () => void;
+  onInstallMpv: () => void;
+  onChangeZoom: (next: number) => void;
+  onOpenOtp: () => void;
+  onUpdateSettings: (next: AppSettings) => void;
+  onClearCaches: () => void;
+  onToast: (msg: string) => void;
+}
+
+const SUB_COLORS = [
+  { hex: "#ffffff", label: "White" },
+  { hex: "#f4cf7e", label: "Warm cream" },
+  { hex: "#e5a93b", label: "Amber" },
+  { hex: "#93c5fd", label: "Soft blue" },
+];
+
+const AUDIO_LANG_OPTIONS: SelectOption[] = [
+  { value: "en", label: "English", hint: "en" },
+  { value: "hi", label: "Hindi", hint: "hi" },
+  { value: "ta", label: "Tamil", hint: "ta" },
+  { value: "te", label: "Telugu", hint: "te" },
+  { value: "ml", label: "Malayalam", hint: "ml" },
+  { value: "kn", label: "Kannada", hint: "kn" },
+  { value: "bn", label: "Bengali", hint: "bn" },
+  { value: "ja", label: "Japanese", hint: "ja" },
+  { value: "ko", label: "Korean", hint: "ko" },
+];
+
+const SUB_LANG_OPTIONS: SelectOption[] = [
+  { value: "off", label: "Off" },
+  { value: "en", label: "English", hint: "en" },
+  { value: "hi", label: "Hindi", hint: "hi" },
+  { value: "ta", label: "Tamil", hint: "ta" },
+  { value: "te", label: "Telugu", hint: "te" },
+  { value: "es", label: "Spanish", hint: "es" },
+  { value: "fr", label: "French", hint: "fr" },
+];
+
+const SHORTCUTS = [
+  ["Ctrl K / /", "Quick search"],
+  ["Ctrl B", "Toggle sidebar"],
+  ["Ctrl + / -", "Zoom in / out"],
+  ["Ctrl 0", "Reset zoom"],
+  ["1 / 2 / 3", "Switch OTT platform"],
+  ["Space / K", "Play or pause"],
+  ["← / →", "Seek ±10s (silent)"],
+  ["J / L", "Seek ±15s (silent)"],
+  ["0 – 9", "Jump 0% – 90%"],
+  [", / .", "Frame step (paused)"],
+  ["↑ / ↓", "Volume ±5%"],
+  ["M", "Mute / unmute"],
+  ["F", "Fullscreen"],
+  ["P", "Mini-player"],
+  ["C", "Toggle subtitles"],
+];
+
+export function SettingsView({
+  settings,
+  cacheStats,
+  tokenStatus,
+  zoom,
+  mpvAvailable,
+  ffmpegAvailable,
+  embeddedCodecsReady,
+  dependencies,
+  depProgress,
+  onRecheckDeps,
+  onInstallFfmpeg,
+  onInstallMpv,
+  onChangeZoom,
+  onOpenOtp,
+  onUpdateSettings,
+  onClearCaches,
+  onToast,
+}: SettingsViewProps) {
+  const [tmdbInput, setTmdbInput] = useState(settings.tmdbApiKey);
+  const [dlDirInput, setDlDirInput] = useState(settings.downloadDir);
+  const [tasteStats, setTasteStats] = useState<TasteStats | null>(null);
+  const [modelStatus, setModelStatus] = useState<SemanticModelStatus | null>(null);
+  const [downloadingModel, setDownloadingModel] = useState(false);
+
+  useEffect(() => {
+    if (!settings.smartRecommendations) {
+      return;
+    }
+    api.getTasteStats().then(setTasteStats).catch(() => {});
+    api.getSemanticModelStatus().then(setModelStatus).catch(() => {});
+  }, [settings.smartRecommendations]);
+
+  const handleClearTaste = async () => {
+    try {
+      const next = await api.clearTasteHistory();
+      setTasteStats(next);
+      onToast("Recommendation taste history cleared");
+    } catch (e) {
+      onToast(`Failed to clear taste history: ${e}`);
+    }
+  };
+
+  const handleDownloadModel = async () => {
+    setDownloadingModel(true);
+    try {
+      const st = await api.downloadSemanticModel();
+      setModelStatus(st);
+      onToast("Local semantic model ready");
+    } catch (e) {
+      onToast(`Model download failed: ${e}`);
+    } finally {
+      setDownloadingModel(false);
+    }
+  };
+
+  const patch = (partial: Partial<AppSettings>) => {
+    onUpdateSettings({ ...settings, ...partial });
+  };
+
+  const patchSubStyle = (partial: Partial<AppSettings["subtitleStyle"]>) => {
+    onUpdateSettings({
+      ...settings,
+      subtitleStyle: { ...settings.subtitleStyle, ...partial },
+    });
+  };
+
+  const handleSavePaths = () => {
+    patch({
+      tmdbApiKey: tmdbInput.trim(),
+      downloadDir: dlDirInput.trim() || settings.downloadDir,
+    });
+    onToast("Settings saved");
+  };
+
+  return (
+    <div className="h-full overflow-y-auto px-8 py-6">
+      <div className="w-full space-y-7 pb-16">
+        <div className="flex items-center justify-between border-b border-white/[0.065] pb-4">
+          <div className="flex items-center gap-3">
+            <h1 className="font-display text-[22px] font-semibold text-[#f4f4f6]">
+              Settings
+            </h1>
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] font-mono-num text-[11px] text-[#8a8a98]">
+              <MirrorLogo size={14} />
+              <span>Mirror v0.2.0</span>
+            </span>
+          </div>
+          <span className="font-mono-num text-[12px] text-[#5c5c69]">
+            Zoom {Math.round(zoom * 100)}%
+          </span>
+        </div>
+
+        {/* Full-width balanced 2-column primary settings */}
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
+          {/* Column 1: Playback & Interface */}
+          <div className="space-y-6">
+            <section className="space-y-2">
+              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
+                Playback
+              </h2>
+              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                      Player engine
+                    </div>
+                    {!embeddedCodecsReady ? (
+                      <div className="text-[11.5px] text-amber-300/90">
+                        Missing GStreamer codecs for embedded player (install gst-plugins-good & gst-libav); auto-using mpv
+                      </div>
+                    ) : !mpvAvailable ? (
+                      <div className="text-[11.5px] text-[#5c5c69]">
+                        Install mpv on PATH for external hardware decoding
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="inline-flex p-0.5 rounded-lg bg-[#08080a] border border-white/[0.08]">
+                    {(
+                      [
+                        ["embedded", "Embedded"],
+                        ["mpv", "mpv"],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        disabled={val === "mpv" && !mpvAvailable}
+                        onClick={() => patch({ playerEngine: val })}
+                        className={`btn-press h-7 px-3 rounded-md text-[12.5px] font-medium cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                          settings.playerEngine === val
+                            ? "bg-[#f4f4f6] text-[#08080a]"
+                            : "text-[#8a8a98] hover:text-[#f4f4f6]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <ToggleRow
+                  label="Hardware video decoding"
+                  note="Uses --hwdec=auto-safe when playing in mpv"
+                  checked={settings.hwAccel}
+                  onChange={(v) => patch({ hwAccel: v })}
+                />
+                <ToggleRow
+                  label="Auto-play next episode"
+                  note="Pre-resolves next episode with a 10s countdown"
+                  checked={settings.autoNext}
+                  onChange={(v) => patch({ autoNext: v })}
+                />
+                <ToggleRow
+                  label="Skip intro button"
+                  checked={settings.skipIntro}
+                  onChange={(v) => patch({ skipIntro: v })}
+                />
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                      Interface zoom
+                    </div>
+                    <div className="text-[11.5px] text-[#5c5c69]">
+                      Also adjustable anytime with Ctrl + / - / 0
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onChangeZoom(zoom - 0.1)}
+                      className="btn-press h-7 w-7 rounded-md bg-white/[0.06] hover:bg-white/[0.12] font-mono-num text-[13px] text-[#f4f4f6] cursor-pointer"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeZoom(1)}
+                      className="btn-press h-7 px-2.5 rounded-md bg-white/[0.04] hover:bg-white/[0.1] font-mono-num text-[12px] text-[#d4d4dc] min-w-[54px] cursor-pointer"
+                    >
+                      {Math.round(zoom * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeZoom(zoom + 0.1)}
+                      className="btn-press h-7 w-7 rounded-md bg-white/[0.06] hover:bg-white/[0.12] font-mono-num text-[13px] text-[#f4f4f6] cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Recommendations */}
+            <section className="space-y-2">
+              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
+                Recommendations
+              </h2>
+              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
+                <ToggleRow
+                  label="Smart suggestions (Refine)"
+                  note="Adds the Refine tuner on title pages and personalized Discover shelves"
+                  checked={settings.smartRecommendations}
+                  onChange={(v) => patch({ smartRecommendations: v })}
+                />
+
+                {settings.smartRecommendations && (
+                  <>
+                    <ToggleRow
+                      label="Personalize with watch history"
+                      note="Blends 20% watch & rating history with per-title tuning"
+                      checked={settings.personalizeRecommendations}
+                      onChange={(v) => patch({ personalizeRecommendations: v })}
+                    />
+
+                    <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                          Local semantic model
+                        </div>
+                        <div className="font-mono-num text-[11.5px] text-[#5c5c69] truncate">
+                          {modelStatus?.ready
+                            ? `${modelStatus.modelName} · ${formatBytes(modelStatus.sizeBytes)}`
+                            : modelStatus?.downloading || downloadingModel
+                              ? "Downloading potion-base-8M (~29 MB)…"
+                              : "potion-base-8M (~29 MB, zero API keys)"}
+                        </div>
+                      </div>
+                      {modelStatus?.ready ? (
+                        <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 inline-flex items-center gap-1 shrink-0">
+                          <Check className="h-3 w-3" />
+                          Ready
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={downloadingModel || modelStatus?.downloading}
+                          onClick={handleDownloadModel}
+                          className="btn-press h-8 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          {downloadingModel || modelStatus?.downloading ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {downloadingModel || modelStatus?.downloading
+                              ? "Downloading…"
+                              : "Download"}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                          Taste history
+                        </div>
+                        <div className="font-mono-num text-[11.5px] text-[#5c5c69] truncate">
+                          {tasteStats
+                            ? `${tasteStats.ratedTitles} rated · ${tasteStats.dismissedTitles} hidden · ${tasteStats.completedWatches} watched`
+                            : "Stored locally only"}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleClearTaste}
+                        className="btn-press h-8.5 px-3.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-[12.5px] font-medium text-rose-200 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Clear history</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </section>
+
+            {/* Metadata & Offline Folder */}
+            <section className="space-y-2">
+              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
+                Metadata & Offline Folder
+              </h2>
+              <div className="rounded-xl bg-[#111115] border border-white/[0.07] p-4 space-y-4">
+                <div className="space-y-1.5">
+                  <label className="block text-[13px] font-medium text-[#f4f4f6]">
+                    TMDB API key or v4 read token
+                  </label>
+                  <input
+                    type="password"
+                    value={tmdbInput}
+                    onChange={(e) => setTmdbInput(e.target.value)}
+                    placeholder="Optional — cast photos, taglines & trailers"
+                    className="input-shell w-full h-9.5 px-3 rounded-lg text-[13px] text-[#f4f4f6] placeholder-[#5c5c69] outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[13px] font-medium text-[#f4f4f6]">
+                      Offline download folder
+                    </label>
+                    <span className="font-mono-num text-[11px] text-[#5c5c69]">
+                      ffmpeg: {ffmpegAvailable ? "ready" : "not found"}
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={dlDirInput}
+                    onChange={(e) => setDlDirInput(e.target.value)}
+                    className="input-shell w-full h-9.5 px-3 rounded-lg text-[12.5px] font-mono-num text-[#f4f4f6] outline-none"
+                  />
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleSavePaths}
+                    className="btn-press h-8.5 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12.5px] font-semibold cursor-pointer"
+                  >
+                    Save changes
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          {/* Column 2: Audio & Subtitles + Storage/Session */}
+          <div className="space-y-6">
+            <section className="space-y-2">
+              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
+                Audio & Subtitles
+              </h2>
+              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
+                {/* Live Subtitle Preview */}
+                <div className="relative px-4 pt-5 bg-[#0a0a0d] rounded-t-xl flex flex-col items-center justify-end h-[132px] overflow-hidden">
+                  <div
+                    className="px-3.5 py-1.5 rounded-lg text-center leading-[1.38] transition-[margin] duration-150"
+                    style={{
+                      marginBottom: `${Math.round(
+                        Math.max(10, Math.min(54, settings.subtitleStyle.bottomOffset * 0.34)),
+                      )}px`,
+                      fontSize: `${Math.min(28, settings.subtitleStyle.fontSize)}px`,
+                      color: settings.subtitleStyle.color,
+                      backgroundColor: `rgba(8, 8, 10, ${settings.subtitleStyle.bgOpacity})`,
+                      textShadow:
+                        "0 2px 6px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 0.95)",
+                    }}
+                  >
+                    We used to look up at the sky and wonder.
+                  </div>
+                  <div className="absolute bottom-0 inset-x-0 h-[2px] bg-white/[0.08]" />
+                </div>
+
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                    Preferred audio language
+                  </div>
+                  <Select
+                    ariaLabel="Preferred audio language"
+                    value={settings.defaultAudioLang}
+                    options={AUDIO_LANG_OPTIONS}
+                    onChange={(val) => patch({ defaultAudioLang: val })}
+                    minWidth={154}
+                  />
+                </div>
+
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                    Preferred subtitle language
+                  </div>
+                  <Select
+                    ariaLabel="Preferred subtitle language"
+                    value={settings.defaultSubLang}
+                    options={SUB_LANG_OPTIONS}
+                    onChange={(val) => patch({ defaultSubLang: val })}
+                    minWidth={154}
+                  />
+                </div>
+
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                    Subtitle color
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {SUB_COLORS.map((c) => {
+                      const selected =
+                        settings.subtitleStyle.color.toLowerCase() === c.hex;
+                      return (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          title={c.label}
+                          onClick={() => patchSubStyle({ color: c.hex })}
+                          className={`h-5.5 w-5.5 rounded-full cursor-pointer ${
+                            selected
+                              ? "ring-2 ring-[#f4f4f6] ring-offset-2 ring-offset-[#111115]"
+                              : "ring-1 ring-white/20"
+                          }`}
+                          style={{ backgroundColor: c.hex }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                    Subtitle size
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="range"
+                      min={16}
+                      max={40}
+                      step={2}
+                      value={settings.subtitleStyle.fontSize}
+                      onChange={(e) =>
+                        patchSubStyle({ fontSize: Number(e.target.value) })
+                      }
+                      className="player-range w-36"
+                    />
+                    <span className="font-mono-num text-[12px] text-[#9b9ba8] w-10 text-right">
+                      {settings.subtitleStyle.fontSize}px
+                    </span>
+                  </div>
+                </div>
+
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                    Subtitle background
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={settings.subtitleStyle.bgOpacity}
+                      onChange={(e) =>
+                        patchSubStyle({ bgOpacity: Number(e.target.value) })
+                      }
+                      className="player-range w-36"
+                    />
+                    <span className="font-mono-num text-[12px] text-[#9b9ba8] w-10 text-right">
+                      {Math.round(settings.subtitleStyle.bgOpacity * 100)}%
+                    </span>
+                  </div>
+                </div>
+
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                      Subtitle bottom margin
+                    </div>
+                    <div className="text-[11.5px] text-[#5c5c69]">
+                      Distance from bottom edge (auto-lifts above controls)
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="range"
+                      min={28}
+                      max={180}
+                      step={4}
+                      value={settings.subtitleStyle.bottomOffset}
+                      onChange={(e) =>
+                        patchSubStyle({ bottomOffset: Number(e.target.value) })
+                      }
+                      className="player-range w-36"
+                    />
+                    <span className="font-mono-num text-[12px] text-[#9b9ba8] w-10 text-right">
+                      {settings.subtitleStyle.bottomOffset}px
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Storage & Session */}
+            <section className="space-y-2">
+              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
+                Storage & Session
+              </h2>
+              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                      Playback OTP session
+                    </div>
+                    <div className="font-mono-num text-[11.5px] text-[#5c5c69]">
+                      {tokenStatus.hasToken
+                        ? tokenStatus.ageHours !== null
+                          ? `Active · ${Math.floor(tokenStatus.ageHours)}h old`
+                          : "Active"
+                        : "Not signed in"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenOtp}
+                    className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[12.5px] font-medium text-[#f4f4f6] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>Refresh OTP</span>
+                  </button>
+                </div>
+
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                      Artwork & catalog cache
+                    </div>
+                    <div className="font-mono-num text-[11.5px] text-[#5c5c69]">
+                      {cacheStats.fileCount} files · {formatBytes(cacheStats.totalBytes)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onClearCaches}
+                    className="btn-press h-8.5 px-3.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-[12.5px] font-medium text-rose-200 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Clear cache</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* System & Requirements */}
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
+                  System & Requirements
+                </h2>
+                <button
+                  type="button"
+                  onClick={onRecheckDeps}
+                  className="text-[11.5px] text-[#787886] hover:text-[#d4d4dc] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Recheck</span>
+                </button>
+              </div>
+              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
+                <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-[#f4f4f6]">
+                      Embedded video codecs
+                    </div>
+                    <div className="text-[11.5px] text-[#5c5c69] truncate">
+                      {embeddedCodecsReady
+                        ? dependencies?.platform === "windows"
+                          ? "WebView2 + Windows Media Foundation"
+                          : "GStreamer MP4 & AAC plugins ready"
+                        : "Install gst-plugins-good & gst-libav"}
+                    </div>
+                  </div>
+                  <span
+                    className={`font-mono-num text-[11px] px-2 py-0.5 rounded inline-flex items-center gap-1 shrink-0 ${
+                      embeddedCodecsReady
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : "bg-amber-500/15 text-amber-300"
+                    }`}
+                  >
+                    {embeddedCodecsReady && <Check className="h-3 w-3" />}
+                    {embeddedCodecsReady ? "Ready" : "Missing"}
+                  </span>
+                </div>
+
+                <div className="px-4 py-3 space-y-2">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium text-[#f4f4f6]">
+                        ffmpeg (Offline downloads)
+                      </div>
+                      <div
+                        className="font-mono-num text-[11px] text-[#5c5c69] truncate"
+                        title={dependencies?.ffmpegPath ?? undefined}
+                      >
+                        {ffmpegAvailable
+                          ? dependencies?.ffmpegPath || "Detected"
+                          : "Required for downloading MP4 files"}
+                      </div>
+                    </div>
+                    {ffmpegAvailable ? (
+                      <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 inline-flex items-center gap-1 shrink-0">
+                        <Check className="h-3 w-3" />
+                        Ready
+                      </span>
+                    ) : dependencies?.canAutoInstallFfmpeg ? (
+                      <button
+                        type="button"
+                        disabled={depProgress !== null}
+                        onClick={onInstallFfmpeg}
+                        className="btn-press h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        {depProgress?.tool === "ffmpeg" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {depProgress?.tool === "ffmpeg" ? "Installing..." : "Install"}
+                        </span>
+                      </button>
+                    ) : (
+                      <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-white/[0.06] text-[#8a8a98] shrink-0">
+                        Not installed
+                      </span>
+                    )}
+                  </div>
+                  {depProgress?.tool === "ffmpeg" && (
+                    <div className="space-y-1">
+                      <div className="h-1 rounded-full bg-white/[0.08] overflow-hidden">
+                        <div
+                          className="h-full bg-[#f4f4f6] transition-[width] duration-200"
+                          style={{ width: `${Math.max(4, depProgress.progress)}%` }}
+                        />
+                      </div>
+                      <p className="font-mono-num text-[11px] text-[#8a8a98]">
+                        {depProgress.stage} ({Math.round(depProgress.progress)}%)
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-[#f4f4f6]">
+                      mpv (Optional external player)
+                    </div>
+                    <div
+                      className="font-mono-num text-[11px] text-[#5c5c69] truncate"
+                      title={dependencies?.mpvPath ?? undefined}
+                    >
+                      {mpvAvailable
+                        ? dependencies?.mpvPath || "Detected"
+                        : "Optional hardware-accelerated external window"}
+                    </div>
+                  </div>
+                  {mpvAvailable ? (
+                    <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 inline-flex items-center gap-1 shrink-0">
+                      <Check className="h-3 w-3" />
+                      Ready
+                    </span>
+                  ) : dependencies?.canAutoInstallMpv ? (
+                    <button
+                      type="button"
+                      disabled={depProgress !== null}
+                      onClick={onInstallMpv}
+                      className="btn-press h-8 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      {depProgress?.tool === "mpv" ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {depProgress?.tool === "mpv" ? "Installing..." : "Install"}
+                      </span>
+                    </button>
+                  ) : (
+                    <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-white/[0.06] text-[#8a8a98] shrink-0">
+                      Optional
+                    </span>
+                  )}
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        {/* Full-width Keyboard Shortcuts Reference (3 cols on wide desktop) */}
+        <section className="space-y-2">
+          <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
+            Keyboard Shortcuts
+          </h2>
+          <div className="rounded-xl border border-white/[0.07] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-px bg-white/[0.06] overflow-hidden">
+            {SHORTCUTS.map(([keys, desc]) => (
+              <div
+                key={keys}
+                className="px-4 py-2.5 bg-[#111115] flex items-center justify-between gap-3"
+              >
+                <span className="text-[13px] text-[#c8c8d2]">{desc}</span>
+                <kbd className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-white/[0.05] text-[#f4f4f6] shrink-0">
+                  {keys}
+                </kbd>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function ToggleRow({
+  label,
+  note,
+  checked,
+  onChange,
+}: {
+  label: string;
+  note?: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+      <div>
+        <div className="text-[13.5px] font-medium text-[#f4f4f6]">{label}</div>
+        {note && <div className="text-[11.5px] text-[#5c5c69]">{note}</div>}
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        onClick={() => onChange(!checked)}
+        className={`relative w-9.5 h-5.5 rounded-full transition-colors duration-150 cursor-pointer shrink-0 ${
+          checked ? "bg-[#f4f4f6]" : "bg-white/[0.12]"
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 left-0.5 h-4.5 w-4.5 rounded-full bg-[#08080a] transition-transform duration-150 ${
+            checked ? "translate-x-4" : "translate-x-0"
+          }`}
+        />
+      </button>
+    </div>
+  );
+}

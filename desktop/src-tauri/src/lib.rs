@@ -1,0 +1,797 @@
+pub mod cache;
+pub mod db;
+pub mod deps;
+pub mod downloader;
+pub mod media_controls;
+pub mod metadata;
+pub mod netmirror;
+pub mod player_mpv;
+pub mod proxy;
+pub mod recommend;
+pub mod theme;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use chrono::Utc;
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State};
+
+use crate::cache::{CacheStats, ImageCache};
+use crate::db::{
+    AppDb, AppSettings, DownloadRecord, SkipRange, TasteStats, TrackPref, WatchProgress,
+    WatchlistItem,
+};
+use crate::deps::{inspect_dependencies, DependencyStatus};
+use crate::downloader::{DownloadManager, EnqueueDownloadRequest};
+use crate::media_controls::OsMediaControls;
+use crate::metadata::EnrichedMetadata;
+use crate::netmirror::{
+    token_issued_at, EpisodePage, Home, NetMirrorClient, NetMirrorError, Ott, SearchItem,
+    TitleDetail, TokenStatus,
+};
+use crate::player_mpv::{MpvLaunchRequest, MpvManager};
+use crate::proxy::{start_proxy_server, ProxyState, StreamSession};
+use crate::recommend::embedder::SemanticModelStatus;
+use crate::recommend::{
+    DiscoverShelf, Recommender, TitleRecommendRequest, TitleRecommendationsResponse,
+};
+
+pub struct AppState {
+    pub client: Arc<NetMirrorClient>,
+    pub db: Arc<AppDb>,
+    pub images: Arc<ImageCache>,
+    pub proxy: ProxyState,
+    pub mpv: Arc<MpvManager>,
+    pub downloader: Arc<DownloadManager>,
+    pub media_controls: Arc<OsMediaControls>,
+    pub recommender: Arc<Recommender>,
+    pub prefetch_inflight: Arc<Mutex<HashSet<String>>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapInfo {
+    pub proxy_base_url: String,
+    pub token_status: TokenStatus,
+    pub settings: AppSettings,
+    pub mpv_available: bool,
+    pub ffmpeg_available: bool,
+    pub embedded_codecs_ready: bool,
+    pub dependencies: DependencyStatus,
+    pub cache_stats: CacheStats,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TitleBundle {
+    pub detail: TitleDetail,
+    pub progress: HashMap<String, WatchProgress>,
+    pub in_watchlist: bool,
+    pub track_pref: Option<TrackPref>,
+    pub skip_range: Option<SkipRange>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackSession {
+    pub session_id: String,
+    pub proxy_master_url: String,
+    pub direct_url: String,
+    pub referer: String,
+    pub title: String,
+    pub ep: String,
+    pub ep_title: String,
+}
+
+fn build_token_status(db: &AppDb) -> TokenStatus {
+    match db.get_token().ok().flatten() {
+        Some(tok) => {
+            let issued = token_issued_at(&tok);
+            let age_hours = issued.map(|ts| {
+                let now = Utc::now().timestamp();
+                ((now - ts).max(0) as f64) / 3600.0
+            });
+            TokenStatus {
+                has_token: true,
+                issued_at: issued,
+                age_hours,
+            }
+        }
+        None => TokenStatus {
+            has_token: false,
+            issued_at: None,
+            age_hours: None,
+        },
+    }
+}
+
+#[tauri::command]
+async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapInfo, String> {
+    let settings = state.db.get_settings().map_err(|e| e.to_string())?;
+    let images = Arc::clone(&state.images);
+    let (dependencies, cache_stats) = tokio::task::spawn_blocking(move || {
+        (inspect_dependencies(), images.stats())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(BootstrapInfo {
+        proxy_base_url: state.proxy.base_url(),
+        token_status: build_token_status(&state.db),
+        settings,
+        mpv_available: dependencies.mpv_available,
+        ffmpeg_available: dependencies.ffmpeg_available,
+        embedded_codecs_ready: dependencies.embedded_codecs_ready,
+        dependencies,
+        cache_stats,
+    })
+}
+
+#[tauri::command]
+async fn check_dependencies() -> Result<DependencyStatus, String> {
+    tokio::task::spawn_blocking(inspect_dependencies)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn install_ffmpeg(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DependencyStatus, String> {
+    deps::install_ffmpeg(&app, &state.client).await
+}
+
+#[tauri::command]
+async fn install_mpv(app: AppHandle) -> Result<DependencyStatus, String> {
+    deps::install_mpv(&app).await
+}
+
+#[tauri::command]
+async fn get_home(
+    state: State<'_, AppState>,
+    ott: String,
+    force_refresh: Option<bool>,
+) -> Result<Home, String> {
+    let parsed = Ott::from_str_opt(&ott).ok_or_else(|| format!("invalid OTT: {ott}"))?;
+    let cache_key = format!("home:{}", parsed.as_str());
+    if !force_refresh.unwrap_or(false) {
+        if let Ok(Some(raw)) = state.db.get_catalog_cache(&cache_key) {
+            if let Ok(home) = serde_json::from_str::<Home>(&raw) {
+                return Ok(home);
+            }
+        }
+    }
+    let home = state
+        .client
+        .home(parsed)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Ok(json) = serde_json::to_string(&home) {
+        let _ = state.db.set_catalog_cache(&cache_key, &json, 900);
+    }
+    Ok(home)
+}
+
+#[tauri::command]
+async fn search_catalog(
+    state: State<'_, AppState>,
+    ott: String,
+    query: String,
+) -> Result<Vec<SearchItem>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    if ott == "all" {
+        return Ok(state.client.search_all(q).await);
+    }
+    let parsed = Ott::from_str_opt(&ott).ok_or_else(|| format!("invalid OTT: {ott}"))?;
+    state
+        .client
+        .search(parsed, q)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_title(
+    state: State<'_, AppState>,
+    ott: String,
+    id: String,
+) -> Result<TitleBundle, String> {
+    let parsed = Ott::from_str_opt(&ott).ok_or_else(|| format!("invalid OTT: {ott}"))?;
+    let cache_key = format!("title:{}:{}", parsed.as_str(), id);
+
+    let detail = if let Ok(Some(raw)) = state.db.get_catalog_cache(&cache_key) {
+        if let Ok(d) = serde_json::from_str::<TitleDetail>(&raw) {
+            d
+        } else {
+            let fresh = state.client.title(parsed, &id).await.map_err(|e| e.to_string())?;
+            if let Ok(json) = serde_json::to_string(&fresh) {
+                let _ = state.db.set_catalog_cache(&cache_key, &json, 1800);
+            }
+            fresh
+        }
+    } else {
+        let fresh = state.client.title(parsed, &id).await.map_err(|e| e.to_string())?;
+        if let Ok(json) = serde_json::to_string(&fresh) {
+            let _ = state.db.set_catalog_cache(&cache_key, &json, 1800);
+        }
+        fresh
+    };
+
+    let progress = state
+        .db
+        .title_progress(parsed.as_str(), &detail.id)
+        .unwrap_or_default();
+    let in_watchlist = state
+        .db
+        .is_in_watchlist(parsed.as_str(), &detail.id)
+        .unwrap_or(false);
+    let track_pref = state
+        .db
+        .get_track_pref(parsed.as_str(), &detail.id)
+        .ok()
+        .flatten();
+    let skip_range = state
+        .db
+        .get_skip_range(parsed.as_str(), &detail.id)
+        .ok()
+        .flatten();
+
+    Ok(TitleBundle {
+        detail,
+        progress,
+        in_watchlist,
+        track_pref,
+        skip_range,
+    })
+}
+
+#[tauri::command]
+async fn prefetch_title(state: State<'_, AppState>, ott: String, id: String) -> Result<(), String> {
+    let Some(parsed) = Ott::from_str_opt(&ott) else {
+        return Ok(());
+    };
+    let cache_key = format!("title:{}:{}", parsed.as_str(), id);
+    if state.db.get_catalog_cache(&cache_key).ok().flatten().is_some() {
+        return Ok(());
+    }
+    if let Ok(mut guard) = state.prefetch_inflight.lock() {
+        if !guard.insert(cache_key.clone()) {
+            return Ok(());
+        }
+    }
+    let client = Arc::clone(&state.client);
+    let db = Arc::clone(&state.db);
+    let inflight = Arc::clone(&state.prefetch_inflight);
+    tokio::spawn(async move {
+        if let Ok(detail) = client.title(parsed, &id).await {
+            if let Ok(json) = serde_json::to_string(&detail) {
+                let _ = db.set_catalog_cache(&cache_key, &json, 1800);
+            }
+        }
+        if let Ok(mut guard) = inflight.lock() {
+            guard.remove(&cache_key);
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_season(
+    state: State<'_, AppState>,
+    ott: String,
+    season_id: String,
+    page: i32,
+) -> Result<EpisodePage, String> {
+    let parsed = Ott::from_str_opt(&ott).ok_or_else(|| format!("invalid OTT: {ott}"))?;
+    state
+        .client
+        .season(parsed, &season_id, page)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_enriched_metadata(
+    state: State<'_, AppState>,
+    title: String,
+    year: String,
+    kind: String,
+) -> Result<Option<EnrichedMetadata>, String> {
+    let settings = state.db.get_settings().unwrap_or_default();
+    metadata::fetch_tmdb_metadata(
+        state.client.http_client(),
+        &state.db,
+        &settings.tmdb_api_key,
+        &title,
+        &year,
+        &kind,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn resolve_playback(
+    state: State<'_, AppState>,
+    ott: String,
+    content_id: String,
+) -> Result<PlaybackSession, String> {
+    let parsed = Ott::from_str_opt(&ott).ok_or_else(|| format!("invalid OTT: {ott}"))?;
+    let token = state
+        .db
+        .get_token()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "NO_TOKEN".to_string())?;
+
+    let resolved = state
+        .client
+        .resolve(parsed, &content_id, &token)
+        .await
+        .map_err(|e| match e {
+            NetMirrorError::NoToken => "NO_TOKEN".to_string(),
+            other => other.to_string(),
+        })?;
+
+    let (session_id, proxy_master_url) = state
+        .proxy
+        .register_session(StreamSession {
+            ott: parsed,
+            content_id,
+            master_url: resolved.url.clone(),
+            referer: resolved.referer.clone(),
+        })
+        .await;
+
+    Ok(PlaybackSession {
+        session_id,
+        proxy_master_url,
+        direct_url: resolved.url,
+        referer: resolved.referer,
+        title: resolved.title,
+        ep: resolved.ep,
+        ep_title: resolved.ep_title,
+    })
+}
+
+#[tauri::command]
+async fn get_otp_image(state: State<'_, AppState>) -> Result<String, String> {
+    let img_url = state
+        .client
+        .otp_image()
+        .await
+        .map_err(|e| e.to_string())?;
+    let encoded = URL_SAFE_NO_PAD.encode(img_url.as_bytes());
+    Ok(format!(
+        "{}/img?u={}&nocache=1",
+        state.proxy.base_url(),
+        encoded
+    ))
+}
+
+#[tauri::command]
+async fn submit_otp(state: State<'_, AppState>, code: String) -> Result<TokenStatus, String> {
+    let tok = state
+        .client
+        .otp_login(&code)
+        .await
+        .map_err(|e| e.to_string())?;
+    state.db.set_token(&tok).map_err(|e| e.to_string())?;
+    Ok(build_token_status(&state.db))
+}
+
+#[tauri::command]
+async fn get_continue_watching(state: State<'_, AppState>) -> Result<Vec<WatchProgress>, String> {
+    state.db.continue_watching(24).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_progress(state: State<'_, AppState>, progress: WatchProgress) -> Result<(), String> {
+    state
+        .db
+        .upsert_progress(&progress)
+        .map_err(|e| e.to_string())?;
+    state.recommender.invalidate_shelves_cache();
+    Ok(())
+}
+
+#[tauri::command]
+async fn remove_continue_watching(
+    state: State<'_, AppState>,
+    ott: String,
+    title_id: String,
+) -> Result<(), String> {
+    state
+        .db
+        .remove_continue_watching(&ott, &title_id)
+        .map_err(|e| e.to_string())?;
+    state.recommender.invalidate_shelves_cache();
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_watchlist(state: State<'_, AppState>) -> Result<Vec<WatchlistItem>, String> {
+    state.db.list_watchlist().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn toggle_watchlist(
+    state: State<'_, AppState>,
+    item: WatchlistItem,
+) -> Result<bool, String> {
+    state.db.toggle_watchlist(&item).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_track_pref(state: State<'_, AppState>, pref: TrackPref) -> Result<(), String> {
+    state.db.save_track_pref(&pref).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_skip_range(state: State<'_, AppState>, range: SkipRange) -> Result<(), String> {
+    state.db.save_skip_range(&range).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn register_external_subtitle(
+    state: State<'_, AppState>,
+    content: String,
+    is_srt: bool,
+) -> Result<String, String> {
+    Ok(state.proxy.register_local_subtitle(content, is_srt).await)
+}
+
+#[tauri::command]
+async fn play_in_mpv(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: MpvLaunchRequest,
+) -> Result<(), String> {
+    state.mpv.launch(app, Arc::clone(&state.db), req).await
+}
+
+#[tauri::command]
+async fn stop_mpv(state: State<'_, AppState>) -> Result<(), String> {
+    state.mpv.stop().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn update_os_media(
+    state: State<'_, AppState>,
+    title: String,
+    subtitle: String,
+    playing: bool,
+) -> Result<(), String> {
+    state.media_controls.update(&title, &subtitle, playing);
+    Ok(())
+}
+
+#[tauri::command]
+async fn clear_os_media(state: State<'_, AppState>) -> Result<(), String> {
+    state.media_controls.clear();
+    Ok(())
+}
+
+#[tauri::command]
+async fn list_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadRecord>, String> {
+    state.db.list_downloads().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn enqueue_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: EnqueueDownloadRequest,
+) -> Result<DownloadRecord, String> {
+    state.downloader.enqueue(app, req).await
+}
+
+#[tauri::command]
+async fn enqueue_downloads_batch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    requests: Vec<EnqueueDownloadRequest>,
+) -> Result<Vec<DownloadRecord>, String> {
+    state.downloader.enqueue_batch(app, requests).await
+}
+
+#[tauri::command]
+async fn pause_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.downloader.pause(app, &id).await
+}
+
+#[tauri::command]
+async fn resume_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<DownloadRecord, String> {
+    state.downloader.resume(app, &id).await
+}
+
+#[tauri::command]
+async fn cancel_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.downloader.cancel(&app, &id).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    delete_file: bool,
+) -> Result<(), String> {
+    state.downloader.delete(&app, &id, delete_file).await
+}
+
+#[tauri::command]
+async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    state.db.get_settings().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<(), String> {
+    state.db.save_settings(&settings).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, String> {
+    Ok(state.images.stats())
+}
+
+#[tauri::command]
+async fn clear_caches(state: State<'_, AppState>) -> Result<CacheStats, String> {
+    state.images.clear()?;
+    state
+        .db
+        .clear_catalog_cache()
+        .map_err(|e| e.to_string())?;
+    state.recommender.invalidate_all_caches();
+    Ok(state.images.stats())
+}
+
+#[tauri::command]
+async fn check_connectivity(state: State<'_, AppState>) -> Result<bool, String> {
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        state
+            .client
+            .http_client()
+            .head(crate::netmirror::DEFAULT_BASE_URL)
+            .send(),
+    )
+    .await;
+    Ok(matches!(resp, Ok(Ok(_))))
+}
+
+#[tauri::command]
+async fn get_title_recommendations(
+    state: State<'_, AppState>,
+    req: TitleRecommendRequest,
+) -> Result<TitleRecommendationsResponse, String> {
+    state.recommender.recommend_for_title(req).await
+}
+
+#[tauri::command]
+async fn get_saved_title_ratings(
+    state: State<'_, AppState>,
+    ott: String,
+    title_id: String,
+) -> Result<HashMap<String, i32>, String> {
+    state
+        .db
+        .get_title_aspect_ratings(&ott, &title_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn reset_title_ratings(
+    state: State<'_, AppState>,
+    ott: String,
+    title_id: String,
+) -> Result<(), String> {
+    state.recommender.clear_title_ratings(&ott, &title_id)
+}
+
+#[tauri::command]
+async fn dismiss_recommendation(
+    state: State<'_, AppState>,
+    imdb_id: String,
+    title: String,
+    ott: String,
+    title_id: String,
+    top_aspect: String,
+) -> Result<(), String> {
+    state
+        .recommender
+        .dismiss_title(&imdb_id, &title, &ott, &title_id, &top_aspect)
+}
+
+#[tauri::command]
+async fn record_recommendation_open(
+    state: State<'_, AppState>,
+    imdb_id: String,
+    ott: String,
+    title_id: String,
+    top_aspect: String,
+) -> Result<(), String> {
+    state
+        .recommender
+        .record_open_feedback(&imdb_id, &ott, &title_id, &top_aspect)
+}
+
+#[tauri::command]
+async fn get_discover_shelves(state: State<'_, AppState>) -> Result<Vec<DiscoverShelf>, String> {
+    state.recommender.discover_shelves().await
+}
+
+#[tauri::command]
+async fn get_taste_stats(state: State<'_, AppState>) -> Result<TasteStats, String> {
+    state.recommender.taste_stats()
+}
+
+#[tauri::command]
+async fn clear_taste_history(state: State<'_, AppState>) -> Result<TasteStats, String> {
+    state.recommender.clear_taste_history()
+}
+
+#[tauri::command]
+async fn get_semantic_model_status(
+    state: State<'_, AppState>,
+) -> Result<SemanticModelStatus, String> {
+    Ok(state.recommender.semantic_model_status())
+}
+
+#[tauri::command]
+async fn download_semantic_model(
+    state: State<'_, AppState>,
+) -> Result<SemanticModelStatus, String> {
+    state.recommender.download_semantic_model().await
+}
+
+#[tauri::command]
+async fn get_system_theme() -> Option<theme::SystemTheme> {
+    theme::load_system_theme()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "net_mirror_rust_lib=info".into()),
+        )
+        .init();
+
+    tauri::Builder::default()
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("netmirror-desktop"));
+            let cache_dir = app
+                .path()
+                .app_cache_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("netmirror-cache"));
+
+            let db = Arc::new(
+                AppDb::open(&data_dir.join("netmirror.db"))
+                    .expect("failed to open sqlite database"),
+            );
+            let client = Arc::new(NetMirrorClient::new());
+            let images = Arc::new(ImageCache::new(
+                cache_dir.join("images"),
+                client.stream_client().clone(),
+            ));
+            let proxy = tauri::async_runtime::block_on(start_proxy_server(
+                Arc::clone(&client),
+                Arc::clone(&db),
+                Arc::clone(&images),
+            ))
+            .expect("failed to start local proxy server");
+
+            let mpv = Arc::new(MpvManager::new());
+            let downloader = Arc::new(DownloadManager::new(
+                Arc::clone(&db),
+                Arc::clone(&client),
+                proxy.clone(),
+            ));
+            let media_controls = Arc::new(OsMediaControls::init(app.handle().clone()));
+            let recommender = Arc::new(Recommender::new(
+                Arc::clone(&client),
+                Arc::clone(&db),
+                &data_dir,
+            ));
+
+            // Warm image cache stats & prune expired SQLite cache rows off the startup critical path
+            let images_warm = Arc::clone(&images);
+            let db_prune = Arc::clone(&db);
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = images_warm.stats();
+                let _ = db_prune.prune_expired_catalog_cache();
+            });
+
+            // Watch live desktop theme & Liquid Glass state on Linux (no-op on Windows/macOS)
+            theme::spawn_theme_watcher(app.handle().clone());
+
+            app.manage(AppState {
+                client,
+                db,
+                images,
+                proxy,
+                mpv,
+                downloader,
+                media_controls,
+                recommender,
+                prefetch_inflight: Arc::new(Mutex::new(HashSet::new())),
+            });
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_bootstrap,
+            get_home,
+            search_catalog,
+            get_title,
+            prefetch_title,
+            get_season,
+            get_enriched_metadata,
+            resolve_playback,
+            get_otp_image,
+            submit_otp,
+            get_continue_watching,
+            save_progress,
+            remove_continue_watching,
+            get_watchlist,
+            toggle_watchlist,
+            save_track_pref,
+            save_skip_range,
+            register_external_subtitle,
+            play_in_mpv,
+            stop_mpv,
+            update_os_media,
+            clear_os_media,
+            list_downloads,
+            enqueue_download,
+            enqueue_downloads_batch,
+            pause_download,
+            resume_download,
+            cancel_download,
+            delete_download,
+            get_settings,
+            save_settings,
+            get_cache_stats,
+            clear_caches,
+            check_connectivity,
+            check_dependencies,
+            install_ffmpeg,
+            install_mpv,
+            get_title_recommendations,
+            get_saved_title_ratings,
+            reset_title_ratings,
+            dismiss_recommendation,
+            record_recommendation_open,
+            get_discover_shelves,
+            get_taste_stats,
+            clear_taste_history,
+            get_semantic_model_status,
+            download_semantic_model,
+            get_system_theme,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running NetMirror desktop application");
+}

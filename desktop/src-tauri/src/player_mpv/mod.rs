@@ -1,0 +1,304 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+use crate::db::{AppDb, WatchProgress};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MpvLaunchRequest {
+    pub url: String,
+    pub referer: String,
+    pub ott: String,
+    pub title_id: String,
+    pub content_id: String,
+    pub season_id: String,
+    pub title: String,
+    pub ep_label: String,
+    pub ep_title: String,
+    pub poster: String,
+    pub backdrop: String,
+    pub start_sec: f64,
+    pub hw_accel: bool,
+    pub audio_lang: Option<String>,
+    pub sub_lang: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MpvStatusEvent {
+    pub running: bool,
+    pub content_id: String,
+    pub title: String,
+    pub position_sec: f64,
+    pub duration_sec: f64,
+    pub paused: bool,
+}
+
+struct ActiveMpv {
+    child_pid: Option<u32>,
+    ipc_path: String,
+    stop_tx: tokio::sync::watch::Sender<bool>,
+}
+
+pub struct MpvManager {
+    active: Mutex<Option<ActiveMpv>>,
+}
+
+impl MpvManager {
+    pub fn new() -> Self {
+        Self {
+            active: Mutex::new(None),
+        }
+    }
+
+    pub fn find_binary() -> Option<PathBuf> {
+        crate::deps::find_mpv()
+    }
+
+    pub fn is_available() -> bool {
+        Self::find_binary().is_some()
+    }
+
+    pub async fn stop(&self) {
+        let mut guard = self.active.lock().await;
+        if let Some(prev) = guard.take() {
+            let _ = prev.stop_tx.send(true);
+            let _ = send_ipc_command(&prev.ipc_path, r#"{"command":["quit"]}"#).await;
+            #[cfg(unix)]
+            {
+                let _ = std::fs::remove_file(&prev.ipc_path);
+            }
+            let _ = prev.child_pid;
+        }
+    }
+
+    pub async fn launch(
+        self: &Arc<Self>,
+        app: AppHandle,
+        db: Arc<AppDb>,
+        req: MpvLaunchRequest,
+    ) -> Result<(), String> {
+        let bin = Self::find_binary().ok_or_else(|| {
+            "mpv was not found on PATH. Install mpv or switch to the embedded player in Settings."
+                .to_string()
+        })?;
+
+        self.stop().await;
+
+        let id = Uuid::new_v4().to_string();
+        #[cfg(windows)]
+        let ipc_path = format!(r"\\.\pipe\netmirror-mpv-{id}");
+        #[cfg(not(windows))]
+        let ipc_path = std::env::temp_dir()
+            .join(format!("netmirror-mpv-{id}.sock"))
+            .to_string_lossy()
+            .to_string();
+
+        let media_title = if req.ep_label.is_empty() {
+            req.title.clone()
+        } else {
+            format!("{} — {} {}", req.title, req.ep_label, req.ep_title)
+        };
+
+        let mut cmd = Command::new(bin);
+        cmd.arg(format!("--input-ipc-server={ipc_path}"))
+            .arg("--force-window=yes")
+            .arg("--demuxer-lavf-o=allowed_extensions=ALL")
+            .arg("--cache=yes")
+            .arg("--demuxer-max-bytes=150MiB")
+            .arg("--demuxer-readahead-secs=30")
+            .arg("--vd-lavc-fast")
+            .arg(format!("--referrer={}", req.referer))
+            .arg(format!("--force-media-title={media_title}"))
+            .arg("--save-position-on-quit=no");
+
+        if req.hw_accel {
+            cmd.arg("--hwdec=auto-safe");
+        }
+        if req.start_sec >= 5.0 {
+            cmd.arg(format!("--start={:.0}", req.start_sec));
+        }
+        if let Some(alang) = req.audio_lang.as_deref().filter(|s| !s.is_empty()) {
+            cmd.arg(format!("--alang={alang}"));
+        }
+        if let Some(slang) = req.sub_lang.as_deref().filter(|s| !s.is_empty()) {
+            if slang.eq_ignore_ascii_case("off") {
+                cmd.arg("--sid=no");
+            } else {
+                cmd.arg(format!("--slang={slang}"));
+            }
+        }
+        cmd.arg(&req.url);
+
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to launch mpv: {e}"))?;
+        let pid = child.id();
+
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        {
+            let mut guard = self.active.lock().await;
+            *guard = Some(ActiveMpv {
+                child_pid: pid,
+                ipc_path: ipc_path.clone(),
+                stop_tx,
+            });
+        }
+
+        let ipc_clone = ipc_path.clone();
+        let req_clone = req.clone();
+        tokio::spawn(async move {
+            let mut last_pos = req_clone.start_sec;
+            let mut last_dur = 0.0f64;
+
+            loop {
+                if *stop_rx.borrow() {
+                    break;
+                }
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+
+                if let Some((pos, dur, paused)) = query_mpv_state(&ipc_clone).await {
+                    last_pos = pos;
+                    if dur > 0.0 {
+                        last_dur = dur;
+                    }
+                    let _ = db.upsert_progress(&WatchProgress {
+                        ott: req_clone.ott.clone(),
+                        content_id: req_clone.content_id.clone(),
+                        title_id: req_clone.title_id.clone(),
+                        season_id: req_clone.season_id.clone(),
+                        title: req_clone.title.clone(),
+                        ep_label: req_clone.ep_label.clone(),
+                        ep_title: req_clone.ep_title.clone(),
+                        poster: req_clone.poster.clone(),
+                        backdrop: req_clone.backdrop.clone(),
+                        position_sec: last_pos,
+                        duration_sec: last_dur,
+                        completed: false,
+                        updated_at: 0,
+                    });
+                    let _ = app.emit(
+                        "mpv-status",
+                        MpvStatusEvent {
+                            running: true,
+                            content_id: req_clone.content_id.clone(),
+                            title: req_clone.title.clone(),
+                            position_sec: last_pos,
+                            duration_sec: last_dur,
+                            paused,
+                        },
+                    );
+                }
+
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    _ = stop_rx.changed() => break,
+                }
+            }
+
+            let _ = app.emit(
+                "mpv-status",
+                MpvStatusEvent {
+                    running: false,
+                    content_id: req_clone.content_id,
+                    title: req_clone.title,
+                    position_sec: last_pos,
+                    duration_sec: last_dur,
+                    paused: false,
+                },
+            );
+            #[cfg(unix)]
+            {
+                let _ = std::fs::remove_file(&ipc_clone);
+            }
+        });
+
+        Ok(())
+    }
+}
+
+async fn query_mpv_state(ipc_path: &str) -> Option<(f64, f64, bool)> {
+    let pos_resp = send_ipc_command(ipc_path, r#"{"command":["get_property","time-pos"]}"#).await?;
+    let dur_resp = send_ipc_command(ipc_path, r#"{"command":["get_property","duration"]}"#).await?;
+    let pause_resp = send_ipc_command(ipc_path, r#"{"command":["get_property","pause"]}"#).await?;
+
+    let pos = serde_json::from_str::<serde_json::Value>(&pos_resp)
+        .ok()?
+        .get("data")?
+        .as_f64()?;
+    let dur = serde_json::from_str::<serde_json::Value>(&dur_resp)
+        .ok()
+        .and_then(|v| v.get("data")?.as_f64())
+        .unwrap_or(0.0);
+    let paused = serde_json::from_str::<serde_json::Value>(&pause_resp)
+        .ok()
+        .and_then(|v| v.get("data")?.as_bool())
+        .unwrap_or(false);
+    Some((pos, dur, paused))
+}
+
+#[cfg(unix)]
+async fn send_ipc_command(ipc_path: &str, json_line: &str) -> Option<String> {
+    let stream = tokio::net::UnixStream::connect(ipc_path).await.ok()?;
+    let (reader, mut writer) = stream.into_split();
+    writer
+        .write_all(format!("{json_line}\n").as_bytes())
+        .await
+        .ok()?;
+    let mut lines = BufReader::new(reader).lines();
+    tokio::time::timeout(Duration::from_millis(400), lines.next_line())
+        .await
+        .ok()?
+        .ok()?
+}
+
+#[cfg(windows)]
+async fn send_ipc_command(ipc_path: &str, json_line: &str) -> Option<String> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    let mut client = None;
+    for attempt in 0..3 {
+        match ClientOptions::new().open(ipc_path) {
+            Ok(c) => {
+                client = Some(c);
+                break;
+            }
+            Err(e) if e.raw_os_error() == Some(231) && attempt < 2 => {
+                // ERROR_PIPE_BUSY: brief pause while mpv recycles pipe instance
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(_) => return None,
+        }
+    }
+    let mut client = client?;
+    client
+        .write_all(format!("{json_line}\n").as_bytes())
+        .await
+        .ok()?;
+    let _ = client.flush().await;
+    let mut reader = BufReader::new(client);
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_millis(400), reader.read_line(&mut line))
+        .await
+        .ok()?
+        .ok()?;
+    Some(line)
+}

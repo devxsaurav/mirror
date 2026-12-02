@@ -1,0 +1,593 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, USER_AGENT};
+use serde::de::DeserializeOwned;
+use thiserror::Error;
+
+use super::types::*;
+use super::wire::*;
+
+pub const DEFAULT_BASE_URL: &str = "https://tv.imgcdn.kim/newtv/";
+pub const STREAM_REFERER: &str = "https://net52.cc";
+const REQUESTED_WITH: &str = "NetmirrorNewTV v1.0";
+const API_USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0 /OS.GatuNewTV v1.0";
+
+#[derive(Debug, Error)]
+pub enum NetMirrorError {
+    #[error("network error on {route}: {source}")]
+    Http {
+        route: String,
+        #[source]
+        source: reqwest::Error,
+    },
+    #[error("upstream HTTP {status} on {route}")]
+    Status { route: String, status: u16 },
+    #[error("decode error on {route}: {source}")]
+    Decode {
+        route: String,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("title not found: {ott}/{id}")]
+    NotFound { ott: String, id: String },
+    #[error("no valid usertoken — OTP login required")]
+    NoToken,
+    #[error("invalid OTP: {0}")]
+    BadOtp(String),
+    #[error("invalid OTT platform: {0}")]
+    InvalidOtt(String),
+}
+
+pub struct NetMirrorClient {
+    base_url: String,
+    http: reqwest::Client,
+    stream_http: reqwest::Client,
+    /// Maps OTT -> ep_poster template (episodes.php omits templates, so we reuse post.php's).
+    stills: Mutex<HashMap<String, String>>,
+}
+
+impl NetMirrorClient {
+    pub fn new() -> Self {
+        Self::with_base_url(DEFAULT_BASE_URL)
+    }
+
+    pub fn with_base_url(base_url: impl Into<String>) -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(6))
+            .timeout(Duration::from_secs(12))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(12)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .http2_adaptive_window(true)
+            .build()
+            .expect("reqwest api client");
+
+        // Dedicated high-throughput client for HLS segments & artwork (no whole-body timeout).
+        let stream_http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(8))
+            .read_timeout(Duration::from_secs(25))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(24)
+            .pool_idle_timeout(Duration::from_secs(120))
+            .http2_adaptive_window(true)
+            .build()
+            .expect("reqwest stream client");
+
+        Self {
+            base_url: base_url.into(),
+            http,
+            stream_http,
+            stills: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn http_client(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    pub fn stream_client(&self) -> &reqwest::Client {
+        &self.stream_http
+    }
+
+    async fn get_json<T: DeserializeOwned>(
+        &self,
+        ott: Option<&str>,
+        route: &str,
+        query: &[(&str, &str)],
+        extra_headers: &[(&str, &str)],
+    ) -> Result<T, NetMirrorError> {
+        let mut url = format!("{}{}", self.base_url, route);
+        if !query.is_empty() {
+            let encoded = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(query.iter().copied())
+                .finish();
+            url.push('?');
+            url.push_str(&encoded);
+        }
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-requested-with"),
+            HeaderValue::from_static(REQUESTED_WITH),
+        );
+        headers.insert(USER_AGENT, HeaderValue::from_static(API_USER_AGENT));
+        if let Some(o) = ott {
+            if let Ok(v) = HeaderValue::from_str(o) {
+                headers.insert(HeaderName::from_static("ott"), v);
+            }
+        }
+        for (k, v) in extra_headers {
+            if let (Ok(name), Ok(val)) = (
+                HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
+                headers.insert(name, val);
+            }
+        }
+
+        let resp = self
+            .http
+            .get(&url)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|source| NetMirrorError::Http {
+                route: route.to_string(),
+                source,
+            })?;
+
+        let status = resp.status().as_u16();
+        if status != 200 {
+            return Err(NetMirrorError::Status {
+                route: route.to_string(),
+                status,
+            });
+        }
+
+        let bytes = resp.bytes().await.map_err(|source| NetMirrorError::Http {
+            route: route.to_string(),
+            source,
+        })?;
+
+        serde_json::from_slice(&bytes).map_err(|source| NetMirrorError::Decode {
+            route: route.to_string(),
+            source,
+        })
+    }
+
+    pub async fn home(&self, ott: Ott) -> Result<Home, NetMirrorError> {
+        let ott_s = ott.as_str();
+        let raw: RawHome = self.get_json(Some(ott_s), "main.php", &[], &[]).await?;
+        let wide = if !raw.imgcdn_h.0.is_empty() {
+            raw.imgcdn_h.0.as_str()
+        } else {
+            raw.imgcdn.0.as_str()
+        };
+
+        let slider = raw
+            .slider
+            .into_iter()
+            .filter(|s| !s.id.0.is_empty())
+            .map(|s| Slide {
+                id: s.id.0,
+                ott: ott_s.to_string(),
+                img: s.img.0,
+                logo: s.namelogo.0,
+                desc: s.desc.0,
+                rating: s.ua.0,
+            })
+            .collect();
+
+        let mut rows = Vec::new();
+        for p in raw.post {
+            let (layout, tmpl) = if p.row.0 == "v" {
+                ("v", raw.imgcdn_v.0.as_str())
+            } else {
+                ("h", wide)
+            };
+            let items: Vec<Poster> = p
+                .ids
+                .0
+                .split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(|id| Poster {
+                    id: id.to_string(),
+                    ott: ott_s.to_string(),
+                    poster: fill_template(tmpl, id),
+                })
+                .collect();
+            if !items.is_empty() {
+                rows.push(Row {
+                    title: p.cate.0,
+                    layout: layout.to_string(),
+                    items,
+                });
+            }
+        }
+
+        Ok(Home {
+            ott: ott_s.to_string(),
+            slider,
+            rows,
+        })
+    }
+
+    pub async fn search(&self, ott: Ott, query: &str) -> Result<Vec<SearchItem>, NetMirrorError> {
+        let ott_s = ott.as_str();
+        let raw: RawSearch = self
+            .get_json(Some(ott_s), "search.php", &[("s", query)], &[])
+            .await?;
+
+        let items = raw
+            .search_result
+            .into_iter()
+            .filter(|r| !r.id.0.is_empty())
+            .map(|r| SearchItem {
+                poster: fill_template(&raw.imgcdn.0, &r.id.0),
+                id: r.id.0,
+                ott: ott_s.to_string(),
+                title: r.t.0,
+            })
+            .collect();
+        Ok(items)
+    }
+
+    /// Parallel cross-OTT search across Netflix, Prime Video, and Hotstar.
+    pub async fn search_all(&self, query: &str) -> Vec<SearchItem> {
+        let (nf, pv, hs) = tokio::join!(
+            self.search(Ott::Nf, query),
+            self.search(Ott::Pv, query),
+            self.search(Ott::Hs, query),
+        );
+        let mut out = Vec::new();
+        // Interleave top results across platforms so no single OTT monopolizes above the fold.
+        let mut lists: [Vec<SearchItem>; 3] = [
+            nf.unwrap_or_default(),
+            pv.unwrap_or_default(),
+            hs.unwrap_or_default(),
+        ];
+        let max_len = lists.iter().map(Vec::len).max().unwrap_or(0);
+        for i in 0..max_len {
+            for list in &mut lists {
+                if i < list.len() {
+                    out.push(list[i].clone());
+                }
+            }
+        }
+        out
+    }
+
+    pub async fn title(&self, ott: Ott, id: &str) -> Result<TitleDetail, NetMirrorError> {
+        let ott_s = ott.as_str();
+        let raw: RawPost = self
+            .get_json(Some(ott_s), "post.php", &[("id", id)], &[])
+            .await?;
+
+        let kind = match raw.kind.0.as_str() {
+            "m" => "movie",
+            "t" => "series",
+            _ => {
+                return Err(NetMirrorError::NotFound {
+                    ott: ott_s.to_string(),
+                    id: id.to_string(),
+                })
+            }
+        };
+
+        let still_tmpl = raw.ep_poster.0.clone();
+        if let Ok(mut guard) = self.stills.lock() {
+            guard.insert(ott_s.to_string(), still_tmpl.clone());
+        }
+
+        let main_id = if raw.main_id.0.is_empty() {
+            id.to_string()
+        } else {
+            raw.main_id.0
+        };
+
+        let langs = raw
+            .lang
+            .into_iter()
+            .filter(|l| !l.l.0.is_empty())
+            .map(|l| Lang {
+                code: l.s.0,
+                label: l.l.0,
+            })
+            .collect();
+
+        let mut imdb_rating = String::new();
+        let mut genres = Vec::new();
+        let mut more_details = Vec::new();
+        for md in raw.moredetails {
+            if md.k.0.is_empty() || md.v.0.is_empty() {
+                continue;
+            }
+            let kl = md.k.0.to_lowercase();
+            if kl.contains("imdb rating") && imdb_rating.is_empty() {
+                imdb_rating = md.v.0.clone();
+            } else if kl.contains("genre") && genres.is_empty() {
+                genres = md
+                    .v
+                    .0
+                    .split(',')
+                    .map(|g| g.trim().to_string())
+                    .filter(|g| !g.is_empty())
+                    .take(6)
+                    .collect();
+            } else {
+                more_details.push(DetailFact {
+                    key: md.k.0,
+                    value: md.v.0,
+                });
+            }
+        }
+
+        let suggest = raw
+            .suggest
+            .into_iter()
+            .filter(|s| !s.id.0.is_empty())
+            .map(|s| Poster {
+                poster: fill_template(&raw.morelike_poster.0, &s.id.0),
+                id: s.id.0,
+                ott: ott_s.to_string(),
+            })
+            .collect();
+
+        let mut seasons = Vec::new();
+        let mut season_id = String::new();
+        let mut episodes = None;
+
+        if kind == "series" {
+            for (idx, s) in raw.season.into_iter().enumerate() {
+                let (label, number, ep_count) = parse_season_label(&s.s.0, idx);
+                if s.selected {
+                    season_id = s.id.0.clone();
+                }
+                seasons.push(Season {
+                    id: s.id.0,
+                    number,
+                    label,
+                    episodes: ep_count,
+                });
+            }
+            if season_id.is_empty() {
+                if let Some(first) = seasons.first() {
+                    season_id = first.id.clone();
+                }
+            }
+            episodes = Some(build_episode_page(
+                raw.episodes,
+                raw.next_page_show.0,
+                raw.next_page.0,
+                &still_tmpl,
+            ));
+        }
+
+        Ok(TitleDetail {
+            backdrop: fill_template(&raw.main_poster.0, &main_id),
+            poster: fill_template(&raw.morelike_poster.0, &main_id),
+            id: main_id,
+            ott: ott_s.to_string(),
+            kind: kind.to_string(),
+            title: raw.title.0,
+            year: raw.year.0,
+            rating: raw.ua.0,
+            runtime: raw.runtime.0,
+            quality: raw.hdsd.0,
+            desc: raw.desc.0,
+            langs,
+            imdb_rating,
+            genres,
+            more_details,
+            seasons,
+            season_id,
+            episodes,
+            suggest,
+        })
+    }
+
+    pub async fn season(
+        &self,
+        ott: Ott,
+        season_id: &str,
+        page: i32,
+    ) -> Result<EpisodePage, NetMirrorError> {
+        let ott_s = ott.as_str();
+        let page_str = page.max(1).to_string();
+        let raw: RawEpisodesResp = self
+            .get_json(
+                Some(ott_s),
+                "episodes.php",
+                &[("id", season_id), ("page", &page_str)],
+                &[],
+            )
+            .await?;
+
+        let tmpl = self
+            .stills
+            .lock()
+            .ok()
+            .and_then(|g| g.get(ott_s).cloned())
+            .unwrap_or_default();
+
+        Ok(build_episode_page(
+            raw.episodes,
+            raw.next_page_show.0,
+            raw.next_page.0,
+            &tmpl,
+        ))
+    }
+
+    pub async fn resolve(
+        &self,
+        ott: Ott,
+        content_id: &str,
+        usertoken: &str,
+    ) -> Result<ResolvedStream, NetMirrorError> {
+        if usertoken.trim().is_empty() {
+            return Err(NetMirrorError::NoToken);
+        }
+        let ott_s = ott.as_str();
+        let raw: RawPlayer = self
+            .get_json(
+                Some(ott_s),
+                "player.php",
+                &[("id", content_id)],
+                &[("usertoken", usertoken.trim())],
+            )
+            .await?;
+
+        if raw.status.0 == "otp" || !raw.video_link.0.contains("in=") {
+            return Err(NetMirrorError::NoToken);
+        }
+
+        let referer = if raw.referer.0.is_empty() {
+            STREAM_REFERER.to_string()
+        } else {
+            raw.referer.0
+        };
+
+        Ok(ResolvedStream {
+            url: raw.video_link.0,
+            referer,
+            title: raw.title.0,
+            ep: raw.ep.0,
+            ep_title: raw.ep_title.0,
+        })
+    }
+
+    pub async fn otp_image(&self) -> Result<String, NetMirrorError> {
+        let raw: RawOtp = self.get_json(None, "otp.php", &[], &[]).await?;
+        Ok(raw.pub_msg_img.img.0)
+    }
+
+    pub async fn otp_login(&self, code: &str) -> Result<String, NetMirrorError> {
+        let raw: RawOtp = self
+            .get_json(None, "otp.php", &[], &[("otp", code.trim())])
+            .await?;
+        if raw.status.0 != "ok" || raw.usertoken.0.is_empty() {
+            let msg = if raw.error_msg.0.is_empty() {
+                "Invalid OTP".to_string()
+            } else {
+                raw.error_msg.0
+            };
+            return Err(NetMirrorError::BadOtp(msg));
+        }
+        Ok(raw.usertoken.0)
+    }
+}
+
+impl Default for NetMirrorClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn build_episode_page(
+    raw_episodes: Vec<Option<RawEpisode>>,
+    next_page_show: i32,
+    next_page: i32,
+    still_tmpl: &str,
+) -> EpisodePage {
+    let items = raw_episodes
+        .into_iter()
+        .flatten()
+        .filter(|e| !e.id.0.is_empty())
+        .map(|e| Episode {
+            still: fill_template(still_tmpl, &e.id.0),
+            id: e.id.0,
+            num: e.ep.0,
+            title: e.t.0,
+            desc: e.ep_desc.0,
+            runtime: episode_runtime(&e.info),
+        })
+        .collect();
+
+    let next = if next_page_show == 1 && next_page > 0 {
+        Some(next_page)
+    } else {
+        None
+    };
+
+    EpisodePage {
+        items,
+        next_page: next,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_fill_template_and_season_parsing() {
+        let url = fill_template("https://imgcdn.kim/poster/341/------------------.jpg", "81234567");
+        assert_eq!(url, "https://imgcdn.kim/poster/341/81234567.jpg");
+
+        let (label, num, eps) = parse_season_label("Season 2 (8 EP)", 0);
+        assert_eq!(label, "Season 2");
+        assert_eq!(num, 2);
+        assert_eq!(eps, 8);
+    }
+
+    #[test]
+    fn test_loose_wire_deserialization_netflix_movie() {
+        let json = r#"{
+            "main_id": 81234567,
+            "title": "  Inception ",
+            "type": "m",
+            "year": 2010,
+            "ua": "U/A 13+",
+            "runtime": "2h 28m",
+            "hdsd": "HD",
+            "desc": "Dream heist.",
+            "main_poster": "https://imgcdn.kim/poster/c/------------------.jpg",
+            "morelike_poster": "https://imgcdn.kim/poster/341/------------------.jpg",
+            "episodes": [null],
+            "nextPageShow": null,
+            "nextPage": "0",
+            "suggest": [{"id": 999}]
+        }"#;
+        let raw: RawPost = serde_json::from_str(json).expect("should deserialize loose JSON");
+        assert_eq!(raw.main_id.0, "81234567");
+        assert_eq!(raw.title.0, "Inception");
+        assert_eq!(raw.year.0, "2010");
+        assert_eq!(raw.episodes.len(), 1);
+        assert!(raw.episodes[0].is_none());
+        assert_eq!(raw.next_page_show.0, 0);
+    }
+
+    #[test]
+    fn test_search_miss_string_or_null() {
+        let json = r#"{"imgcdn": "https://imgcdn.kim/poster/341/------------------.jpg", "searchResult": "No Result Found!"}"#;
+        let raw: RawSearch = serde_json::from_str(json).expect("should handle string searchResult");
+        assert!(raw.search_result.is_empty());
+    }
+
+    #[test]
+    fn test_episode_runtime_across_otts() {
+        let nf = vec![
+            LooseString("E1".into()),
+            LooseString("S1".into()),
+            LooseString("38m".into()),
+        ];
+        let pv = vec![
+            LooseString("Jun 23, 2026".into()),
+            LooseString("U/A 16".into()),
+            LooseString("1h 5m".into()),
+        ];
+        assert_eq!(episode_runtime(&nf), "38m");
+        assert_eq!(episode_runtime(&pv), "1h 5m");
+    }
+
+    #[test]
+    fn test_token_issued_at() {
+        let tok = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa::bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb::1759038420::ni";
+        assert_eq!(token_issued_at(tok), Some(1759038420));
+        assert_eq!(token_issued_at("invalid"), None);
+    }
+}

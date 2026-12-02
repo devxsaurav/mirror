@@ -1,0 +1,658 @@
+@import "tailwindcss";
+
+:root {
+  --canvas: #08080a;
+  --rail: #0b0b0e;
+  --surface-1: #111115;
+  --surface-2: #17171d;
+  --surface-3: #202028;
+  --surface-inset: #060608;
+  --hairline: rgba(255, 255, 255, 0.065);
+  --hairline-strong: rgba(255, 255, 255, 0.14);
+  --ink-primary: #f4f4f6;
+  --ink-secondary: #9b9ba8;
+  --ink-muted: #5c5c69;
+  --accent: #e5a93b;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --sub-size: 24px;
+  --sub-color: #ffffff;
+  --sub-bg: rgba(8, 8, 10, 0.72);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--canvas);
+  color: var(--ink-primary);
+  font-family: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+}
+
+.font-display {
+  font-family: "Geist Variable", "Geist", sans-serif;
+  letter-spacing: -0.032em;
+  text-wrap: balance;
+}
+
+.font-mono-num {
+  font-family: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tactile press feedback — GPU-composited only */
+.btn-press {
+  transition:
+    transform 120ms var(--ease-out),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+.btn-press:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+/*
+ * WebKitGTK-friendly silky card hover system:
+ * - Isolated paint/layout containment prevents row-wide repaints
+ * - Zero backdrop-filter, zero box-shadow animations, zero heavy image resampling
+ * - Pure GPU opacity + translate3d transitions
+ */
+.card-tile {
+  contain: layout style paint;
+  transform: translate3d(0, 0, 0);
+  transition: border-color 160ms var(--ease-out);
+}
+
+.card-overlay {
+  opacity: 0;
+  transform: translate3d(0, 0, 0);
+  will-change: opacity;
+  transition: opacity 160ms var(--ease-out);
+}
+
+.card-overlay-pill {
+  transform: translate3d(0, 4px, 0) scale(0.94);
+  transition: transform 180ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .card-tile:hover {
+    border-color: rgba(255, 255, 255, 0.22);
+  }
+  .card-tile:hover .card-overlay {
+    opacity: 1;
+  }
+  .card-tile:hover .card-overlay-pill {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* Crisp flat-minimal floating surfaces (no expensive backdrop-filter blur) */
+.surface-bar {
+  background: rgba(8, 8, 10, 0.94);
+}
+
+.surface-popover {
+  background: #131318;
+  border: 1px solid rgba(255, 255, 255, 0.105);
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+
+/* Unified recessed input surface with calm focus ring */
+.input-shell {
+  background: #07070b;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  transition:
+    border-color 150ms var(--ease-out),
+    background-color 150ms var(--ease-out),
+    box-shadow 180ms var(--ease-out);
+}
+.input-shell:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.input-shell:focus-within {
+  background: #0a0a0f;
+  border-color: rgba(243, 242, 238, 0.28);
+  box-shadow: 0 0 0 3px rgba(243, 242, 238, 0.055);
+}
+
+/* Subtle obsidian skeleton shimmer (GPU-composited) */
+@keyframes shimmerSlide {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  background: #111116;
+}
+.skeleton-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.038) 50%,
+    transparent 100%
+  );
+  animation: shimmerSlide 1.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* Crisp GPU view & overlay transitions */
+@keyframes viewIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-view {
+  animation: viewIn 180ms var(--ease-out) both;
+}
+
+@keyframes backdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-backdrop {
+  animation: backdropIn 140ms ease-out both;
+}
+
+@keyframes paletteIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-palette {
+  animation: paletteIn 150ms var(--ease-out) both;
+}
+
+@keyframes heroImgIn {
+  from {
+    opacity: 0.45;
+    transform: scale(1.018);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-hero-img {
+  animation: heroImgIn 360ms var(--ease-out) both;
+  will-change: opacity, transform;
+}
+
+@keyframes heroCopyIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-hero-copy {
+  animation: heroCopyIn 240ms var(--ease-out) both;
+}
+
+@keyframes popoverIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-popover {
+  animation: popoverIn 140ms var(--ease-out) both;
+}
+
+@keyframes modalIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-modal {
+  animation: modalIn 160ms var(--ease-out) both;
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translate3d(-50%, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-toast {
+  animation: toastIn 180ms var(--ease-out) both;
+}
+
+@keyframes splashSweep {
+  0% {
+    transform: translate3d(-110%, 0, 0);
+  }
+  100% {
+    transform: translate3d(220%, 0, 0);
+  }
+}
+
+.splash-bar {
+  animation: splashSweep 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+/* Subtle minimal scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/*
+ * WebKitGTK / Wayland black-flash prevention for <video> + overlays:
+ * - Video stays pinned to its own isolated GPU compositing layer
+ * - All player UI lives inside a single persistent GPU-promoted overlay layer
+ * - Hidden OSD layers keep a microscopic non-zero opacity (0.0001 -> rounds to 0)
+ *   with will-change: opacity, transform so WebKitGTK never tears down GraphicsLayers
+ *   or switches Wayland scanout planes during fade-in / fade-out transitions.
+ */
+.player-video-layer {
+  transform: translate3d(0, 0, 0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  will-change: transform;
+  isolation: isolate;
+}
+
+.player-overlay-root {
+  transform: translate3d(0, 0, 0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  isolation: isolate;
+  contain: layout style paint;
+}
+
+.player-osd-layer {
+  transform: translate3d(0, 0, 0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  will-change: opacity, transform;
+  transition:
+    opacity 160ms var(--ease-out),
+    transform 160ms var(--ease-out);
+}
+
+.player-osd-hidden-top {
+  opacity: 0.0001;
+  transform: translate3d(0, -6px, 0);
+  pointer-events: none;
+}
+
+.player-osd-hidden-bottom {
+  opacity: 0.0001;
+  transform: translate3d(0, 6px, 0);
+  pointer-events: none;
+}
+
+.player-osd-hidden {
+  opacity: 0.0001;
+  pointer-events: none;
+}
+
+.player-osd-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+/* Minimal custom range input for player volume */
+.player-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.player-range::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+.player-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 11px;
+  width: 11px;
+  border-radius: 999px;
+  background: #f4f4f6;
+  margin-top: -4px;
+  transition: transform 120ms var(--ease-out);
+}
+.player-range:hover::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+/* Smooth sidebar rail & label fade (zero horizontal/vertical icon jump) */
+.sidebar-rail {
+  transition: width 220ms var(--ease-out);
+  will-change: width;
+  overflow: hidden;
+  contain: layout style;
+}
+
+.sidebar-label {
+  transition:
+    opacity 150ms var(--ease-out),
+    transform 190ms var(--ease-out);
+  will-change: opacity, transform;
+  white-space: nowrap;
+}
+
+.sidebar-label-open {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+.sidebar-label-closed {
+  opacity: 0;
+  transform: translate3d(-6px, 0, 0);
+  pointer-events: none;
+}
+
+/* Suppress raw native video::cue painting — rendered via elevated custom subtitle overlay */
+video::cue {
+  opacity: 0;
+  color: transparent;
+  background: transparent;
+  text-shadow: none;
+}
+
+.player-subtitle-layer {
+  transform: translate3d(0, 0, 0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+  transition: transform 180ms var(--ease-out);
+}
+
+:focus-visible {
+  outline: 1.5px solid rgba(244, 244, 246, 0.7);
+  outline-offset: 2px;
+}
+
+/*
+ * Dynamic Caelestia + HyprGlass Liquid Glass Theme Layer (Linux desktop)
+ * - Syncs live with ~/.local/state/caelestia/scheme.json (dark & light)
+ * - Syncs live with ~/.local/state/xlr8-glass-disabled (SUPER+SHIFT+G)
+ * - Leaves Windows/non-Linux untouched and keeps VideoPlayer cinema-dark
+ */
+html[data-dynamic-theme] body,
+html[data-dynamic-theme] #root {
+  background-color: var(--canvas);
+  color: var(--ink-primary);
+}
+
+html[data-dynamic-theme] :focus-visible {
+  outline-color: rgba(var(--accent-rgb), 0.85);
+}
+
+/* Primary app canvas & structural surfaces (excluding isolated VideoPlayer) */
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#08080a\] {
+  background-color: var(--canvas) !important;
+}
+
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0b0b0e\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0b0b0f\] {
+  background-color: var(--rail) !important;
+}
+
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#111115\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#111115\]\/95,
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#111115\]\/90,
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0e0e13\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0e0e13\]\/92,
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#121217\]\/90,
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#121217\]\/95,
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#131318\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#14141a\]\/90 {
+  background-color: var(--surface-1) !important;
+}
+
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0c0c10\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0a0a0d\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#08080b\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0d0d12\] {
+  background-color: var(--surface-inset) !important;
+}
+
+/* Dynamic Liquid Glass surfaces when HyprGlass is active */
+html[data-dynamic-theme][data-glass="on"] .sidebar-rail {
+  background:
+    radial-gradient(120% 45% at 0% 0%, rgba(var(--accent-rgb), 0.10), transparent 62%),
+    radial-gradient(110% 40% at 100% 100%, rgba(var(--tertiary-rgb), 0.08), transparent 60%),
+    rgba(var(--rail-rgb), 0.84) !important;
+  border-right-color: var(--hairline) !important;
+}
+
+html[data-dynamic-theme][data-glass="on"] .surface-bar {
+  background: rgba(var(--canvas-rgb), 0.82);
+  box-shadow: inset 0 -1px 0 rgba(var(--accent-rgb), 0.14);
+}
+
+html[data-dynamic-theme][data-glass="on"] .surface-popover {
+  background: rgba(var(--surface-2-rgb), 0.94);
+  border-color: rgba(var(--accent-rgb), 0.24);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 18px 44px rgba(0, 0, 0, 0.56);
+}
+
+html[data-dynamic-theme][data-glass="on"] .input-shell {
+  background: rgba(var(--surface-1-rgb), 0.68);
+  border-color: var(--hairline);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+html[data-dynamic-theme][data-glass="on"] .input-shell:hover {
+  border-color: rgba(var(--accent-rgb), 0.34);
+}
+
+html[data-dynamic-theme][data-glass="on"] .input-shell:focus-within {
+  background: rgba(var(--surface-2-rgb), 0.82);
+  border-color: rgba(var(--accent-rgb), 0.65);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.14);
+}
+
+html[data-dynamic-theme][data-glass="on"] .card-tile {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+html[data-dynamic-theme] .card-tile:hover {
+  border-color: rgba(var(--accent-rgb), 0.45) !important;
+}
+
+html[data-dynamic-theme][data-glass="off"] .surface-bar {
+  background: rgba(var(--canvas-rgb), 0.96);
+}
+
+html[data-dynamic-theme][data-glass="off"] .surface-popover {
+  background: var(--surface-2);
+  border-color: var(--hairline-strong);
+}
+
+html[data-dynamic-theme][data-glass="off"] .input-shell {
+  background: var(--surface-inset);
+  border-color: var(--hairline);
+}
+
+/* Dynamic accent for primary buttons, active switches & highlights */
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#f4f4f6\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#f3f2ee\] {
+  background-color: var(--accent) !important;
+  color: var(--on-accent) !important;
+}
+
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#e5a93b\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#e5a93c\] {
+  background-color: var(--accent) !important;
+}
+
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).text-\[\#e5a93b\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).text-\[\#e5a93c\] {
+  color: var(--accent) !important;
+}
+
+/* Dynamic typography tokens (exclude hero-spotlight so text over dark poster artwork stays crisp white) */
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#f4f4f6\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#f3f2ee\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#e4e4ec\] {
+  color: var(--ink-primary) !important;
+}
+
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#d4d4dc\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#c8c8d2\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#9b9ba8\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#8e8e9c\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#8a8a98\] {
+  color: var(--ink-secondary) !important;
+}
+
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#7a7a88\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#787886\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#6d6d7b\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#636370\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#5c5c69\] {
+  color: var(--ink-muted) !important;
+}
+
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).text-\[\#08080a\] {
+  color: var(--on-accent) !important;
+}
+
+/* Hairlines & subtle surface tints adapt in both dark and light modes */
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-white\/\[0\.06\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-white\/\[0\.065\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-white\/\[0\.07\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-white\/\[0\.08\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-white\/\[0\.1\],
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-white\/\[0\.12\] {
+  border-color: var(--hairline) !important;
+}
+
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).divide-white\/\[0\.06\] > :not(:last-child) {
+  border-color: var(--hairline) !important;
+}
+
+html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.04\],
+html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.05\],
+html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.06\],
+html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.07\],
+html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.08\],
+html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.12\] {
+  background-color: rgba(var(--ink-rgb), 0.08) !important;
+}
+
+/* Smooth hero bottom fade into dynamic canvas */
+html[data-dynamic-theme] .hero-spotlight::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 96px;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--canvas) 0%, transparent 100%);
+}
+
+html[data-dynamic-theme] .skeleton-shimmer {
+  background: var(--surface-1);
+}
+
+html[data-dynamic-theme] ::-webkit-scrollbar-thumb {
+  background: rgba(var(--outline-rgb), 0.42);
+}
+
+html[data-dynamic-theme] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--accent-rgb), 0.65);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,1211 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum DbError {
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("lock poisoned")]
+    Lock,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchProgress {
+    pub ott: String,
+    pub content_id: String,
+    pub title_id: String,
+    pub season_id: String,
+    pub title: String,
+    pub ep_label: String,
+    pub ep_title: String,
+    pub poster: String,
+    pub backdrop: String,
+    pub position_sec: f64,
+    pub duration_sec: f64,
+    pub completed: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchlistItem {
+    pub ott: String,
+    pub title_id: String,
+    pub kind: String,
+    pub title: String,
+    pub year: String,
+    pub poster: String,
+    pub backdrop: String,
+    pub added_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackPref {
+    pub ott: String,
+    pub title_id: String,
+    pub audio_lang: Option<String>,
+    pub sub_lang: Option<String>,
+    pub sub_offset_ms: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleStyle {
+    pub font_size: u32,      // px, default 24
+    pub color: String,       // default "#ffffff"
+    pub bg_opacity: f32,     // 0.0..1.0, default 0.65
+    pub bottom_offset: u32,  // px, default 64
+}
+
+impl Default for SubtitleStyle {
+    fn default() -> Self {
+        Self {
+            font_size: 24,
+            color: "#ffffff".to_string(),
+            bg_opacity: 0.72,
+            bottom_offset: 76,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub player_engine: String,      // "embedded" | "mpv"
+    pub hw_accel: bool,
+    pub auto_next: bool,
+    pub skip_intro: bool,
+    pub default_audio_lang: String,
+    pub default_sub_lang: String,   // "" or "off" or lang code/label
+    pub subtitle_style: SubtitleStyle,
+    pub tmdb_api_key: String,
+    pub download_dir: String,
+    #[serde(default)]
+    pub smart_recommendations: bool,
+    #[serde(default = "default_true")]
+    pub personalize_recommendations: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        let dl = dirs::video_dir()
+            .or_else(dirs::download_dir)
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join("Mirror");
+        Self {
+            player_engine: "embedded".to_string(),
+            hw_accel: true,
+            auto_next: true,
+            skip_intro: true,
+            default_audio_lang: "en".to_string(),
+            default_sub_lang: "en".to_string(),
+            subtitle_style: SubtitleStyle::default(),
+            tmdb_api_key: String::new(),
+            download_dir: dl.to_string_lossy().to_string(),
+            smart_recommendations: false,
+            personalize_recommendations: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RatedTitleSummary {
+    pub ott: String,
+    pub title_id: String,
+    pub title: String,
+    pub imdb_id: String,
+    pub net_score: f64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TasteStats {
+    pub rated_titles: usize,
+    pub dismissed_titles: usize,
+    pub completed_watches: usize,
+    pub learned_aspects: HashMap<String, f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadRecord {
+    pub id: String,
+    pub ott: String,
+    pub title_id: String,
+    pub content_id: String,
+    pub title: String,
+    pub ep_label: String,
+    pub poster: String,
+    pub quality: String,
+    pub audio_lang: String,
+    pub status: String, // queued | downloading | completed | failed | cancelled
+    pub progress: f64,  // 0.0..100.0
+    pub bytes_written: u64,
+    pub file_path: String,
+    #[serde(default)]
+    pub file_exists: bool,
+    pub error: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkipRange {
+    pub ott: String,
+    pub title_id: String,
+    pub intro_start: f64,
+    pub intro_end: f64,
+}
+
+pub struct AppDb {
+    conn: Mutex<Connection>,
+}
+
+impl AppDb {
+    pub fn open(path: &Path) -> Result<Self, DbError> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = Connection::open(path)?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self, DbError> {
+        let conn = Connection::open_in_memory()?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    fn init_schema(&self) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16000;
+            PRAGMA mmap_size = 67108864;
+
+            CREATE TABLE IF NOT EXISTS kv (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS watch_progress (
+                ott TEXT NOT NULL,
+                content_id TEXT NOT NULL,
+                title_id TEXT NOT NULL,
+                season_id TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                ep_label TEXT NOT NULL DEFAULT '',
+                ep_title TEXT NOT NULL DEFAULT '',
+                poster TEXT NOT NULL DEFAULT '',
+                backdrop TEXT NOT NULL DEFAULT '',
+                position_sec REAL NOT NULL DEFAULT 0,
+                duration_sec REAL NOT NULL DEFAULT 0,
+                completed INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (ott, content_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_progress_updated ON watch_progress(updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_progress_title ON watch_progress(ott, title_id);
+
+            CREATE TABLE IF NOT EXISTS watchlist (
+                ott TEXT NOT NULL,
+                title_id TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'movie',
+                title TEXT NOT NULL,
+                year TEXT NOT NULL DEFAULT '',
+                poster TEXT NOT NULL DEFAULT '',
+                backdrop TEXT NOT NULL DEFAULT '',
+                added_at INTEGER NOT NULL,
+                PRIMARY KEY (ott, title_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS track_prefs (
+                ott TEXT NOT NULL,
+                title_id TEXT NOT NULL,
+                audio_lang TEXT,
+                sub_lang TEXT,
+                sub_offset_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (ott, title_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS catalog_cache (
+                cache_key TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS downloads (
+                id TEXT PRIMARY KEY,
+                ott TEXT NOT NULL,
+                title_id TEXT NOT NULL,
+                content_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                ep_label TEXT NOT NULL DEFAULT '',
+                poster TEXT NOT NULL DEFAULT '',
+                quality TEXT NOT NULL DEFAULT 'best',
+                audio_lang TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                progress REAL NOT NULL DEFAULT 0,
+                bytes_written INTEGER NOT NULL DEFAULT 0,
+                file_path TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS skip_ranges (
+                ott TEXT NOT NULL,
+                title_id TEXT NOT NULL,
+                intro_start REAL NOT NULL,
+                intro_end REAL NOT NULL,
+                PRIMARY KEY (ott, title_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS title_aspect_ratings (
+                ott TEXT NOT NULL,
+                title_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                imdb_id TEXT NOT NULL DEFAULT '',
+                aspect TEXT NOT NULL,
+                rating INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (ott, title_id, aspect)
+            );
+            CREATE INDEX IF NOT EXISTS idx_aspect_ratings_updated ON title_aspect_ratings(updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS dismissed_recommendations (
+                dismiss_key TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                imdb_id TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS rec_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                imdb_id TEXT NOT NULL DEFAULT '',
+                ott TEXT NOT NULL,
+                title_id TEXT NOT NULL,
+                top_aspect TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_rec_feedback_created ON rec_feedback(created_at DESC);
+            ",
+        )?;
+        Ok(())
+    }
+
+    pub fn get_kv(&self, key: &str) -> Result<Option<String>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let val = conn
+            .query_row("SELECT value FROM kv WHERE key = ?1", params![key], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?;
+        Ok(val)
+    }
+
+    pub fn set_kv(&self, key: &str, value: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute(
+            "INSERT INTO kv (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_token(&self) -> Result<Option<String>, DbError> {
+        self.get_kv("usertoken")
+            .map(|opt| opt.filter(|s| !s.trim().is_empty()))
+    }
+
+    pub fn set_token(&self, token: &str) -> Result<(), DbError> {
+        self.set_kv("usertoken", token.trim())
+    }
+
+    pub fn get_settings(&self) -> Result<AppSettings, DbError> {
+        if let Some(raw) = self.get_kv("settings")? {
+            if let Ok(parsed) = serde_json::from_str::<AppSettings>(&raw) {
+                return Ok(parsed);
+            }
+        }
+        Ok(AppSettings::default())
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<(), DbError> {
+        let json = serde_json::to_string(settings).unwrap_or_default();
+        self.set_kv("settings", &json)
+    }
+
+    pub fn upsert_progress(&self, item: &WatchProgress) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let now = Utc::now().timestamp();
+        let completed = item.completed
+            || (item.duration_sec > 60.0 && item.position_sec / item.duration_sec >= 0.92);
+        conn.execute(
+            "INSERT INTO watch_progress (
+                ott, content_id, title_id, season_id, title, ep_label, ep_title,
+                poster, backdrop, position_sec, duration_sec, completed, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(ott, content_id) DO UPDATE SET
+                title_id = excluded.title_id,
+                season_id = excluded.season_id,
+                title = excluded.title,
+                ep_label = excluded.ep_label,
+                ep_title = excluded.ep_title,
+                poster = CASE WHEN excluded.poster != '' THEN excluded.poster ELSE watch_progress.poster END,
+                backdrop = CASE WHEN excluded.backdrop != '' THEN excluded.backdrop ELSE watch_progress.backdrop END,
+                position_sec = excluded.position_sec,
+                duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE watch_progress.duration_sec END,
+                completed = excluded.completed,
+                updated_at = excluded.updated_at",
+            params![
+                item.ott,
+                item.content_id,
+                item.title_id,
+                item.season_id,
+                item.title,
+                item.ep_label,
+                item.ep_title,
+                item.poster,
+                item.backdrop,
+                item.position_sec,
+                item.duration_sec,
+                i32::from(completed),
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the most recent unfinished item per (ott, title_id).
+    pub fn continue_watching(&self, limit: usize) -> Result<Vec<WatchProgress>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let mut stmt = conn.prepare(
+            "SELECT ott, content_id, title_id, season_id, title, ep_label, ep_title,
+                    poster, backdrop, position_sec, duration_sec, completed, updated_at
+             FROM watch_progress
+             ORDER BY updated_at DESC
+             LIMIT 120",
+        )?;
+        let rows = stmt.query_map([], row_to_progress)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for row in rows.flatten() {
+            let key = (row.ott.clone(), row.title_id.clone());
+            if seen.insert(key) && !row.completed && row.position_sec >= 5.0 {
+                out.push(row);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn remove_continue_watching(&self, ott: &str, title_id: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute(
+            "DELETE FROM watch_progress WHERE ott = ?1 AND title_id = ?2",
+            params![ott, title_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn title_progress(
+        &self,
+        ott: &str,
+        title_id: &str,
+    ) -> Result<HashMap<String, WatchProgress>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let mut stmt = conn.prepare(
+            "SELECT ott, content_id, title_id, season_id, title, ep_label, ep_title,
+                    poster, backdrop, position_sec, duration_sec, completed, updated_at
+             FROM watch_progress
+             WHERE ott = ?1 AND title_id = ?2
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map(params![ott, title_id], row_to_progress)?;
+        let mut map = HashMap::new();
+        for row in rows.flatten() {
+            map.insert(row.content_id.clone(), row);
+        }
+        Ok(map)
+    }
+
+    pub fn list_watchlist(&self) -> Result<Vec<WatchlistItem>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let mut stmt = conn.prepare(
+            "SELECT ott, title_id, kind, title, year, poster, backdrop, added_at
+             FROM watchlist ORDER BY added_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(WatchlistItem {
+                ott: r.get(0)?,
+                title_id: r.get(1)?,
+                kind: r.get(2)?,
+                title: r.get(3)?,
+                year: r.get(4)?,
+                poster: r.get(5)?,
+                backdrop: r.get(6)?,
+                added_at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn toggle_watchlist(&self, item: &WatchlistItem) -> Result<bool, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM watchlist WHERE ott = ?1 AND title_id = ?2",
+                params![item.ott, item.title_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            conn.execute(
+                "DELETE FROM watchlist WHERE ott = ?1 AND title_id = ?2",
+                params![item.ott, item.title_id],
+            )?;
+            Ok(false)
+        } else {
+            let now = Utc::now().timestamp();
+            conn.execute(
+                "INSERT INTO watchlist (ott, title_id, kind, title, year, poster, backdrop, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    item.ott,
+                    item.title_id,
+                    item.kind,
+                    item.title,
+                    item.year,
+                    item.poster,
+                    item.backdrop,
+                    now,
+                ],
+            )?;
+            Ok(true)
+        }
+    }
+
+    pub fn is_in_watchlist(&self, ott: &str, title_id: &str) -> Result<bool, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM watchlist WHERE ott = ?1 AND title_id = ?2",
+                params![ott, title_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    pub fn get_track_pref(&self, ott: &str, title_id: &str) -> Result<Option<TrackPref>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let pref = conn
+            .query_row(
+                "SELECT ott, title_id, audio_lang, sub_lang, sub_offset_ms
+                 FROM track_prefs WHERE ott = ?1 AND title_id = ?2",
+                params![ott, title_id],
+                |r| {
+                    Ok(TrackPref {
+                        ott: r.get(0)?,
+                        title_id: r.get(1)?,
+                        audio_lang: r.get(2)?,
+                        sub_lang: r.get(3)?,
+                        sub_offset_ms: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(pref)
+    }
+
+    pub fn save_track_pref(&self, pref: &TrackPref) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let now = Utc::now().timestamp();
+        conn.execute(
+            "INSERT INTO track_prefs (ott, title_id, audio_lang, sub_lang, sub_offset_ms, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(ott, title_id) DO UPDATE SET
+                audio_lang = COALESCE(excluded.audio_lang, track_prefs.audio_lang),
+                sub_lang = COALESCE(excluded.sub_lang, track_prefs.sub_lang),
+                sub_offset_ms = excluded.sub_offset_ms,
+                updated_at = excluded.updated_at",
+            params![
+                pref.ott,
+                pref.title_id,
+                pref.audio_lang,
+                pref.sub_lang,
+                pref.sub_offset_ms,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_catalog_cache(&self, key: &str) -> Result<Option<String>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let now = Utc::now().timestamp();
+        let val = conn
+            .query_row(
+                "SELECT payload FROM catalog_cache WHERE cache_key = ?1 AND expires_at > ?2",
+                params![key, now],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(val)
+    }
+
+    pub fn set_catalog_cache(&self, key: &str, payload: &str, ttl_sec: i64) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let exp = Utc::now().timestamp() + ttl_sec;
+        conn.execute(
+            "INSERT INTO catalog_cache (cache_key, payload, expires_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, expires_at = excluded.expires_at",
+            params![key, payload, exp],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_catalog_cache(&self) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute("DELETE FROM catalog_cache", [])?;
+        Ok(())
+    }
+
+    pub fn prune_expired_catalog_cache(&self) -> Result<usize, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let now = Utc::now().timestamp();
+        let deleted = conn.execute(
+            "DELETE FROM catalog_cache WHERE expires_at <= ?1",
+            params![now],
+        )?;
+        Ok(deleted)
+    }
+
+    pub fn upsert_download(&self, rec: &DownloadRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute(
+            "INSERT INTO downloads (
+                id, ott, title_id, content_id, title, ep_label, poster, quality, audio_lang,
+                status, progress, bytes_written, file_path, error, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ON CONFLICT(id) DO UPDATE SET
+                status = excluded.status,
+                progress = excluded.progress,
+                bytes_written = excluded.bytes_written,
+                file_path = excluded.file_path,
+                error = excluded.error,
+                updated_at = excluded.updated_at",
+            params![
+                rec.id,
+                rec.ott,
+                rec.title_id,
+                rec.content_id,
+                rec.title,
+                rec.ep_label,
+                rec.poster,
+                rec.quality,
+                rec.audio_lang,
+                rec.status,
+                rec.progress,
+                rec.bytes_written as i64,
+                rec.file_path,
+                rec.error,
+                rec.created_at,
+                rec.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_downloads(&self) -> Result<Vec<DownloadRecord>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, ott, title_id, content_id, title, ep_label, poster, quality, audio_lang,
+                    status, progress, bytes_written, file_path, error, created_at, updated_at
+             FROM downloads ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], row_to_download)?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn get_download(&self, id: &str) -> Result<Option<DownloadRecord>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let rec = conn
+            .query_row(
+                "SELECT id, ott, title_id, content_id, title, ep_label, poster, quality, audio_lang,
+                        status, progress, bytes_written, file_path, error, created_at, updated_at
+                 FROM downloads WHERE id = ?1",
+                params![id],
+                row_to_download,
+            )
+            .optional()?;
+        Ok(rec)
+    }
+
+    pub fn delete_download(&self, id: &str) -> Result<Option<String>, DbError> {
+        let existing = self.get_download(id)?;
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute("DELETE FROM downloads WHERE id = ?1", params![id])?;
+        Ok(existing.map(|d| d.file_path))
+    }
+
+    pub fn mark_interrupted_downloads_paused(&self) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute(
+            "UPDATE downloads SET status = 'paused' WHERE status IN ('downloading', 'queued')",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_skip_range(&self, ott: &str, title_id: &str) -> Result<Option<SkipRange>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let res = conn
+            .query_row(
+                "SELECT ott, title_id, intro_start, intro_end FROM skip_ranges WHERE ott = ?1 AND title_id = ?2",
+                params![ott, title_id],
+                |r| {
+                    Ok(SkipRange {
+                        ott: r.get(0)?,
+                        title_id: r.get(1)?,
+                        intro_start: r.get(2)?,
+                        intro_end: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(res)
+    }
+
+    pub fn save_skip_range(&self, range: &SkipRange) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute(
+            "INSERT INTO skip_ranges (ott, title_id, intro_start, intro_end) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(ott, title_id) DO UPDATE SET intro_start = excluded.intro_start, intro_end = excluded.intro_end",
+            params![range.ott, range.title_id, range.intro_start, range.intro_end],
+        )?;
+        Ok(())
+    }
+
+    pub fn all_watch_progress(&self, limit: usize) -> Result<Vec<WatchProgress>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let mut stmt = conn.prepare(
+            "SELECT ott, content_id, title_id, season_id, title, ep_label, ep_title,
+                    poster, backdrop, position_sec, duration_sec, completed, updated_at
+             FROM watch_progress
+             ORDER BY updated_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], row_to_progress)?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn all_track_prefs(&self) -> Result<Vec<TrackPref>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let mut stmt = conn.prepare(
+            "SELECT ott, title_id, audio_lang, sub_lang, sub_offset_ms
+             FROM track_prefs
+             ORDER BY updated_at DESC
+             LIMIT 100",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(TrackPref {
+                ott: r.get(0)?,
+                title_id: r.get(1)?,
+                audio_lang: r.get(2)?,
+                sub_lang: r.get(3)?,
+                sub_offset_ms: r.get(4)?,
+            })
+        })?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn get_title_aspect_ratings(
+        &self,
+        ott: &str,
+        title_id: &str,
+    ) -> Result<HashMap<String, i32>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let mut stmt = conn.prepare(
+            "SELECT aspect, rating FROM title_aspect_ratings WHERE ott = ?1 AND title_id = ?2",
+        )?;
+        let rows = stmt.query_map(params![ott, title_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows.flatten() {
+            map.insert(row.0, row.1);
+        }
+        Ok(map)
+    }
+
+    pub fn save_title_aspect_ratings(
+        &self,
+        ott: &str,
+        title_id: &str,
+        title: &str,
+        imdb_id: &str,
+        ratings: &HashMap<String, i32>,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let now = Utc::now().timestamp();
+        conn.execute(
+            "DELETE FROM title_aspect_ratings WHERE ott = ?1 AND title_id = ?2",
+            params![ott, title_id],
+        )?;
+        for (aspect, &rating) in ratings {
+            let clamped = rating.clamp(-1, 2);
+            if clamped == 0 {
+                continue;
+            }
+            conn.execute(
+                "INSERT INTO title_aspect_ratings (ott, title_id, title, imdb_id, aspect, rating, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![ott, title_id, title, imdb_id, aspect, clamped, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn clear_title_aspect_ratings(&self, ott: &str, title_id: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute(
+            "DELETE FROM title_aspect_ratings WHERE ott = ?1 AND title_id = ?2",
+            params![ott, title_id],
+        )?;
+        Ok(())
+    }
+
+    /// Time-decayed average aspect weight in [-1.0, 1.0] across all rated titles (45-day half-life).
+    pub fn get_decayed_aspect_priors(&self, half_life_days: f64) -> Result<HashMap<String, f64>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let now = Utc::now().timestamp();
+        let half_life_sec = (half_life_days.max(1.0)) * 86_400.0;
+        let mut stmt = conn.prepare(
+            "SELECT aspect, rating, updated_at FROM title_aspect_ratings ORDER BY updated_at DESC LIMIT 500",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i32>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+
+        let mut sums: HashMap<String, (f64, f64)> = HashMap::new();
+        for (aspect, rating, ts) in rows.flatten() {
+            let val = match rating {
+                -1 => -1.0,
+                1 => 0.55,
+                2 => 1.0,
+                _ => 0.0,
+            };
+            if val == 0.0 {
+                continue;
+            }
+            let age_sec = (now - ts).max(0) as f64;
+            let decay = 0.5_f64.powf(age_sec / half_life_sec);
+            let entry = sums.entry(aspect).or_insert((0.0, 0.0));
+            entry.0 += val * decay;
+            entry.1 += decay;
+        }
+
+        // Apply slight shrinkage toward 0.0 so 1 single rating doesn't overfit wildly.
+        let mut out = HashMap::new();
+        for (aspect, (num, den)) in sums {
+            let shrunk = num / (den + 1.5);
+            if shrunk.abs() > 0.02 {
+                out.insert(aspect, shrunk.clamp(-1.0, 1.0));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_positively_rated_titles(&self, limit: usize) -> Result<Vec<RatedTitleSummary>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let mut stmt = conn.prepare(
+            "SELECT ott, title_id, title, imdb_id,
+                    SUM(CASE WHEN rating = 2 THEN 1.0 WHEN rating = 1 THEN 0.55 WHEN rating = -1 THEN -0.6 ELSE 0.0 END) AS net_score,
+                    MAX(updated_at) AS last_ts
+             FROM title_aspect_ratings
+             GROUP BY ott, title_id
+             HAVING net_score > 0.2
+             ORDER BY last_ts DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(RatedTitleSummary {
+                ott: r.get(0)?,
+                title_id: r.get(1)?,
+                title: r.get(2)?,
+                imdb_id: r.get(3)?,
+                net_score: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn dismiss_recommendation(
+        &self,
+        dismiss_key: &str,
+        title: &str,
+        imdb_id: &str,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let now = Utc::now().timestamp();
+        conn.execute(
+            "INSERT INTO dismissed_recommendations (dismiss_key, title, imdb_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(dismiss_key) DO UPDATE SET updated_at = excluded.updated_at",
+            params![dismiss_key, title, imdb_id, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_dismissed_keys(&self) -> Result<std::collections::HashSet<String>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let mut stmt = conn.prepare(
+            "SELECT dismiss_key, imdb_id FROM dismissed_recommendations",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut set = std::collections::HashSet::new();
+        for (k, imdb) in rows.flatten() {
+            if !k.is_empty() {
+                set.insert(k);
+            }
+            if !imdb.is_empty() {
+                set.insert(imdb);
+            }
+        }
+        Ok(set)
+    }
+
+    pub fn record_rec_feedback(
+        &self,
+        imdb_id: &str,
+        ott: &str,
+        title_id: &str,
+        top_aspect: &str,
+        action: &str,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let now = Utc::now().timestamp();
+        conn.execute(
+            "INSERT INTO rec_feedback (imdb_id, ott, title_id, top_aspect, action, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![imdb_id, ott, title_id, top_aspect, action, now],
+        )?;
+        Ok(())
+    }
+
+    /// Tiny online aspect calibration from local clicks vs dismissals (bounded to [-0.25, +0.25]).
+    pub fn get_feedback_aspect_boosts(&self) -> Result<HashMap<String, f64>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let mut stmt = conn.prepare(
+            "SELECT top_aspect, action FROM rec_feedback ORDER BY created_at DESC LIMIT 200",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut counts: HashMap<String, (f64, f64)> = HashMap::new();
+        for (aspect, action) in rows.flatten() {
+            if aspect.is_empty() {
+                continue;
+            }
+            let e = counts.entry(aspect).or_insert((0.0, 0.0));
+            match action.as_str() {
+                "open" | "play" => {
+                    e.0 += 1.0;
+                    e.1 += 1.0;
+                }
+                "dismiss" => {
+                    e.0 -= 1.0;
+                    e.1 += 1.0;
+                }
+                _ => {}
+            }
+        }
+        let mut out = HashMap::new();
+        for (aspect, (net, total)) in counts {
+            let boost = (net / (total + 4.0)) * 0.25;
+            if boost.abs() > 0.01 {
+                out.insert(aspect, boost.clamp(-0.25, 0.25));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn taste_stats(&self) -> Result<TasteStats, DbError> {
+        let learned_aspects = self.get_decayed_aspect_priors(45.0).unwrap_or_default();
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let rated_titles: i64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT ott || ':' || title_id) FROM title_aspect_ratings",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let dismissed_titles: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM dismissed_recommendations",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let completed_watches: i64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT ott || ':' || title_id) FROM watch_progress WHERE completed = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        Ok(TasteStats {
+            rated_titles: rated_titles.max(0) as usize,
+            dismissed_titles: dismissed_titles.max(0) as usize,
+            completed_watches: completed_watches.max(0) as usize,
+            learned_aspects,
+        })
+    }
+
+    pub fn clear_taste_history(&self) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute_batch(
+            "
+            DELETE FROM title_aspect_ratings;
+            DELETE FROM dismissed_recommendations;
+            DELETE FROM rec_feedback;
+            ",
+        )?;
+        Ok(())
+    }
+}
+
+fn row_to_progress(r: &rusqlite::Row<'_>) -> rusqlite::Result<WatchProgress> {
+    Ok(WatchProgress {
+        ott: r.get(0)?,
+        content_id: r.get(1)?,
+        title_id: r.get(2)?,
+        season_id: r.get(3)?,
+        title: r.get(4)?,
+        ep_label: r.get(5)?,
+        ep_title: r.get(6)?,
+        poster: r.get(7)?,
+        backdrop: r.get(8)?,
+        position_sec: r.get(9)?,
+        duration_sec: r.get(10)?,
+        completed: r.get::<_, i32>(11)? != 0,
+        updated_at: r.get(12)?,
+    })
+}
+
+fn row_to_download(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
+    let status: String = r.get(9)?;
+    let file_path: String = r.get(12)?;
+    let file_exists = status == "completed" && !file_path.is_empty() && Path::new(&file_path).is_file();
+    Ok(DownloadRecord {
+        id: r.get(0)?,
+        ott: r.get(1)?,
+        title_id: r.get(2)?,
+        content_id: r.get(3)?,
+        title: r.get(4)?,
+        ep_label: r.get(5)?,
+        poster: r.get(6)?,
+        quality: r.get(7)?,
+        audio_lang: r.get(8)?,
+        status,
+        progress: r.get(10)?,
+        bytes_written: r.get::<_, i64>(11)?.max(0) as u64,
+        file_path,
+        file_exists,
+        error: r.get(13)?,
+        created_at: r.get(14)?,
+        updated_at: r.get(15)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_progress_and_continue_watching() {
+        let db = AppDb::open_in_memory().unwrap();
+        db.upsert_progress(&WatchProgress {
+            ott: "nf".into(),
+            content_id: "ep1".into(),
+            title_id: "show1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E1".into(),
+            ep_title: "Secrets".into(),
+            poster: "p.jpg".into(),
+            backdrop: "b.jpg".into(),
+            position_sec: 420.0,
+            duration_sec: 3000.0,
+            completed: false,
+            updated_at: 0,
+        })
+        .unwrap();
+
+        let cw = db.continue_watching(10).unwrap();
+        assert_eq!(cw.len(), 1);
+        assert_eq!(cw[0].content_id, "ep1");
+
+        // Mark 95% complete -> drops from continue watching
+        db.upsert_progress(&WatchProgress {
+            ott: "nf".into(),
+            content_id: "ep1".into(),
+            title_id: "show1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E1".into(),
+            ep_title: "Secrets".into(),
+            poster: "p.jpg".into(),
+            backdrop: "b.jpg".into(),
+            position_sec: 2900.0,
+            duration_sec: 3000.0,
+            completed: false,
+            updated_at: 0,
+        })
+        .unwrap();
+
+        let cw2 = db.continue_watching(10).unwrap();
+        assert!(cw2.is_empty());
+    }
+
+    #[test]
+    fn test_watchlist_toggle_and_track_prefs() {
+        let db = AppDb::open_in_memory().unwrap();
+        let item = WatchlistItem {
+            ott: "pv".into(),
+            title_id: "abc".into(),
+            kind: "series".into(),
+            title: "The Boys".into(),
+            year: "2019".into(),
+            poster: "p.jpg".into(),
+            backdrop: "b.jpg".into(),
+            added_at: 0,
+        };
+        assert!(db.toggle_watchlist(&item).unwrap());
+        assert!(db.is_in_watchlist("pv", "abc").unwrap());
+        assert!(!db.toggle_watchlist(&item).unwrap());
+        assert!(!db.is_in_watchlist("pv", "abc").unwrap());
+
+        db.save_track_pref(&TrackPref {
+            ott: "pv".into(),
+            title_id: "abc".into(),
+            audio_lang: Some("en".into()),
+            sub_lang: Some("en".into()),
+            sub_offset_ms: -250,
+        })
+        .unwrap();
+        let p = db.get_track_pref("pv", "abc").unwrap().unwrap();
+        assert_eq!(p.audio_lang.as_deref(), Some("en"));
+        assert_eq!(p.sub_offset_ms, -250);
+    }
+
+    #[test]
+    fn test_taste_state_priors_dismissals_and_clear() {
+        let db = AppDb::open_in_memory().unwrap();
+        let mut r1 = HashMap::new();
+        r1.insert("suspense".into(), 2);
+        r1.insert("dialogue".into(), 1);
+        r1.insert("visuals".into(), -1);
+        db.save_title_aspect_ratings("nf", "101", "Talk to Me", "tt10638522", &r1)
+            .unwrap();
+
+        let saved = db.get_title_aspect_ratings("nf", "101").unwrap();
+        assert_eq!(saved.get("suspense"), Some(&2));
+        assert_eq!(saved.get("visuals"), Some(&-1));
+
+        let priors = db.get_decayed_aspect_priors(45.0).unwrap();
+        assert!(priors.get("suspense").copied().unwrap_or(0.0) > 0.25);
+        assert!(priors.get("visuals").copied().unwrap_or(0.0) < -0.25);
+
+        db.dismiss_recommendation("tt999", "Skipped Film", "tt999")
+            .unwrap();
+        assert!(db.list_dismissed_keys().unwrap().contains("tt999"));
+
+        db.record_rec_feedback("tt123", "nf", "202", "suspense", "open")
+            .unwrap();
+        let fb = db.get_feedback_aspect_boosts().unwrap();
+        assert!(fb.get("suspense").copied().unwrap_or(0.0) > 0.0);
+
+        let stats = db.taste_stats().unwrap();
+        assert_eq!(stats.rated_titles, 1);
+        assert_eq!(stats.dismissed_titles, 1);
+
+        db.clear_taste_history().unwrap();
+        let cleared = db.taste_stats().unwrap();
+        assert_eq!(cleared.rated_titles, 0);
+        assert_eq!(cleared.dismissed_titles, 0);
+    }
+
+    #[test]
+    fn test_smart_recommendations_default_disabled_and_cache_prune() {
+        let db = AppDb::open_in_memory().unwrap();
+        let fresh = db.get_settings().unwrap();
+        assert!(!fresh.smart_recommendations);
+
+        // Legacy settings JSON without smartRecommendations should default to false
+        let legacy = r##"{
+            "playerEngine":"embedded",
+            "hwAccel":true,
+            "autoNext":true,
+            "skipIntro":true,
+            "defaultAudioLang":"en",
+            "defaultSubLang":"en",
+            "subtitleStyle":{"fontSize":24,"color":"#ffffff","bgOpacity":0.72,"bottomOffset":76},
+            "tmdbApiKey":"",
+            "downloadDir":"/tmp",
+            "personalizeRecommendations":true
+        }"##;
+        db.set_kv("settings", legacy).unwrap();
+        let loaded = db.get_settings().unwrap();
+        assert!(!loaded.smart_recommendations);
+        assert!(loaded.personalize_recommendations);
+
+        // Expired cache pruning
+        db.set_catalog_cache("expired_key", "{}", -10).unwrap();
+        db.set_catalog_cache("live_key", "{}", 300).unwrap();
+        let pruned = db.prune_expired_catalog_cache().unwrap();
+        assert_eq!(pruned, 1);
+        assert!(db.get_catalog_cache("expired_key").unwrap().is_none());
+        assert!(db.get_catalog_cache("live_key").unwrap().is_some());
+    }
+}
