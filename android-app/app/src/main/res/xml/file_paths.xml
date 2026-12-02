@@ -3,4 +3,5 @@
     <external-files-path name="downloads" path="downloads/" />
     <external-files-path name="movies" path="Movies/" />
     <files-path name="internal_downloads" path="downloads/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

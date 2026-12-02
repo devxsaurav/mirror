@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -70,12 +71,15 @@ import com.personal.mirror.data.download.PublicMediaStorage
 import com.personal.mirror.data.local.NextEpisodeResolution
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
+import com.personal.mirror.data.update.InstallApkResult
+import com.personal.mirror.data.update.UpdateState
 import com.personal.mirror.player.PlayerActivity
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.ui.components.DownloadItemActionSheet
 import com.personal.mirror.ui.components.DownloadOptionsBottomSheet
 import com.personal.mirror.ui.components.OtpBottomSheet
 import com.personal.mirror.ui.components.SettingsBottomSheet
+import com.personal.mirror.ui.components.UpdateBanner
 import com.personal.mirror.ui.screens.DetailScreen
 import com.personal.mirror.ui.screens.DownloadsScreen
 import com.personal.mirror.ui.screens.HomeScreen
@@ -154,7 +158,10 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
     val apiConfig by app.prefs.apiConfig.collectAsState()
     val trackPrefs by app.prefs.trackPrefs.collectAsState()
     val downloadPrefs by app.prefs.downloadPrefs.collectAsState()
+    val autoUpdate by app.prefs.autoUpdate.collectAsState()
     val userToken by app.prefs.userToken.collectAsState()
+    val updateState by app.updater.state.collectAsState()
+    var updateBannerDismissed by remember { mutableStateOf(false) }
 
     val downloads by app.downloads.downloads.collectAsState()
     val liveMetrics by app.downloads.liveMetrics.collectAsState()
@@ -176,6 +183,34 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
         if (openDownloadsNonce > 0) {
             detailStack.clear()
             currentTab = MainTab.DOWNLOADS
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (app.prefs.currentAutoUpdate()) {
+            app.updater.checkForUpdate(silent = true)
+        }
+    }
+
+    fun handleInstallApk(apkFile: java.io.File) {
+        when (app.updater.installApk(context, apkFile)) {
+            InstallApkResult.LAUNCHED -> Unit
+            InstallApkResult.NEEDS_PERMISSION -> {
+                Toast.makeText(
+                    context,
+                    "Allow Mirror to install apps, then tap Install again",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+            InstallApkResult.FAILED -> {
+                Toast.makeText(context, "Could not launch APK installer", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun openReleaseInBrowser(url: String) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }
     }
 
@@ -497,11 +532,27 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
         Scaffold(
             containerColor = MirrorColors.Canvas,
             bottomBar = {
-                MirrorBottomBar(
-                    current = currentTab,
-                    activeDownloadCount = activeDownloadCount,
-                    onSelect = { currentTab = it },
-                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (!updateBannerDismissed && (
+                            updateState is UpdateState.Available ||
+                                updateState is UpdateState.Downloading ||
+                                updateState is UpdateState.Downloaded
+                            )
+                    ) {
+                        UpdateBanner(
+                            state = updateState,
+                            onDownload = { info -> scope.launch { app.updater.downloadUpdate(info) } },
+                            onInstall = { file -> handleInstallApk(file) },
+                            onOpenRelease = { url -> openReleaseInBrowser(url) },
+                            onDismiss = { updateBannerDismissed = true },
+                        )
+                    }
+                    MirrorBottomBar(
+                        current = currentTab,
+                        activeDownloadCount = activeDownloadCount,
+                        onSelect = { currentTab = it },
+                    )
+                }
             },
         ) { innerPadding ->
             when (currentTab) {
@@ -758,6 +809,8 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
             apiConfig = apiConfig,
             trackPrefs = trackPrefs,
             downloadPrefs = downloadPrefs,
+            autoUpdate = autoUpdate,
+            updateState = updateState,
             hasToken = userToken.isNotBlank(),
             onSaveApiConfig = { cfg ->
                 app.prefs.updateApiConfig(cfg)
@@ -773,6 +826,18 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
             onUpdateDownloadPrefs = { updater ->
                 app.prefs.updateDownloadPrefs(updater)
             },
+            onToggleAutoUpdate = { enabled ->
+                app.prefs.setAutoUpdate(enabled)
+            },
+            onCheckForUpdate = {
+                updateBannerDismissed = false
+                scope.launch { app.updater.checkForUpdate(silent = false) }
+            },
+            onDownloadUpdate = { info ->
+                scope.launch { app.updater.downloadUpdate(info) }
+            },
+            onInstallUpdate = { file -> handleInstallApk(file) },
+            onOpenReleaseUrl = { url -> openReleaseInBrowser(url) },
             onClearToken = { app.prefs.clearToken() },
             onOpenOtp = {
                 showSettings = false

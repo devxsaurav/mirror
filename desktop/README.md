@@ -16,7 +16,10 @@ Cross-platform (**Linux & Windows**) Rust + Tauri v2 desktop streaming client fo
 - **Offline Downloads:** Background HLS-to-MP4 remux queue via `ffmpeg`, playable offline through the local Range-capable HTTP server.
 - **Smart Recommendations:** Keyless, genre-strict recommendations (Cinemeta + Wikipedia + Wikidata + optional local static embeddings) with an inline `Default | Refine` tuner on title pages.
 - **OS Media Controls:** Linux MPRIS D-Bus and Windows SMTC integration via `souvlaki`.
+- **GitHub Releases Auto-Updater:** Checks [GitHub Releases](https://github.com/ksaurav24/mirror/releases) for new versions, downloads the matching OS installer/AppImage with live progress, and lets you disable automatic checks anytime in **Settings → Updates**.
 - **Rich Metadata:** Native ratings, genres, and cast out of the box, plus optional BYOK TMDB enrichment (cast photos, taglines, trailers).
+
+> **Third-Party API Notice:** This directory contains only the UI frontend and Rust desktop client. All catalog and media APIs are third-party services outside our control; we are not responsible for their availability or content.
 
 ## Development
 

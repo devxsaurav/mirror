@@ -1,7 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { api } from "./api";
+import { Download, ExternalLink, FolderOpen, Loader2, X } from "lucide-react";
+import { api, formatBytes } from "./api";
 import { DiscoverView } from "./components/DiscoverView";
 import { DownloadsView } from "./components/DownloadsView";
 import { OtpModal } from "./components/OtpModal";
@@ -21,11 +22,14 @@ import type {
   BootstrapInfo,
   DepInstallProgress,
   DependencyStatus,
+  DownloadedUpdate,
   DownloadRecord,
   Ott,
   PlaybackSession,
   SystemTheme,
   TokenStatus,
+  UpdateDownloadProgress,
+  UpdateInfo,
   WatchProgress,
   WatchlistItem,
 } from "./types";
@@ -42,6 +46,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   downloadDir: "",
   smartRecommendations: false,
   personalizeRecommendations: true,
+  autoUpdate: true,
 };
 
 const ZOOM_STORAGE_KEY = "netmirror.zoom";
@@ -151,6 +156,12 @@ export function App() {
   );
   const [checkingOnline, setCheckingOnline] = useState(false);
   const [depProgress, setDepProgress] = useState<DepInstallProgress | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
+  const [downloadedUpdate, setDownloadedUpdate] = useState<DownloadedUpdate | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [otpOpen, setOtpOpen] = useState(false);
@@ -229,6 +240,72 @@ export function App() {
     [showToast],
   );
 
+  const handleCheckUpdates = useCallback(
+    async (silent = false) => {
+      setCheckingUpdate(true);
+      setUpdateError(null);
+      try {
+        const info = await api.checkForUpdates();
+        setUpdateInfo(info);
+        if (info.updateAvailable) {
+          setUpdateBannerDismissed(false);
+          if (!silent) {
+            showToast(`Update v${info.latestVersion} available`);
+          }
+        } else if (!silent) {
+          showToast(`Mirror v${info.currentVersion} is up to date`);
+        }
+      } catch (e) {
+        const msg = String(e);
+        setUpdateError(msg);
+        if (!silent) {
+          showToast(`Update check failed: ${msg}`);
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleDownloadUpdate = useCallback(async () => {
+    if (!updateInfo?.assetUrl || !updateInfo.assetName) return;
+    setUpdateError(null);
+    setDownloadedUpdate(null);
+    setUpdateProgress({
+      fileName: updateInfo.assetName,
+      downloadedBytes: 0,
+      totalBytes: updateInfo.assetSize,
+      progress: 0,
+    });
+    try {
+      const done = await api.downloadAppUpdate(
+        updateInfo.assetUrl,
+        updateInfo.assetName,
+      );
+      setDownloadedUpdate(done);
+      setUpdateProgress(null);
+      showToast(`Downloaded ${done.fileName}`);
+    } catch (e) {
+      setUpdateProgress(null);
+      const msg = String(e);
+      setUpdateError(msg);
+      showToast(`Update download failed: ${msg}`);
+    }
+  }, [updateInfo, showToast]);
+
+  const handleOpenUpdate = useCallback(
+    async (openFolder = false) => {
+      if (!downloadedUpdate) return;
+      try {
+        await api.openDownloadedUpdate(downloadedUpdate.filePath, openFolder);
+      } catch (e) {
+        showToast(`Could not open update: ${e}`);
+      }
+    },
+    [downloadedUpdate, showToast],
+  );
+
   useEffect(() => {
     api
       .getBootstrap()
@@ -236,6 +313,12 @@ export function App() {
         setBoot(info);
         setTokenStatus(info.tokenStatus);
         setSettings(info.settings);
+        if (
+          info.settings.autoUpdate &&
+          (typeof navigator === "undefined" || navigator.onLine)
+        ) {
+          handleCheckUpdates(true);
+        }
       })
       .catch((e) => showToast(`Startup failed: ${e}`));
     refreshLibrary();
@@ -302,11 +385,16 @@ export function App() {
       applySystemTheme(ev.payload);
     });
 
+    const u5 = listen<UpdateDownloadProgress>("update-download-progress", (ev) => {
+      setUpdateProgress(ev.payload);
+    });
+
     return () => {
       u1.then((f) => f());
       u2.then((f) => f());
       u3.then((f) => f());
       u4.then((f) => f());
+      u5.then((f) => f());
     };
   }, []);
 
@@ -904,6 +992,7 @@ export function App() {
           />
         ) : (
           <SettingsView
+            currentVersion={boot?.currentVersion ?? "0.2.0"}
             settings={settings}
             cacheStats={boot?.cacheStats ?? { fileCount: 0, totalBytes: 0 }}
             tokenStatus={tokenStatus}
@@ -913,6 +1002,14 @@ export function App() {
             embeddedCodecsReady={boot?.embeddedCodecsReady ?? true}
             dependencies={boot?.dependencies ?? null}
             depProgress={depProgress}
+            updateInfo={updateInfo}
+            checkingUpdate={checkingUpdate}
+            updateProgress={updateProgress}
+            downloadedUpdate={downloadedUpdate}
+            updateError={updateError}
+            onCheckUpdates={() => handleCheckUpdates(false)}
+            onDownloadUpdate={handleDownloadUpdate}
+            onOpenUpdate={handleOpenUpdate}
             onRecheckDeps={handleRecheckDeps}
             onInstallFfmpeg={handleInstallFfmpeg}
             onInstallMpv={handleInstallMpv}
@@ -988,6 +1085,99 @@ export function App() {
           if (retry) retry();
         }}
       />
+
+      {updateInfo?.updateAvailable && !updateBannerDismissed && !activePlayback && (
+        <div className="fixed bottom-5 right-5 z-40 w-[340px] rounded-xl bg-[#111115]/95 backdrop-blur-md border border-white/[0.11] shadow-2xl p-3.5 space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[13px] font-semibold text-[#f4f4f6] flex items-center gap-2">
+                <span>Mirror v{updateInfo.latestVersion} available</span>
+              </div>
+              <div className="font-mono-num text-[11px] text-[#8a8a98] truncate">
+                {downloadedUpdate
+                  ? `Saved: ${downloadedUpdate.fileName}`
+                  : updateInfo.assetName
+                    ? `${updateInfo.assetName}${updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ""}`
+                    : "New GitHub Release published"}
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss update notice"
+              onClick={() => setUpdateBannerDismissed(true)}
+              className="p-1 rounded-md text-[#787886] hover:text-[#f4f4f6] hover:bg-white/[0.06] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {updateProgress && (
+            <div className="space-y-1">
+              <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                <div
+                  className="h-full bg-[#f4f4f6] transition-[width] duration-150"
+                  style={{ width: `${Math.max(4, updateProgress.progress)}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between font-mono-num text-[10.5px] text-[#8a8a98]">
+                <span>{formatBytes(updateProgress.downloadedBytes)}</span>
+                <span>
+                  {updateProgress.totalBytes
+                    ? `${Math.round(updateProgress.progress)}% · ${formatBytes(updateProgress.totalBytes)}`
+                    : "Downloading…"}
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2">
+            {downloadedUpdate ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleOpenUpdate(false)}
+                  className="btn-press flex-1 h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Open installer</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenUpdate(true)}
+                  className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  title="Open updates folder"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : updateInfo.assetUrl ? (
+              <button
+                type="button"
+                disabled={updateProgress !== null}
+                onClick={handleDownloadUpdate}
+                className="btn-press flex-1 h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {updateProgress ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                <span>{updateProgress ? "Downloading…" : "Download update"}</span>
+              </button>
+            ) : null}
+            <a
+              href={updateInfo.releaseUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#d4d4dc] text-[12px] font-medium inline-flex items-center gap-1"
+              title="View on GitHub Releases"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>Release</span>
+            </a>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="animate-toast fixed bottom-6 left-1/2 z-50 px-3.5 py-2 rounded-lg surface-popover text-[12.5px] font-medium text-[#f4f4f6]">

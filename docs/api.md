@@ -1,5 +1,7 @@
 # NetMirror TV API Reference
 
+> **Third-Party API Disclaimer:** The endpoints documented below belong to an independent third-party service outside our control. We do not operate, maintain, or take responsibility for these APIs, their availability, or the content they return. Mirror consists solely of the client frontend, the Rust desktop application (`desktop/`), and the Android APK (`android-app/`).
+
 Technical specification for the NetMirror TV HTTP API (`/newtv/*.php`), covering hosts, request headers, authentication, catalog selection, browse/metadata endpoints, image URL templates, and HLS playback delivery.
 
 Dynamic values such as CDN hostnames, content IDs, and stream tokens rotate over time and are shown as examples.

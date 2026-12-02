@@ -10,9 +10,35 @@
 
 ---
 
-## Overview
+## Third-Party API Notice & Project Scope
 
-**Mirror** is a monorepo containing two native clients built around the stateless NetMirror TV JSON API (`tv.imgcdn.kim/newtv/*.php`), providing unified multi-OTT browsing (**Netflix**, **Prime Video**, and **Hotstar**), local watch progress and watchlists, offline MP4 downloads, and native HLS playback without WebView scraping or external accounts.
+> **Important:** All catalog, metadata, and streaming APIs accessed by Mirror are **third-party services** that we do not own, host, operate, or control. **We are not responsible for those APIs**, their uptime, their content, or any changes or outages on the upstream providers.
+>
+> **What we built:** This repository contains **only the client software**:
+> 1. The **UI frontend** (React / TypeScript desktop interface & Jetpack Compose Android interface)
+> 2. The **Rust desktop application** (`desktop/`)
+> 3. The **Android APK** (`android-app/`)
+>
+> Mirror does not host, mirror, or distribute any media files or backend APIs. It is published strictly as an independent, open-source client for educational and personal use. Users are solely responsible for complying with applicable laws and terms of service in their jurisdiction.
+
+---
+
+## Releases & Downloads
+
+Pre-built binaries for **Linux**, **Windows**, and **Android** are published on [GitHub Releases](https://github.com/ksaurav24/mirror/releases/latest):
+
+| Platform | Assets |
+| --- | --- |
+| **Linux** | `.AppImage`, `.deb`, `.rpm` |
+| **Windows** | `*-setup.exe` (NSIS installer with bundled `ffmpeg`), `.msi` |
+| **Android** | `Mirror-*-android.apk` (Android 7.0+ / API 24+) |
+
+### Built-In Update Checker
+Both **Mirror Desktop** and **Mirror Android** check [GitHub Releases](https://github.com/ksaurav24/mirror/releases) for newer versions and let you download updates directly inside the app (and launch the installer / Android package installer). You can toggle **Auto-check for updates** off at any time in **Settings → Updates** and still trigger manual checks whenever you like.
+
+---
+
+## Overview
 
 | Client | Directory | Stack | Platforms |
 | --- | --- | --- | --- |
@@ -27,9 +53,9 @@ mirror/
 ├── android-app/           # Native Kotlin + Jetpack Compose Android app
 ├── docs/
 │   ├── architecture.md    # Client architecture, HLS handling, storage, and downloads
-│   ├── building.md        # Detailed build, test, and packaging guide
-│   └── api.md             # NetMirror TV HTTP API technical reference
-├── .github/workflows/     # CI workflows for Desktop (Linux/Windows) & Android
+│   ├── building.md        # Detailed build, test, and release packaging guide
+│   └── api.md             # Third-party NetMirror TV HTTP API technical reference
+├── .github/workflows/     # CI & automated GitHub Release workflows (Desktop & Android)
 ├── CONTRIBUTING.md        # Contribution & testing guidelines
 └── LICENSE                # MIT License
 ```
@@ -50,6 +76,7 @@ mirror/
 | Offline downloads (MP4) | Background queue via `ffmpeg` remux | Parallel segment downloader + lossless Media3 MP4 export to `Movies/Mirror` |
 | Up Next auto-play countdown | Yes | Yes (10s countdown) |
 | OS media controls | Linux MPRIS + Windows SMTC | Android Media3 / system controls |
+| GitHub Releases auto-updater (toggleable) | Yes (checks & downloads OS installer) | Yes (checks, downloads & installs APK) |
 | Smart genre-strict recommendations | Yes (keyless Cinemeta/Wikipedia/Wikidata + inline Refine tuner) | Catalog "More Like This" |
 | Optional TMDB metadata enrichment | Yes (bring your own key in Settings) | — |
 
@@ -87,15 +114,11 @@ The debug APK is written to `android-app/app/build/outputs/apk/debug/app-debug.a
 ## Documentation
 
 - **[Architecture Overview](docs/architecture.md)** — How both clients handle the NetMirror API, disguised HLS segments, local persistence, downloads, and recommendations.
-- **[Building & Packaging](docs/building.md)** — Full setup instructions for Linux, Windows (including self-contained bundled `ffmpeg.exe`), and Android.
-- **[API Reference](docs/api.md)** — Technical specification of the NetMirror TV `/newtv/*.php` endpoints, headers, OTP flow, and HLS stream quirks.
+- **[Building & Packaging](docs/building.md)** — Full setup instructions for Linux, Windows, Android, and publishing GitHub Releases.
+- **[API Reference](docs/api.md)** — Technical specification of the third-party NetMirror TV `/newtv/*.php` endpoints, headers, OTP flow, and HLS stream quirks.
 - **[Desktop README](desktop/README.md)** — Desktop-specific details and commands.
 - **[Android README](android-app/README.md)** — Android-specific details and controls.
 - **[Contributing](CONTRIBUTING.md)** — Guidelines for submitting issues and pull requests.
-
-## Disclaimer
-
-This project is an independent, unofficial open-source client created for educational and personal use. It does not host, store, or distribute any media content, and is not affiliated with or endorsed by Netflix, Amazon Prime Video, Disney+ Hotstar, or NetMirror. Users are solely responsible for complying with applicable laws and terms of service in their jurisdiction.
 
 ## License
 

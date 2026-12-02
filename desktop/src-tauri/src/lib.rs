@@ -9,6 +9,7 @@ pub mod player_mpv;
 pub mod proxy;
 pub mod recommend;
 pub mod theme;
+pub mod updater;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -54,6 +55,7 @@ pub struct AppState {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapInfo {
+    pub current_version: String,
     pub proxy_base_url: String,
     pub token_status: TokenStatus,
     pub settings: AppSettings,
@@ -118,6 +120,7 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapInfo, Stri
     .await
     .map_err(|e| e.to_string())?;
     Ok(BootstrapInfo {
+        current_version: env!("CARGO_PKG_VERSION").to_string(),
         proxy_base_url: state.proxy.base_url(),
         token_status: build_token_status(&state.db),
         settings,
@@ -668,6 +671,43 @@ async fn get_system_theme() -> Option<theme::SystemTheme> {
     theme::load_system_theme()
 }
 
+#[tauri::command]
+async fn check_for_updates() -> Result<updater::UpdateInfo, String> {
+    updater::check_for_updates(env!("CARGO_PKG_VERSION")).await
+}
+
+#[tauri::command]
+async fn download_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+    file_name: String,
+) -> Result<updater::DownloadedUpdate, String> {
+    let base_dir = dirs::download_dir()
+        .or_else(|| {
+            state
+                .db
+                .get_settings()
+                .ok()
+                .map(|s| std::path::PathBuf::from(s.download_dir))
+        })
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Mirror-Updates");
+    updater::download_update(
+        &app,
+        env!("CARGO_PKG_VERSION"),
+        &download_url,
+        &file_name,
+        base_dir,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn open_downloaded_update(file_path: String, open_folder: bool) -> Result<(), String> {
+    updater::open_downloaded_update(&file_path, open_folder)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -791,6 +831,9 @@ pub fn run() {
             get_semantic_model_status,
             download_semantic_model,
             get_system_theme,
+            check_for_updates,
+            download_app_update,
+            open_downloaded_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NetMirror desktop application");

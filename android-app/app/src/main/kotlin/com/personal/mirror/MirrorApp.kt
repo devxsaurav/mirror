@@ -14,6 +14,7 @@ import com.personal.mirror.data.download.DownloadManager
 import com.personal.mirror.data.local.AppPrefs
 import com.personal.mirror.data.local.LocalRepository
 import com.personal.mirror.data.local.MirrorDatabase
+import com.personal.mirror.data.update.AppUpdater
 import com.personal.mirror.player.PreferIpv4Dns
 import com.personal.mirror.player.StreamingConfig
 import okhttp3.OkHttpClient
@@ -28,6 +29,8 @@ class MirrorApp : Application(), ImageLoaderFactory {
     lateinit var local: LocalRepository
         private set
     lateinit var downloads: DownloadManager
+        private set
+    lateinit var updater: AppUpdater
         private set
     lateinit var httpClient: OkHttpClient
         private set
@@ -58,6 +61,10 @@ class MirrorApp : Application(), ImageLoaderFactory {
             db = database,
             api = api,
             prefs = prefs,
+        )
+        updater = AppUpdater(
+            context = this,
+            http = httpClient,
         )
     }
 

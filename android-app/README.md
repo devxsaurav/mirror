@@ -16,6 +16,9 @@ Native Android streaming client built with **Kotlin**, **Jetpack Compose (Materi
   - Lossless MP4 transmuxing via `media3-transformer` exported directly to the public `Movies/Mirror` directory.
   - Automatic pause/resume across network changes, Wi-Fi-only constraints, and process restarts, plus mid-download token refresh and whole-season batch enqueueing.
 - **In-App OTP Refresh & Settings:** Bottom sheet displaying the `otp.php` challenge image for manual 6-digit OTP entry, plus configurable Base URL, `x-requested-with`, and `Referer` overrides in Settings.
+- **GitHub Releases Auto-Updater:** Checks [GitHub Releases](https://github.com/ksaurav24/mirror/releases) for new APK builds, downloads them in-app with live progress, and launches Android's package installer. Automatic checks can be disabled anytime in **Settings → App Updates**.
+
+> **Third-Party API Notice:** This directory contains only the native Android APK client. All catalog and media APIs are third-party services outside our control; we are not responsible for their availability or content.
 
 ## Requirements
 

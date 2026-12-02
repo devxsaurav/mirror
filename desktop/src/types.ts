@@ -48,6 +48,7 @@ export interface AppSettings {
   downloadDir: string;
   smartRecommendations: boolean;
   personalizeRecommendations: boolean;
+  autoUpdate: boolean;
 }
 
 export type AspectRating = -1 | 0 | 1 | 2;
@@ -134,7 +135,34 @@ export interface DepInstallProgress {
   progress: number;
 }
 
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  publishedAt: string;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSize: number | null;
+}
+
+export interface UpdateDownloadProgress {
+  fileName: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  progress: number;
+}
+
+export interface DownloadedUpdate {
+  filePath: string;
+  fileName: string;
+  bytesDownloaded: number;
+}
+
 export interface BootstrapInfo {
+  currentVersion: string;
   proxyBaseUrl: string;
   tokenStatus: TokenStatus;
   settings: AppSettings;

@@ -1,19 +1,23 @@
 import { useEffect, useState } from "react";
-import { Check, Download, KeyRound, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { Check, Download, ExternalLink, FolderOpen, KeyRound, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { api, formatBytes } from "../api";
 import type {
   AppSettings,
   CacheStats,
   DepInstallProgress,
   DependencyStatus,
+  DownloadedUpdate,
   SemanticModelStatus,
   TasteStats,
   TokenStatus,
+  UpdateDownloadProgress,
+  UpdateInfo,
 } from "../types";
 import { Select, SelectOption } from "./Select";
 import { MirrorLogo } from "./MirrorLogo";
 
 interface SettingsViewProps {
+  currentVersion: string;
   settings: AppSettings;
   cacheStats: CacheStats;
   tokenStatus: TokenStatus;
@@ -23,6 +27,14 @@ interface SettingsViewProps {
   embeddedCodecsReady: boolean;
   dependencies: DependencyStatus | null;
   depProgress: DepInstallProgress | null;
+  updateInfo: UpdateInfo | null;
+  checkingUpdate: boolean;
+  updateProgress: UpdateDownloadProgress | null;
+  downloadedUpdate: DownloadedUpdate | null;
+  updateError: string | null;
+  onCheckUpdates: () => void;
+  onDownloadUpdate: () => void;
+  onOpenUpdate: (openFolder?: boolean) => void;
   onRecheckDeps: () => void;
   onInstallFfmpeg: () => void;
   onInstallMpv: () => void;
@@ -81,6 +93,7 @@ const SHORTCUTS = [
 ];
 
 export function SettingsView({
+  currentVersion,
   settings,
   cacheStats,
   tokenStatus,
@@ -90,6 +103,14 @@ export function SettingsView({
   embeddedCodecsReady,
   dependencies,
   depProgress,
+  updateInfo,
+  checkingUpdate,
+  updateProgress,
+  downloadedUpdate,
+  updateError,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onOpenUpdate,
   onRecheckDeps,
   onInstallFfmpeg,
   onInstallMpv,
@@ -165,7 +186,7 @@ export function SettingsView({
             </h1>
             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] font-mono-num text-[11px] text-[#8a8a98]">
               <MirrorLogo size={14} />
-              <span>Mirror v0.2.0</span>
+              <span>Mirror v{currentVersion}</span>
             </span>
           </div>
           <span className="font-mono-num text-[12px] text-[#5c5c69]">
@@ -611,6 +632,133 @@ export function SettingsView({
               </div>
             </section>
 
+            {/* App Updates */}
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
+                  Updates
+                </h2>
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={onCheckUpdates}
+                  className="text-[11.5px] text-[#787886] hover:text-[#d4d4dc] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${checkingUpdate ? "animate-spin" : ""}`} />
+                  <span>{checkingUpdate ? "Checking…" : "Check now"}</span>
+                </button>
+              </div>
+              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
+                <ToggleRow
+                  label="Auto-check for updates"
+                  note="Check GitHub Releases automatically on startup"
+                  checked={settings.autoUpdate}
+                  onChange={(v) => patch({ autoUpdate: v })}
+                />
+                <div className="px-4 py-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium text-[#f4f4f6]">
+                        {updateInfo?.updateAvailable
+                          ? `Mirror v${updateInfo.latestVersion} is available`
+                          : `Installed version v${currentVersion}`}
+                      </div>
+                      <div className="font-mono-num text-[11.5px] text-[#5c5c69] truncate">
+                        {updateError
+                          ? updateError
+                          : downloadedUpdate
+                            ? `Saved to ${downloadedUpdate.filePath}`
+                            : updateInfo?.updateAvailable
+                              ? updateInfo.assetName
+                                ? `${updateInfo.assetName}${updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ""}`
+                                : "Open GitHub Releases to download"
+                              : updateInfo
+                                ? "Up to date with GitHub Releases"
+                                : "Source: github.com/ksaurav24/mirror"}
+                      </div>
+                    </div>
+                    {updateInfo?.updateAvailable ? (
+                      <div className="flex items-center gap-2 shrink-0">
+                        {downloadedUpdate ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onOpenUpdate(false)}
+                              className="btn-press h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              <span>Open installer</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenUpdate(true)}
+                              className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[12px] inline-flex items-center cursor-pointer"
+                              title="Open folder"
+                            >
+                              <FolderOpen className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        ) : updateInfo.assetUrl ? (
+                          <button
+                            type="button"
+                            disabled={updateProgress !== null}
+                            onClick={onDownloadUpdate}
+                            className="btn-press h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            {updateProgress ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" />
+                            )}
+                            <span>{updateProgress ? "Downloading…" : "Download"}</span>
+                          </button>
+                        ) : null}
+                        <a
+                          href={updateInfo.releaseUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[12px] inline-flex items-center gap-1"
+                          title="Open GitHub Release"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={checkingUpdate}
+                        onClick={onCheckUpdates}
+                        className="btn-press h-8 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        {checkingUpdate ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        <span>Check for updates</span>
+                      </button>
+                    )}
+                  </div>
+                  {updateProgress && (
+                    <div className="space-y-1">
+                      <div className="h-1 rounded-full bg-white/[0.08] overflow-hidden">
+                        <div
+                          className="h-full bg-[#f4f4f6] transition-[width] duration-150"
+                          style={{ width: `${Math.max(4, updateProgress.progress)}%` }}
+                        />
+                      </div>
+                      <p className="font-mono-num text-[11px] text-[#8a8a98]">
+                        {formatBytes(updateProgress.downloadedBytes)}
+                        {updateProgress.totalBytes
+                          ? ` / ${formatBytes(updateProgress.totalBytes)} (${Math.round(updateProgress.progress)}%)`
+                          : ""}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+
             {/* System & Requirements */}
             <section className="space-y-2">
               <div className="flex items-center justify-between">
@@ -774,6 +922,10 @@ export function SettingsView({
             ))}
           </div>
         </section>
+
+        <p className="text-[11.5px] text-[#5c5c69]">
+          Mirror is an independent open-source client (UI frontend, Rust desktop app, and Android APK). All catalog and streaming APIs are third-party services outside our control.
+        </p>
       </div>
     </div>
   );
