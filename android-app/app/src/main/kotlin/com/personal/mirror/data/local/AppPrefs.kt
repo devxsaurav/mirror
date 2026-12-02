@@ -25,10 +25,19 @@ class AppPrefs(context: Context) {
     private val _downloadPrefs = MutableStateFlow(loadDownloadPrefs())
     val downloadPrefs: StateFlow<DownloadPrefs> = _downloadPrefs.asStateFlow()
 
+    private val _autoUpdate = MutableStateFlow(prefs.getBoolean(KEY_AUTO_UPDATE, true))
+    val autoUpdate: StateFlow<Boolean> = _autoUpdate.asStateFlow()
+
     fun currentApiConfig(): ApiConfig = _apiConfig.value
     fun currentToken(): String = _userToken.value
     fun currentTrackPrefs(): TrackPrefs = _trackPrefs.value
     fun currentDownloadPrefs(): DownloadPrefs = _downloadPrefs.value
+    fun currentAutoUpdate(): Boolean = _autoUpdate.value
+
+    fun setAutoUpdate(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_UPDATE, enabled).apply()
+        _autoUpdate.value = enabled
+    }
 
     fun saveToken(token: String) {
         val clean = token.trim()
@@ -131,5 +140,6 @@ class AppPrefs(context: Context) {
         private const val KEY_DL_CONCURRENCY = "pref_dl_concurrency"
         private const val KEY_DL_EXPORT_GALLERY = "pref_dl_export_gallery"
         private const val KEY_DL_AUTO_DELETE = "pref_dl_auto_delete"
+        private const val KEY_AUTO_UPDATE = "pref_auto_update"
     }
 }

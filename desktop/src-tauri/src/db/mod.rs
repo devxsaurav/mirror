@@ -96,6 +96,8 @@ pub struct AppSettings {
     pub smart_recommendations: bool,
     #[serde(default = "default_true")]
     pub personalize_recommendations: bool,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
 }
 
 impl Default for AppSettings {
@@ -116,6 +118,7 @@ impl Default for AppSettings {
             download_dir: dl.to_string_lossy().to_string(),
             smart_recommendations: false,
             personalize_recommendations: true,
+            auto_update: true,
         }
     }
 }

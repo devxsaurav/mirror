@@ -5,6 +5,7 @@ import type {
   CacheStats,
   DependencyStatus,
   DiscoverShelf,
+  DownloadedUpdate,
   DownloadRecord,
   EnrichedMetadata,
   EpisodePage,
@@ -21,6 +22,7 @@ import type {
   TitleRecommendationsResponse,
   TokenStatus,
   TrackPref,
+  UpdateInfo,
   WatchProgress,
   WatchlistItem,
 } from "./types";
@@ -238,4 +240,9 @@ export const api = {
   downloadSemanticModel: () =>
     invoke<SemanticModelStatus>("download_semantic_model"),
   getSystemTheme: () => invoke<SystemTheme | null>("get_system_theme"),
+  checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
+  downloadAppUpdate: (downloadUrl: string, fileName: string) =>
+    invoke<DownloadedUpdate>("download_app_update", { downloadUrl, fileName }),
+  openDownloadedUpdate: (filePath: string, openFolder = false) =>
+    invoke<void>("open_downloaded_update", { filePath, openFolder }),
 };

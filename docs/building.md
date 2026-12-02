@@ -132,8 +132,25 @@ cd android-app
 
 ---
 
-## CI Workflows
+## CI & Automated GitHub Releases
 
-GitHub Actions workflows in [`.github/workflows/`](../.github/workflows/) automatically test and build:
+GitHub Actions workflows in [`.github/workflows/`](../.github/workflows/) automatically test, build, and publish releases:
 - [`desktop.yml`](../.github/workflows/desktop.yml) — Rust unit tests + Linux & Windows Tauri bundles on changes under `desktop/`
 - [`android.yml`](../.github/workflows/android.yml) — Gradle unit tests + debug APK on changes under `android-app/`
+- [`release.yml`](../.github/workflows/release.yml) — Builds Linux, Windows (with bundled `ffmpeg.exe`), and Android APK release assets, computes `SHA256SUMS.txt`, and publishes a GitHub Release automatically.
+
+### Publishing a New Release
+
+1. Bump versions in `desktop/package.json`, `desktop/src-tauri/Cargo.toml`, `desktop/src-tauri/tauri.conf.json`, and `android-app/app/build.gradle.kts` (`versionCode` and `versionName`).
+2. Commit and push a semver tag:
+   ```bash
+   git tag v0.3.0
+   git push origin v0.3.0
+   ```
+3. (Optional) To sign the Android release APK in CI, add these GitHub repository secrets:
+   - `ANDROID_KEYSTORE_BASE64` — Base64-encoded `.jks`/`.keystore` file
+   - `ANDROID_KEYSTORE_PASSWORD`
+   - `ANDROID_KEY_ALIAS`
+   - `ANDROID_KEY_PASSWORD` (defaults to keystore password if omitted)
+
+   If signing secrets are not set, `release.yml` falls back to publishing the installable debug APK as `Mirror-<tag>-android.apk`.

@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -40,6 +41,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -71,12 +74,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.personal.mirror.BuildConfig
 import com.personal.mirror.data.api.ApiConfig
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.download.DownloadFormatters
 import com.personal.mirror.data.download.DownloadPrefs
 import com.personal.mirror.data.local.WatchHistoryEntry
+import com.personal.mirror.data.update.UpdateInfo
+import com.personal.mirror.data.update.UpdateState
 import com.personal.mirror.player.TrackLogic
+import java.io.File
 import com.personal.mirror.player.TrackPrefs
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
@@ -553,11 +560,18 @@ fun SettingsBottomSheet(
     apiConfig: ApiConfig,
     trackPrefs: TrackPrefs,
     downloadPrefs: DownloadPrefs,
+    autoUpdate: Boolean,
+    updateState: UpdateState,
     hasToken: Boolean,
     onSaveApiConfig: (ApiConfig) -> Unit,
     onResetApiConfig: () -> Unit,
     onToggleAutoNext: (Boolean) -> Unit,
     onUpdateDownloadPrefs: ((DownloadPrefs) -> DownloadPrefs) -> Unit,
+    onToggleAutoUpdate: (Boolean) -> Unit,
+    onCheckForUpdate: () -> Unit,
+    onDownloadUpdate: (UpdateInfo) -> Unit,
+    onInstallUpdate: (File) -> Unit,
+    onOpenReleaseUrl: (String) -> Unit,
     onClearToken: () -> Unit,
     onOpenOtp: () -> Unit,
     onClearHistory: () -> Unit,
@@ -823,6 +837,138 @@ fun SettingsBottomSheet(
 
             HorizontalDivider(color = MirrorColors.Hairline)
 
+            // App Updates (GitHub Releases)
+            Text("APP UPDATES", style = MaterialTheme.typography.labelSmall)
+            SettingsSwitchRow(
+                title = "Auto-check for updates",
+                subtitle = "Check GitHub Releases automatically on app launch",
+                checked = autoUpdate,
+                onCheckedChange = onToggleAutoUpdate,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(MirrorDimens.ControlRadius))
+                    .background(MirrorColors.Surface2)
+                    .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(MirrorDimens.ControlRadius))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = when (updateState) {
+                                is UpdateState.Available -> "Mirror v${updateState.info.latestVersion} available"
+                                is UpdateState.Downloading -> "Downloading v${updateState.info.latestVersion}…"
+                                is UpdateState.Downloaded -> "Mirror v${updateState.info.latestVersion} ready"
+                                is UpdateState.Checking -> "Checking GitHub Releases…"
+                                is UpdateState.UpToDate -> "Mirror v${updateState.currentVersion} is up to date"
+                                is UpdateState.Error -> "Update check failed"
+                                UpdateState.Idle -> "Mirror v${BuildConfig.VERSION_NAME}"
+                            },
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                color = if (updateState is UpdateState.Available || updateState is UpdateState.Downloaded) {
+                                    MirrorColors.Accent
+                                } else {
+                                    MirrorColors.TextPrimary
+                                },
+                                fontWeight = FontWeight.Medium,
+                            ),
+                        )
+                        val detailLine = when (updateState) {
+                            is UpdateState.Available -> updateState.info.apkName
+                                ?.let { "$it${updateState.info.apkSize?.takeIf { s -> s > 0 }?.let { s -> " · ${formatUpdateBytes(s)}" } ?: ""}" }
+                                ?: "View release on GitHub"
+                            is UpdateState.Downloading -> buildString {
+                                append(formatUpdateBytes(updateState.downloadedBytes))
+                                if (updateState.totalBytes > 0L) {
+                                    append(" / ${formatUpdateBytes(updateState.totalBytes)} (${(updateState.progress * 100).toInt()}%)")
+                                }
+                            }
+                            is UpdateState.Downloaded -> "Tap Install APK to upgrade"
+                            is UpdateState.Error -> updateState.message
+                            else -> "github.com/ksaurav24/mirror"
+                        }
+                        Text(
+                            text = detailLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    when (updateState) {
+                        is UpdateState.Checking -> {
+                            CircularProgressIndicator(
+                                color = MirrorColors.Accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        is UpdateState.Downloading -> {
+                            Text(
+                                text = "${(updateState.progress * 100).toInt()}%",
+                                style = TabularNumberStyle.copy(color = MirrorColors.Accent),
+                            )
+                        }
+                        is UpdateState.Downloaded -> {
+                            Button(
+                                onClick = { onInstallUpdate(updateState.apkFile) },
+                                shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MirrorColors.ActionPrimaryBg,
+                                    contentColor = MirrorColors.ActionPrimaryFg,
+                                ),
+                            ) {
+                                Text("Install APK", color = MirrorColors.ActionPrimaryFg)
+                            }
+                        }
+                        is UpdateState.Available -> {
+                            if (updateState.info.apkUrl != null) {
+                                Button(
+                                    onClick = { onDownloadUpdate(updateState.info) },
+                                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MirrorColors.ActionPrimaryBg,
+                                        contentColor = MirrorColors.ActionPrimaryFg,
+                                    ),
+                                ) {
+                                    Text("Download", color = MirrorColors.ActionPrimaryFg)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onOpenReleaseUrl(updateState.info.releaseUrl) },
+                                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                                ) {
+                                    Text("Release", color = MirrorColors.TextPrimary)
+                                }
+                            }
+                        }
+                        else -> {
+                            OutlinedButton(
+                                onClick = onCheckForUpdate,
+                                shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                            ) {
+                                Text("Check", color = MirrorColors.TextPrimary)
+                            }
+                        }
+                    }
+                }
+                if (updateState is UpdateState.Downloading) {
+                    LinearProgressIndicator(
+                        progress = { updateState.progress },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                        color = MirrorColors.Accent,
+                        trackColor = MirrorColors.Surface3,
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MirrorColors.Hairline)
+
             // Data management
             Text("STORAGE", style = MaterialTheme.typography.labelSmall)
             Row(
@@ -860,8 +1006,150 @@ fun SettingsBottomSheet(
             ) {
                 Text("Clear Watch History", color = MirrorColors.Danger)
             }
+
+            Text(
+                text = "Mirror is an independent client (UI, desktop app & APK). All media/catalog APIs are third-party services outside our control.",
+                style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.TextTertiary),
+            )
         }
     }
+}
+
+@Composable
+fun UpdateBanner(
+    state: UpdateState,
+    onDownload: (UpdateInfo) -> Unit,
+    onInstall: (File) -> Unit,
+    onOpenRelease: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val info = when (state) {
+        is UpdateState.Available -> state.info
+        is UpdateState.Downloading -> state.info
+        is UpdateState.Downloaded -> state.info
+        else -> return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MirrorColors.Surface2)
+            .border(0.75.dp, MirrorColors.Hairline)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = when (state) {
+                        is UpdateState.Downloading -> "Downloading Mirror v${info.latestVersion}…"
+                        is UpdateState.Downloaded -> "Mirror v${info.latestVersion} ready to install"
+                        else -> "Mirror v${info.latestVersion} available"
+                    },
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        color = MirrorColors.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val sub = when (state) {
+                    is UpdateState.Downloading -> {
+                        if (state.totalBytes > 0L) {
+                            "${formatUpdateBytes(state.downloadedBytes)} / ${formatUpdateBytes(state.totalBytes)} (${(state.progress * 100).toInt()}%)"
+                        } else {
+                            formatUpdateBytes(state.downloadedBytes)
+                        }
+                    }
+                    is UpdateState.Downloaded -> "Tap Install to update the APK"
+                    else -> info.apkName ?: "New release on GitHub"
+                }
+                Text(
+                    text = sub,
+                    style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.TextSecondary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                when (state) {
+                    is UpdateState.Available -> {
+                        if (info.apkUrl != null) {
+                            Button(
+                                onClick = { onDownload(info) },
+                                shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MirrorColors.ActionPrimaryBg,
+                                    contentColor = MirrorColors.ActionPrimaryFg,
+                                ),
+                            ) {
+                                Text("Update", color = MirrorColors.ActionPrimaryFg)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { onOpenRelease(info.releaseUrl) },
+                                shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                            ) {
+                                Text("Release", color = MirrorColors.TextPrimary)
+                            }
+                        }
+                    }
+                    is UpdateState.Downloaded -> {
+                        Button(
+                            onClick = { onInstall(state.apkFile) },
+                            shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MirrorColors.ActionPrimaryBg,
+                                contentColor = MirrorColors.ActionPrimaryFg,
+                            ),
+                        ) {
+                            Text("Install", color = MirrorColors.ActionPrimaryFg)
+                        }
+                    }
+                    is UpdateState.Downloading -> {
+                        Text(
+                            text = "${(state.progress * 100).toInt()}%",
+                            style = TabularNumberStyle.copy(color = MirrorColors.Accent),
+                        )
+                    }
+                    else -> {}
+                }
+                if (state !is UpdateState.Downloading) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Dismiss update banner",
+                            tint = MirrorColors.TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (state is UpdateState.Downloading) {
+            LinearProgressIndicator(
+                progress = { state.progress },
+                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                color = MirrorColors.Accent,
+                trackColor = MirrorColors.Surface3,
+            )
+        }
+    }
+}
+
+private fun formatUpdateBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format("%.1f KB", kb)
+    val mb = kb / 1024.0
+    return String.format("%.1f MB", mb)
 }
 
 @Composable
