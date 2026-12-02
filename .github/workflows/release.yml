@@ -139,23 +139,29 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION_NAME="${TAG#v}"
           mkdir -p release-out
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
-            ./gradlew assembleRelease
+            ./gradlew assembleRelease "-PmirrorVersionName=${VERSION_NAME}"
             echo "$KEYSTORE_B64" | base64 --decode > release.keystore
-            APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
+            BUILD_TOOLS_DIR="$(dirname "$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)")"
             UNSIGNED_APK="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
-            "$APKSIGNER" sign \
+            ALIGNED_APK="release-out/aligned.apk"
+            OUT_APK="release-out/Mirror-${TAG}-android.apk"
+            "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            "${BUILD_TOOLS_DIR}/apksigner" sign \
               --ks release.keystore \
               --ks-pass "pass:${KEYSTORE_PASS}" \
               --ks-key-alias "${KEY_ALIAS}" \
               --key-pass "pass:${KEY_PASS:-$KEYSTORE_PASS}" \
-              --out "release-out/Mirror-${TAG}-android.apk" \
-              "$UNSIGNED_APK"
-            rm -f release.keystore
+              --out "$OUT_APK" \
+              "$ALIGNED_APK"
+            "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "$OUT_APK"
+            rm -f release.keystore "$ALIGNED_APK" "${OUT_APK}.idsig"
           else
-            ./gradlew assembleDebug
+            ./gradlew assembleDebug "-PmirrorVersionName=${VERSION_NAME}"
             cp app/build/outputs/apk/debug/app-debug.apk "release-out/Mirror-${TAG}-android.apk"
           fi
 
