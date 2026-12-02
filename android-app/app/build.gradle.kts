@@ -3,6 +3,23 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val resolvedVersionName = (project.findProperty("mirrorVersionName") as String?)
+    ?.trim()
+    ?.removePrefix("v")
+    ?.ifEmpty { null }
+    ?: "0.2.1"
+
+val resolvedVersionCode = (project.findProperty("mirrorVersionCode") as String?)
+    ?.trim()
+    ?.toIntOrNull()
+    ?: run {
+        val parts = resolvedVersionName.substringBefore('-').split('.')
+        val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
+        val minor = parts.getOrNull(1)?.toIntOrNull() ?: 2
+        val patch = parts.getOrNull(2)?.toIntOrNull() ?: 1
+        (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
+    }
+
 android {
     namespace = "com.personal.mirror"
     compileSdk = 36
@@ -11,8 +28,8 @@ android {
         applicationId = "com.personal.mirror"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
         vectorDrawables.useSupportLibrary = true
     }
 
