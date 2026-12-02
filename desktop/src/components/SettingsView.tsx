@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { Check, Download, ExternalLink, FolderOpen, KeyRound, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { Check, Download, ExternalLink, FolderOpen, KeyRound, Loader2, RefreshCw, RotateCw, Trash2 } from "lucide-react";
 import { api, formatBytes } from "../api";
 import type {
   AppSettings,
   CacheStats,
   DepInstallProgress,
   DependencyStatus,
-  DownloadedUpdate,
+  InstalledUpdate,
   SemanticModelStatus,
   TasteStats,
   TokenStatus,
@@ -30,10 +30,12 @@ interface SettingsViewProps {
   updateInfo: UpdateInfo | null;
   checkingUpdate: boolean;
   updateProgress: UpdateDownloadProgress | null;
-  downloadedUpdate: DownloadedUpdate | null;
+  installedUpdate: InstalledUpdate | null;
+  restartingForUpdate: boolean;
   updateError: string | null;
   onCheckUpdates: () => void;
   onDownloadUpdate: () => void;
+  onRestartForUpdate: () => void;
   onOpenUpdate: (openFolder?: boolean) => void;
   onRecheckDeps: () => void;
   onInstallFfmpeg: () => void;
@@ -106,10 +108,12 @@ export function SettingsView({
   updateInfo,
   checkingUpdate,
   updateProgress,
-  downloadedUpdate,
+  installedUpdate,
+  restartingForUpdate,
   updateError,
   onCheckUpdates,
   onDownloadUpdate,
+  onRestartForUpdate,
   onOpenUpdate,
   onRecheckDeps,
   onInstallFfmpeg,
@@ -659,27 +663,47 @@ export function SettingsView({
                   <div className="flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <div className="text-[13px] font-medium text-[#f4f4f6]">
-                        {updateInfo?.updateAvailable
-                          ? `Mirror v${updateInfo.latestVersion} is available`
-                          : `Installed version v${currentVersion}`}
+                        {installedUpdate?.needsRestart
+                          ? `Mirror v${installedUpdate.version} installed — restart to switch`
+                          : updateInfo?.updateAvailable
+                            ? `Mirror v${updateInfo.latestVersion} is available`
+                            : `Installed version v${currentVersion}`}
                       </div>
                       <div className="font-mono-num text-[11.5px] text-[#5c5c69] truncate">
                         {updateError
                           ? updateError
-                          : downloadedUpdate
-                            ? `Saved to ${downloadedUpdate.filePath}`
-                            : updateInfo?.updateAvailable
-                              ? updateInfo.assetName
-                                ? `${updateInfo.assetName}${updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ""}`
-                                : "Open GitHub Releases to download"
-                              : updateInfo
-                                ? "Up to date with GitHub Releases"
-                                : "Source: github.com/ksaurav24/mirror"}
+                          : installedUpdate
+                            ? installedUpdate.message
+                            : updateProgress?.stage === "installing"
+                              ? "Installing update in the background…"
+                              : updateInfo?.updateAvailable
+                                ? updateInfo.canInstallInPlace
+                                  ? `${updateInfo.assetSize ? `${formatBytes(updateInfo.assetSize)} · ` : ""}Installs in the background`
+                                  : updateInfo.assetName
+                                    ? `${updateInfo.assetName}${updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ""}`
+                                    : "Open GitHub Releases to download"
+                                : updateInfo
+                                  ? "Up to date with GitHub Releases"
+                                  : "Source: github.com/ksaurav24/mirror"}
                       </div>
                     </div>
-                    {updateInfo?.updateAvailable ? (
+                    {installedUpdate?.needsRestart ? (
+                      <button
+                        type="button"
+                        disabled={restartingForUpdate}
+                        onClick={onRestartForUpdate}
+                        className="btn-press h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
+                      >
+                        {restartingForUpdate ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RotateCw className="h-3.5 w-3.5" />
+                        )}
+                        <span>{restartingForUpdate ? "Restarting…" : "Restart now"}</span>
+                      </button>
+                    ) : updateInfo?.updateAvailable ? (
                       <div className="flex items-center gap-2 shrink-0">
-                        {downloadedUpdate ? (
+                        {installedUpdate && !installedUpdate.needsRestart ? (
                           <>
                             <button
                               type="button"
@@ -687,7 +711,7 @@ export function SettingsView({
                               className="btn-press h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                             >
                               <Download className="h-3.5 w-3.5" />
-                              <span>Open installer</span>
+                              <span>Open package</span>
                             </button>
                             <button
                               type="button"
@@ -710,7 +734,15 @@ export function SettingsView({
                             ) : (
                               <Download className="h-3.5 w-3.5" />
                             )}
-                            <span>{updateProgress ? "Downloading…" : "Download"}</span>
+                            <span>
+                              {updateProgress?.stage === "installing"
+                                ? "Installing…"
+                                : updateProgress
+                                  ? "Downloading…"
+                                  : updateInfo.canInstallInPlace
+                                    ? "Install update"
+                                    : "Download"}
+                            </span>
                           </button>
                         ) : null}
                         <a
@@ -743,15 +775,26 @@ export function SettingsView({
                     <div className="space-y-1">
                       <div className="h-1 rounded-full bg-white/[0.08] overflow-hidden">
                         <div
-                          className="h-full bg-[#f4f4f6] transition-[width] duration-150"
-                          style={{ width: `${Math.max(4, updateProgress.progress)}%` }}
+                          className={`h-full bg-[#f4f4f6] transition-[width] duration-150 ${
+                            updateProgress.stage === "installing" ? "animate-pulse" : ""
+                          }`}
+                          style={{
+                            width: `${
+                              updateProgress.stage === "installing"
+                                ? 100
+                                : Math.max(4, updateProgress.progress)
+                            }%`,
+                          }}
                         />
                       </div>
                       <p className="font-mono-num text-[11px] text-[#8a8a98]">
-                        {formatBytes(updateProgress.downloadedBytes)}
-                        {updateProgress.totalBytes
-                          ? ` / ${formatBytes(updateProgress.totalBytes)} (${Math.round(updateProgress.progress)}%)`
-                          : ""}
+                        {updateProgress.stage === "installing"
+                          ? "Applying update in the background…"
+                          : `${formatBytes(updateProgress.downloadedBytes)}${
+                              updateProgress.totalBytes
+                                ? ` / ${formatBytes(updateProgress.totalBytes)} (${Math.round(updateProgress.progress)}%)`
+                                : ""
+                            }`}
                       </p>
                     </div>
                   )}

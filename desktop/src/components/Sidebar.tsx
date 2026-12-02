@@ -35,6 +35,7 @@ interface SidebarProps {
   onOpenSearch: () => void;
   activeDownloadCount: number;
   watchlistCount: number;
+  updateBadge?: "available" | "restart" | null;
   mpvStatus: MpvLiveStatus | null;
   onStopMpv: () => void;
 }
@@ -54,6 +55,7 @@ export const Sidebar = memo(function Sidebar({
   onOpenSearch,
   activeDownloadCount,
   watchlistCount,
+  updateBadge,
   mpvStatus,
   onStopMpv,
 }: SidebarProps) {
@@ -247,15 +249,30 @@ export const Sidebar = memo(function Sidebar({
           {active === "settings" && (
             <span className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-[#e5a93c]" />
           )}
-          <span className="w-10 h-full flex items-center justify-center shrink-0">
+          <span className="w-10 h-full flex items-center justify-center shrink-0 relative">
             <Settings
               className={`h-4 w-4 transition-colors duration-150 ${
                 active === "settings" ? "text-[#f4f4f6]" : "text-[#636370]"
               }`}
             />
+            {updateBadge && (
+              <span
+                className={`absolute top-2 right-2 h-1.5 w-1.5 rounded-full ${
+                  updateBadge === "restart" ? "bg-emerald-400" : "bg-[#e5a93b]"
+                }`}
+              />
+            )}
           </span>
-          <span aria-hidden={collapsed} className={labelClass}>
-            Settings
+          <span
+            aria-hidden={collapsed}
+            className={`${labelClass} flex-1 flex items-center justify-between pr-2.5`}
+          >
+            <span>Settings</span>
+            {updateBadge === "restart" && (
+              <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                Restart
+              </span>
+            )}
           </span>
         </button>
 

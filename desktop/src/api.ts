@@ -5,11 +5,11 @@ import type {
   CacheStats,
   DependencyStatus,
   DiscoverShelf,
-  DownloadedUpdate,
   DownloadRecord,
   EnrichedMetadata,
   EpisodePage,
   Home,
+  InstalledUpdate,
   Ott,
   PlaybackSession,
   RecommendFilterOptions,
@@ -241,8 +241,9 @@ export const api = {
     invoke<SemanticModelStatus>("download_semantic_model"),
   getSystemTheme: () => invoke<SystemTheme | null>("get_system_theme"),
   checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
-  downloadAppUpdate: (downloadUrl: string, fileName: string) =>
-    invoke<DownloadedUpdate>("download_app_update", { downloadUrl, fileName }),
+  downloadAppUpdate: (latestVersion: string, downloadUrl: string, fileName: string) =>
+    invoke<InstalledUpdate>("download_app_update", { latestVersion, downloadUrl, fileName }),
+  restartAppForUpdate: () => invoke<void>("restart_app_for_update"),
   openDownloadedUpdate: (filePath: string, openFolder = false) =>
     invoke<void>("open_downloaded_update", { filePath, openFolder }),
 };

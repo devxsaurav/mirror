@@ -54,6 +54,14 @@ jobs:
         with:
           projectPath: desktop
 
+      - name: Package compact Linux binary tarball for fast in-place updates
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          mkdir -p src-tauri/target/release/bundle/tarball
+          tar -czf "src-tauri/target/release/bundle/tarball/Mirror_${VERSION}_linux_x64.tar.gz" \
+            -C src-tauri/target/release net-mirror-rust
+
       - name: Upload Linux release assets
         uses: actions/upload-artifact@v4
         with:
@@ -62,6 +70,7 @@ jobs:
             desktop/src-tauri/target/release/bundle/appimage/*.AppImage
             desktop/src-tauri/target/release/bundle/deb/*.deb
             desktop/src-tauri/target/release/bundle/rpm/*.rpm
+            desktop/src-tauri/target/release/bundle/tarball/*.tar.gz
           if-no-files-found: ignore
 
   build-desktop-windows:
@@ -198,7 +207,7 @@ jobs:
           files: release-files/*
           body: |
             ### Downloads
-            - **Linux:** `.AppImage`, `.deb`, `.rpm`
+            - **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`
             - **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`
             - **Android:** `Mirror-*-android.apk`
 

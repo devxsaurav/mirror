@@ -146,19 +146,25 @@ export interface UpdateInfo {
   assetName: string | null;
   assetUrl: string | null;
   assetSize: number | null;
+  canInstallInPlace: boolean;
 }
 
 export interface UpdateDownloadProgress {
+  stage: "downloading" | "installing" | "ready";
   fileName: string;
   downloadedBytes: number;
   totalBytes: number | null;
   progress: number;
 }
 
-export interface DownloadedUpdate {
+export interface InstalledUpdate {
+  version: string;
+  mode: "installed" | "staged_windows" | "manual";
   filePath: string;
   fileName: string;
   bytesDownloaded: number;
+  needsRestart: boolean;
+  message: string;
 }
 
 export interface BootstrapInfo {

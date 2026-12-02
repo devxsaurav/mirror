@@ -49,6 +49,7 @@ pub struct AppState {
     pub downloader: Arc<DownloadManager>,
     pub media_controls: Arc<OsMediaControls>,
     pub recommender: Arc<Recommender>,
+    pub pending_update: Arc<updater::PendingUpdateState>,
     pub prefetch_inflight: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -680,27 +681,35 @@ async fn check_for_updates() -> Result<updater::UpdateInfo, String> {
 async fn download_app_update(
     app: AppHandle,
     state: State<'_, AppState>,
+    latest_version: String,
     download_url: String,
     file_name: String,
-) -> Result<updater::DownloadedUpdate, String> {
-    let base_dir = dirs::download_dir()
-        .or_else(|| {
-            state
-                .db
-                .get_settings()
-                .ok()
-                .map(|s| std::path::PathBuf::from(s.download_dir))
-        })
+) -> Result<updater::InstalledUpdate, String> {
+    let base_dir = app
+        .path()
+        .app_cache_dir()
+        .ok()
+        .or_else(dirs::download_dir)
         .unwrap_or_else(std::env::temp_dir)
-        .join("Mirror-Updates");
-    updater::download_update(
+        .join("updates");
+    updater::download_and_install_update(
         &app,
+        &state.pending_update,
         env!("CARGO_PKG_VERSION"),
+        &latest_version,
         &download_url,
         &file_name,
         base_dir,
     )
     .await
+}
+
+#[tauri::command]
+async fn restart_app_for_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    updater::restart_to_apply_update(&app, &state.pending_update)
 }
 
 #[tauri::command]
@@ -768,6 +777,8 @@ pub fn run() {
             // Watch live desktop theme & Liquid Glass state on Linux (no-op on Windows/macOS)
             theme::spawn_theme_watcher(app.handle().clone());
 
+            let pending_update = Arc::new(updater::PendingUpdateState::default());
+
             app.manage(AppState {
                 client,
                 db,
@@ -777,6 +788,7 @@ pub fn run() {
                 downloader,
                 media_controls,
                 recommender,
+                pending_update,
                 prefetch_inflight: Arc::new(Mutex::new(HashSet::new())),
             });
 
@@ -833,8 +845,16 @@ pub fn run() {
             get_system_theme,
             check_for_updates,
             download_app_update,
+            restart_app_for_update,
             open_downloaded_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running NetMirror desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building NetMirror desktop application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    updater::apply_pending_on_exit(&state.pending_update);
+                }
+            }
+        });
 }
