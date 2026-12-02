@@ -1,0 +1,99 @@
+package com.personal.mirror
+
+import android.app.Application
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import com.personal.mirror.data.api.NetMirrorClient
+import com.personal.mirror.data.download.DownloadManager
+import com.personal.mirror.data.local.AppPrefs
+import com.personal.mirror.data.local.LocalRepository
+import com.personal.mirror.data.local.MirrorDatabase
+import com.personal.mirror.player.PreferIpv4Dns
+import com.personal.mirror.player.StreamingConfig
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+@OptIn(UnstableApi::class)
+class MirrorApp : Application(), ImageLoaderFactory {
+    lateinit var prefs: AppPrefs
+        private set
+    lateinit var api: NetMirrorClient
+        private set
+    lateinit var local: LocalRepository
+        private set
+    lateinit var downloads: DownloadManager
+        private set
+    lateinit var httpClient: OkHttpClient
+        private set
+    lateinit var streamHttpClient: OkHttpClient
+        private set
+    lateinit var bandwidthMeter: DefaultBandwidthMeter
+        private set
+    val mediaCache: SimpleCache? by lazy {
+        runCatching { StreamingConfig.createMediaCache(this) }.getOrNull()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        prefs = AppPrefs(this)
+        httpClient = NetMirrorClient.defaultHttpClient()
+        streamHttpClient = StreamingConfig.createStreamHttpClient()
+        bandwidthMeter = StreamingConfig.createBandwidthMeter(this)
+        api = NetMirrorClient(
+            configProvider = { prefs.currentApiConfig() },
+            tokenProvider = { prefs.currentToken() },
+            http = httpClient,
+        )
+        val database = MirrorDatabase(this)
+        local = LocalRepository(database)
+        downloads = DownloadManager(
+            context = this,
+            db = database,
+            api = api,
+            prefs = prefs,
+        )
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        val imageHttp = OkHttpClient.Builder()
+            .dns(PreferIpv4Dns)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header("Referer", prefs.currentApiConfig().streamReferer)
+                    .build()
+                chain.proceed(req)
+            }
+            .build()
+
+        return ImageLoader.Builder(this)
+            .okHttpClient(imageHttp)
+            .respectCacheHeaders(false)
+            .crossfade(180)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(160L * 1024L * 1024L)
+                    .build()
+            }
+            .build()
+    }
+
+    companion object {
+        lateinit var instance: MirrorApp
+            private set
+    }
+}

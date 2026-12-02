@@ -1,0 +1,1146 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  ArrowLeft,
+  Bookmark,
+  Check,
+  CheckCircle2,
+  Circle,
+  Download,
+  ExternalLink,
+  HardDrive,
+  Loader2,
+  Pause,
+  Play,
+  Star,
+  Tv,
+  X,
+} from "lucide-react";
+import { api, formatTime, parseRuntimeSeconds, proxyImg } from "../api";
+import type {
+  ActivePlaybackTarget,
+  AppSettings,
+  DownloadRecord,
+  EnrichedMetadata,
+  Episode,
+  Ott,
+  Season,
+  TitleBundle,
+  WatchProgress,
+} from "../types";
+import { MediaImage } from "./MediaImage";
+import { MoreLikeThisSection } from "./MoreLikeThisSection";
+import { OttBadge } from "./OttBadge";
+import { Select } from "./Select";
+
+function pickInitialSeasonId(
+  seasons: Season[],
+  progress: Record<string, WatchProgress>,
+  fallbackSeasonId: string,
+): string {
+  if (seasons.length === 0) return fallbackSeasonId;
+
+  // 1. Resume the most recently watched season for this show
+  let latest: WatchProgress | null = null;
+  for (const p of Object.values(progress)) {
+    if (!latest || p.updatedAt > latest.updatedAt) {
+      latest = p;
+    }
+  }
+  if (latest) {
+    if (latest.seasonId && seasons.some((s) => s.id === latest!.seasonId)) {
+      return latest.seasonId;
+    }
+    const m = latest.epLabel.match(/^S(\d+)/i);
+    if (m) {
+      const sNum = parseInt(m[1], 10);
+      const matched = seasons.find((s) => s.number === sNum);
+      if (matched) return matched.id;
+    }
+  }
+
+  // 2. Otherwise always start from Season 1 (or lowest numbered season)
+  const seasonOne = seasons.find((s) => s.number === 1);
+  if (seasonOne) return seasonOne.id;
+  const lowest = [...seasons].sort((a, b) => a.number - b.number)[0];
+  return lowest?.id || fallbackSeasonId;
+}
+
+interface DownloadItemReq {
+  ott: Ott;
+  titleId: string;
+  contentId: string;
+  title: string;
+  epLabel: string;
+  poster: string;
+  durationHintSec: number;
+}
+
+interface TitleDetailViewProps {
+  ott: Ott;
+  titleId: string;
+  proxyBaseUrl: string;
+  settings: AppSettings;
+  downloads: DownloadRecord[];
+  mpvAvailable: boolean;
+  ffmpegAvailable: boolean;
+  onBack: () => void;
+  onOpenTitle: (ott: Ott, id: string) => void;
+  onPlay: (target: ActivePlaybackTarget, forceMpv?: boolean) => void;
+  onEnqueueDownload: (req: DownloadItemReq) => void;
+  onEnqueueDownloadBatch: (items: DownloadItemReq[], label: string) => void;
+  onPauseDownload: (id: string) => void;
+  onResumeDownload: (id: string) => void;
+  onCancelDownload: (id: string) => void;
+  onWatchlistChanged: () => void;
+  onProgressChanged: () => void;
+  onToast: (msg: string) => void;
+}
+
+export function TitleDetailView({
+  ott,
+  titleId,
+  proxyBaseUrl,
+  settings,
+  downloads,
+  mpvAvailable,
+  ffmpegAvailable,
+  onBack,
+  onOpenTitle,
+  onPlay,
+  onEnqueueDownload,
+  onEnqueueDownloadBatch,
+  onPauseDownload,
+  onResumeDownload,
+  onCancelDownload,
+  onWatchlistChanged,
+  onProgressChanged,
+  onToast,
+}: TitleDetailViewProps) {
+  const [bundle, setBundle] = useState<TitleBundle | null>(null);
+  const [progressMap, setProgressMap] = useState<Record<string, WatchProgress>>({});
+  const [episodes, setEpisodes] = useState<Episode[]>([]);
+  const [selectedSeasonId, setSelectedSeasonId] = useState<string>("");
+  const [nextPage, setNextPage] = useState<number | null>(null);
+  const [loadingSeason, setLoadingSeason] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [inWatchlist, setInWatchlist] = useState(false);
+  const [meta, setMeta] = useState<EnrichedMetadata | null>(null);
+  const [queueingBulk, setQueueingBulk] = useState<"season" | "show" | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    setMeta(null);
+
+    api
+      .getTitle(ott, titleId)
+      .then((res) => {
+        if (!active) return;
+        const sortedSeasons = [...res.detail.seasons].sort(
+          (a, b) => a.number - b.number,
+        );
+        const normalizedBundle: TitleBundle = {
+          ...res,
+          detail: {
+            ...res.detail,
+            seasons: sortedSeasons,
+          },
+        };
+        setBundle(normalizedBundle);
+        setProgressMap(res.progress);
+        setInWatchlist(res.inWatchlist);
+
+        if (res.detail.type === "series" && sortedSeasons.length > 0) {
+          const desiredSeasonId = pickInitialSeasonId(
+            sortedSeasons,
+            res.progress,
+            res.detail.seasonId,
+          );
+          setSelectedSeasonId(desiredSeasonId);
+          if (desiredSeasonId && desiredSeasonId !== res.detail.seasonId) {
+            setEpisodes([]);
+            setNextPage(null);
+            setLoadingSeason(true);
+            api
+              .getSeason(ott, desiredSeasonId, 1)
+              .then((page) => {
+                if (!active) return;
+                setEpisodes(page.items);
+                setNextPage(page.nextPage);
+              })
+              .catch(() => {
+                if (!active) return;
+                // Fallback to whatever post.php returned if season fetch fails
+                setSelectedSeasonId(res.detail.seasonId);
+                setEpisodes(res.detail.episodes?.items ?? []);
+                setNextPage(res.detail.episodes?.nextPage ?? null);
+              })
+              .finally(() => active && setLoadingSeason(false));
+          } else {
+            setEpisodes(res.detail.episodes?.items ?? []);
+            setNextPage(res.detail.episodes?.nextPage ?? null);
+          }
+        } else {
+          setSelectedSeasonId(res.detail.seasonId);
+          setEpisodes(res.detail.episodes?.items ?? []);
+          setNextPage(res.detail.episodes?.nextPage ?? null);
+        }
+
+        if (settings.tmdbApiKey) {
+          api
+            .getEnrichedMetadata(res.detail.title, res.detail.year, res.detail.type)
+            .then((m) => active && setMeta(m))
+            .catch(() => {});
+        }
+      })
+      .catch((e) => active && setError(String(e)))
+      .finally(() => active && setLoading(false));
+
+    return () => {
+      active = false;
+    };
+  }, [ott, titleId, settings.tmdbApiKey]);
+
+  const handleSelectSeason = async (seasonId: string) => {
+    setSelectedSeasonId(seasonId);
+    setLoadingSeason(true);
+    try {
+      const page = await api.getSeason(ott, seasonId, 1);
+      setEpisodes(page.items);
+      setNextPage(page.nextPage);
+    } catch (e) {
+      onToast(`Failed to load season: ${e}`);
+    } finally {
+      setLoadingSeason(false);
+    }
+  };
+
+  const handleLoadMoreEpisodes = async () => {
+    if (!nextPage || !selectedSeasonId) return;
+    setLoadingSeason(true);
+    try {
+      const page = await api.getSeason(ott, selectedSeasonId, nextPage);
+      setEpisodes((prev) => [...prev, ...page.items]);
+      setNextPage(page.nextPage);
+    } catch (e) {
+      onToast(`Failed to load episodes: ${e}`);
+    } finally {
+      setLoadingSeason(false);
+    }
+  };
+
+  const detailOtt = bundle?.detail.ott ?? ott;
+  const detailId = bundle?.detail.id ?? titleId;
+
+  const { completedDownloadByContent, activeDownloadByContent, showActiveDownloads } =
+    useMemo(() => {
+      const completed = new Map<string, DownloadRecord>();
+      const active = new Map<string, DownloadRecord>();
+      const showActive: DownloadRecord[] = [];
+      for (const d of downloads) {
+        if (d.ott !== detailOtt) continue;
+        if (d.status === "completed" && d.fileExists) {
+          completed.set(d.contentId, d);
+        } else if (
+          d.status === "downloading" ||
+          d.status === "queued" ||
+          d.status === "paused"
+        ) {
+          if (!active.has(d.contentId)) {
+            active.set(d.contentId, d);
+          }
+          if (d.titleId === detailId) {
+            showActive.push(d);
+          }
+        }
+      }
+      return {
+        completedDownloadByContent: completed,
+        activeDownloadByContent: active,
+        showActiveDownloads: showActive,
+      };
+    }, [downloads, detailOtt, detailId]);
+
+  if (loading) {
+    return (
+      <div className="h-full overflow-hidden">
+        <div className="h-[440px] w-full skeleton-shimmer" />
+        <div className="px-8 pt-6 space-y-3">
+          {[0, 1, 2].map((i) => (
+            <div
+              key={i}
+              className="h-22 rounded-xl skeleton-shimmer border border-white/[0.05]"
+            />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !bundle) {
+    return (
+      <div className="h-full p-8 space-y-4">
+        <button
+          type="button"
+          onClick={onBack}
+          className="btn-press h-9 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[13px] text-[#e4e4ec] inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>Back</span>
+        </button>
+        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[13.5px] text-rose-200">
+          {error || "Title could not be loaded."}
+        </div>
+      </div>
+    );
+  }
+
+  const { detail, trackPref, skipRange } = bundle;
+  const activeSeason = detail.seasons.find((s) => s.id === selectedSeasonId);
+  const seasonNum = activeSeason?.number ?? 1;
+
+  const fetchAllSeasonEpisodes = async (s: Season): Promise<Episode[]> => {
+    let items: Episode[] = [];
+    let pageNum: number | null = 1;
+    if (s.id === selectedSeasonId && episodes.length > 0) {
+      items = [...episodes];
+      pageNum = nextPage;
+    }
+    while (pageNum !== null) {
+      const page = await api.getSeason(detail.ott, s.id, pageNum);
+      items.push(...page.items);
+      pageNum = page.nextPage;
+    }
+    // Deduplicate by id in case of overlapping pagination
+    const seen = new Set<string>();
+    return items.filter((ep) => {
+      if (seen.has(ep.id)) return false;
+      seen.add(ep.id);
+      return true;
+    });
+  };
+
+  const handleDownloadSeason = async () => {
+    if (!activeSeason || queueingBulk) return;
+    setQueueingBulk("season");
+    try {
+      const allEps = await fetchAllSeasonEpisodes(activeSeason);
+      const reqs: DownloadItemReq[] = allEps
+        .filter(
+          (ep) =>
+            !completedDownloadByContent.has(ep.id) &&
+            !activeDownloadByContent.has(ep.id),
+        )
+        .map((ep, idx) => ({
+          ott: detail.ott,
+          titleId: detail.id,
+          contentId: ep.id,
+          title: detail.title,
+          epLabel: `S${activeSeason.number} E${ep.num || idx + 1}`,
+          poster: ep.still || detail.poster,
+          durationHintSec: parseRuntimeSeconds(ep.runtime),
+        }));
+      onEnqueueDownloadBatch(reqs, activeSeason.label);
+    } catch (e) {
+      onToast(`Failed to prepare season download: ${e}`);
+    } finally {
+      setQueueingBulk(null);
+    }
+  };
+
+  const handleDownloadEntireShow = async () => {
+    if (detail.seasons.length === 0 || queueingBulk) return;
+    setQueueingBulk("show");
+    try {
+      // Fetch all seasons in parallel for fast bulk queueing
+      const perSeason = await Promise.all(
+        detail.seasons.map(async (s) => ({
+          season: s,
+          eps: await fetchAllSeasonEpisodes(s),
+        })),
+      );
+      const reqs: DownloadItemReq[] = [];
+      for (const { season, eps } of perSeason) {
+        eps.forEach((ep, idx) => {
+          if (
+            completedDownloadByContent.has(ep.id) ||
+            activeDownloadByContent.has(ep.id)
+          ) {
+            return;
+          }
+          reqs.push({
+            ott: detail.ott,
+            titleId: detail.id,
+            contentId: ep.id,
+            title: detail.title,
+            epLabel: `S${season.number} E${ep.num || idx + 1}`,
+            poster: ep.still || detail.poster,
+            durationHintSec: parseRuntimeSeconds(ep.runtime),
+          });
+        });
+      }
+      onEnqueueDownloadBatch(reqs, detail.title);
+    } catch (e) {
+      onToast(`Failed to prepare show download: ${e}`);
+    } finally {
+      setQueueingBulk(null);
+    }
+  };
+
+  const buildEpisodeTarget = (idx: number): ActivePlaybackTarget => {
+    const ep = episodes[idx];
+    const next = episodes[idx + 1];
+    const prog = progressMap[ep.id];
+    const epLabel = `S${seasonNum} E${ep.num || idx + 1}`;
+    const offlineDl = completedDownloadByContent.get(ep.id);
+    return {
+      ott: detail.ott,
+      titleId: detail.id,
+      contentId: ep.id,
+      seasonId: selectedSeasonId,
+      title: detail.title,
+      epLabel,
+      epTitle: ep.title,
+      poster: detail.poster,
+      backdrop: ep.still || detail.backdrop,
+      startSec: prog && !prog.completed ? prog.positionSec : 0,
+      offlineDownloadId: offlineDl?.id,
+      nextEpisode: next
+        ? {
+            contentId: next.id,
+            seasonId: selectedSeasonId,
+            epLabel: `S${seasonNum} E${next.num || idx + 2}`,
+            epTitle: next.title,
+          }
+        : undefined,
+      trackPref,
+      skipRange,
+    };
+  };
+
+  const primaryTarget = (): ActivePlaybackTarget => {
+    if (detail.type === "series" && episodes.length > 0) {
+      let resumeIdx = 0;
+      let latestTs = 0;
+      episodes.forEach((ep, idx) => {
+        const p = progressMap[ep.id];
+        if (p && p.updatedAt > latestTs) {
+          latestTs = p.updatedAt;
+          resumeIdx = p.completed && idx + 1 < episodes.length ? idx + 1 : idx;
+        }
+      });
+      return buildEpisodeTarget(resumeIdx);
+    }
+
+    const movieProg = progressMap[detail.id];
+    const offlineDl = completedDownloadByContent.get(detail.id);
+    return {
+      ott: detail.ott,
+      titleId: detail.id,
+      contentId: detail.id,
+      seasonId: "",
+      title: detail.title,
+      epLabel: "",
+      epTitle: "",
+      poster: detail.poster,
+      backdrop: detail.backdrop,
+      startSec: movieProg && !movieProg.completed ? movieProg.positionSec : 0,
+      offlineDownloadId: offlineDl?.id,
+      trackPref,
+      skipRange,
+    };
+  };
+
+  const target = primaryTarget();
+  const primaryOffline = Boolean(target.offlineDownloadId);
+  const primaryCtaLabel =
+    target.startSec > 10
+      ? `Resume ${target.epLabel ? target.epLabel + " · " : ""}${formatTime(target.startSec)}`
+      : detail.type === "series" && target.epLabel
+        ? `Play ${target.epLabel}`
+        : "Play";
+
+  const handleToggleWatchlist = async () => {
+    try {
+      const added = await api.toggleWatchlist({
+        ott: detail.ott,
+        titleId: detail.id,
+        kind: detail.type,
+        title: detail.title,
+        year: detail.year,
+        poster: detail.poster,
+        backdrop: detail.backdrop,
+        addedAt: 0,
+      });
+      setInWatchlist(added);
+      onWatchlistChanged();
+    } catch (e) {
+      onToast(`Watchlist update failed: ${e}`);
+    }
+  };
+
+  const handleToggleEpisodeWatched = async (ep: Episode, idx: number) => {
+    const existing = progressMap[ep.id];
+    const nextCompleted = !(existing?.completed ?? false);
+    const dur = existing?.durationSec || parseRuntimeSeconds(ep.runtime);
+    const updated: WatchProgress = {
+      ott: detail.ott,
+      contentId: ep.id,
+      titleId: detail.id,
+      seasonId: selectedSeasonId,
+      title: detail.title,
+      epLabel: `S${seasonNum} E${ep.num || idx + 1}`,
+      epTitle: ep.title,
+      poster: detail.poster,
+      backdrop: ep.still || detail.backdrop,
+      positionSec: nextCompleted ? dur : 0,
+      durationSec: dur,
+      completed: nextCompleted,
+      updatedAt: Math.floor(Date.now() / 1000),
+    };
+    setProgressMap((prev) => ({ ...prev, [ep.id]: updated }));
+    await api.saveProgress(updated).catch(() => {});
+    onProgressChanged();
+  };
+
+  const displayGenres = meta?.genres.length ? meta.genres : detail.genres;
+  const displayRating =
+    detail.imdbRating || (meta && meta.rating > 0 ? meta.rating.toFixed(1) : "");
+
+  return (
+    <div className="h-full overflow-y-auto pb-20">
+      {/* Full-bleed theatrical backdrop */}
+      <div className="hero-spotlight relative min-h-[460px] flex flex-col justify-between overflow-hidden">
+        {detail.backdrop && (
+          <img
+            src={proxyImg(proxyBaseUrl, detail.backdrop)}
+            alt=""
+            decoding="async"
+            className="animate-hero-img absolute inset-0 w-full h-full object-cover object-[50%_18%]"
+          />
+        )}
+        <div className="absolute inset-0 bg-gradient-to-r from-[#08080a] via-[#08080a]/80 to-[#08080a]/20" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#08080a] via-[#08080a]/30 to-[#08080a]/45" />
+
+        <div className="relative z-10 px-8 pt-5">
+          <button
+            type="button"
+            onClick={onBack}
+            className="btn-press h-8.5 px-3 rounded-lg bg-[#111115]/90 hover:bg-[#1a1a22] border border-white/[0.1] text-[13px] text-[#e4e4ec] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Back</span>
+          </button>
+        </div>
+
+        <div className="relative z-10 px-8 pb-8 pt-20 grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_310px] gap-8 items-end">
+          <div className="space-y-4 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <OttBadge ott={detail.ott} />
+              {displayRating && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#e5a93b]/15 border border-[#e5a93b]/30 text-[#f3ca74] font-mono-num">
+                  <Star className="h-3 w-3 fill-current" />
+                  {displayRating}
+                </span>
+              )}
+              {detail.year && (
+                <span className="font-mono-num text-[#c8c8d2]">{detail.year}</span>
+              )}
+              {detail.rating && (
+                <span className="px-1.5 py-0.5 rounded bg-white/[0.08] font-mono-num text-[11px] text-[#e4e4ec]">
+                  {detail.rating}
+                </span>
+              )}
+              {detail.runtime && (
+                <span className="font-mono-num text-[#9b9ba8]">{detail.runtime}</span>
+              )}
+              {detail.quality && (
+                <span className="px-1.5 py-0.5 rounded border border-white/[0.15] font-mono-num text-[10.5px] text-[#c8c8d2]">
+                  {detail.quality}
+                </span>
+              )}
+            </div>
+
+            <h1 className="font-display text-[38px] leading-[1.06] font-semibold text-[#f4f4f6]">
+              {detail.title}
+            </h1>
+
+            {meta?.tagline && (
+              <p className="text-[13.5px] italic text-[#9b9ba8]">{meta.tagline}</p>
+            )}
+
+            {detail.desc && (
+              <p className="text-[14px] leading-[1.6] text-[#c8c8d2] max-w-[66ch]">
+                {detail.desc}
+              </p>
+            )}
+
+            {displayGenres.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {displayGenres.map((g) => (
+                  <span
+                    key={g}
+                    className="px-2.5 py-0.5 rounded-full text-[11.5px] bg-white/[0.06] text-[#c8c8d2]"
+                  >
+                    {g}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => onPlay(target, false)}
+                className="btn-press h-10 px-5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold text-[13.5px] inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Play className="h-3.5 w-3.5 fill-current translate-x-[1px]" />
+                <span>{primaryCtaLabel}</span>
+                {primaryOffline && (
+                  <span className="ml-0.5 px-1.5 py-0.5 rounded bg-black/10 text-[10.5px] font-mono-num">
+                    Offline
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleWatchlist}
+                className={`btn-press h-10 px-4 rounded-lg border text-[13px] font-medium inline-flex items-center gap-2 cursor-pointer ${
+                  inWatchlist
+                    ? "bg-white/[0.12] border-white/[0.2] text-[#f4f4f6]"
+                    : "bg-[#121217]/90 hover:bg-[#1a1a22] border-white/[0.1] text-[#d4d4dc]"
+                }`}
+              >
+                {inWatchlist ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <Bookmark className="h-3.5 w-3.5" />
+                )}
+                <span>{inWatchlist ? "In Watchlist" : "Watchlist"}</span>
+              </button>
+
+              {ffmpegAvailable &&
+                (() => {
+                  // Movie: show live inline download progress + Pause/Resume/Cancel
+                  if (detail.type === "movie") {
+                    const activeDl = activeDownloadByContent.get(detail.id);
+                    if (activeDl) {
+                      const isPaused = activeDl.status === "paused";
+                      const pct = Math.round(activeDl.progress);
+                      return (
+                        <div className="relative h-10 rounded-lg bg-[#121217]/95 border border-white/[0.12] overflow-hidden inline-flex items-center">
+                          <div
+                            className="absolute inset-y-0 left-0 bg-[#e5a93c]/20 pointer-events-none transition-[width] duration-200"
+                            style={{ width: `${Math.max(4, pct)}%` }}
+                          />
+                          <div className="relative flex items-center gap-2 pl-3.5 pr-1.5">
+                            <span className="font-mono-num text-[12.5px] font-medium text-[#f4f4f6]">
+                              {isPaused
+                                ? `Paused · ${pct}%`
+                                : activeDl.status === "queued"
+                                  ? "Queued…"
+                                  : pct >= 96
+                                    ? "Remuxing…"
+                                    : `Downloading ${pct}%`}
+                            </span>
+                            <button
+                              type="button"
+                              title={isPaused ? "Resume download" : "Pause download"}
+                              onClick={() =>
+                                isPaused
+                                  ? onResumeDownload(activeDl.id)
+                                  : onPauseDownload(activeDl.id)
+                              }
+                              className="btn-press h-7 w-7 rounded-md bg-white/[0.08] hover:bg-white/[0.16] text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+                            >
+                              {isPaused ? (
+                                <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
+                              ) : (
+                                <Pause className="h-3 w-3 fill-current" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              title="Cancel download"
+                              onClick={() => onCancelDownload(activeDl.id)}
+                              className="btn-press h-7 w-7 rounded-md bg-white/[0.06] hover:bg-rose-500/25 text-[#9b9ba8] hover:text-rose-200 flex items-center justify-center cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+                    if (primaryOffline) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onEnqueueDownload({
+                            ott: detail.ott,
+                            titleId: detail.id,
+                            contentId: target.contentId,
+                            title: detail.title,
+                            epLabel: "",
+                            poster: detail.poster,
+                            durationHintSec: parseRuntimeSeconds(detail.runtime),
+                          })
+                        }
+                        className="btn-press h-10 px-4 rounded-lg bg-[#121217]/90 hover:bg-[#1a1a22] border border-white/[0.1] text-[13px] font-medium text-[#d4d4dc] inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Download</span>
+                      </button>
+                    );
+                  }
+
+                  // Series: show live aggregate download pill when episodes are active, plus Download Show
+                  const hasActiveShow = showActiveDownloads.length > 0;
+                  const runningShow = showActiveDownloads.filter(
+                    (d) => d.status === "downloading" || d.status === "queued",
+                  );
+                  const allPaused = hasActiveShow && runningShow.length === 0;
+                  const avgPct = hasActiveShow
+                    ? Math.round(
+                        showActiveDownloads.reduce((s, d) => s + d.progress, 0) /
+                          showActiveDownloads.length,
+                      )
+                    : 0;
+
+                  return (
+                    <>
+                      {hasActiveShow ? (
+                        <div className="relative h-10 rounded-lg bg-[#121217]/95 border border-white/[0.12] overflow-hidden inline-flex items-center">
+                          <div
+                            className="absolute inset-y-0 left-0 bg-[#e5a93c]/20 pointer-events-none transition-[width] duration-200"
+                            style={{ width: `${Math.max(4, avgPct)}%` }}
+                          />
+                          <div className="relative flex items-center gap-2 pl-3.5 pr-1.5">
+                            <span className="font-mono-num text-[12.5px] font-medium text-[#f4f4f6]">
+                              {allPaused
+                                ? `Paused · ${showActiveDownloads.length} ep${showActiveDownloads.length > 1 ? "s" : ""}`
+                                : `Downloading ${showActiveDownloads.length} ep${showActiveDownloads.length > 1 ? "s" : ""} · ${avgPct}%`}
+                            </span>
+                            <button
+                              type="button"
+                              title={allPaused ? "Resume all" : "Pause all"}
+                              onClick={() => {
+                                if (allPaused) {
+                                  showActiveDownloads.forEach((d) => onResumeDownload(d.id));
+                                } else {
+                                  runningShow.forEach((d) => onPauseDownload(d.id));
+                                }
+                              }}
+                              className="btn-press h-7 w-7 rounded-md bg-white/[0.08] hover:bg-white/[0.16] text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+                            >
+                              {allPaused ? (
+                                <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
+                              ) : (
+                                <Pause className="h-3 w-3 fill-current" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              title="Cancel all downloads for this show"
+                              onClick={() =>
+                                showActiveDownloads.forEach((d) => onCancelDownload(d.id))
+                              }
+                              className="btn-press h-7 w-7 rounded-md bg-white/[0.06] hover:bg-rose-500/25 text-[#9b9ba8] hover:text-rose-200 flex items-center justify-center cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={queueingBulk !== null}
+                          onClick={handleDownloadEntireShow}
+                          className="btn-press h-10 px-4 rounded-lg bg-[#121217]/90 hover:bg-[#1a1a22] border border-white/[0.1] text-[13px] font-medium text-[#d4d4dc] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                        >
+                          {queueingBulk === "show" ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {queueingBulk === "show"
+                              ? "Preparing…"
+                              : detail.seasons.length > 1
+                                ? `Download show (${detail.seasons.length}S)`
+                                : "Download show"}
+                          </span>
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
+
+              {mpvAvailable && (
+                <button
+                  type="button"
+                  onClick={() => onPlay(target, true)}
+                  className="btn-press h-10 px-4 rounded-lg bg-[#121217]/90 hover:bg-[#1a1a22] border border-white/[0.1] text-[13px] font-medium text-[#d4d4dc] inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Tv className="h-3.5 w-3.5" />
+                  <span>Open in mpv</span>
+                </button>
+              )}
+
+              {meta?.trailerKey && (
+                <a
+                  href={`https://www.youtube.com/watch?v=${meta.trailerKey}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-press h-10 px-4 rounded-lg bg-[#121217]/90 hover:bg-[#1a1a22] border border-white/[0.1] text-[13px] font-medium text-[#d4d4dc] inline-flex items-center gap-2"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Trailer</span>
+                </a>
+              )}
+            </div>
+          </div>
+
+          {(detail.moreDetails.length > 0 || detail.langs.length > 0) && (
+            <aside className="rounded-xl bg-[#0e0e13]/92 border border-white/[0.08] p-4 space-y-2.5 text-[12.5px]">
+              {detail.langs.length > 0 && (
+                <div>
+                  <span className="text-[#636370] block mb-0.5">Audio</span>
+                  <span className="text-[#d4d4dc]">
+                    {detail.langs.map((l) => l.label).join(", ")}
+                  </span>
+                </div>
+              )}
+              {detail.moreDetails.slice(0, 4).map((d) => (
+                <div key={d.key}>
+                  <span className="text-[#636370] block mb-0.5">{d.key}</span>
+                  <span className="text-[#d4d4dc] line-clamp-2">{d.value}</span>
+                </div>
+              ))}
+            </aside>
+          )}
+        </div>
+      </div>
+
+      {/* Body sections */}
+      <div className="px-8 pt-4 space-y-10">
+        {detail.type === "series" && (
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.065] pb-3">
+              <div className="flex items-baseline gap-2.5">
+                <h2 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
+                  Episodes
+                </h2>
+                <span className="font-mono-num text-[12px] text-[#5c5c69]">
+                  {episodes.length}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                {ffmpegAvailable && detail.seasons.length > 1 && activeSeason && (
+                  <button
+                    type="button"
+                    disabled={queueingBulk !== null}
+                    onClick={handleDownloadSeason}
+                    className="btn-press h-8 px-3 rounded-lg bg-[#111115] hover:bg-[#1a1a22] border border-white/[0.08] text-[12px] font-medium text-[#d4d4dc] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {queueingBulk === "season" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {queueingBulk === "season"
+                        ? "Queueing…"
+                        : `Download ${activeSeason.label}`}
+                    </span>
+                  </button>
+                )}
+
+                {detail.seasons.length > 5 ? (
+                  <Select
+                    ariaLabel="Select season"
+                    value={selectedSeasonId}
+                    onChange={handleSelectSeason}
+                    minWidth={172}
+                    options={detail.seasons.map((s) => ({
+                      value: s.id,
+                      label: s.label,
+                      hint: s.episodes > 0 ? `${s.episodes} eps` : undefined,
+                    }))}
+                  />
+                ) : detail.seasons.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {detail.seasons.map((s) => {
+                      const active = s.id === selectedSeasonId;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => handleSelectSeason(s.id)}
+                          className={`btn-press h-7.5 px-3 rounded-md text-[12.5px] font-medium cursor-pointer ${
+                            active
+                              ? "bg-[#f4f4f6] text-[#08080a]"
+                              : "bg-[#111115] border border-white/[0.07] text-[#9b9ba8] hover:text-[#f4f4f6]"
+                          }`}
+                        >
+                          {s.label}
+                          {s.episodes > 0 ? ` · ${s.episodes}` : ""}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            {loadingSeason && episodes.length === 0 ? (
+              <div className="space-y-2.5">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="h-24 rounded-xl bg-[#111115]" />
+                ))}
+              </div>
+            ) : (
+              <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.07] overflow-hidden">
+                {episodes.map((ep, idx) => {
+                  const epProg = progressMap[ep.id];
+                  const pct =
+                    epProg && epProg.durationSec > 0
+                      ? Math.min(100, (epProg.positionSec / epProg.durationSec) * 100)
+                      : 0;
+                  const epTarget = buildEpisodeTarget(idx);
+                  return (
+                    <div
+                      key={ep.id}
+                      className="card-tile flex items-center gap-4 p-3.5 hover:bg-white/[0.025] transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onPlay(epTarget, false)}
+                        className="relative w-[176px] aspect-video shrink-0 rounded-lg overflow-hidden border border-white/[0.08] cursor-pointer"
+                      >
+                        <MediaImage
+                          proxyBaseUrl={proxyBaseUrl}
+                          src={ep.still || detail.backdrop}
+                          alt={ep.title}
+                          fallbackLabel={`E${ep.num || idx + 1}`}
+                        />
+                        <div className="card-overlay absolute inset-0 bg-black/40 flex items-center justify-center">
+                          <span className="card-overlay-pill h-9 w-9 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
+                            <Play className="h-3.5 w-3.5 fill-current translate-x-[1px]" />
+                          </span>
+                        </div>
+                        {pct > 0 && (
+                          <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-white/20">
+                            <div
+                              className="h-full bg-[#e5a93b]"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onPlay(epTarget, false)}
+                        className="flex-1 min-w-0 text-left space-y-1 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono-num text-[11.5px] text-[#9b9ba8]">
+                            E{String(ep.num || idx + 1).padStart(2, "0")}
+                          </span>
+                          <span className="text-[14px] font-medium text-[#f4f4f6] truncate">
+                            {ep.title || `Episode ${ep.num || idx + 1}`}
+                          </span>
+                          {epProg?.completed && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] bg-emerald-500/15 text-emerald-300 shrink-0">
+                              <Check className="h-3 w-3" />
+                              Watched
+                            </span>
+                          )}
+                          {epTarget.offlineDownloadId && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] bg-white/[0.08] text-[#d4d4dc] shrink-0">
+                              <HardDrive className="h-2.5 w-2.5" />
+                              Downloaded
+                            </span>
+                          )}
+                        </div>
+                        {ep.desc && (
+                          <p className="text-[12.5px] leading-relaxed text-[#8a8a98] line-clamp-2 max-w-[72ch]">
+                            {ep.desc}
+                          </p>
+                        )}
+                      </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {ep.runtime && (
+                          <span className="font-mono-num text-[11.5px] text-[#636370] mr-2">
+                            {ep.runtime}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          title={epProg?.completed ? "Mark as unwatched" : "Mark as watched"}
+                          onClick={() => handleToggleEpisodeWatched(ep, idx)}
+                          className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.08] text-[#636370] hover:text-emerald-300 flex items-center justify-center cursor-pointer"
+                        >
+                          {epProg?.completed ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                          ) : (
+                            <Circle className="h-4 w-4" />
+                          )}
+                        </button>
+                        {ffmpegAvailable &&
+                          !epTarget.offlineDownloadId &&
+                          (() => {
+                            const epDl = activeDownloadByContent.get(ep.id);
+                            if (epDl) {
+                              const isPaused = epDl.status === "paused";
+                              const epPct = Math.round(epDl.progress);
+                              return (
+                                <div className="relative h-8 rounded-lg bg-[#0d0d12] border border-white/[0.1] overflow-hidden inline-flex items-center">
+                                  <div
+                                    className="absolute inset-y-0 left-0 bg-[#e5a93c]/20 pointer-events-none transition-[width] duration-200"
+                                    style={{ width: `${Math.max(4, epPct)}%` }}
+                                  />
+                                  <div className="relative flex items-center gap-1 pl-2.5 pr-1">
+                                    <span className="font-mono-num text-[11px] text-[#e4e4ec] min-w-[44px]">
+                                      {isPaused
+                                        ? `Paused`
+                                        : epDl.status === "queued"
+                                          ? "Queued"
+                                          : epPct >= 96
+                                            ? "Mux…"
+                                            : `${epPct}%`}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      title={isPaused ? "Resume download" : "Pause download"}
+                                      onClick={() =>
+                                        isPaused
+                                          ? onResumeDownload(epDl.id)
+                                          : onPauseDownload(epDl.id)
+                                      }
+                                      className="btn-press h-6 w-6 rounded hover:bg-white/[0.12] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
+                                    >
+                                      {isPaused ? (
+                                        <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
+                                      ) : (
+                                        <Pause className="h-3 w-3 fill-current" />
+                                      )}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Cancel download"
+                                      onClick={() => onCancelDownload(epDl.id)}
+                                      className="btn-press h-6 w-6 rounded hover:bg-rose-500/25 text-[#8a8a98] hover:text-rose-200 flex items-center justify-center cursor-pointer"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            }
+                            return (
+                              <button
+                                type="button"
+                                title="Download episode"
+                                onClick={() =>
+                                  onEnqueueDownload({
+                                    ott: detail.ott,
+                                    titleId: detail.id,
+                                    contentId: ep.id,
+                                    title: detail.title,
+                                    epLabel: epTarget.epLabel,
+                                    poster: ep.still || detail.poster,
+                                    durationHintSec: parseRuntimeSeconds(ep.runtime),
+                                  })
+                                }
+                                className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.08] text-[#8a8a98] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                              </button>
+                            );
+                          })()}
+                        {mpvAvailable && (
+                          <button
+                            type="button"
+                            title="Open episode in mpv"
+                            onClick={() => onPlay(epTarget, true)}
+                            className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.08] text-[#8a8a98] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+                          >
+                            <Tv className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {nextPage && (
+              <div>
+                <button
+                  type="button"
+                  onClick={handleLoadMoreEpisodes}
+                  disabled={loadingSeason}
+                  className="btn-press h-9 px-4 rounded-lg bg-[#111115] hover:bg-[#18181f] border border-white/[0.08] text-[13px] font-medium text-[#e4e4ec] cursor-pointer disabled:opacity-50"
+                >
+                  {loadingSeason ? "Loading..." : "Load more episodes"}
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+
+        {meta && meta.cast.length > 0 && (
+          <section className="space-y-3">
+            <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
+              Cast
+            </h2>
+            <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-1">
+              {meta.cast.map((c) => (
+                <div key={c.name} className="w-[124px] shrink-0 space-y-1.5">
+                  <div className="w-[124px] h-[154px] rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07]">
+                    {c.profile ? (
+                      <MediaImage
+                        proxyBaseUrl={proxyBaseUrl}
+                        src={c.profile}
+                        alt={c.name}
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-[20px] font-display text-[#5c5c69]">
+                        {c.name.slice(0, 1)}
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-[12.5px] font-medium text-[#e4e4ec] truncate">
+                    {c.name}
+                  </p>
+                  {c.character && (
+                    <p className="text-[11px] text-[#636370] truncate">
+                      {c.character}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <MoreLikeThisSection
+          detail={detail}
+          proxyBaseUrl={proxyBaseUrl}
+          smartEnabled={settings.smartRecommendations}
+          defaultPersonalize={settings.personalizeRecommendations}
+          onOpenTitle={onOpenTitle}
+          onToast={onToast}
+        />
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,911 @@
+package com.personal.mirror
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.personal.mirror.data.api.EpisodeItem
+import com.personal.mirror.data.api.Ott
+import com.personal.mirror.data.api.SeasonInfo
+import com.personal.mirror.data.api.TitleDetail
+import com.personal.mirror.data.download.DownloadEntry
+import com.personal.mirror.data.download.DownloadForegroundService
+import com.personal.mirror.data.download.DownloadStatus
+import com.personal.mirror.data.download.EnqueueDownloadSpec
+import com.personal.mirror.data.download.PublicMediaStorage
+import com.personal.mirror.data.local.NextEpisodeResolution
+import com.personal.mirror.data.local.WatchHistoryEntry
+import com.personal.mirror.data.local.resolveNextEpisodeFromApi
+import com.personal.mirror.player.PlayerActivity
+import com.personal.mirror.player.TrackLogic
+import com.personal.mirror.ui.components.DownloadItemActionSheet
+import com.personal.mirror.ui.components.DownloadOptionsBottomSheet
+import com.personal.mirror.ui.components.OtpBottomSheet
+import com.personal.mirror.ui.components.SettingsBottomSheet
+import com.personal.mirror.ui.screens.DetailScreen
+import com.personal.mirror.ui.screens.DownloadsScreen
+import com.personal.mirror.ui.screens.HomeScreen
+import com.personal.mirror.ui.screens.LibraryScreen
+import com.personal.mirror.ui.screens.PlayRequest
+import com.personal.mirror.ui.screens.SearchScreen
+import com.personal.mirror.ui.theme.MirrorColors
+import com.personal.mirror.ui.theme.MirrorTheme
+import kotlinx.coroutines.launch
+
+private enum class MainTab(val label: String, val icon: ImageVector) {
+    HOME("Home", Icons.Rounded.Home),
+    SEARCH("Search", Icons.Rounded.Search),
+    DOWNLOADS("Downloads", Icons.Rounded.Download),
+    LIBRARY("Library", Icons.Rounded.CollectionsBookmark),
+}
+
+private data class DetailRoute(val ott: Ott, val id: String)
+
+private sealed class PendingDownloadRequest {
+    data class Movie(val detail: TitleDetail) : PendingDownloadRequest()
+    data class Episode(
+        val detail: TitleDetail,
+        val season: SeasonInfo,
+        val episode: EpisodeItem,
+    ) : PendingDownloadRequest()
+
+    data class Season(
+        val detail: TitleDetail,
+        val season: SeasonInfo,
+        val loadedEpisodes: List<EpisodeItem>,
+    ) : PendingDownloadRequest()
+}
+
+class MainActivity : ComponentActivity() {
+    private var openDownloadsNonce by mutableIntStateOf(0)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra(DownloadForegroundService.EXTRA_OPEN_DOWNLOADS, false) == true) {
+            openDownloadsNonce++
+        }
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
+        setContent {
+            MirrorTheme {
+                MirrorRoot(openDownloadsNonce = openDownloadsNonce)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(DownloadForegroundService.EXTRA_OPEN_DOWNLOADS, false)) {
+            openDownloadsNonce++
+        }
+    }
+}
+
+@Composable
+private fun MirrorRoot(openDownloadsNonce: Int) {
+    val app = MirrorApp.instance
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+    var selectedOtt by rememberSaveable { mutableStateOf(Ott.NF) }
+    val detailStack = remember { mutableStateListOf<DetailRoute>() }
+
+    val bookmarks by app.local.bookmarks.collectAsState()
+    val watchHistory by app.local.watchHistory.collectAsState()
+    val recentSearches by app.local.recentSearches.collectAsState()
+    val apiConfig by app.prefs.apiConfig.collectAsState()
+    val trackPrefs by app.prefs.trackPrefs.collectAsState()
+    val downloadPrefs by app.prefs.downloadPrefs.collectAsState()
+    val userToken by app.prefs.userToken.collectAsState()
+
+    val downloads by app.downloads.downloads.collectAsState()
+    val liveMetrics by app.downloads.liveMetrics.collectAsState()
+    val isOnline by app.downloads.isOnline.collectAsState()
+
+    val downloadsByKey = remember(downloads) { downloads.associateBy { it.key } }
+    val completedKeys = remember(downloads) {
+        downloads.asSequence()
+            .filter { it.status == DownloadStatus.COMPLETED }
+            .map { it.key }
+            .toSet()
+    }
+    val activeDownloadCount = remember(downloads) {
+        downloads.count { it.status.isPendingOrActive }
+    }
+    val storageStats = remember(downloads) { app.downloads.storageStats() }
+
+    LaunchedEffect(openDownloadsNonce) {
+        if (openDownloadsNonce > 0) {
+            detailStack.clear()
+            currentTab = MainTab.DOWNLOADS
+        }
+    }
+
+    var showSettings by remember { mutableStateOf(false) }
+
+    // Download sheets state
+    var pendingDownloadSheet by remember { mutableStateOf<PendingDownloadRequest?>(null) }
+    var pendingDownloadAfterOtp by remember { mutableStateOf<PendingDownloadRequest?>(null) }
+    var manageDownloadTarget by remember { mutableStateOf<DownloadEntry?>(null) }
+
+    // Inline OTP Sheet state (triggered on online Play or Download when no token exists, or manually from Settings)
+    var showOtpSheet by remember { mutableStateOf(false) }
+    var pendingPlay by remember { mutableStateOf<PlayRequest?>(null) }
+    var otpImageUrl by remember { mutableStateOf<String?>(null) }
+    var otpLoadingImage by remember { mutableStateOf(false) }
+    var otpSubmitting by remember { mutableStateOf(false) }
+    var otpError by remember { mutableStateOf<String?>(null) }
+
+    // Runtime permissions requested politely on first download (Notifications on API 33+, Storage on API <= 28)
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { /* Proceed regardless; PublicMediaStorage falls back cleanly if denied. */ }
+
+    fun ensureDownloadPermissions() {
+        val needed = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }
+            }
+        }
+        if (needed.isNotEmpty()) {
+            permissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    fun loadOtpImage() {
+        otpLoadingImage = true
+        otpError = null
+        scope.launch {
+            runCatching { app.api.loginImage() }
+                .onSuccess { otpImageUrl = it }
+                .onFailure { otpError = it.message ?: "Unable to fetch OTP code" }
+            otpLoadingImage = false
+        }
+    }
+
+    fun requestOtp(forPlay: PlayRequest? = null, forDownload: PendingDownloadRequest? = null) {
+        pendingPlay = forPlay
+        pendingDownloadAfterOtp = forDownload
+        showOtpSheet = true
+        loadOtpImage()
+    }
+
+    fun startDownloadFlow(req: PendingDownloadRequest) {
+        if (app.prefs.currentToken().isBlank()) {
+            requestOtp(forDownload = req)
+            return
+        }
+        ensureDownloadPermissions()
+        pendingDownloadSheet = req
+    }
+
+    fun launchPlayer(req: PlayRequest) {
+        // Offline-first: bypass OTP token gate completely when media is already downloaded locally!
+        val hasLocalDownload = app.downloads.findCompleted(req.ott, req.contentId) != null
+        if (!hasLocalDownload && app.prefs.currentToken().isBlank()) {
+            requestOtp(forPlay = req)
+            return
+        }
+        context.startActivity(PlayerActivity.createIntent(context, req))
+    }
+
+    fun playDownloadedEntry(entry: DownloadEntry, queue: List<EpisodeItem>) {
+        val hist = watchHistory.firstOrNull { it.ott == entry.ott && it.titleId == entry.titleId }
+        val startPos = if (!entry.isSeries && hist != null && !TrackLogic.isCompleted(hist.positionMs, hist.durationMs)) {
+            hist.positionMs
+        } else {
+            0L
+        }
+        launchPlayer(
+            PlayRequest(
+                ott = entry.ott,
+                titleId = entry.titleId,
+                title = entry.title,
+                isSeries = entry.isSeries,
+                poster = entry.poster,
+                backdrop = entry.backdrop,
+                contentId = entry.contentId,
+                seasonId = entry.seasonId,
+                seasonNum = entry.seasonNum,
+                episodeNum = entry.episodeNum,
+                episodeTitle = entry.episodeTitle,
+                stillUrl = entry.localPosterPath.ifBlank { entry.stillUrl.ifBlank { entry.backdrop } },
+                startPositionMs = startPos,
+                queue = queue,
+            ),
+        )
+    }
+
+    fun openExternal(entry: DownloadEntry) {
+        val opened = PublicMediaStorage.openInExternalPlayer(context, entry)
+        if (!opened) {
+            Toast.makeText(context, "No external video player found for this file", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun resolveNextInBackground(entry: WatchHistoryEntry) {
+        scope.launch {
+            when (
+                val res = resolveNextEpisodeFromApi(
+                    api = app.api,
+                    ott = entry.ott,
+                    titleId = entry.titleId,
+                    lastSeasonId = entry.lastSeasonId,
+                    lastSeasonNum = entry.lastSeasonNum,
+                    lastContentId = entry.lastContentId,
+                    lastEpisodeNum = entry.lastEpisodeNum,
+                )
+            ) {
+                is NextEpisodeResolution.Next -> app.local.updateNextEpisodeAsync(
+                    ott = entry.ott,
+                    titleId = entry.titleId,
+                    expectedLastContentId = entry.lastContentId,
+                    next = res.ref,
+                    seriesFinished = false,
+                )
+                NextEpisodeResolution.SeriesFinished -> app.local.updateNextEpisodeAsync(
+                    ott = entry.ott,
+                    titleId = entry.titleId,
+                    expectedLastContentId = entry.lastContentId,
+                    next = null,
+                    seriesFinished = true,
+                )
+                NextEpisodeResolution.Unknown -> Unit
+            }
+        }
+    }
+
+    fun resumeHistory(entry: WatchHistoryEntry) {
+        val completed = TrackLogic.isCompleted(entry.positionMs, entry.durationMs)
+        if (!entry.isSeries) {
+            launchPlayer(
+                PlayRequest(
+                    ott = entry.ott,
+                    titleId = entry.titleId,
+                    title = entry.title,
+                    isSeries = false,
+                    poster = entry.poster,
+                    backdrop = entry.backdrop,
+                    contentId = entry.lastContentId,
+                    seasonId = "",
+                    seasonNum = 0,
+                    episodeNum = 0,
+                    episodeTitle = "",
+                    stillUrl = entry.backdrop.ifEmpty { entry.poster },
+                    startPositionMs = if (completed) 0L else entry.positionMs,
+                ),
+            )
+            return
+        }
+
+        if (!completed) {
+            launchPlayer(
+                PlayRequest(
+                    ott = entry.ott,
+                    titleId = entry.titleId,
+                    title = entry.title,
+                    isSeries = true,
+                    poster = entry.poster,
+                    backdrop = entry.backdrop,
+                    contentId = entry.lastContentId,
+                    seasonId = entry.lastSeasonId,
+                    seasonNum = entry.lastSeasonNum,
+                    episodeNum = entry.lastEpisodeNum,
+                    episodeTitle = entry.lastEpisodeTitle,
+                    stillUrl = entry.backdrop.ifEmpty { entry.poster },
+                    startPositionMs = entry.positionMs,
+                ),
+            )
+            return
+        }
+
+        if (entry.nextContentId.isNotEmpty()) {
+            launchPlayer(
+                PlayRequest(
+                    ott = entry.ott,
+                    titleId = entry.titleId,
+                    title = entry.title,
+                    isSeries = true,
+                    poster = entry.poster,
+                    backdrop = entry.backdrop,
+                    contentId = entry.nextContentId,
+                    seasonId = entry.nextSeasonId,
+                    seasonNum = entry.nextSeasonNum,
+                    episodeNum = entry.nextEpisodeNum,
+                    episodeTitle = entry.nextEpisodeTitle,
+                    stillUrl = entry.nextStillUrl.ifEmpty { entry.backdrop.ifEmpty { entry.poster } },
+                    startPositionMs = 0L,
+                ),
+            )
+            return
+        }
+
+        if (entry.seriesFinished) {
+            detailStack.add(DetailRoute(entry.ott, entry.titleId))
+            return
+        }
+
+        scope.launch {
+            when (
+                val res = resolveNextEpisodeFromApi(
+                    api = app.api,
+                    ott = entry.ott,
+                    titleId = entry.titleId,
+                    lastSeasonId = entry.lastSeasonId,
+                    lastSeasonNum = entry.lastSeasonNum,
+                    lastContentId = entry.lastContentId,
+                    lastEpisodeNum = entry.lastEpisodeNum,
+                )
+            ) {
+                is NextEpisodeResolution.Next -> {
+                    app.local.updateNextEpisodeAsync(
+                        ott = entry.ott,
+                        titleId = entry.titleId,
+                        expectedLastContentId = entry.lastContentId,
+                        next = res.ref,
+                        seriesFinished = false,
+                    )
+                    launchPlayer(
+                        PlayRequest(
+                            ott = entry.ott,
+                            titleId = entry.titleId,
+                            title = entry.title,
+                            isSeries = true,
+                            poster = entry.poster,
+                            backdrop = entry.backdrop,
+                            contentId = res.ref.contentId,
+                            seasonId = res.ref.seasonId,
+                            seasonNum = res.ref.seasonNum,
+                            episodeNum = res.ref.episodeNum,
+                            episodeTitle = res.ref.episodeTitle,
+                            stillUrl = res.ref.stillUrl.ifEmpty { entry.backdrop.ifEmpty { entry.poster } },
+                            startPositionMs = 0L,
+                            queue = res.queue,
+                        ),
+                    )
+                }
+                NextEpisodeResolution.SeriesFinished -> {
+                    app.local.updateNextEpisodeAsync(
+                        ott = entry.ott,
+                        titleId = entry.titleId,
+                        expectedLastContentId = entry.lastContentId,
+                        next = null,
+                        seriesFinished = true,
+                    )
+                    detailStack.add(DetailRoute(entry.ott, entry.titleId))
+                }
+                NextEpisodeResolution.Unknown -> {
+                    detailStack.add(DetailRoute(entry.ott, entry.titleId))
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = detailStack.isNotEmpty() || currentTab != MainTab.HOME) {
+        if (detailStack.isNotEmpty()) {
+            detailStack.removeAt(detailStack.lastIndex)
+        } else {
+            currentTab = MainTab.HOME
+        }
+    }
+
+    val topDetail = detailStack.lastOrNull()
+    if (topDetail != null) {
+        val isBookmarked = bookmarks.any { it.ott == topDetail.ott && it.titleId == topDetail.id }
+        val hist = watchHistory.firstOrNull { it.ott == topDetail.ott && it.titleId == topDetail.id }
+        DetailScreen(
+            ott = topDetail.ott,
+            titleId = topDetail.id,
+            api = app.api,
+            local = app.local,
+            isBookmarked = isBookmarked,
+            historyEntry = hist,
+            downloadsByKey = downloadsByKey,
+            liveMetrics = liveMetrics,
+            onBack = { detailStack.removeAt(detailStack.lastIndex) },
+            onToggleBookmark = { detail ->
+                scope.launch { app.local.toggleBookmark(detail) }
+            },
+            onPlay = { req -> launchPlayer(req) },
+            onOpenRelated = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+            onDownloadMovie = { detail ->
+                startDownloadFlow(PendingDownloadRequest.Movie(detail))
+            },
+            onDownloadEpisode = { detail, season, ep ->
+                startDownloadFlow(PendingDownloadRequest.Episode(detail, season, ep))
+            },
+            onDownloadSeason = { detail, season, loadedEps ->
+                startDownloadFlow(PendingDownloadRequest.Season(detail, season, loadedEps))
+            },
+            onPauseDownload = { entry -> app.downloads.pause(entry.ott, entry.contentId) },
+            onResumeDownload = { entry ->
+                if (entry.errorMessage.contains("OTP", ignoreCase = true)) {
+                    requestOtp()
+                } else {
+                    app.downloads.resume(entry.ott, entry.contentId)
+                }
+            },
+            onManageDownload = { entry -> manageDownloadTarget = entry },
+            onOpenExternalDownload = { entry -> openExternal(entry) },
+        )
+    } else {
+        Scaffold(
+            containerColor = MirrorColors.Canvas,
+            bottomBar = {
+                MirrorBottomBar(
+                    current = currentTab,
+                    activeDownloadCount = activeDownloadCount,
+                    onSelect = { currentTab = it },
+                )
+            },
+        ) { innerPadding ->
+            when (currentTab) {
+                MainTab.HOME -> HomeScreen(
+                    api = app.api,
+                    selectedOtt = selectedOtt,
+                    onSelectOtt = { selectedOtt = it },
+                    continueWatching = watchHistory,
+                    bookmarks = bookmarks,
+                    downloadedContentKeys = completedKeys,
+                    isOnline = isOnline,
+                    onOpenDownloads = { currentTab = MainTab.DOWNLOADS },
+                    onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                    onResumeHistory = ::resumeHistory,
+                    onRemoveHistory = { entry ->
+                        scope.launch { app.local.removeHistory(entry.ott, entry.titleId) }
+                    },
+                    onResolveNextEpisode = ::resolveNextInBackground,
+                    onToggleHeroBookmark = { slide ->
+                        scope.launch {
+                            val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
+                            if (detail != null) {
+                                app.local.toggleBookmark(detail)
+                            } else {
+                                app.local.toggleBookmarkSimple(
+                                    ott = slide.ott,
+                                    titleId = slide.id,
+                                    title = "Saved Title",
+                                    isSeries = false,
+                                    poster = slide.img,
+                                    backdrop = slide.img,
+                                    rating = slide.rating,
+                                )
+                            }
+                        }
+                    },
+                    onOpenSettings = { showSettings = true },
+                    contentPadding = innerPadding,
+                )
+
+                MainTab.SEARCH -> SearchScreen(
+                    api = app.api,
+                    recentSearches = recentSearches,
+                    onRecordSearch = { q -> scope.launch { app.local.recordSearch(q) } },
+                    onDeleteSearch = { q -> scope.launch { app.local.deleteSearch(q) } },
+                    onClearSearches = { scope.launch { app.local.clearSearchHistory() } },
+                    onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                    contentPadding = innerPadding,
+                )
+
+                MainTab.DOWNLOADS -> DownloadsScreen(
+                    downloads = downloads,
+                    liveMetrics = liveMetrics,
+                    watchHistory = watchHistory,
+                    downloadPrefs = downloadPrefs,
+                    storageStats = storageStats,
+                    onPlayDownload = ::playDownloadedEntry,
+                    onOpenExternal = ::openExternal,
+                    onManageDownload = { manageDownloadTarget = it },
+                    onPause = { app.downloads.pause(it.ott, it.contentId) },
+                    onResume = { entry ->
+                        if (entry.errorMessage.contains("OTP", ignoreCase = true)) {
+                            requestOtp()
+                        } else {
+                            app.downloads.resume(entry.ott, entry.contentId)
+                        }
+                    },
+                    onCancelOrDelete = { app.downloads.delete(it.ott, it.contentId) },
+                    onDeleteSeries = { ott, titleId -> app.downloads.deleteSeriesDownloads(ott, titleId) },
+                    onPauseAll = { app.downloads.pauseAll() },
+                    onResumeAll = { app.downloads.resumeAll() },
+                    onToggleWifiOnly = { enabled ->
+                        app.prefs.updateDownloadPrefs { it.copy(wifiOnly = enabled) }
+                    },
+                    onVerifyOtp = { requestOtp() },
+                    onBrowseHome = { currentTab = MainTab.HOME },
+                    contentPadding = innerPadding,
+                )
+
+                MainTab.LIBRARY -> LibraryScreen(
+                    bookmarks = bookmarks,
+                    history = watchHistory,
+                    onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                    onRemoveBookmark = { entry ->
+                        scope.launch { app.local.removeBookmark(entry.ott, entry.titleId) }
+                    },
+                    onResumeHistory = ::resumeHistory,
+                    onRemoveHistory = { entry ->
+                        scope.launch { app.local.removeHistory(entry.ott, entry.titleId) }
+                    },
+                    onClearHistory = { scope.launch { app.local.clearHistory() } },
+                    contentPadding = innerPadding,
+                )
+            }
+        }
+    }
+
+    // Download Quality & Audio Selection Sheet
+    pendingDownloadSheet?.let { req ->
+        val (sheetTitle, sheetSubtitle, epCount, probeOtt, probeContentId) = when (req) {
+            is PendingDownloadRequest.Movie -> {
+                Quintuple(req.detail.title, "Movie · ${req.detail.ott.displayName}", 1, req.detail.ott, req.detail.id)
+            }
+            is PendingDownloadRequest.Episode -> {
+                val epLabel = "S${req.season.number} · E${req.episode.num}" +
+                    if (req.episode.title.isNotBlank()) " — ${req.episode.title}" else ""
+                Quintuple(req.detail.title, epLabel, 1, req.detail.ott, req.episode.id)
+            }
+            is PendingDownloadRequest.Season -> {
+                val count = req.season.episodeCount.takeIf { it > 0 } ?: req.loadedEpisodes.size.coerceAtLeast(1)
+                val probeId = req.loadedEpisodes.firstOrNull()?.id.orEmpty()
+                Quintuple(
+                    "Download ${req.season.label}",
+                    "${req.detail.title} · $count episodes",
+                    count,
+                    req.detail.ott,
+                    probeId,
+                )
+            }
+        }
+
+        DownloadOptionsBottomSheet(
+            title = sheetTitle,
+            subtitle = sheetSubtitle,
+            episodeCount = epCount,
+            defaultQualityHeight = downloadPrefs.defaultQualityHeight,
+            preferredAudio = trackPrefs.preferredAudio,
+            freeStorageBytes = storageStats.freeDeviceBytes,
+            exportToGallery = downloadPrefs.exportToGallery,
+            probe = {
+                if (probeContentId.isBlank()) {
+                    Result.failure(IllegalStateException("No episode to probe"))
+                } else {
+                    runCatching { app.downloads.probeOptions(probeOtt, probeContentId) }
+                }
+            },
+            onConfirm = { chosenHeight, chosenAudio, rememberDefault ->
+                pendingDownloadSheet = null
+                if (rememberDefault && chosenHeight > 0) {
+                    app.prefs.updateDownloadPrefs { it.copy(defaultQualityHeight = chosenHeight) }
+                }
+                when (req) {
+                    is PendingDownloadRequest.Movie -> {
+                        app.downloads.enqueue(
+                            EnqueueDownloadSpec(
+                                ott = req.detail.ott,
+                                contentId = req.detail.id,
+                                titleId = req.detail.id,
+                                title = req.detail.title,
+                                isSeries = false,
+                                poster = req.detail.poster,
+                                backdrop = req.detail.backdrop,
+                                runtime = req.detail.runtime,
+                                qualityHeight = chosenHeight,
+                                audioLang = chosenAudio,
+                            ),
+                        )
+                        Toast.makeText(context, "Added \"${req.detail.title}\" to Downloads", Toast.LENGTH_SHORT).show()
+                    }
+                    is PendingDownloadRequest.Episode -> {
+                        app.downloads.enqueue(
+                            EnqueueDownloadSpec(
+                                ott = req.detail.ott,
+                                contentId = req.episode.id,
+                                titleId = req.detail.id,
+                                title = req.detail.title,
+                                isSeries = true,
+                                poster = req.detail.poster,
+                                backdrop = req.detail.backdrop,
+                                seasonId = req.season.id,
+                                seasonNum = req.season.number,
+                                episodeNum = req.episode.num,
+                                episodeTitle = req.episode.title,
+                                stillUrl = req.episode.still,
+                                runtime = req.episode.runtime,
+                                qualityHeight = chosenHeight,
+                                audioLang = chosenAudio,
+                            ),
+                        )
+                        Toast.makeText(
+                            context,
+                            "Downloading S${req.season.number} · E${req.episode.num}",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    is PendingDownloadRequest.Season -> {
+                        Toast.makeText(context, "Queueing ${req.season.label}…", Toast.LENGTH_SHORT).show()
+                        scope.launch {
+                            val added = app.downloads.enqueueSeason(
+                                detail = req.detail,
+                                season = req.season,
+                                alreadyLoadedEpisodes = req.loadedEpisodes,
+                                qualityHeight = chosenHeight,
+                                audioLang = chosenAudio,
+                            )
+                            val msg = if (added > 0) {
+                                "Queued $added episode${if (added == 1) "" else "s"} from ${req.season.label}"
+                            } else {
+                                "All episodes in ${req.season.label} are already downloaded or queued"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onNeedOtp = {
+                requestOtp(forDownload = req)
+            },
+            onDismiss = { pendingDownloadSheet = null },
+        )
+    }
+
+    // Download Item Management Action Sheet
+    manageDownloadTarget?.let { target ->
+        val latestTarget = downloadsByKey[target.key] ?: target
+        DownloadItemActionSheet(
+            entry = latestTarget,
+            onPlayOffline = {
+                val epQueue = if (latestTarget.isSeries) {
+                    app.downloads.completedEpisodesForTitle(latestTarget.ott, latestTarget.titleId).map { d ->
+                        EpisodeItem(
+                            id = d.contentId,
+                            num = d.episodeNum,
+                            title = d.episodeTitle,
+                            desc = "",
+                            runtime = d.runtime,
+                            still = d.localPosterPath.ifBlank { d.stillUrl },
+                        )
+                    }
+                } else {
+                    emptyList()
+                }
+                playDownloadedEntry(latestTarget, epQueue)
+            },
+            onOpenExternal = { openExternal(latestTarget) },
+            onShareFile = {
+                if (!PublicMediaStorage.shareDownloadedFile(context, latestTarget)) {
+                    Toast.makeText(context, "Unable to share this file", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onOpenDetails = {
+                detailStack.add(DetailRoute(latestTarget.ott, latestTarget.titleId))
+            },
+            onPause = { app.downloads.pause(latestTarget.ott, latestTarget.contentId) },
+            onResume = { app.downloads.resume(latestTarget.ott, latestTarget.contentId) },
+            onVerifyOtp = { requestOtp() },
+            onDelete = { app.downloads.delete(latestTarget.ott, latestTarget.contentId) },
+            onDismiss = { manageDownloadTarget = null },
+        )
+    }
+
+    if (showSettings) {
+        SettingsBottomSheet(
+            apiConfig = apiConfig,
+            trackPrefs = trackPrefs,
+            downloadPrefs = downloadPrefs,
+            hasToken = userToken.isNotBlank(),
+            onSaveApiConfig = { cfg ->
+                app.prefs.updateApiConfig(cfg)
+                app.api.clearCache()
+            },
+            onResetApiConfig = {
+                app.prefs.resetApiConfig()
+                app.api.clearCache()
+            },
+            onToggleAutoNext = { enabled ->
+                app.prefs.updateTrackPrefs { it.copy(autoNext = enabled) }
+            },
+            onUpdateDownloadPrefs = { updater ->
+                app.prefs.updateDownloadPrefs(updater)
+            },
+            onClearToken = { app.prefs.clearToken() },
+            onOpenOtp = {
+                showSettings = false
+                requestOtp()
+            },
+            onClearHistory = { scope.launch { app.local.clearHistory() } },
+            onClearSearchHistory = { scope.launch { app.local.clearSearchHistory() } },
+            onClearCatalogCache = { app.api.clearCache() },
+            onDismiss = { showSettings = false },
+        )
+    }
+
+    if (showOtpSheet) {
+        OtpBottomSheet(
+            imageUrl = otpImageUrl,
+            isLoadingImage = otpLoadingImage,
+            isSubmitting = otpSubmitting,
+            errorMessage = otpError,
+            onRefreshImage = { loadOtpImage() },
+            onSubmit = { code ->
+                otpSubmitting = true
+                otpError = null
+                scope.launch {
+                    runCatching { app.api.login(code) }
+                        .onSuccess { tok ->
+                            app.prefs.saveToken(tok)
+                            app.downloads.onTokenRefreshed()
+                            showOtpSheet = false
+                            val toPlay = pendingPlay
+                            pendingPlay = null
+                            val toDownload = pendingDownloadAfterOtp
+                            pendingDownloadAfterOtp = null
+                            if (toPlay != null) {
+                                context.startActivity(PlayerActivity.createIntent(context, toPlay))
+                            } else if (toDownload != null) {
+                                ensureDownloadPermissions()
+                                pendingDownloadSheet = toDownload
+                            }
+                        }
+                        .onFailure { err ->
+                            otpError = err.message ?: "Invalid OTP"
+                        }
+                    otpSubmitting = false
+                }
+            },
+            onDismiss = {
+                showOtpSheet = false
+                pendingPlay = null
+                pendingDownloadAfterOtp = null
+            },
+        )
+    }
+}
+
+private data class Quintuple<A, B, C, D, E>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D,
+    val fifth: E,
+)
+
+@Composable
+private fun MirrorBottomBar(
+    current: MainTab,
+    activeDownloadCount: Int,
+    onSelect: (MainTab) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MirrorColors.Canvas.copy(alpha = 0.96f))
+            .navigationBarsPadding(),
+    ) {
+        HorizontalDivider(thickness = 0.75.dp, color = MirrorColors.Hairline)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MainTab.entries.forEach { tab ->
+                val selected = tab == current
+                val tint = if (selected) MirrorColors.TextPrimary else MirrorColors.TextTertiary
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelect(tab) },
+                        )
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = if (selected) MirrorColors.Accent else MirrorColors.TextTertiary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        if (tab == MainTab.DOWNLOADS && activeDownloadCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = 7.dp, y = (-3).dp)
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(MirrorColors.Accent),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (activeDownloadCount > 9) "9+" else "$activeDownloadCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = MirrorColors.Canvas,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.sp,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = tint,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}

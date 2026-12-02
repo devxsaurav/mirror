@@ -1,0 +1,561 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Clock, CornerDownLeft, Loader2, Play, Search, X } from "lucide-react";
+import { api } from "../api";
+import type { Ott, SearchItem } from "../types";
+import { MediaImage } from "./MediaImage";
+import { OttBadge } from "./OttBadge";
+
+const FILTERS: { id: "all" | Ott; label: string; short: string }[] = [
+  { id: "all", label: "All", short: "All" },
+  { id: "nf", label: "Netflix", short: "NF" },
+  { id: "pv", label: "Prime Video", short: "PV" },
+  { id: "hs", label: "Hotstar", short: "HS" },
+];
+
+const RECENT_STORAGE_KEY = "mirror.recentSearches";
+const MAX_RECENT = 6;
+
+function readRecentSearches(): string[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RECENT_STORAGE_KEY) || "[]");
+    if (Array.isArray(parsed)) {
+      return parsed.filter((s): s is string => typeof s === "string" && s.trim().length > 0).slice(0, MAX_RECENT);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveRecentSearch(term: string): string[] {
+  const clean = term.trim();
+  if (clean.length < 2) return readRecentSearches();
+  const prev = readRecentSearches().filter(
+    (s) => s.toLowerCase() !== clean.toLowerCase(),
+  );
+  const next = [clean, ...prev].slice(0, MAX_RECENT);
+  try {
+    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+function removeRecentSearch(term: string): string[] {
+  const next = readRecentSearches().filter((s) => s !== term);
+  try {
+    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function SearchView({
+  proxyBaseUrl,
+  onOpenTitle,
+}: {
+  proxyBaseUrl: string;
+  onOpenTitle: (ott: Ott, id: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"all" | Ott>("all");
+  const [results, setResults] = useState<SearchItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [searched, setSearched] = useState(false);
+  const [recent, setRecent] = useState<string[]>(readRecentSearches);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setResults([]);
+      setSearched(false);
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    const timer = setTimeout(async () => {
+      try {
+        const items = await api.searchCatalog(filter, trimmed);
+        if (cancelled) return;
+        setResults(items);
+        setSearched(true);
+      } catch {
+        if (cancelled) return;
+        setResults([]);
+        setSearched(true);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }, 220);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, filter]);
+
+  const openResult = useCallback(
+    (item: SearchItem) => {
+      if (query.trim()) {
+        setRecent(saveRecentSearch(query));
+      }
+      onOpenTitle(item.ott, item.id);
+    },
+    [query, onOpenTitle],
+  );
+
+  return (
+    <div className="h-full overflow-y-auto px-8 py-6 space-y-6">
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-baseline gap-2.5">
+            <h1 className="font-display text-[22px] font-semibold text-[#f3f2ee]">
+              Search
+            </h1>
+            {searched && !loading && (
+              <span className="font-mono-num text-[12.5px] text-[#5c5c69]">
+                {results.length}
+              </span>
+            )}
+          </div>
+          <div className="inline-flex items-center p-1 rounded-lg bg-[#111115] border border-white/[0.07]">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFilter(f.id)}
+                className={`btn-press h-7 px-3 rounded-md text-[12.5px] font-medium cursor-pointer transition-colors ${
+                  filter === f.id
+                    ? "bg-[#f3f2ee] text-[#08080a]"
+                    : "text-[#8a8a98] hover:text-[#f3f2ee]"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Tactile recessed search bar with focus-within glow and inline clear */}
+        <div className="input-shell group relative flex items-center h-11.5 rounded-xl px-3.5 gap-3">
+          <Search className="h-4 w-4 text-[#636370] group-focus-within:text-[#f3f2ee] transition-colors shrink-0" />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && query) {
+                e.preventDefault();
+                setQuery("");
+              } else if (e.key === "Enter" && results[0]) {
+                e.preventDefault();
+                openResult(results[0]);
+              }
+            }}
+            placeholder="Search movies and series across Netflix, Prime Video, Hotstar…"
+            className="flex-1 min-w-0 bg-transparent text-[14px] text-[#f3f2ee] placeholder-[#5c5c69] outline-none"
+          />
+          {loading ? (
+            <Loader2 className="h-4 w-4 text-[#e5a93c] animate-spin shrink-0" />
+          ) : query ? (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                inputRef.current?.focus();
+              }}
+              aria-label="Clear search"
+              className="btn-press h-6.5 w-6.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[#9b9ba8] hover:text-[#f3f2ee] flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <kbd className="font-mono-num text-[10.5px] px-1.5 py-0.5 rounded bg-white/[0.05] text-[#5c5c69] shrink-0">
+              /
+            </kbd>
+          )}
+        </div>
+      </div>
+
+      {/* Empty query: show recent searches cleanly */}
+      {!query.trim() ? (
+        recent.length > 0 ? (
+          <section className="animate-view space-y-3 pt-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-medium text-[#787886]">
+                Recent searches
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    localStorage.removeItem(RECENT_STORAGE_KEY);
+                  } catch {
+                    // ignore
+                  }
+                  setRecent([]);
+                }}
+                className="text-[11.5px] text-[#5c5c69] hover:text-[#9b9ba8] cursor-pointer transition-colors"
+              >
+                Clear
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {recent.map((term) => (
+                <div
+                  key={term}
+                  className="inline-flex items-center rounded-lg bg-[#111115] border border-white/[0.07] hover:border-white/[0.14] transition-colors overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery(term);
+                      inputRef.current?.focus();
+                    }}
+                    className="h-8 pl-2.5 pr-2 text-[12.5px] text-[#d4d4dc] hover:text-[#f3f2ee] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Clock className="h-3 w-3 text-[#636370]" />
+                    <span>{term}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${term}`}
+                    onClick={() => setRecent(removeRecentSearch(term))}
+                    className="h-8 w-7 text-[#5c5c69] hover:text-[#f3f2ee] hover:bg-white/[0.06] flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : (
+          <div className="py-24 flex flex-col items-center gap-2.5 text-center text-[#636370]">
+            <Search className="h-5 w-5 text-[#454552]" />
+            <p className="text-[13px]">Type a title to search across all platforms</p>
+          </div>
+        )
+      ) : loading && results.length === 0 ? (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+          {Array.from({ length: 10 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="rounded-xl overflow-hidden bg-[#111115] border border-white/[0.06]"
+            >
+              <div className="aspect-video skeleton-shimmer" />
+              <div className="p-3">
+                <div className="h-3.5 w-3/4 rounded skeleton-shimmer" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : searched && !loading && results.length === 0 ? (
+        <div className="animate-view py-24 text-center space-y-2">
+          <p className="text-[13.5px] text-[#8a8a98]">
+            No titles matched "{query.trim()}".
+          </p>
+          {filter !== "all" && (
+            <button
+              type="button"
+              onClick={() => setFilter("all")}
+              className="btn-press h-8 px-3 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-[#f3f2ee] cursor-pointer"
+            >
+              Search all platforms
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="animate-view grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+          {results.map((item) => (
+            <button
+              key={`${item.ott}:${item.id}`}
+              type="button"
+              onMouseEnter={() => api.prefetchTitle(item.ott, item.id)}
+              onClick={() => openResult(item)}
+              className="card-tile btn-press text-left rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer"
+            >
+              <div className="relative aspect-video overflow-hidden">
+                <MediaImage
+                  proxyBaseUrl={proxyBaseUrl}
+                  src={item.poster}
+                  alt={item.title}
+                  fallbackLabel={item.title}
+                />
+                <div className="absolute top-2 left-2">
+                  <OttBadge ott={item.ott} compact />
+                </div>
+                <div className="card-overlay absolute inset-0 bg-black/35 flex items-end justify-end p-2.5">
+                  <span className="card-overlay-pill h-7.5 w-7.5 rounded-full bg-[#f3f2ee] text-[#08080a] flex items-center justify-center">
+                    <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
+                  </span>
+                </div>
+              </div>
+              <div className="px-3 py-2.5">
+                <p className="text-[13px] font-medium text-[#f3f2ee] truncate">
+                  {item.title}
+                </p>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function SearchPalette({
+  open,
+  proxyBaseUrl,
+  onClose,
+  onOpenTitle,
+}: {
+  open: boolean;
+  proxyBaseUrl: string;
+  onClose: () => void;
+  onOpenTitle: (ott: Ott, id: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"all" | Ott>("all");
+  const [results, setResults] = useState<SearchItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [recent, setRecent] = useState<string[]>(readRecentSearches);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setRecent(readRecentSearches());
+      requestAnimationFrame(() => inputRef.current?.focus());
+    } else {
+      setQuery("");
+      setResults([]);
+      setSelectedIdx(0);
+      setLoading(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setResults([]);
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    const t = setTimeout(async () => {
+      try {
+        const items = await api.searchCatalog(filter, trimmed);
+        if (cancelled) return;
+        setResults(items.slice(0, 16));
+        setSelectedIdx(0);
+      } catch {
+        if (cancelled) return;
+        setResults([]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [query, filter, open]);
+
+  // Keep keyboard-selected item smoothly scrolled into view
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const el = listRef.current.children[selectedIdx] as HTMLElement | undefined;
+    el?.scrollIntoView({ block: "nearest" });
+  }, [open, selectedIdx]);
+
+  if (!open) return null;
+
+  const pickResult = (item: SearchItem) => {
+    if (query.trim()) {
+      setRecent(saveRecentSearch(query));
+    }
+    onOpenTitle(item.ott, item.id);
+    onClose();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      if (query) {
+        e.preventDefault();
+        setQuery("");
+      } else {
+        onClose();
+      }
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      const idx = FILTERS.findIndex((f) => f.id === filter);
+      setFilter(FILTERS[(idx + 1) % FILTERS.length].id);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setSelectedIdx((i) => Math.min(i + 1, Math.max(0, results.length - 1)));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setSelectedIdx((i) => Math.max(i - 1, 0));
+    } else if (e.key === "Enter" && results[selectedIdx]) {
+      e.preventDefault();
+      pickResult(results[selectedIdx]);
+    }
+  };
+
+  return (
+    <div
+      className="animate-backdrop fixed inset-0 z-50 bg-black/72 flex items-start justify-center pt-[10vh] px-4"
+      onClick={onClose}
+    >
+      <div
+        className="animate-palette w-full max-w-[620px] rounded-2xl surface-popover overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={handleKeyDown}
+      >
+        {/* Focused command search header */}
+        <div className="flex items-center gap-3 px-4 h-13.5 border-b border-white/[0.08] bg-[#0e0e13]">
+          <Search
+            className={`h-4 w-4 shrink-0 transition-colors ${
+              query ? "text-[#e5a93c]" : "text-[#787886]"
+            }`}
+          />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search movies & series…"
+            className="flex-1 min-w-0 bg-transparent text-[14.5px] text-[#f3f2ee] placeholder-[#5c5c69] outline-none"
+          />
+          {loading ? (
+            <Loader2 className="h-4 w-4 text-[#e5a93c] animate-spin shrink-0" />
+          ) : query ? (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                inputRef.current?.focus();
+              }}
+              aria-label="Clear search"
+              className="btn-press h-6 w-6 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[#8a8a98] hover:text-[#f3f2ee] flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          ) : null}
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-[#08080b] border border-white/[0.07] shrink-0">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFilter(f.id)}
+                className={`btn-press h-6 px-2 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                  filter === f.id
+                    ? "bg-[#f3f2ee] text-[#08080a]"
+                    : "text-[#787886] hover:text-[#f3f2ee]"
+                }`}
+              >
+                {f.short}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Results / Recent / Skeleton */}
+        <div ref={listRef} className="max-h-[420px] overflow-y-auto p-1.5 space-y-0.5">
+          {!query.trim() ? (
+            recent.length > 0 ? (
+              <div className="p-2 space-y-2">
+                <div className="px-1.5 text-[11px] font-medium text-[#6d6d7b]">
+                  Recent
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {recent.map((term) => (
+                    <button
+                      key={term}
+                      type="button"
+                      onClick={() => {
+                        setQuery(term);
+                        inputRef.current?.focus();
+                      }}
+                      className="btn-press h-7.5 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[12px] text-[#d4d4dc] hover:text-[#f3f2ee] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Clock className="h-3 w-3 text-[#636370]" />
+                      <span>{term}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="py-10 text-center text-[12.5px] text-[#5c5c69]">
+                Start typing to jump straight to any title
+              </div>
+            )
+          ) : loading && results.length === 0 ? (
+            <div className="p-1.5 space-y-1.5">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="flex items-center gap-3 px-2.5 py-2">
+                  <div className="w-[68px] aspect-video rounded-md skeleton-shimmer shrink-0" />
+                  <div className="h-3.5 w-44 rounded skeleton-shimmer" />
+                </div>
+              ))}
+            </div>
+          ) : results.length === 0 ? (
+            <div className="py-12 text-center text-[13px] text-[#6d6d7b]">
+              No matches for "{query.trim()}"
+            </div>
+          ) : (
+            results.map((item, idx) => {
+              const selected = idx === selectedIdx;
+              return (
+                <button
+                  key={`${item.ott}:${item.id}`}
+                  type="button"
+                  onMouseEnter={() => {
+                    setSelectedIdx(idx);
+                    api.prefetchTitle(item.ott, item.id);
+                  }}
+                  onClick={() => pickResult(item)}
+                  className={`relative w-full px-3 py-2 rounded-xl flex items-center gap-3.5 text-left transition-colors cursor-pointer ${
+                    selected
+                      ? "bg-white/[0.085] text-[#f3f2ee]"
+                      : "text-[#c8c8d2] hover:bg-white/[0.045]"
+                  }`}
+                >
+                  {selected && (
+                    <span className="absolute left-0 top-2.5 bottom-2.5 w-[2.5px] rounded-full bg-[#e5a93c]" />
+                  )}
+                  <div className="w-[72px] aspect-video rounded-lg overflow-hidden shrink-0 border border-white/[0.08]">
+                    <MediaImage proxyBaseUrl={proxyBaseUrl} src={item.poster} eager />
+                  </div>
+                  <span className="flex-1 text-[13.5px] font-medium truncate">
+                    {item.title}
+                  </span>
+                  <OttBadge ott={item.ott} compact />
+                  {selected && (
+                    <CornerDownLeft className="h-3.5 w-3.5 text-[#787886] shrink-0" />
+                  )}
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="px-4 py-2 bg-[#0b0b0f] border-t border-white/[0.06] flex items-center justify-between text-[11px] font-mono-num text-[#5c5c69]">
+          <span>↑↓ navigate · ↵ open · Tab filter</span>
+          <span>ESC {query ? "clear" : "close"}</span>
+        </div>
+      </div>
+    </div>
+  );
+}

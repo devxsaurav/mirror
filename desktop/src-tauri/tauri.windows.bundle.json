@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "bin/ffmpeg.exe": "bin/ffmpeg.exe"
+    }
+  }
+}

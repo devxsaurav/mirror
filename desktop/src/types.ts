@@ -1,0 +1,351 @@
+export type Ott = "nf" | "pv" | "hs";
+
+export interface SystemTheme {
+  source: string;
+  mode: "dark" | "light";
+  glassEnabled: boolean;
+  canvas: string;
+  rail: string;
+  surface1: string;
+  surface2: string;
+  surface3: string;
+  surfaceInset: string;
+  inkPrimary: string;
+  inkSecondary: string;
+  inkMuted: string;
+  accent: string;
+  onAccent: string;
+  accentContainer: string;
+  onAccentContainer: string;
+  tertiary: string;
+  outline: string;
+  outlineVariant: string;
+  error: string;
+}
+
+export interface TokenStatus {
+  hasToken: boolean;
+  issuedAt: number | null;
+  ageHours: number | null;
+}
+
+export interface SubtitleStyle {
+  fontSize: number;
+  color: string;
+  bgOpacity: number;
+  bottomOffset: number;
+}
+
+export interface AppSettings {
+  playerEngine: "embedded" | "mpv";
+  hwAccel: boolean;
+  autoNext: boolean;
+  skipIntro: boolean;
+  defaultAudioLang: string;
+  defaultSubLang: string;
+  subtitleStyle: SubtitleStyle;
+  tmdbApiKey: string;
+  downloadDir: string;
+  smartRecommendations: boolean;
+  personalizeRecommendations: boolean;
+}
+
+export type AspectRating = -1 | 0 | 1 | 2;
+
+export interface AspectDef {
+  id: string;
+  label: string;
+}
+
+export interface RecommendFilterOptions {
+  selectedGenres: string[];
+  mood?: string | null;
+  language?: string | null;
+  country?: string | null;
+  era?: string | null;
+}
+
+export interface SemanticModelStatus {
+  modelName: string;
+  ready: boolean;
+  downloaded: boolean;
+  downloading: boolean;
+  sizeBytes: number;
+  error: string | null;
+}
+
+export interface RecommendedTitle {
+  ott: Ott;
+  id: string;
+  imdbId: string;
+  title: string;
+  year: string;
+  poster: string;
+  imdbRating: number;
+  reasons: string[];
+  topAspect: string;
+  watched: boolean;
+  inWatchlist: boolean;
+}
+
+export interface TitleRecommendationsResponse {
+  anchorImdbId: string;
+  aspects: AspectDef[];
+  ratings: Record<string, number>;
+  items: RecommendedTitle[];
+  personalized: boolean;
+  semanticModel: SemanticModelStatus;
+}
+
+export interface DiscoverShelf {
+  id: string;
+  title: string;
+  subtitle: string;
+  items: RecommendedTitle[];
+}
+
+export interface TasteStats {
+  ratedTitles: number;
+  dismissedTitles: number;
+  completedWatches: number;
+  learnedAspects: Record<string, number>;
+}
+
+export interface CacheStats {
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface DependencyStatus {
+  platform: string;
+  ffmpegAvailable: boolean;
+  ffmpegPath: string | null;
+  mpvAvailable: boolean;
+  mpvPath: string | null;
+  embeddedCodecsReady: boolean;
+  canAutoInstallFfmpeg: boolean;
+  canAutoInstallMpv: boolean;
+  managedBinDir: string;
+}
+
+export interface DepInstallProgress {
+  tool: string;
+  stage: string;
+  progress: number;
+}
+
+export interface BootstrapInfo {
+  proxyBaseUrl: string;
+  tokenStatus: TokenStatus;
+  settings: AppSettings;
+  mpvAvailable: boolean;
+  ffmpegAvailable: boolean;
+  embeddedCodecsReady: boolean;
+  dependencies: DependencyStatus;
+  cacheStats: CacheStats;
+}
+
+export interface Slide {
+  id: string;
+  ott: Ott;
+  img: string;
+  logo: string;
+  desc: string;
+  rating: string;
+}
+
+export interface Poster {
+  id: string;
+  ott: Ott;
+  poster: string;
+}
+
+export interface Row {
+  title: string;
+  layout: "h" | "v";
+  items: Poster[];
+}
+
+export interface Home {
+  ott: Ott;
+  slider: Slide[];
+  rows: Row[];
+}
+
+export interface SearchItem {
+  id: string;
+  ott: Ott;
+  title: string;
+  poster: string;
+}
+
+export interface Lang {
+  code: string;
+  label: string;
+}
+
+export interface Season {
+  id: string;
+  number: number;
+  label: string;
+  episodes: number;
+}
+
+export interface Episode {
+  id: string;
+  num: number;
+  title: string;
+  desc: string;
+  runtime: string;
+  still: string;
+}
+
+export interface EpisodePage {
+  items: Episode[];
+  nextPage: number | null;
+}
+
+export interface DetailFact {
+  key: string;
+  value: string;
+}
+
+export interface TitleDetail {
+  id: string;
+  ott: Ott;
+  type: "movie" | "series";
+  title: string;
+  year: string;
+  rating: string;
+  runtime: string;
+  quality: string;
+  desc: string;
+  backdrop: string;
+  poster: string;
+  langs: Lang[];
+  imdbRating: string;
+  genres: string[];
+  moreDetails: DetailFact[];
+  seasons: Season[];
+  seasonId: string;
+  episodes: EpisodePage | null;
+  suggest: Poster[];
+}
+
+export interface WatchProgress {
+  ott: Ott;
+  contentId: string;
+  titleId: string;
+  seasonId: string;
+  title: string;
+  epLabel: string;
+  epTitle: string;
+  poster: string;
+  backdrop: string;
+  positionSec: number;
+  durationSec: number;
+  completed: boolean;
+  updatedAt: number;
+}
+
+export interface WatchlistItem {
+  ott: Ott;
+  titleId: string;
+  kind: string;
+  title: string;
+  year: string;
+  poster: string;
+  backdrop: string;
+  addedAt: number;
+}
+
+export interface TrackPref {
+  ott: Ott;
+  titleId: string;
+  audioLang: string | null;
+  subLang: string | null;
+  subOffsetMs: number;
+}
+
+export interface SkipRange {
+  ott: Ott;
+  titleId: string;
+  introStart: number;
+  introEnd: number;
+}
+
+export interface TitleBundle {
+  detail: TitleDetail;
+  progress: Record<string, WatchProgress>;
+  inWatchlist: boolean;
+  trackPref: TrackPref | null;
+  skipRange: SkipRange | null;
+}
+
+export interface PlaybackSession {
+  sessionId: string;
+  proxyMasterUrl: string;
+  directUrl: string;
+  referer: string;
+  title: string;
+  ep: string;
+  epTitle: string;
+}
+
+export interface DownloadRecord {
+  id: string;
+  ott: Ott;
+  titleId: string;
+  contentId: string;
+  title: string;
+  epLabel: string;
+  poster: string;
+  quality: string;
+  audioLang: string;
+  status: "queued" | "downloading" | "paused" | "completed" | "failed" | "cancelled";
+  progress: number;
+  bytesWritten: number;
+  filePath: string;
+  fileExists: boolean;
+  error: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CastMember {
+  name: string;
+  character: string;
+  profile: string | null;
+}
+
+export interface EnrichedMetadata {
+  tmdbId: number;
+  rating: number;
+  voteCount: number;
+  tagline: string;
+  genres: string[];
+  cast: CastMember[];
+  trailerKey: string | null;
+}
+
+export interface ActivePlaybackTarget {
+  ott: Ott;
+  titleId: string;
+  contentId: string;
+  seasonId: string;
+  title: string;
+  epLabel: string;
+  epTitle: string;
+  poster: string;
+  backdrop: string;
+  startSec: number;
+  offlineDownloadId?: string;
+  nextEpisode?: {
+    contentId: string;
+    seasonId: string;
+    epLabel: string;
+    epTitle: string;
+  };
+  trackPref?: TrackPref | null;
+  skipRange?: SkipRange | null;
+}
