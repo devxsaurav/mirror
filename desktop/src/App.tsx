@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { Download, ExternalLink, FolderOpen, Loader2, X } from "lucide-react";
+import { CheckCircle2, Download, ExternalLink, FolderOpen, Loader2, RotateCw, X } from "lucide-react";
 import { api, formatBytes } from "./api";
 import { DiscoverView } from "./components/DiscoverView";
 import { DownloadsView } from "./components/DownloadsView";
@@ -22,8 +22,8 @@ import type {
   BootstrapInfo,
   DepInstallProgress,
   DependencyStatus,
-  DownloadedUpdate,
   DownloadRecord,
+  InstalledUpdate,
   Ott,
   PlaybackSession,
   SystemTheme,
@@ -159,7 +159,9 @@ export function App() {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
-  const [downloadedUpdate, setDownloadedUpdate] = useState<DownloadedUpdate | null>(null);
+  const [installedUpdate, setInstalledUpdate] = useState<InstalledUpdate | null>(null);
+  const [restartingForUpdate, setRestartingForUpdate] = useState(false);
+  const [restartPromptDismissed, setRestartPromptDismissed] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
@@ -271,8 +273,10 @@ export function App() {
   const handleDownloadUpdate = useCallback(async () => {
     if (!updateInfo?.assetUrl || !updateInfo.assetName) return;
     setUpdateError(null);
-    setDownloadedUpdate(null);
+    setInstalledUpdate(null);
+    setRestartPromptDismissed(false);
     setUpdateProgress({
+      stage: "downloading",
       fileName: updateInfo.assetName,
       downloadedBytes: 0,
       totalBytes: updateInfo.assetSize,
@@ -280,30 +284,57 @@ export function App() {
     });
     try {
       const done = await api.downloadAppUpdate(
+        updateInfo.latestVersion,
         updateInfo.assetUrl,
         updateInfo.assetName,
       );
-      setDownloadedUpdate(done);
+      setInstalledUpdate(done);
       setUpdateProgress(null);
-      showToast(`Downloaded ${done.fileName}`);
+      if (done.needsRestart) {
+        setUpdateBannerDismissed(true);
+        setRestartPromptDismissed(false);
+      } else {
+        showToast(`Downloaded ${done.fileName}`);
+      }
     } catch (e) {
       setUpdateProgress(null);
       const msg = String(e);
       setUpdateError(msg);
-      showToast(`Update download failed: ${msg}`);
+      showToast(`Update failed: ${msg}`);
     }
   }, [updateInfo, showToast]);
 
+  const handleRestartForUpdate = useCallback(async () => {
+    setRestartingForUpdate(true);
+    try {
+      await api.restartAppForUpdate();
+    } catch (e) {
+      setRestartingForUpdate(false);
+      showToast(`Could not restart automatically: ${e}`);
+    }
+  }, [showToast]);
+
+  const handleRestartLater = useCallback(() => {
+    setRestartPromptDismissed(true);
+    if (installedUpdate) {
+      showToast(
+        installedUpdate.mode === "installed"
+          ? `Mirror v${installedUpdate.version} will launch next time you open the app`
+          : `Mirror v${installedUpdate.version} will apply automatically when you close the app`,
+      );
+    }
+  }, [installedUpdate, showToast]);
+
   const handleOpenUpdate = useCallback(
     async (openFolder = false) => {
-      if (!downloadedUpdate) return;
+      if (!installedUpdate) return;
       try {
-        await api.openDownloadedUpdate(downloadedUpdate.filePath, openFolder);
+        await api.openDownloadedUpdate(installedUpdate.filePath, openFolder);
       } catch (e) {
         showToast(`Could not open update: ${e}`);
       }
     },
-    [downloadedUpdate, showToast],
+    [installedUpdate, showToast],
   );
 
   useEffect(() => {
@@ -880,6 +911,13 @@ export function App() {
         onOpenSearch={handleOpenSearch}
         activeDownloadCount={activeDownloads}
         watchlistCount={watchlist.length}
+        updateBadge={
+          installedUpdate?.needsRestart
+            ? "restart"
+            : updateInfo?.updateAvailable
+              ? "available"
+              : null
+        }
         mpvStatus={mpvStatus}
         onStopMpv={handleStopMpv}
       />
@@ -1005,10 +1043,12 @@ export function App() {
             updateInfo={updateInfo}
             checkingUpdate={checkingUpdate}
             updateProgress={updateProgress}
-            downloadedUpdate={downloadedUpdate}
+            installedUpdate={installedUpdate}
+            restartingForUpdate={restartingForUpdate}
             updateError={updateError}
             onCheckUpdates={() => handleCheckUpdates(false)}
             onDownloadUpdate={handleDownloadUpdate}
+            onRestartForUpdate={handleRestartForUpdate}
             onOpenUpdate={handleOpenUpdate}
             onRecheckDeps={handleRecheckDeps}
             onInstallFfmpeg={handleInstallFfmpeg}
@@ -1086,95 +1126,177 @@ export function App() {
         }}
       />
 
-      {updateInfo?.updateAvailable && !updateBannerDismissed && !activePlayback && (
-        <div className="fixed bottom-5 right-5 z-40 w-[340px] rounded-xl bg-[#111115]/95 backdrop-blur-md border border-white/[0.11] shadow-2xl p-3.5 space-y-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[13px] font-semibold text-[#f4f4f6] flex items-center gap-2">
-                <span>Mirror v{updateInfo.latestVersion} available</span>
+      {updateInfo?.updateAvailable &&
+        !installedUpdate?.needsRestart &&
+        !updateBannerDismissed &&
+        !activePlayback && (
+          <div className="fixed bottom-5 right-5 z-40 w-[356px] rounded-xl bg-[#111115]/95 backdrop-blur-md border border-white/[0.11] shadow-2xl p-4 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-semibold text-[#f4f4f6]">
+                  {updateProgress?.stage === "installing"
+                    ? `Installing Mirror v${updateInfo.latestVersion}…`
+                    : updateProgress
+                      ? `Downloading Mirror v${updateInfo.latestVersion}…`
+                      : `Mirror v${updateInfo.latestVersion} available`}
+                </div>
+                <div className="font-mono-num text-[11px] text-[#8a8a98] truncate mt-0.5">
+                  {updateProgress?.stage === "installing"
+                    ? "Unpacking and staging in the background"
+                    : installedUpdate
+                      ? installedUpdate.message
+                      : updateInfo.canInstallInPlace
+                        ? `${updateInfo.assetSize ? `${formatBytes(updateInfo.assetSize)} · ` : ""}Installs without closing Mirror`
+                        : updateInfo.assetName
+                          ? `${updateInfo.assetName}${updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ""}`
+                          : "New GitHub Release published"}
+                </div>
               </div>
-              <div className="font-mono-num text-[11px] text-[#8a8a98] truncate">
-                {downloadedUpdate
-                  ? `Saved: ${downloadedUpdate.fileName}`
-                  : updateInfo.assetName
-                    ? `${updateInfo.assetName}${updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ""}`
-                    : "New GitHub Release published"}
-              </div>
+              {!updateProgress && (
+                <button
+                  type="button"
+                  aria-label="Dismiss update notice"
+                  onClick={() => setUpdateBannerDismissed(true)}
+                  className="p-1 rounded-md text-[#787886] hover:text-[#f4f4f6] hover:bg-white/[0.06] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
+
+            {updateProgress && (
+              <div className="space-y-1.5">
+                <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                  <div
+                    className={`h-full bg-[#f4f4f6] transition-[width] duration-150 ${
+                      updateProgress.stage === "installing" ? "animate-pulse" : ""
+                    }`}
+                    style={{
+                      width: `${
+                        updateProgress.stage === "installing"
+                          ? 100
+                          : Math.max(4, updateProgress.progress)
+                      }%`,
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between font-mono-num text-[10.5px] text-[#8a8a98]">
+                  <span>
+                    {updateProgress.stage === "installing"
+                      ? "Applying update…"
+                      : formatBytes(updateProgress.downloadedBytes)}
+                  </span>
+                  <span>
+                    {updateProgress.stage === "installing"
+                      ? "Almost done"
+                      : updateProgress.totalBytes
+                        ? `${Math.round(updateProgress.progress)}% · ${formatBytes(updateProgress.totalBytes)}`
+                        : "Downloading…"}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2">
+              {installedUpdate && !installedUpdate.needsRestart ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenUpdate(false)}
+                    className="btn-press flex-1 h-8.5 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Open package</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenUpdate(true)}
+                    className="btn-press h-8.5 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                    title="Open folder"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              ) : updateInfo.assetUrl ? (
+                <button
+                  type="button"
+                  disabled={updateProgress !== null}
+                  onClick={handleDownloadUpdate}
+                  className="btn-press flex-1 h-8.5 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {updateProgress ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {updateProgress?.stage === "installing"
+                      ? "Installing…"
+                      : updateProgress
+                        ? "Downloading…"
+                        : updateInfo.canInstallInPlace
+                          ? "Install update"
+                          : "Download update"}
+                  </span>
+                </button>
+              ) : null}
+              <a
+                href={updateInfo.releaseUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="btn-press h-8.5 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#d4d4dc] text-[12px] font-medium inline-flex items-center gap-1"
+                title="View release notes on GitHub"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Notes</span>
+              </a>
+            </div>
+          </div>
+        )}
+
+      {installedUpdate?.needsRestart && !restartPromptDismissed && !activePlayback && (
+        <div
+          role="dialog"
+          aria-label="Update ready to restart"
+          className="fixed bottom-5 right-5 z-40 w-[370px] rounded-xl bg-[#111115]/98 backdrop-blur-md border border-emerald-400/25 shadow-2xl p-4 space-y-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <div className="h-8 w-8 rounded-lg bg-emerald-500/15 border border-emerald-400/20 flex items-center justify-center shrink-0 mt-0.5">
+              <CheckCircle2 className="h-4 w-4 text-emerald-300" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[13.5px] font-semibold text-[#f4f4f6]">
+                Mirror v{installedUpdate.version} is ready
+              </div>
+              <p className="text-[12px] text-[#9b9ba8] leading-relaxed mt-0.5">
+                {installedUpdate.mode === "installed"
+                  ? "Installed in the background. Restart now to switch to the new version, or choose Later to keep watching."
+                  : "Downloaded and ready to install silently. Restart now to update, or choose Later to apply when you close Mirror."}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2">
             <button
               type="button"
-              aria-label="Dismiss update notice"
-              onClick={() => setUpdateBannerDismissed(true)}
-              className="p-1 rounded-md text-[#787886] hover:text-[#f4f4f6] hover:bg-white/[0.06] cursor-pointer"
+              disabled={restartingForUpdate}
+              onClick={handleRestartLater}
+              className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#d4d4dc] text-[12px] font-medium cursor-pointer disabled:opacity-50"
             >
-              <X className="h-3.5 w-3.5" />
+              Later
             </button>
-          </div>
-
-          {updateProgress && (
-            <div className="space-y-1">
-              <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
-                <div
-                  className="h-full bg-[#f4f4f6] transition-[width] duration-150"
-                  style={{ width: `${Math.max(4, updateProgress.progress)}%` }}
-                />
-              </div>
-              <div className="flex items-center justify-between font-mono-num text-[10.5px] text-[#8a8a98]">
-                <span>{formatBytes(updateProgress.downloadedBytes)}</span>
-                <span>
-                  {updateProgress.totalBytes
-                    ? `${Math.round(updateProgress.progress)}% · ${formatBytes(updateProgress.totalBytes)}`
-                    : "Downloading…"}
-                </span>
-              </div>
-            </div>
-          )}
-
-          <div className="flex items-center gap-2">
-            {downloadedUpdate ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => handleOpenUpdate(false)}
-                  className="btn-press flex-1 h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Open installer</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleOpenUpdate(true)}
-                  className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                  title="Open updates folder"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                </button>
-              </>
-            ) : updateInfo.assetUrl ? (
-              <button
-                type="button"
-                disabled={updateProgress !== null}
-                onClick={handleDownloadUpdate}
-                className="btn-press flex-1 h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                {updateProgress ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Download className="h-3.5 w-3.5" />
-                )}
-                <span>{updateProgress ? "Downloading…" : "Download update"}</span>
-              </button>
-            ) : null}
-            <a
-              href={updateInfo.releaseUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#d4d4dc] text-[12px] font-medium inline-flex items-center gap-1"
-              title="View on GitHub Releases"
+            <button
+              type="button"
+              disabled={restartingForUpdate}
+              onClick={handleRestartForUpdate}
+              className="btn-press h-8.5 px-3.5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
-              <ExternalLink className="h-3.5 w-3.5" />
-              <span>Release</span>
-            </a>
+              {restartingForUpdate ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RotateCw className="h-3.5 w-3.5" />
+              )}
+              <span>{restartingForUpdate ? "Restarting…" : "Restart now"}</span>
+            </button>
           </div>
         </div>
       )}

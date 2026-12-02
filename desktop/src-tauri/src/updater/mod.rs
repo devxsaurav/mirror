@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -7,6 +8,20 @@ use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
 pub const GITHUB_REPO: &str = "ksaurav24/mirror";
+
+#[derive(Debug, Default)]
+pub struct PendingUpdateState {
+    pub inner: Mutex<Option<PendingInstall>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingInstall {
+    pub version: String,
+    pub mode: String, // "installed" | "staged_windows" | "manual"
+    pub launch_path: PathBuf,
+    pub installer_path: Option<PathBuf>,
+    pub apply_on_exit: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,11 +36,13 @@ pub struct UpdateInfo {
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
     pub asset_size: Option<u64>,
+    pub can_install_in_place: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateDownloadProgress {
+    pub stage: String, // "downloading" | "installing" | "ready"
     pub file_name: String,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
@@ -34,10 +51,14 @@ pub struct UpdateDownloadProgress {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DownloadedUpdate {
+pub struct InstalledUpdate {
+    pub version: String,
+    pub mode: String, // "installed" | "staged_windows" | "manual"
     pub file_path: String,
     pub file_name: String,
     pub bytes_downloaded: u64,
+    pub needs_restart: bool,
+    pub message: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,6 +91,13 @@ struct SemVer {
     minor: u64,
     patch: u64,
     pre: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinuxInstallKind {
+    AppImage,
+    WritableBinary,
+    SystemPackage,
 }
 
 fn parse_semver(raw: &str) -> Option<SemVer> {
@@ -105,8 +133,8 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
         std::cmp::Ordering::Greater => true,
         std::cmp::Ordering::Less => false,
         std::cmp::Ordering::Equal => match (&l.pre, &c.pre) {
-            (None, Some(_)) => true,       // stable release > prerelease
-            (Some(_), None) => false,      // prerelease < stable release
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
             (Some(lp), Some(cp)) => lp > cp,
             (None, None) => false,
         },
@@ -128,10 +156,54 @@ fn asset_arch_matches(name_lower: &str, arch: &str) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".mirror-write-probe-{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_install_kind() -> (LinuxInstallKind, Option<PathBuf>) {
+    if let Ok(appimage) = std::env::var("APPIMAGE") {
+        let p = PathBuf::from(appimage);
+        if let Some(parent) = p.parent() {
+            if dir_is_writable(parent) {
+                return (LinuxInstallKind::AppImage, Some(p));
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let canonical = exe.canonicalize().unwrap_or(exe);
+        if let Some(parent) = canonical.parent() {
+            if dir_is_writable(parent) {
+                return (LinuxInstallKind::WritableBinary, Some(canonical));
+            }
+        }
+        return (LinuxInstallKind::SystemPackage, Some(canonical));
+    }
+    (LinuxInstallKind::SystemPackage, None)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_linux_install_kind() -> (LinuxInstallKind, Option<PathBuf>) {
+    (LinuxInstallKind::SystemPackage, std::env::current_exe().ok())
+}
+
 fn select_asset_for_platform(
     assets: &[GithubAsset],
     os: &str,
     arch: &str,
+    linux_kind: LinuxInstallKind,
 ) -> Option<GithubAsset> {
     let candidates: Vec<&GithubAsset> = assets
         .iter()
@@ -146,7 +218,11 @@ fn select_asset_for_platform(
         .collect();
 
     let preferred_suffixes: &[&str] = match os {
-        "linux" => &[".appimage", ".deb", ".rpm", ".tar.gz"],
+        "linux" => match linux_kind {
+            LinuxInstallKind::AppImage => &[".appimage", ".tar.gz", ".deb", ".rpm"],
+            LinuxInstallKind::WritableBinary => &[".tar.gz", ".appimage", ".deb", ".rpm"],
+            LinuxInstallKind::SystemPackage => &[".deb", ".rpm", ".appimage", ".tar.gz"],
+        },
         "windows" => &["-setup.exe", ".exe", ".msi", ".zip"],
         "macos" => &[".dmg", ".app.tar.gz"],
         _ => &[],
@@ -163,11 +239,30 @@ fn select_asset_for_platform(
     None
 }
 
+fn can_install_in_place_for(os: &str, linux_kind: LinuxInstallKind, asset_name: Option<&str>) -> bool {
+    let Some(name) = asset_name else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    match os {
+        "linux" => match linux_kind {
+            LinuxInstallKind::AppImage => lower.ends_with(".appimage"),
+            LinuxInstallKind::WritableBinary => {
+                lower.ends_with(".tar.gz") || lower.ends_with(".appimage") || lower.ends_with(".deb")
+            }
+            LinuxInstallKind::SystemPackage => false,
+        },
+        "windows" => lower.ends_with(".exe"),
+        _ => false,
+    }
+}
+
 fn parse_release_into_update_info(
     release: GithubRelease,
     current_version: &str,
     os: &str,
     arch: &str,
+    linux_kind: LinuxInstallKind,
 ) -> UpdateInfo {
     let latest_version = release
         .tag_name
@@ -175,7 +270,7 @@ fn parse_release_into_update_info(
         .trim_start_matches(['v', 'V'])
         .to_string();
     let update_available = is_newer_version(&latest_version, current_version);
-    let selected = select_asset_for_platform(&release.assets, os, arch);
+    let selected = select_asset_for_platform(&release.assets, os, arch, linux_kind);
     let release_name = release
         .name
         .filter(|s| !s.trim().is_empty())
@@ -185,6 +280,8 @@ fn parse_release_into_update_info(
     } else {
         release.html_url
     };
+    let asset_name = selected.as_ref().map(|a| a.name.clone());
+    let can_install_in_place = can_install_in_place_for(os, linux_kind, asset_name.as_deref());
 
     UpdateInfo {
         current_version: current_version.to_string(),
@@ -194,9 +291,10 @@ fn parse_release_into_update_info(
         release_notes: release.body.unwrap_or_default(),
         release_url,
         published_at: release.published_at.unwrap_or_default(),
-        asset_name: selected.as_ref().map(|a| a.name.clone()),
+        asset_name,
         asset_url: selected.as_ref().map(|a| a.browser_download_url.clone()),
         asset_size: selected.as_ref().map(|a| a.size),
+        can_install_in_place,
     }
 }
 
@@ -235,6 +333,8 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateInfo, Stri
         .await
         .map_err(|e| format!("Could not reach GitHub Releases: {e}"))?;
 
+    let (linux_kind, _) = detect_linux_install_kind();
+
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(UpdateInfo {
             current_version: current_version.to_string(),
@@ -247,6 +347,7 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateInfo, Stri
             asset_name: None,
             asset_url: None,
             asset_size: None,
+            can_install_in_place: false,
         });
     }
 
@@ -267,26 +368,210 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateInfo, Stri
         current_version,
         std::env::consts::OS,
         std::env::consts::ARCH,
+        linux_kind,
     ))
 }
 
-pub async fn download_update(
+#[cfg(target_os = "linux")]
+fn verify_elf_binary(path: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)
+        .map_err(|e| format!("Failed to inspect extracted binary: {e}"))?;
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic)
+        .map_err(|e| format!("Extracted binary is truncated: {e}"))?;
+    if &magic != b"\x7fELF" {
+        return Err("Downloaded update binary is not a valid Linux ELF executable".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn find_binary_recursive(root: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut fallback: Option<PathBuf> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_binary_recursive(&path) {
+                return Some(found);
+            }
+        } else if path.is_file() {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            if name == "net-mirror-rust" || name == "mirror" {
+                if verify_elf_binary(&path).is_ok() {
+                    return Some(path);
+                }
+            } else if fallback.is_none() && verify_elf_binary(&path).is_ok() {
+                fallback = Some(path);
+            }
+        }
+    }
+    fallback
+}
+
+#[cfg(target_os = "linux")]
+fn extract_linux_binary(asset_path: &Path, work_dir: &Path) -> Result<PathBuf, String> {
+    let lower = asset_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    std::fs::create_dir_all(work_dir)
+        .map_err(|e| format!("Failed to create temporary extraction directory: {e}"))?;
+
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        let status = std::process::Command::new("tar")
+            .arg("-xzf")
+            .arg(asset_path)
+            .arg("-C")
+            .arg(work_dir)
+            .status()
+            .map_err(|e| format!("Failed to run tar: {e}"))?;
+        if !status.success() {
+            return Err("Failed to extract Linux release tarball".to_string());
+        }
+        return find_binary_recursive(work_dir)
+            .ok_or_else(|| "Mirror executable not found inside release archive".to_string());
+    }
+
+    if lower.ends_with(".appimage") {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(asset_path, std::fs::Permissions::from_mode(0o755));
+        let output = std::process::Command::new(asset_path)
+            .arg("--appimage-extract")
+            .current_dir(work_dir)
+            .output()
+            .map_err(|e| format!("Failed to unpack AppImage: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("AppImage extraction failed: {}", stderr.trim()));
+        }
+        let candidate = work_dir.join("squashfs-root/usr/bin/net-mirror-rust");
+        if candidate.is_file() && verify_elf_binary(&candidate).is_ok() {
+            return Ok(candidate);
+        }
+        return find_binary_recursive(&work_dir.join("squashfs-root"))
+            .ok_or_else(|| "Mirror executable not found inside AppImage".to_string());
+    }
+
+    if lower.ends_with(".deb") {
+        let data_out = work_dir.join("data");
+        std::fs::create_dir_all(&data_out).ok();
+        let used_dpkg = std::process::Command::new("dpkg-deb")
+            .arg("-x")
+            .arg(asset_path)
+            .arg(&data_out)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+
+        if !used_dpkg {
+            let extracted = std::process::Command::new("bsdtar")
+                .arg("-xf")
+                .arg(asset_path)
+                .arg("-C")
+                .arg(work_dir)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+                || std::process::Command::new("ar")
+                    .arg("x")
+                    .arg(asset_path)
+                    .current_dir(work_dir)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+            if !extracted {
+                return Err("Unable to unpack .deb archive (dpkg-deb/bsdtar/ar unavailable)".to_string());
+            }
+            let data_tar = std::fs::read_dir(work_dir)
+                .ok()
+                .and_then(|rd| {
+                    rd.flatten()
+                        .map(|e| e.path())
+                        .find(|p| {
+                            p.file_name()
+                                .and_then(|s| s.to_str())
+                                .map(|n| n.starts_with("data.tar"))
+                                .unwrap_or(false)
+                        })
+                })
+                .ok_or_else(|| "data.tar not found inside .deb package".to_string())?;
+            let status = std::process::Command::new("tar")
+                .arg("-xf")
+                .arg(&data_tar)
+                .arg("-C")
+                .arg(&data_out)
+                .status()
+                .map_err(|e| format!("Failed to extract .deb payload: {e}"))?;
+            if !status.success() {
+                return Err("Failed to unpack .deb payload".to_string());
+            }
+        }
+        let candidate = data_out.join("usr/bin/net-mirror-rust");
+        if candidate.is_file() && verify_elf_binary(&candidate).is_ok() {
+            return Ok(candidate);
+        }
+        return find_binary_recursive(&data_out)
+            .ok_or_else(|| "Mirror executable not found inside .deb package".to_string());
+    }
+
+    Err("Unsupported Linux update package format".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn atomic_replace_executable(new_binary: &Path, target_path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    verify_elf_binary(new_binary)?;
+    let parent = target_path
+        .parent()
+        .ok_or_else(|| "Target executable has no parent directory".to_string())?;
+    let staged = parent.join(format!(".mirror-update-{}.tmp", std::process::id()));
+
+    std::fs::copy(new_binary, &staged)
+        .map_err(|e| format!("Failed to stage updated binary: {e}"))?;
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("Failed to mark updated binary executable: {e}"))?;
+
+    if let Ok(file) = std::fs::File::open(&staged) {
+        let _ = file.sync_all();
+    }
+
+    if let Err(e) = std::fs::rename(&staged, target_path) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!(
+            "Failed to replace running binary at {}: {e}",
+            target_path.display()
+        ));
+    }
+    Ok(())
+}
+
+pub async fn download_and_install_update(
     app: &AppHandle,
+    pending_state: &PendingUpdateState,
     current_version: &str,
+    latest_version: &str,
     download_url: &str,
     file_name: &str,
-    dest_dir: PathBuf,
-) -> Result<DownloadedUpdate, String> {
+    staging_dir: PathBuf,
+) -> Result<InstalledUpdate, String> {
     if !download_url.starts_with("https://") {
         return Err("Refusing non-HTTPS update URL".to_string());
     }
     let safe_name = sanitize_update_filename(file_name)?;
-    tokio::fs::create_dir_all(&dest_dir)
+    tokio::fs::create_dir_all(&staging_dir)
         .await
         .map_err(|e| format!("Failed to create updates directory: {e}"))?;
 
-    let final_path = dest_dir.join(&safe_name);
-    let part_path = dest_dir.join(format!("{safe_name}.part"));
+    let final_asset_path = staging_dir.join(&safe_name);
+    let part_path = staging_dir.join(format!("{safe_name}.part"));
 
     let client = build_http_client(current_version)?;
     let resp = client
@@ -314,6 +599,7 @@ pub async fn download_update(
     let _ = app.emit(
         "update-download-progress",
         UpdateDownloadProgress {
+            stage: "downloading".to_string(),
             file_name: safe_name.clone(),
             downloaded_bytes: 0,
             total_bytes,
@@ -335,7 +621,7 @@ pub async fn download_update(
         }
         downloaded += chunk.len() as u64;
 
-        if last_emit.elapsed() >= Duration::from_millis(120) {
+        if last_emit.elapsed() >= Duration::from_millis(100) {
             last_emit = Instant::now();
             let pct = total_bytes
                 .filter(|&t| t > 0)
@@ -344,6 +630,7 @@ pub async fn download_update(
             let _ = app.emit(
                 "update-download-progress",
                 UpdateDownloadProgress {
+                    stage: "downloading".to_string(),
                     file_name: safe_name.clone(),
                     downloaded_bytes: downloaded,
                     total_bytes,
@@ -358,19 +645,14 @@ pub async fn download_update(
         .map_err(|e| format!("Failed to flush update file: {e}"))?;
     drop(file);
 
-    tokio::fs::rename(&part_path, &final_path)
+    tokio::fs::rename(&part_path, &final_asset_path)
         .await
         .map_err(|e| format!("Failed to finalize downloaded update: {e}"))?;
-
-    #[cfg(unix)]
-    if safe_name.to_ascii_lowercase().ends_with(".appimage") {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&final_path, std::fs::Permissions::from_mode(0o755));
-    }
 
     let _ = app.emit(
         "update-download-progress",
         UpdateDownloadProgress {
+            stage: "installing".to_string(),
             file_name: safe_name.clone(),
             downloaded_bytes: downloaded,
             total_bytes: total_bytes.or(Some(downloaded)),
@@ -378,11 +660,279 @@ pub async fn download_update(
         },
     );
 
-    Ok(DownloadedUpdate {
-        file_path: final_path.to_string_lossy().to_string(),
-        file_name: safe_name,
-        bytes_downloaded: downloaded,
-    })
+    let clean_ver = latest_version.trim().trim_start_matches(['v', 'V']).to_string();
+
+    #[cfg(target_os = "linux")]
+    {
+        let (linux_kind, target_opt) = detect_linux_install_kind();
+        let asset_for_install = final_asset_path.clone();
+        let safe_name_clone = safe_name.clone();
+        let ver_clone = clean_ver.clone();
+
+        let install_result = tokio::task::spawn_blocking(move || -> Result<(String, PathBuf, String), String> {
+            match (linux_kind, target_opt) {
+                (LinuxInstallKind::AppImage, Some(target_appimage))
+                    if safe_name_clone.to_ascii_lowercase().ends_with(".appimage") =>
+                {
+                    atomic_replace_executable(&asset_for_install, &target_appimage)?;
+                    let _ = std::fs::remove_file(&asset_for_install);
+                    Ok((
+                        "installed".to_string(),
+                        target_appimage,
+                        format!("Mirror v{ver_clone} installed in the background. Restart whenever you're ready."),
+                    ))
+                }
+                (LinuxInstallKind::WritableBinary, Some(target_exe)) => {
+                    let work_dir = std::env::temp_dir().join(format!(
+                        "mirror-update-extract-{}-{}",
+                        std::process::id(),
+                        chrono::Utc::now().timestamp_millis()
+                    ));
+                    let res = (|| -> Result<(), String> {
+                        let extracted = extract_linux_binary(&asset_for_install, &work_dir)?;
+                        atomic_replace_executable(&extracted, &target_exe)?;
+                        Ok(())
+                    })();
+                    let _ = std::fs::remove_dir_all(&work_dir);
+                    if res.is_ok() {
+                        let _ = std::fs::remove_file(&asset_for_install);
+                        Ok((
+                            "installed".to_string(),
+                            target_exe,
+                            format!("Mirror v{ver_clone} installed in the background. Restart whenever you're ready."),
+                        ))
+                    } else {
+                        res.map(|_| (String::new(), PathBuf::new(), String::new()))
+                    }
+                }
+                _ => Ok((
+                    "manual".to_string(),
+                    asset_for_install,
+                    "Downloaded update package. System-wide installation requires administrator permission.".to_string(),
+                )),
+            }
+        })
+        .await
+        .map_err(|e| format!("Update installation task failed: {e}"))??;
+
+        let (mode, path, message) = install_result;
+        let needs_restart = mode == "installed";
+
+        if needs_restart {
+            if let Ok(mut guard) = pending_state.inner.lock() {
+                *guard = Some(PendingInstall {
+                    version: clean_ver.clone(),
+                    mode: mode.clone(),
+                    launch_path: path.clone(),
+                    installer_path: None,
+                    apply_on_exit: false,
+                });
+            }
+        }
+
+        let _ = app.emit(
+            "update-download-progress",
+            UpdateDownloadProgress {
+                stage: "ready".to_string(),
+                file_name: safe_name.clone(),
+                downloaded_bytes: downloaded,
+                total_bytes: total_bytes.or(Some(downloaded)),
+                progress: 100.0,
+            },
+        );
+
+        return Ok(InstalledUpdate {
+            version: clean_ver,
+            mode,
+            file_path: path.to_string_lossy().to_string(),
+            file_name: safe_name,
+            bytes_downloaded: downloaded,
+            needs_restart,
+            message,
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let is_exe = safe_name.to_ascii_lowercase().ends_with(".exe");
+        let mode = if is_exe {
+            "staged_windows".to_string()
+        } else {
+            "manual".to_string()
+        };
+        let needs_restart = is_exe;
+        let current_exe = std::env::current_exe().unwrap_or_else(|_| final_asset_path.clone());
+
+        if is_exe {
+            if let Ok(mut guard) = pending_state.inner.lock() {
+                *guard = Some(PendingInstall {
+                    version: clean_ver.clone(),
+                    mode: mode.clone(),
+                    launch_path: current_exe,
+                    installer_path: Some(final_asset_path.clone()),
+                    apply_on_exit: true,
+                });
+            }
+        }
+
+        let _ = app.emit(
+            "update-download-progress",
+            UpdateDownloadProgress {
+                stage: "ready".to_string(),
+                file_name: safe_name.clone(),
+                downloaded_bytes: downloaded,
+                total_bytes: total_bytes.or(Some(downloaded)),
+                progress: 100.0,
+            },
+        );
+
+        return Ok(InstalledUpdate {
+            version: clean_ver.clone(),
+            mode,
+            file_path: final_asset_path.to_string_lossy().to_string(),
+            file_name: safe_name,
+            bytes_downloaded: downloaded,
+            needs_restart,
+            message: if is_exe {
+                format!("Mirror v{clean_ver} is ready. Restart now or close Mirror later to apply silently.")
+            } else {
+                "Downloaded installer. Open it to finish upgrading.".to_string()
+            },
+        });
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = pending_state;
+        let _ = app.emit(
+            "update-download-progress",
+            UpdateDownloadProgress {
+                stage: "ready".to_string(),
+                file_name: safe_name.clone(),
+                downloaded_bytes: downloaded,
+                total_bytes: total_bytes.or(Some(downloaded)),
+                progress: 100.0,
+            },
+        );
+        Ok(InstalledUpdate {
+            version: clean_ver,
+            mode: "manual".to_string(),
+            file_path: final_asset_path.to_string_lossy().to_string(),
+            file_name: safe_name,
+            bytes_downloaded: downloaded,
+            needs_restart: false,
+            message: "Downloaded update package. Open it to finish upgrading.".to_string(),
+        })
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_windows_silent_updater(installer: &Path, relaunch_exe: Option<&Path>) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let pid = std::process::id();
+    let script_path = std::env::temp_dir().join(format!("mirror-apply-update-{pid}.cmd"));
+    let relaunch_line = relaunch_exe
+        .map(|exe| format!("start \"\" \"{}\"\r\n", exe.display()))
+        .unwrap_or_default();
+
+    let script = format!(
+        "@echo off\r\n\
+         :waitloop\r\n\
+         tasklist /FI \"PID eq {pid}\" 2>NUL | find /I \"{pid}\" >NUL\r\n\
+         if not errorlevel 1 (\r\n\
+           timeout /t 1 /nobreak >NUL\r\n\
+           goto waitloop\r\n\
+         )\r\n\
+         \"{}\" /S\r\n\
+         {}\
+         del /f /q \"%~f0\" >NUL 2>&1\r\n",
+        installer.display(),
+        relaunch_line
+    );
+    std::fs::write(&script_path, script)
+        .map_err(|e| format!("Failed to create Windows updater helper: {e}"))?;
+
+    std::process::Command::new("cmd")
+        .args(["/C", &script_path.to_string_lossy()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to start Windows silent updater: {e}"))?;
+    Ok(())
+}
+
+pub fn apply_pending_on_exit(pending_state: &PendingUpdateState) {
+    #[cfg(target_os = "windows")]
+    {
+        let pending = pending_state
+            .inner
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(p) = pending {
+            if p.apply_on_exit {
+                if let Some(installer) = p.installer_path.as_deref() {
+                    if installer.exists() {
+                        let _ = spawn_windows_silent_updater(installer, None);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pending_state;
+    }
+}
+
+pub fn restart_to_apply_update(
+    app: &AppHandle,
+    pending_state: &PendingUpdateState,
+) -> Result<(), String> {
+    let pending = pending_state
+        .inner
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .ok_or_else(|| "No installed update is waiting for restart".to_string())?;
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Stdio;
+        let mut cmd = std::process::Command::new(&pending.launch_path);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.spawn()
+            .map_err(|e| format!("Failed to launch updated Mirror: {e}"))?;
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            handle.exit(0);
+        });
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(installer) = pending.installer_path.as_deref() {
+            spawn_windows_silent_updater(installer, Some(&pending.launch_path))?;
+            let handle = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(120));
+                handle.exit(0);
+            });
+            return Ok(());
+        }
+        return Err("Staged Windows installer was not found".to_string());
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (app, pending);
+        Err("Automatic restart is not supported on this platform".to_string())
+    }
 }
 
 pub fn open_downloaded_update(file_path: &str, open_folder: bool) -> Result<(), String> {
@@ -427,15 +977,6 @@ pub fn open_downloaded_update(file_path: &str, open_folder: bool) -> Result<(), 
                 .arg(parent)
                 .spawn()
                 .map_err(|e| format!("Failed to open updates folder: {e}"))?;
-        } else if path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase().ends_with(".appimage"))
-            .unwrap_or(false)
-        {
-            std::process::Command::new(path)
-                .spawn()
-                .map_err(|e| format!("Failed to launch AppImage: {e}"))?;
         } else {
             std::process::Command::new("xdg-open")
                 .arg(path)
@@ -476,6 +1017,11 @@ mod tests {
                 size: 20_000_000,
             },
             GithubAsset {
+                name: "Mirror_0.3.0_linux_x64.tar.gz".into(),
+                browser_download_url: "https://example.com/app.tar.gz".into(),
+                size: 7_200_000,
+            },
+            GithubAsset {
                 name: "Mirror_0.3.0_amd64.AppImage".into(),
                 browser_download_url: "https://example.com/app.AppImage".into(),
                 size: 90_000_000,
@@ -492,15 +1038,37 @@ mod tests {
             },
         ];
 
-        let linux = select_asset_for_platform(&assets, "linux", "x86_64").unwrap();
-        assert_eq!(linux.name, "Mirror_0.3.0_amd64.AppImage");
+        // Writable binary prefers fast compact tar.gz
+        let linux_bin =
+            select_asset_for_platform(&assets, "linux", "x86_64", LinuxInstallKind::WritableBinary)
+                .unwrap();
+        assert_eq!(linux_bin.name, "Mirror_0.3.0_linux_x64.tar.gz");
 
-        let win = select_asset_for_platform(&assets, "windows", "x86_64").unwrap();
+        // Running as AppImage prefers .AppImage
+        let linux_ai =
+            select_asset_for_platform(&assets, "linux", "x86_64", LinuxInstallKind::AppImage)
+                .unwrap();
+        assert_eq!(linux_ai.name, "Mirror_0.3.0_amd64.AppImage");
+
+        // Windows prefers NSIS setup exe
+        let win = select_asset_for_platform(
+            &assets,
+            "windows",
+            "x86_64",
+            LinuxInstallKind::SystemPackage,
+        )
+        .unwrap();
         assert_eq!(win.name, "Mirror_0.3.0_x64-setup.exe");
 
-        // APK-only release should yield None for desktop
+        // APK-only release yields None for desktop
         let apk_only = vec![assets[0].clone()];
-        assert!(select_asset_for_platform(&apk_only, "linux", "x86_64").is_none());
+        assert!(select_asset_for_platform(
+            &apk_only,
+            "linux",
+            "x86_64",
+            LinuxInstallKind::WritableBinary
+        )
+        .is_none());
     }
 
     #[test]

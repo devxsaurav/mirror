@@ -7,7 +7,7 @@ val resolvedVersionName = (project.findProperty("mirrorVersionName") as String?)
     ?.trim()
     ?.removePrefix("v")
     ?.ifEmpty { null }
-    ?: "0.2.1"
+    ?: "0.2.2"
 
 val resolvedVersionCode = (project.findProperty("mirrorVersionCode") as String?)
     ?.trim()
@@ -16,7 +16,7 @@ val resolvedVersionCode = (project.findProperty("mirrorVersionCode") as String?)
         val parts = resolvedVersionName.substringBefore('-').split('.')
         val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
         val minor = parts.getOrNull(1)?.toIntOrNull() ?: 2
-        val patch = parts.getOrNull(2)?.toIntOrNull() ?: 1
+        val patch = parts.getOrNull(2)?.toIntOrNull() ?: 2
         (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
     }
 
