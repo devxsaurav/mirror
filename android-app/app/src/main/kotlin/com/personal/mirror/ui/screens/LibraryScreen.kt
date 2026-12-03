@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +37,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,9 +69,11 @@ fun LibraryScreen(
     onResumeHistory: (WatchHistoryEntry) -> Unit,
     onRemoveHistory: (WatchHistoryEntry) -> Unit,
     onClearHistory: () -> Unit,
+    onBrowseHome: () -> Unit = {},
     contentPadding: PaddingValues,
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Bookmarks, 1 = History
+    var confirmClearHistory by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -90,7 +95,7 @@ fun LibraryScreen(
             ) {
                 Text("Library", style = MaterialTheme.typography.headlineMedium)
                 if (selectedTab == 1 && history.isNotEmpty()) {
-                    TextButton(onClick = onClearHistory) {
+                    TextButton(onClick = { confirmClearHistory = true }) {
                         Text("Clear All", color = MirrorColors.TextSecondary)
                     }
                 }
@@ -125,6 +130,8 @@ fun LibraryScreen(
                 StateMessageBlock(
                     title = "No bookmarks yet",
                     subtitle = "Save movies and series from Home, Search, or any title page to build your list.",
+                    actionLabel = "Browse Home",
+                    onAction = onBrowseHome,
                 )
             } else {
                 LazyVerticalGrid(
@@ -156,6 +163,8 @@ fun LibraryScreen(
                 StateMessageBlock(
                     title = "Nothing watched yet",
                     subtitle = "Everything you play is tracked here with exact resume timestamps.",
+                    actionLabel = "Browse Home",
+                    onAction = onBrowseHome,
                 )
             } else {
                 LazyColumn(
@@ -183,6 +192,35 @@ fun LibraryScreen(
             }
         }
     }
+
+    if (confirmClearHistory) {
+        AlertDialog(
+            onDismissRequest = { confirmClearHistory = false },
+            containerColor = MirrorColors.Surface1,
+            title = { Text("Clear watch history?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    "This removes all watched titles and saved resume timestamps from Library and Continue Watching.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearHistory = false
+                        onClearHistory()
+                    },
+                ) {
+                    Text("Clear All", color = MirrorColors.Danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearHistory = false }) {
+                    Text("Cancel", color = MirrorColors.TextSecondary)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -202,7 +240,7 @@ private fun SegmentButton(
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
+            style = MaterialTheme.typography.labelMedium.merge(TabularNumberStyle).copy(
                 color = if (selected) MirrorColors.TextPrimary else MirrorColors.TextSecondary,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             ),

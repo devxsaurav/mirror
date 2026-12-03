@@ -1,5 +1,6 @@
 package com.personal.mirror.ui.components
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -33,8 +34,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -181,6 +186,7 @@ fun PosterCard(
 fun ContinueWatchingCard(
     entry: WatchHistoryEntry,
     onResume: () -> Unit,
+    onOpenDetails: () -> Unit,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
     isDownloaded: Boolean = false,
@@ -231,22 +237,44 @@ fun ContinueWatchingCard(
                     .align(Alignment.TopStart)
                     .padding(8.dp),
             )
-            if (isDownloaded) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isDownloaded) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC111116))
+                            .border(0.5.dp, MirrorColors.Accent.copy(alpha = 0.6f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DownloadDone,
+                            contentDescription = "Available offline",
+                            tint = MirrorColors.Accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .size(22.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
                         .background(Color(0xCC111116))
-                        .border(0.5.dp, MirrorColors.Accent.copy(alpha = 0.6f), CircleShape),
+                        .border(0.5.dp, Color(0x44F3F2EE), CircleShape)
+                        .clickable(onClick = onOpenDetails),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.DownloadDone,
-                        contentDescription = "Available offline",
-                        tint = MirrorColors.Accent,
-                        modifier = Modifier.size(13.dp),
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = "Details for ${entry.title}",
+                        tint = MirrorColors.TextPrimary,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
@@ -566,6 +594,7 @@ fun SettingsBottomSheet(
     onSaveApiConfig: (ApiConfig) -> Unit,
     onResetApiConfig: () -> Unit,
     onToggleAutoNext: (Boolean) -> Unit,
+    onSelectStreamQuality: (Int) -> Unit,
     onUpdateDownloadPrefs: ((DownloadPrefs) -> DownloadPrefs) -> Unit,
     onToggleAutoUpdate: (Boolean) -> Unit,
     onCheckForUpdate: () -> Unit,
@@ -584,6 +613,12 @@ fun SettingsBottomSheet(
     var requestedWith by remember(apiConfig) { mutableStateOf(apiConfig.requestedWith) }
     var referer by remember(apiConfig) { mutableStateOf(apiConfig.streamReferer) }
     var savedNotice by remember { mutableStateOf<String?>(null) }
+    var storageNotice by remember { mutableStateOf<String?>(null) }
+    var confirmClearHistory by remember { mutableStateOf(false) }
+    val hasCustomEndpoint = apiConfig.baseUrl != ApiConfig.DEFAULT_BASE_URL ||
+        apiConfig.requestedWith != ApiConfig.DEFAULT_REQUESTED_WITH ||
+        apiConfig.streamReferer != ApiConfig.DEFAULT_STREAM_REFERER
+    var endpointExpanded by remember { mutableStateOf(hasCustomEndpoint) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -623,10 +658,44 @@ fun SettingsBottomSheet(
                     ),
                 )
             }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Default streaming quality", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(0, 480, 720, 1080, 9999).forEach { h ->
+                        val selected = trackPrefs.maxHeight == h
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) MirrorColors.AccentMuted else MirrorColors.Surface2)
+                                .border(
+                                    0.75.dp,
+                                    if (selected) MirrorColors.Accent else MirrorColors.Hairline,
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .clickable { onSelectStreamQuality(h) }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = TrackLogic.qualityPrefLabel(h),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = if (selected) MirrorColors.Accent else MirrorColors.TextSecondary,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
             val prefSummary = buildString {
                 append("Audio: ${trackPrefs.preferredAudio ?: "Default"}")
                 append("  ·  Subtitles: ${if (trackPrefs.subtitlesOff) "Off" else trackPrefs.preferredSubtitle ?: "Auto"}")
-                append("  ·  Quality: ${trackPrefs.fixedHeight?.let { "${it}p" } ?: "Auto"}")
+                append("  ·  Quality: ${TrackLogic.qualityPrefLabel(trackPrefs.maxHeight)}")
             }
             Text(prefSummary, style = MaterialTheme.typography.bodySmall)
 
@@ -750,89 +819,125 @@ fun SettingsBottomSheet(
 
             HorizontalDivider(color = MirrorColors.Hairline)
 
-            // API Overrides (future-proofing domain/header rotation)
-            Text("BACKEND OVERRIDE", style = MaterialTheme.typography.labelSmall)
-            OutlinedTextField(
-                value = baseUrl,
-                onValueChange = { baseUrl = it },
-                label = { Text("Base URL") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(MirrorDimens.ControlRadius),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MirrorColors.Accent,
-                    unfocusedBorderColor = MirrorColors.Hairline,
-                    focusedTextColor = MirrorColors.TextPrimary,
-                    unfocusedTextColor = MirrorColors.TextPrimary,
-                ),
-            )
-            OutlinedTextField(
-                value = requestedWith,
-                onValueChange = { requestedWith = it },
-                label = { Text("x-requested-with header") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(MirrorDimens.ControlRadius),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MirrorColors.Accent,
-                    unfocusedBorderColor = MirrorColors.Hairline,
-                    focusedTextColor = MirrorColors.TextPrimary,
-                    unfocusedTextColor = MirrorColors.TextPrimary,
-                ),
-            )
-            OutlinedTextField(
-                value = referer,
-                onValueChange = { referer = it },
-                label = { Text("Stream Referer") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(MirrorDimens.ControlRadius),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MirrorColors.Accent,
-                    unfocusedBorderColor = MirrorColors.Hairline,
-                    focusedTextColor = MirrorColors.TextPrimary,
-                    unfocusedTextColor = MirrorColors.TextPrimary,
-                ),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            // API Overrides (collapsed by default unless customized)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(tween(180)),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                OutlinedButton(
-                    onClick = {
-                        onResetApiConfig()
-                        baseUrl = ApiConfig.DEFAULT_BASE_URL
-                        requestedWith = ApiConfig.DEFAULT_REQUESTED_WITH
-                        referer = ApiConfig.DEFAULT_STREAM_REFERER
-                        savedNotice = "Restored defaults"
-                    },
-                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { endpointExpanded = !endpointExpanded }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Reset", color = MirrorColors.TextSecondary)
-                }
-                Button(
-                    onClick = {
-                        onSaveApiConfig(
-                            apiConfig.copy(
-                                baseUrl = baseUrl,
-                                requestedWith = requestedWith,
-                                streamReferer = referer,
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("BACKEND OVERRIDE", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            text = if (hasCustomEndpoint) "Custom · ${apiConfig.baseUrl}" else "Default endpoint",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = if (hasCustomEndpoint) MirrorColors.Accent else MirrorColors.TextTertiary,
                             ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        savedNotice = "Saved"
-                    },
-                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MirrorColors.ActionPrimaryBg,
-                        contentColor = MirrorColors.ActionPrimaryFg,
-                    ),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Save Endpoint", color = MirrorColors.ActionPrimaryFg)
+                    }
+                    Icon(
+                        imageVector = if (endpointExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (endpointExpanded) "Collapse backend override" else "Expand backend override",
+                        tint = MirrorColors.TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
-            }
-            if (savedNotice != null) {
-                Text(savedNotice!!, style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.Accent))
+
+                if (endpointExpanded) {
+                    OutlinedTextField(
+                        value = baseUrl,
+                        onValueChange = { baseUrl = it },
+                        label = { Text("Base URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MirrorColors.Accent,
+                            unfocusedBorderColor = MirrorColors.Hairline,
+                            focusedTextColor = MirrorColors.TextPrimary,
+                            unfocusedTextColor = MirrorColors.TextPrimary,
+                        ),
+                    )
+                    OutlinedTextField(
+                        value = requestedWith,
+                        onValueChange = { requestedWith = it },
+                        label = { Text("x-requested-with header") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MirrorColors.Accent,
+                            unfocusedBorderColor = MirrorColors.Hairline,
+                            focusedTextColor = MirrorColors.TextPrimary,
+                            unfocusedTextColor = MirrorColors.TextPrimary,
+                        ),
+                    )
+                    OutlinedTextField(
+                        value = referer,
+                        onValueChange = { referer = it },
+                        label = { Text("Stream Referer") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MirrorColors.Accent,
+                            unfocusedBorderColor = MirrorColors.Hairline,
+                            focusedTextColor = MirrorColors.TextPrimary,
+                            unfocusedTextColor = MirrorColors.TextPrimary,
+                        ),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onResetApiConfig()
+                                baseUrl = ApiConfig.DEFAULT_BASE_URL
+                                requestedWith = ApiConfig.DEFAULT_REQUESTED_WITH
+                                referer = ApiConfig.DEFAULT_STREAM_REFERER
+                                savedNotice = "Restored defaults"
+                            },
+                            shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                        ) {
+                            Text("Reset", color = MirrorColors.TextSecondary)
+                        }
+                        Button(
+                            onClick = {
+                                onSaveApiConfig(
+                                    apiConfig.copy(
+                                        baseUrl = baseUrl,
+                                        requestedWith = requestedWith,
+                                        streamReferer = referer,
+                                    ),
+                                )
+                                savedNotice = "Saved"
+                            },
+                            shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MirrorColors.ActionPrimaryBg,
+                                contentColor = MirrorColors.ActionPrimaryFg,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Save Endpoint", color = MirrorColors.ActionPrimaryFg)
+                        }
+                    }
+                    if (savedNotice != null) {
+                        Text(savedNotice!!, style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.Accent))
+                    }
+                }
             }
 
             HorizontalDivider(color = MirrorColors.Hairline)
@@ -978,7 +1083,7 @@ fun SettingsBottomSheet(
                 OutlinedButton(
                     onClick = {
                         onClearCatalogCache()
-                        savedNotice = "Catalog cache cleared"
+                        storageNotice = "Catalog cache cleared"
                     },
                     shape = RoundedCornerShape(MirrorDimens.ControlRadius),
                     modifier = Modifier.weight(1f),
@@ -988,7 +1093,7 @@ fun SettingsBottomSheet(
                 OutlinedButton(
                     onClick = {
                         onClearSearchHistory()
-                        savedNotice = "Search history cleared"
+                        storageNotice = "Search history cleared"
                     },
                     shape = RoundedCornerShape(MirrorDimens.ControlRadius),
                     modifier = Modifier.weight(1f),
@@ -997,14 +1102,14 @@ fun SettingsBottomSheet(
                 }
             }
             OutlinedButton(
-                onClick = {
-                    onClearHistory()
-                    savedNotice = "Watch history cleared"
-                },
+                onClick = { confirmClearHistory = true },
                 shape = RoundedCornerShape(MirrorDimens.ControlRadius),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Clear Watch History", color = MirrorColors.Danger)
+            }
+            if (storageNotice != null) {
+                Text(storageNotice!!, style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.Accent))
             }
 
             Text(
@@ -1012,6 +1117,36 @@ fun SettingsBottomSheet(
                 style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.TextTertiary),
             )
         }
+    }
+
+    if (confirmClearHistory) {
+        AlertDialog(
+            onDismissRequest = { confirmClearHistory = false },
+            containerColor = MirrorColors.Surface1,
+            title = { Text("Clear watch history?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    "This removes all watched titles and saved resume timestamps from Library and Continue Watching.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearHistory = false
+                        onClearHistory()
+                        storageNotice = "Watch history cleared"
+                    },
+                ) {
+                    Text("Clear History", color = MirrorColors.Danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearHistory = false }) {
+                    Text("Cancel", color = MirrorColors.TextSecondary)
+                }
+            },
+        )
     }
 }
 

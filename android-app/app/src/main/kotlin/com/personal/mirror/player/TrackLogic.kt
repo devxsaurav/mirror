@@ -27,7 +27,7 @@ enum class SubtitleStyle(val code: String, val label: String) {
 data class TrackPrefs(
     val audioLang: String = "",
     val subtitleLang: String = "en",
-    val maxHeight: Int = 0, // 0 = Auto
+    val maxHeight: Int = 0, // 0 = Auto, 9999 = Best, otherwise target tier height (e.g. 480, 720, 1080)
     val playbackSpeed: Float = 1.0f,
     val autoNext: Boolean = true,
     val subtitleSize: SubtitleSize = SubtitleSize.MEDIUM,
@@ -39,6 +39,25 @@ data class TrackPrefs(
         get() = subtitleLang.trim().takeIf { it.isNotEmpty() && !it.equals("off", ignoreCase = true) }
     val fixedHeight: Int? get() = maxHeight.takeIf { it > 0 }
 }
+
+data class VideoTrackCandidate(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val width: Int,
+    val height: Int,
+    val bitrate: Int,
+    val supported: Boolean,
+)
+
+data class VideoQualityOption(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String,
+    val subtitle: String = "",
+    val height: Int = 0,
+    val bitrate: Int = 0,
+    val selected: Boolean = false,
+)
 
 data class CueSpan(
     val text: String,
@@ -184,5 +203,140 @@ object TrackLogic {
         if (durationMs <= 0L) return false
         val frac = positionMs.toFloat() / durationMs.toFloat()
         return frac >= 0.94f || (durationMs > 180_000L && (durationMs - positionMs) <= 30_000L)
+    }
+
+    /**
+     * Normalizes letterboxed cinema aspect ratios (e.g., 1920x816 -> 1080, 1280x544 -> 720)
+     * and portrait streams (720x1280 -> 720) into standard quality tiers so labels stay clean
+     * and saved quality preferences transfer cleanly across movies and shows.
+     */
+    fun effectiveQualityHeight(width: Int, height: Int): Int {
+        if (width > 0 && height > 0) {
+            val longEdge = maxOf(width, height)
+            val shortEdge = minOf(width, height)
+            return when {
+                longEdge >= 3800 || shortEdge >= 2160 -> 2160
+                longEdge >= 2500 || shortEdge >= 1440 -> 1440
+                longEdge >= 1880 || shortEdge >= 1000 -> 1080
+                longEdge >= 1240 || shortEdge >= 700 -> 720
+                longEdge >= 820 || shortEdge >= 460 -> 480
+                longEdge >= 600 || shortEdge >= 340 -> 360
+                else -> shortEdge
+            }
+        }
+        if (height > 0) return height
+        if (width > 0) {
+            return when {
+                width >= 3800 -> 2160
+                width >= 2500 -> 1440
+                width >= 1880 -> 1080
+                width >= 1240 -> 720
+                width >= 820 -> 480
+                width >= 600 -> 360
+                else -> 0
+            }
+        }
+        return 0
+    }
+
+    fun formatQualityLabel(height: Int, bitrate: Int = 0, fallbackIndex: Int = 0): String = when {
+        height >= 2160 -> "4K"
+        height > 0 -> "${height}p"
+        bitrate > 0 -> "${(bitrate / 1000).coerceAtLeast(1)} kbps"
+        else -> "Quality ${fallbackIndex + 1}"
+    }
+
+    fun formatBitrateLabel(bitrate: Int): String = when {
+        bitrate <= 0 -> ""
+        bitrate >= 1_000_000 -> String.format(Locale.US, "%.1f Mbps", bitrate / 1_000_000.0)
+        else -> "${(bitrate / 1000).coerceAtLeast(1)} kbps"
+    }
+
+    fun qualityPrefLabel(maxHeight: Int): String = when {
+        maxHeight <= 0 -> "Auto"
+        maxHeight >= 9999 -> "Best"
+        maxHeight >= 2160 -> "4K"
+        else -> "${maxHeight}p"
+    }
+
+    /**
+     * Builds deduplicated, sorted video quality options from Media3 track candidates,
+     * preserving bitrate-only HLS variants (where height <= 0) and deriving selection directly
+     * from the active [overriddenTrack] so UI state never lags behind async track reselection.
+     */
+    fun buildVideoQualityOptions(
+        candidates: List<VideoTrackCandidate>,
+        overriddenTrack: Pair<Int, Int>? = null,
+    ): List<VideoQualityOption> {
+        val supported = candidates.filter { it.supported }
+        if (supported.isEmpty()) return emptyList()
+
+        data class Keyed(val candidate: VideoTrackCandidate, val effectiveHeight: Int, val dedupeKey: String)
+
+        val keyed = supported.map { c ->
+            val effH = effectiveQualityHeight(c.width, c.height)
+            val key = when {
+                effH > 0 -> "h:$effH"
+                c.bitrate > 0 -> "b:${c.bitrate}"
+                else -> "t:${c.groupIndex}:${c.trackIndex}"
+            }
+            Keyed(c, effH, key)
+        }
+
+        val deduped = keyed
+            .groupBy { it.dedupeKey }
+            .values
+            .map { group ->
+                val overridden = overriddenTrack?.let { ov ->
+                    group.firstOrNull { it.candidate.groupIndex == ov.first && it.candidate.trackIndex == ov.second }
+                }
+                overridden ?: group.maxWith(
+                    compareBy<Keyed> { it.candidate.bitrate }
+                        .thenBy { it.candidate.height }
+                        .thenByDescending { it.candidate.trackIndex },
+                )
+            }
+            .sortedWith(
+                compareByDescending<Keyed> { it.effectiveHeight }
+                    .thenByDescending { it.candidate.bitrate }
+                    .thenBy { it.candidate.trackIndex },
+            )
+
+        return deduped.mapIndexed { idx, item ->
+            val c = item.candidate
+            val isSelected = overriddenTrack != null &&
+                overriddenTrack.first == c.groupIndex &&
+                overriddenTrack.second == c.trackIndex
+            VideoQualityOption(
+                groupIndex = c.groupIndex,
+                trackIndex = c.trackIndex,
+                label = formatQualityLabel(item.effectiveHeight, c.bitrate, idx),
+                subtitle = if (item.effectiveHeight > 0) formatBitrateLabel(c.bitrate) else "",
+                height = item.effectiveHeight,
+                bitrate = c.bitrate.coerceAtLeast(0),
+                selected = isSelected,
+            )
+        }
+    }
+
+    /**
+     * Picks the best video track for a saved [preferredHeight]:
+     * - `<= 0`: Auto (returns null)
+     * - `>= 9999`: Best (highest available quality)
+     * - Otherwise: exact tier match, else highest tier <= preferredHeight, else closest available.
+     */
+    fun pickVideoTrackForPreference(
+        options: List<VideoQualityOption>,
+        preferredHeight: Int,
+    ): VideoQualityOption? {
+        if (options.isEmpty() || preferredHeight <= 0) return null
+        if (preferredHeight >= 9999) {
+            return options.maxWithOrNull(compareBy<VideoQualityOption> { it.height }.thenBy { it.bitrate })
+        }
+        val withHeight = options.filter { it.height > 0 }
+        if (withHeight.isEmpty()) return options.first()
+        withHeight.firstOrNull { it.height == preferredHeight }?.let { return it }
+        withHeight.filter { it.height <= preferredHeight }.maxByOrNull { it.height }?.let { return it }
+        return withHeight.minByOrNull { kotlin.math.abs(it.height - preferredHeight) }
     }
 }
