@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.personal.mirror.cast.CastControlAction
 import com.personal.mirror.data.api.EpisodeItem
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SeasonInfo
@@ -75,6 +76,8 @@ import com.personal.mirror.data.update.InstallApkResult
 import com.personal.mirror.data.update.UpdateState
 import com.personal.mirror.player.PlayerActivity
 import com.personal.mirror.player.TrackLogic
+import com.personal.mirror.ui.components.CastControlBottomSheet
+import com.personal.mirror.ui.components.CastMiniBar
 import com.personal.mirror.ui.components.DownloadItemActionSheet
 import com.personal.mirror.ui.components.DownloadOptionsBottomSheet
 import com.personal.mirror.ui.components.OtpBottomSheet
@@ -162,6 +165,11 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
     val userToken by app.prefs.userToken.collectAsState()
     val updateState by app.updater.state.collectAsState()
     var updateBannerDismissed by remember { mutableStateOf(false) }
+
+    val activeTv by app.cast.activeTv.collectAsState()
+    val tvStatus by app.cast.tvStatus.collectAsState()
+    var showCastSheet by remember { mutableStateOf(false) }
+    var pendingCastPlay by remember { mutableStateOf<PlayRequest?>(null) }
 
     val downloads by app.downloads.downloads.collectAsState()
     val liveMetrics by app.downloads.liveMetrics.collectAsState()
@@ -287,6 +295,30 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
             return
         }
         context.startActivity(PlayerActivity.createIntent(context, req))
+    }
+
+    fun castToTv(req: PlayRequest) {
+        val tv = activeTv
+        if (tv == null) {
+            pendingCastPlay = req
+            showCastSheet = true
+            return
+        }
+        scope.launch {
+            app.cast.castPlay(req)
+                .onSuccess {
+                    Toast.makeText(context, "Playing \"${req.title}\" on ${tv.name}", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        err.message ?: "Could not reach ${tv.name}. Select or re-pair TV.",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    pendingCastPlay = req
+                    showCastSheet = true
+                }
+        }
     }
 
     fun playDownloadedEntry(entry: DownloadEntry, queue: List<EpisodeItem>) {
@@ -507,6 +539,12 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
                 scope.launch { app.local.toggleBookmark(detail) }
             },
             onPlay = { req -> launchPlayer(req) },
+            isTvConnected = activeTv != null,
+            onOpenCast = {
+                pendingCastPlay = null
+                showCastSheet = true
+            },
+            onCastPlay = { req -> castToTv(req) },
             onOpenRelated = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
             onDownloadMovie = { detail ->
                 startDownloadFlow(PendingDownloadRequest.Movie(detail))
@@ -545,6 +583,20 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
                             onInstall = { file -> handleInstallApk(file) },
                             onOpenRelease = { url -> openReleaseInBrowser(url) },
                             onDismiss = { updateBannerDismissed = true },
+                        )
+                    }
+                    if (activeTv != null && tvStatus.isActive) {
+                        HorizontalDivider(thickness = 0.75.dp, color = MirrorColors.Hairline)
+                        CastMiniBar(
+                            tv = activeTv!!,
+                            status = tvStatus,
+                            onTogglePlayPause = {
+                                scope.launch { app.cast.sendControl(CastControlAction.TOGGLE_PLAY_PAUSE) }
+                            },
+                            onOpenRemote = {
+                                pendingCastPlay = null
+                                showCastSheet = true
+                            },
                         )
                     }
                     MirrorBottomBar(
@@ -590,6 +642,11 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
                         }
                     },
                     onOpenSettings = { showSettings = true },
+                    isTvConnected = activeTv != null,
+                    onOpenCast = {
+                        pendingCastPlay = null
+                        showCastSheet = true
+                    },
                     contentPadding = innerPadding,
                 )
 
@@ -865,6 +922,9 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
                         .onSuccess { tok ->
                             app.prefs.saveToken(tok)
                             app.downloads.onTokenRefreshed()
+                            if (activeTv != null) {
+                                launch { app.cast.syncTokenToTv() }
+                            }
                             showOtpSheet = false
                             val toPlay = pendingPlay
                             pendingPlay = null
@@ -887,6 +947,29 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
                 showOtpSheet = false
                 pendingPlay = null
                 pendingDownloadAfterOtp = null
+            },
+        )
+    }
+
+    if (showCastSheet) {
+        CastControlBottomSheet(
+            castManager = app.cast,
+            pendingPlay = pendingCastPlay,
+            onPlaySent = { tvName ->
+                val title = pendingCastPlay?.title.orEmpty()
+                pendingCastPlay = null
+                Toast.makeText(
+                    context,
+                    if (title.isNotBlank()) "Playing \"$title\" on $tvName" else "Sent to $tvName",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
+            onToast = { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = {
+                showCastSheet = false
+                pendingCastPlay = null
             },
         )
     }
