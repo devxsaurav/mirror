@@ -35,7 +35,7 @@ class TvCastClient(
     ): Result<CastDeviceInfo> = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
-                .url("http://$host:$port/v1/info")
+                .url(buildUrl(host, port, "/v1/info"))
                 .apply {
                     if (!pairToken.isNullOrBlank()) {
                         header("Authorization", "Bearer $pairToken")
@@ -59,7 +59,7 @@ class TvCastClient(
                 put("clientName", clientName.trim().ifEmpty { "Mirror Mobile" })
             }.toString()
             val req = Request.Builder()
-                .url("http://$host:$port/v1/pair")
+                .url(buildUrl(host, port, "/v1/pair"))
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             executeJson(req) { CastPairResult.fromJson(it) }
@@ -74,7 +74,7 @@ class TvCastClient(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
-                .url("http://$host:$port/v1/play")
+                .url(buildUrl(host, port, "/v1/play"))
                 .header("Authorization", "Bearer $pairToken")
                 .post(command.toJson().toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build()
@@ -90,7 +90,7 @@ class TvCastClient(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
-                .url("http://$host:$port/v1/control")
+                .url(buildUrl(host, port, "/v1/control"))
                 .header("Authorization", "Bearer $pairToken")
                 .post(command.toJson().toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build()
@@ -105,7 +105,7 @@ class TvCastClient(
     ): Result<CastPlaybackStatus> = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
-                .url("http://$host:$port/v1/status")
+                .url(buildUrl(host, port, "/v1/status"))
                 .header("Authorization", "Bearer $pairToken")
                 .get()
                 .build()
@@ -123,7 +123,7 @@ class TvCastClient(
         runCatching {
             val payload = CastTokenSyncRequest(userToken = userToken, apiConfig = apiConfig).toJson().toString()
             val req = Request.Builder()
-                .url("http://$host:$port/v1/token")
+                .url(buildUrl(host, port, "/v1/token"))
                 .header("Authorization", "Bearer $pairToken")
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
@@ -148,5 +148,25 @@ class TvCastClient(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun formatHostForUrl(rawHost: String): String {
+            var h = rawHost.trim()
+                .removePrefix("http://")
+                .removePrefix("https://")
+                .substringBefore('/')
+                .trim()
+            if (h.startsWith("[") && h.endsWith("]")) {
+                return h
+            }
+            // Strip zone ID (e.g. %wlan0) on IPv6 link-local addresses and bracket IPv6 literals.
+            if (h.contains(':')) {
+                h = h.substringBefore('%')
+                return "[$h]"
+            }
+            return h
+        }
+
+        internal fun buildUrl(host: String, port: Int, path: String): String =
+            "http://${formatHostForUrl(host)}:$port$path"
     }
 }

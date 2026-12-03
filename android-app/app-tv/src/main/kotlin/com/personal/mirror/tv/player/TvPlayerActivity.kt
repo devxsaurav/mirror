@@ -41,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -75,6 +76,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.personal.mirror.cast.CastControlAction
 import com.personal.mirror.cast.CastPlaybackStatus
+import com.personal.mirror.cast.CastTrackItem
 import com.personal.mirror.data.api.EpisodeItem
 import com.personal.mirror.data.api.NetMirrorException
 import com.personal.mirror.data.api.Ott
@@ -127,6 +129,8 @@ class TvPlayerActivity : ComponentActivity() {
     private var osdVisible by mutableStateOf(true)
     private var showTracksDrawer by mutableStateOf(false)
     private var seekBadgeText by mutableStateOf<String?>(null)
+    private var quickSeekBarVisible by mutableStateOf(false)
+    private var seekAccumSec = 0
 
     private var audioTracks by mutableStateOf<List<TvTrackOption>>(emptyList())
     private var externalSubTracks by mutableStateOf<List<ExternalSubtitleTrack>>(emptyList())
@@ -147,6 +151,8 @@ class TvPlayerActivity : ComponentActivity() {
     private var lastRecoveredAtMs = 0L
     private var recoveryAttempts = 0
     private var hasAppliedInitialPrefs = false
+    private var hasPreparedCurrentStream = false
+    private var currentStreamReferer: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -176,6 +182,7 @@ class TvPlayerActivity : ComponentActivity() {
 
         setContent {
             TvMirrorTheme {
+                val trackPrefs by app.prefs.trackPrefs.collectAsState()
                 TvPlayerScreen(
                     player = player,
                     request = currentRequest,
@@ -186,17 +193,19 @@ class TvPlayerActivity : ComponentActivity() {
                     positionMs = positionMs,
                     durationMs = durationMs,
                     osdVisible = osdVisible,
+                    quickSeekBarVisible = quickSeekBarVisible,
                     showTracksDrawer = showTracksDrawer,
                     seekBadgeText = seekBadgeText,
                     subtitleLines = activeSubLines,
+                    subtitleFontSp = trackPrefs.subtitleSize.fontSp,
                     audioTracks = audioTracks,
                     subTracks = externalSubTracks,
                     activeSubTrackId = activeSubTrackId,
-                    maxHeight = app.prefs.currentTrackPrefs().maxHeight,
+                    maxHeight = trackPrefs.maxHeight,
                     nextEpisode = nextEpisode,
                     upNextCountdown = upNextCountdown,
                     onTogglePlayPause = { togglePlayPause() },
-                    onSeekDelta = { seekBy(it) },
+                    onSeekDelta = { seekBy(it, showFullOsd = true) },
                     onOpenTracks = {
                         showTracksDrawer = true
                         osdVisible = false
@@ -206,7 +215,7 @@ class TvPlayerActivity : ComponentActivity() {
                         showOsdTemporarily()
                     },
                     onSelectAudio = { selectAudioTrack(it) },
-                    onSelectSubtitle = { selectSubtitleTrack(it) },
+                    onSelectSubtitle = { selectSubtitleTrack(it, persist = true) },
                     onSelectQuality = { applyMaxHeight(it) },
                     onPlayNextNow = { playNextEpisode() },
                     onCancelUpNext = { cancelUpNext() },
@@ -215,6 +224,16 @@ class TvPlayerActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        app.castController.isPlayerForeground = true
+    }
+
+    override fun onStop() {
+        app.castController.isPlayerForeground = false
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -228,7 +247,10 @@ class TvPlayerActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         saveProgressNow()
-        exoPlayer?.pause()
+        if (exoPlayer?.isPlaying == true) {
+            exoPlayer?.pause()
+            osdVisible = true
+        }
     }
 
     override fun onDestroy() {
@@ -250,7 +272,7 @@ class TvPlayerActivity : ComponentActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                    exoPlayer?.play()
+                    playFromCurrentOrRestart()
                     showOsdTemporarily()
                     return true
                 }
@@ -260,11 +282,11 @@ class TvPlayerActivity : ComponentActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    seekBy(-10_000L)
+                    seekBy(-10_000L, showFullOsd = osdVisible)
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    seekBy(10_000L)
+                    seekBy(10_000L, showFullOsd = osdVisible)
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_NEXT -> {
@@ -299,13 +321,13 @@ class TvPlayerActivity : ComponentActivity() {
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (!osdVisible && !showTracksDrawer && upNextCountdown < 0 && errorMessage == null) {
-                        seekBy(-10_000L)
+                        seekBy(-10_000L, showFullOsd = false)
                         return true
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     if (!osdVisible && !showTracksDrawer && upNextCountdown < 0 && errorMessage == null) {
-                        seekBy(10_000L)
+                        seekBy(10_000L, showFullOsd = false)
                         return true
                     }
                 }
@@ -328,25 +350,68 @@ class TvPlayerActivity : ComponentActivity() {
             app.castController.incomingControl.collect { cmd ->
                 when (cmd.action) {
                     CastControlAction.PLAY -> {
-                        exoPlayer?.play()
+                        playFromCurrentOrRestart()
                         showOsdTemporarily()
+                        publishCastStatus()
                     }
                     CastControlAction.PAUSE -> {
                         exoPlayer?.pause()
+                        isPlaying = false
                         showOsdTemporarily()
+                        publishCastStatus()
                     }
-                    CastControlAction.TOGGLE_PLAY_PAUSE -> togglePlayPause()
+                    CastControlAction.TOGGLE_PLAY_PAUSE -> {
+                        togglePlayPause()
+                        publishCastStatus()
+                    }
                     CastControlAction.SEEK -> {
-                        exoPlayer?.seekTo(cmd.positionMs.coerceAtLeast(0L))
+                        val player = exoPlayer
+                        val dur = player?.duration?.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMs
+                        val clamped = cmd.positionMs.coerceAtLeast(0L).let { pos ->
+                            if (dur > 0L) pos.coerceAtMost(dur) else pos
+                        }
+                        player?.seekTo(clamped)
+                        positionMs = clamped
                         showOsdTemporarily()
+                        publishCastStatus()
                     }
-                    CastControlAction.SEEK_DELTA -> seekBy(cmd.deltaMs)
+                    CastControlAction.SEEK_DELTA -> {
+                        seekBy(cmd.deltaMs, showFullOsd = false)
+                        publishCastStatus()
+                    }
                     CastControlAction.NEXT -> {
                         if (nextEpisode != null) playNextEpisode()
                     }
                     CastControlAction.STOP -> {
                         saveProgressNow()
                         finish()
+                    }
+                    CastControlAction.SET_AUDIO -> {
+                        val target = audioTracks.firstOrNull { "${it.groupIndex}:${it.trackIndex}" == cmd.value }
+                            ?: audioTracks.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, cmd.value) }
+                        if (target != null) {
+                            selectAudioTrack(target, persist = true)
+                            publishCastStatus()
+                        }
+                    }
+                    CastControlAction.SET_SUBTITLE -> {
+                        if (cmd.value.isBlank() || cmd.value.equals("off", ignoreCase = true)) {
+                            selectSubtitleTrack(null, persist = true)
+                        } else {
+                            val target = externalSubTracks.firstOrNull { it.id == cmd.value }
+                                ?: externalSubTracks.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, cmd.value) }
+                            if (target != null) {
+                                selectSubtitleTrack(target, persist = true)
+                            }
+                        }
+                        publishCastStatus()
+                    }
+                    CastControlAction.SET_QUALITY -> {
+                        val height = cmd.value.toIntOrNull()
+                        if (height != null && height in listOf(0, 480, 720, 1080)) {
+                            applyMaxHeight(height, persist = true)
+                            publishCastStatus()
+                        }
                     }
                 }
             }
@@ -361,7 +426,7 @@ class TvPlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun startPlayback(req: PlayRequest) {
+    private fun startPlayback(req: PlayRequest, isRecovery: Boolean = false) {
         loadJob?.cancel()
         subtitleLoadJob?.cancel()
         cancelUpNext()
@@ -370,7 +435,11 @@ class TvPlayerActivity : ComponentActivity() {
         isLoading = true
         errorMessage = null
         hasAppliedInitialPrefs = false
-        recoveryAttempts = 0
+        hasPreparedCurrentStream = false
+        currentStreamReferer = ""
+        if (!isRecovery) {
+            recoveryAttempts = 0
+        }
         audioTracks = emptyList()
         externalSubTracks = emptyList()
         activeSubTrackId = null
@@ -387,6 +456,7 @@ class TvPlayerActivity : ComponentActivity() {
         player.clearMediaItems()
 
         applyMaxHeight(app.prefs.currentTrackPrefs().maxHeight, persist = false)
+        publishCastStatus()
 
         loadJob = lifecycleScope.launch {
             if (req.isSeries) {
@@ -398,6 +468,7 @@ class TvPlayerActivity : ComponentActivity() {
             }.onSuccess { stream ->
                 val cfg = app.prefs.currentApiConfig()
                 val referer = stream.referer.ifBlank { cfg.streamReferer }
+                currentStreamReferer = referer
                 val source = StreamingConfig.createMediaSource(
                     streamUrl = stream.url,
                     referer = referer,
@@ -424,13 +495,14 @@ class TvPlayerActivity : ComponentActivity() {
                         val match = tracks.firstOrNull { t ->
                             preferred != null && TrackLogic.matchesLanguage(t.lang, t.label, preferred)
                         } ?: tracks.firstOrNull { it.isDefault } ?: tracks.first()
-                        selectSubtitleTrack(match)
+                        selectSubtitleTrack(match, persist = false)
                     }
+                    publishCastStatus()
                 }
             }.onFailure { err ->
                 isLoading = false
                 errorMessage = when (err) {
-                    is NetMirrorException.NoToken -> "Playback token missing or expired. Enter OTP in Settings or tap \"Sync Token\" in Mirror Mobile."
+                    is NetMirrorException.NoToken -> "Playback token missing or expired. Enter OTP in Settings or tap \"Sync Login Token\" in Mirror Mobile."
                     else -> err.message ?: "Unable to resolve video stream"
                 }
                 publishCastStatus()
@@ -477,6 +549,8 @@ class TvPlayerActivity : ComponentActivity() {
                     isBuffering = state == Player.STATE_BUFFERING
                     if (state == Player.STATE_READY) {
                         isLoading = false
+                        hasPreparedCurrentStream = true
+                        recoveryAttempts = 0
                         val d = player.duration
                         if (d > 0L && d != C.TIME_UNSET) durationMs = d
                     }
@@ -498,6 +572,7 @@ class TvPlayerActivity : ComponentActivity() {
 
                 override fun onTracksChanged(tracks: Tracks) {
                     updateAudioTracks(tracks)
+                    publishCastStatus()
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -508,7 +583,7 @@ class TvPlayerActivity : ComponentActivity() {
                         lastRecoveredAtMs = now
                         val resumeAt = player.currentPosition.coerceAtLeast(positionMs)
                         currentRequest?.let { req ->
-                            startPlayback(req.copy(startPositionMs = resumeAt))
+                            startPlayback(req.copy(startPositionMs = resumeAt), isRecovery = true)
                         }
                         return
                     }
@@ -580,22 +655,25 @@ class TvPlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun selectSubtitleTrack(track: ExternalSubtitleTrack?) {
+    private fun selectSubtitleTrack(track: ExternalSubtitleTrack?, persist: Boolean = true) {
         subtitleLoadJob?.cancel()
         if (track == null) {
             activeSubTrackId = null
             activeSubCues = emptyList()
             activeSubLines = emptyList()
-            app.prefs.updateTrackPrefs { it.copy(subtitleLang = "off") }
+            if (persist) {
+                app.prefs.updateTrackPrefs { it.copy(subtitleLang = "off") }
+            }
             return
         }
         activeSubTrackId = track.id
-        if (track.lang.isNotBlank()) {
+        if (persist && track.lang.isNotBlank()) {
             app.prefs.updateTrackPrefs { it.copy(subtitleLang = TrackLogic.normalizeLangCode(track.lang)) }
         }
         val cfg = app.prefs.currentApiConfig()
+        val referer = currentStreamReferer.ifBlank { cfg.streamReferer }
         subtitleLoadJob = lifecycleScope.launch {
-            activeSubCues = subtitleFetcher.fetchCues(track, cfg.streamReferer, cfg.userAgent)
+            activeSubCues = subtitleFetcher.fetchCues(track, referer, cfg.userAgent)
         }
     }
 
@@ -613,17 +691,28 @@ class TvPlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun playFromCurrentOrRestart() {
+        val player = exoPlayer ?: return
+        if (player.playbackState == Player.STATE_ENDED) {
+            player.seekTo(0L)
+            positionMs = 0L
+        }
+        player.play()
+        isPlaying = true
+    }
+
     private fun togglePlayPause() {
         val player = exoPlayer ?: return
         if (player.isPlaying) {
             player.pause()
+            isPlaying = false
         } else {
-            player.play()
+            playFromCurrentOrRestart()
         }
         showOsdTemporarily()
     }
 
-    private fun seekBy(deltaMs: Long) {
+    private fun seekBy(deltaMs: Long, showFullOsd: Boolean = false) {
         val player = exoPlayer ?: return
         val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMs
         val target = (player.currentPosition + deltaMs).coerceAtLeast(0L).let { pos ->
@@ -631,14 +720,26 @@ class TvPlayerActivity : ComponentActivity() {
         }
         player.seekTo(target)
         positionMs = target
-        val secs = deltaMs / 1000L
-        seekBadgeText = if (secs >= 0) "+${secs}s" else "${secs}s"
+        val secs = (deltaMs / 1000L).toInt()
+        seekAccumSec = if ((seekAccumSec > 0 && secs > 0) || (seekAccumSec < 0 && secs < 0)) {
+            seekAccumSec + secs
+        } else {
+            secs
+        }
+        seekBadgeText = if (seekAccumSec >= 0) "+${seekAccumSec}s" else "${seekAccumSec}s"
+        if (!showFullOsd) {
+            quickSeekBarVisible = true
+        }
         seekBadgeJob?.cancel()
         seekBadgeJob = lifecycleScope.launch {
-            delay(900L)
+            delay(1_100L)
             seekBadgeText = null
+            quickSeekBarVisible = false
+            seekAccumSec = 0
         }
-        showOsdTemporarily()
+        if (showFullOsd) {
+            showOsdTemporarily()
+        }
     }
 
     private fun showOsdTemporarily() {
@@ -711,15 +812,15 @@ class TvPlayerActivity : ComponentActivity() {
                     } else if (activeSubLines.isNotEmpty()) {
                         activeSubLines = emptyList()
                     }
-                    if (ticks % 2 == 0) {
+                    if (ticks % 4 == 0) {
                         publishCastStatus()
                     }
-                    if (ticks > 0 && ticks % 20 == 0 && player.isPlaying) {
+                    if (ticks > 0 && ticks % 40 == 0 && player.isPlaying) {
                         saveProgressNow()
                     }
                 }
                 ticks++
-                delay(500L)
+                delay(250L)
             }
         }
     }
@@ -754,17 +855,41 @@ class TvPlayerActivity : ComponentActivity() {
                 title = req.title,
                 episodeLabel = epLabel,
                 isSeries = req.isSeries,
+                seasonId = req.seasonId,
+                seasonNum = req.seasonNum,
+                episodeNum = req.episodeNum,
+                episodeTitle = req.episodeTitle,
                 positionMs = positionMs,
                 durationMs = durationMs,
                 hasNext = nextEpisode != null,
                 poster = req.poster.ifBlank { req.backdrop },
+                backdrop = req.backdrop,
                 errorMessage = errorMessage.orEmpty(),
+                maxHeight = app.prefs.currentTrackPrefs().maxHeight,
+                audioTracks = audioTracks.map {
+                    CastTrackItem(
+                        id = "${it.groupIndex}:${it.trackIndex}",
+                        label = it.label,
+                        lang = it.lang,
+                        selected = it.selected,
+                    )
+                },
+                subtitleTracks = externalSubTracks.map {
+                    CastTrackItem(
+                        id = it.id,
+                        label = it.label,
+                        lang = it.lang,
+                        selected = it.id == activeSubTrackId,
+                    )
+                },
+                activeSubtitleId = activeSubTrackId.orEmpty(),
             ),
         )
     }
 
     private fun saveProgressNow() {
         val req = currentRequest ?: return
+        if (!hasPreparedCurrentStream) return
         val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: positionMs
         val dur = exoPlayer?.duration?.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMs
         if (pos <= 2_000L && dur <= 0L) return
@@ -895,9 +1020,11 @@ private fun TvPlayerScreen(
     positionMs: Long,
     durationMs: Long,
     osdVisible: Boolean,
+    quickSeekBarVisible: Boolean,
     showTracksDrawer: Boolean,
     seekBadgeText: String?,
     subtitleLines: List<String>,
+    subtitleFontSp: Float,
     audioTracks: List<TvTrackOption>,
     subTracks: List<ExternalSubtitleTrack>,
     activeSubTrackId: String?,
@@ -917,10 +1044,9 @@ private fun TvPlayerScreen(
     onExit: () -> Unit,
 ) {
     val playFocus = remember { FocusRequester() }
-    val subSize = TvMirrorApp.instance.prefs.currentTrackPrefs().subtitleSize
 
-    LaunchedEffect(osdVisible, showTracksDrawer) {
-        if (osdVisible && !showTracksDrawer) {
+    LaunchedEffect(osdVisible, showTracksDrawer, errorMessage, upNextCountdown) {
+        if (osdVisible && !showTracksDrawer && errorMessage == null && upNextCountdown < 0) {
             runCatching { playFocus.requestFocus() }
         }
     }
@@ -960,7 +1086,7 @@ private fun TvPlayerScreen(
                     if (cleaned.isNotBlank()) {
                         Text(
                             text = cleaned,
-                            fontSize = (subSize.fontSp * 1.25f).sp,
+                            fontSize = (subtitleFontSp * 1.25f).sp,
                             fontWeight = FontWeight.Medium,
                             color = Color.White,
                             textAlign = TextAlign.Center,
@@ -1011,8 +1137,45 @@ private fun TvPlayerScreen(
             }
         }
 
+        // Non-focusable slim seek progress strip when quick-seeking with OSD hidden
+        if (quickSeekBarVisible && !osdVisible && !showTracksDrawer && errorMessage == null && upNextCountdown < 0) {
+            val fraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(colors = listOf(Color.Transparent, Color(0xCC0B0B0D))))
+                    .padding(horizontal = 36.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0x44FFFFFF)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction)
+                            .height(5.dp)
+                            .background(TvColors.Accent),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(TrackLogic.formatTimeMs(positionMs), style = MaterialTheme.typography.labelMedium)
+                    Text(TrackLogic.formatTimeMs(durationMs), style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
         // Error Overlay
         if (errorMessage != null) {
+            val retryFocus = remember { FocusRequester() }
+            LaunchedEffect(errorMessage) { runCatching { retryFocus.requestFocus() } }
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -1031,7 +1194,12 @@ private fun TvPlayerScreen(
                     textAlign = TextAlign.Center,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvActionButton(label = "Retry", primary = true, onClick = onRetry)
+                    TvActionButton(
+                        label = "Retry",
+                        primary = true,
+                        onClick = onRetry,
+                        modifier = Modifier.focusRequester(retryFocus),
+                    )
                     TvActionButton(label = "Exit Player", onClick = onExit)
                 }
             }
@@ -1244,13 +1412,16 @@ private fun TvPlayerScreen(
                             TvFocusableSurface(
                                 onClick = { onSelectAudio(opt) },
                                 modifier = Modifier.fillMaxWidth(),
-                                backgroundColor = if (opt.selected) TvColors.AccentMuted else TvColors.Surface2,
-                                borderColor = if (opt.selected) TvColors.Accent else TvColors.Hairline,
-                                scaleOnFocus = 1.01f,
-                            ) {
+                                backgroundColor = if (opt.selected) TvColors.Surface3 else TvColors.Surface2,
+                                focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                                borderColor = if (opt.selected) Color(0x33FFFFFF) else TvColors.HairlineSubtle,
+                                focusedBorderColor = TvColors.FocusRing,
+                                scaleOnFocus = 1.015f,
+                            ) { focused ->
                                 Text(
                                     text = if (opt.selected) "${opt.label}  ✓" else opt.label,
                                     style = MaterialTheme.typography.labelLarge,
+                                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                 )
                             }
@@ -1265,13 +1436,16 @@ private fun TvPlayerScreen(
                         TvFocusableSurface(
                             onClick = { onSelectSubtitle(null) },
                             modifier = Modifier.fillMaxWidth(),
-                            backgroundColor = if (isOff) TvColors.AccentMuted else TvColors.Surface2,
-                            borderColor = if (isOff) TvColors.Accent else TvColors.Hairline,
-                            scaleOnFocus = 1.01f,
-                        ) {
+                            backgroundColor = if (isOff) TvColors.Surface3 else TvColors.Surface2,
+                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                            borderColor = if (isOff) Color(0x33FFFFFF) else TvColors.HairlineSubtle,
+                            focusedBorderColor = TvColors.FocusRing,
+                            scaleOnFocus = 1.015f,
+                        ) { focused ->
                             Text(
                                 text = if (isOff) "Off  ✓" else "Off",
                                 style = MaterialTheme.typography.labelLarge,
+                                color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             )
                         }
@@ -1281,13 +1455,16 @@ private fun TvPlayerScreen(
                         TvFocusableSurface(
                             onClick = { onSelectSubtitle(sub) },
                             modifier = Modifier.fillMaxWidth(),
-                            backgroundColor = if (selected) TvColors.AccentMuted else TvColors.Surface2,
-                            borderColor = if (selected) TvColors.Accent else TvColors.Hairline,
-                            scaleOnFocus = 1.01f,
-                        ) {
+                            backgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
+                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                            borderColor = if (selected) Color(0x33FFFFFF) else TvColors.HairlineSubtle,
+                            focusedBorderColor = TvColors.FocusRing,
+                            scaleOnFocus = 1.015f,
+                        ) { focused ->
                             Text(
                                 text = if (selected) "${sub.label}  ✓" else sub.label,
                                 style = MaterialTheme.typography.labelLarge,
+                                color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             )
                         }

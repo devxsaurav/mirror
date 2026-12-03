@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,10 +36,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -61,11 +64,12 @@ fun TvSearchScreen(
     onClearSearches: () -> Unit,
     onOpenTitle: (Ott, String) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    var filterOtt by remember { mutableStateOf<Ott?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filterOtt by rememberSaveable { mutableStateOf<Ott?>(null) }
     var result by remember { mutableStateOf<UnifiedSearchResult?>(null) }
     var searching by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var searchFieldFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(query) {
         val clean = query.trim()
@@ -118,8 +122,12 @@ fun TvSearchScreen(
                     .weight(1f)
                     .height(50.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(TvColors.Surface1)
-                    .border(1.dp, TvColors.Hairline, RoundedCornerShape(12.dp))
+                    .background(if (searchFieldFocused) TvColors.Surface2 else TvColors.Surface1)
+                    .border(
+                        width = if (searchFieldFocused) TvDimens.FocusBorderWidth else 1.dp,
+                        color = if (searchFieldFocused) TvColors.FocusRing else TvColors.Hairline,
+                        shape = RoundedCornerShape(12.dp),
+                    )
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -127,13 +135,13 @@ fun TvSearchScreen(
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = null,
-                    tint = TvColors.TextSecondary,
-                    modifier = Modifier.size(22.dp),
+                    tint = if (searchFieldFocused) TvColors.TextPrimary else TvColors.TextSecondary,
+                    modifier = Modifier.size(20.dp),
                 )
                 Box(modifier = Modifier.weight(1f)) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "Search movies & shows across Netflix, Prime, Hotstar… (or cast from phone)",
+                            text = "Search movies and shows across Netflix, Prime & Hotstar…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TvColors.TextTertiary,
                         )
@@ -148,7 +156,9 @@ fun TvSearchScreen(
                         keyboardActions = KeyboardActions(onSearch = {
                             if (query.trim().length >= 2) onRecordSearch(query.trim())
                         }),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { searchFieldFocused = it.isFocused },
                     )
                 }
                 if (searching) {
@@ -165,12 +175,14 @@ fun TvSearchScreen(
                     onClick = { query = "" },
                     modifier = Modifier.size(50.dp),
                     shape = RoundedCornerShape(12.dp),
+                    backgroundColor = TvColors.Surface1,
+                    focusedBackgroundColor = TvColors.ActionPrimaryBg,
                     scaleOnFocus = 1.03f,
-                ) {
+                ) { focused ->
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Clear search",
-                        tint = TvColors.TextPrimary,
+                        tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
                         modifier = Modifier.align(Alignment.Center),
                     )
                 }
@@ -216,22 +228,30 @@ fun TvSearchScreen(
                     items(recentSearches, key = { it }) { recent ->
                         TvFocusableSurface(
                             onClick = { query = recent },
-                            modifier = Modifier.height(40.dp),
-                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.height(38.dp),
+                            shape = RoundedCornerShape(9.dp),
+                            backgroundColor = TvColors.Surface1,
+                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
                             scaleOnFocus = 1.02f,
-                        ) {
+                        ) { focused ->
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.History,
                                     contentDescription = null,
-                                    tint = TvColors.TextSecondary,
+                                    tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
                                     modifier = Modifier.size(16.dp),
                                 )
-                                Text(text = recent, style = MaterialTheme.typography.labelMedium, color = TvColors.TextPrimary)
+                                Text(
+                                    text = recent,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                )
                             }
                         }
                     }

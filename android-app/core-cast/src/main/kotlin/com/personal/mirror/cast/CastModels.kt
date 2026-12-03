@@ -3,12 +3,15 @@ package com.personal.mirror.cast
 import com.personal.mirror.data.api.ApiConfig
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.player.PlayRequest
+import org.json.JSONArray
 import org.json.JSONObject
 
 object CastProtocol {
     const val SERVICE_TYPE = "_mirror-tv._tcp."
     const val PROTOCOL_VERSION = 1
     const val DEFAULT_PORT = 8787
+    const val DISCOVERY_UDP_PORT = 8788
+    const val DISCOVERY_MAGIC = "MIRROR_TV_DISCOVER_V1"
 }
 
 data class DiscoveredTv(
@@ -218,7 +221,10 @@ enum class CastControlAction(val code: String) {
     SEEK("seek"),
     SEEK_DELTA("seek_delta"),
     NEXT("next"),
-    STOP("stop");
+    STOP("stop"),
+    SET_AUDIO("set_audio"),
+    SET_SUBTITLE("set_subtitle"),
+    SET_QUALITY("set_quality");
 
     companion object {
         fun fromCode(code: String?): CastControlAction? =
@@ -230,11 +236,13 @@ data class CastControlCommand(
     val action: CastControlAction,
     val positionMs: Long = 0L,
     val deltaMs: Long = 0L,
+    val value: String = "",
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("action", action.code)
-        if (positionMs > 0L) put("positionMs", positionMs)
+        if (action == CastControlAction.SEEK || positionMs > 0L) put("positionMs", positionMs)
         if (deltaMs != 0L) put("deltaMs", deltaMs)
+        if (value.isNotBlank()) put("value", value)
     }
 
     companion object {
@@ -245,6 +253,7 @@ data class CastControlCommand(
                 action = action,
                 positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
                 deltaMs = obj.optLong("deltaMs", 0L),
+                value = obj.optString("value", ""),
             )
         }
     }
@@ -288,6 +297,29 @@ data class CastTokenSyncRequest(
     }
 }
 
+data class CastTrackItem(
+    val id: String,
+    val label: String,
+    val lang: String = "",
+    val selected: Boolean = false,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("label", label)
+        if (lang.isNotBlank()) put("lang", lang)
+        put("selected", selected)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): CastTrackItem = CastTrackItem(
+            id = obj.optString("id", ""),
+            label = obj.optString("label", ""),
+            lang = obj.optString("lang", ""),
+            selected = obj.optBoolean("selected", false),
+        )
+    }
+}
+
 data class CastPlaybackStatus(
     val state: String = STATE_IDLE,
     val ott: String = "",
@@ -296,14 +328,26 @@ data class CastPlaybackStatus(
     val title: String = "",
     val episodeLabel: String = "",
     val isSeries: Boolean = false,
+    val seasonId: String = "",
+    val seasonNum: Int = 0,
+    val episodeNum: Int = 0,
+    val episodeTitle: String = "",
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val hasNext: Boolean = false,
     val poster: String = "",
+    val backdrop: String = "",
     val errorMessage: String = "",
+    val maxHeight: Int = 0,
+    val audioTracks: List<CastTrackItem> = emptyList(),
+    val subtitleTracks: List<CastTrackItem> = emptyList(),
+    val activeSubtitleId: String = "",
 ) {
     val isActive: Boolean
         get() = state == STATE_PLAYING || state == STATE_PAUSED || state == STATE_BUFFERING
+
+    val isError: Boolean
+        get() = state == STATE_ERROR || state == STATE_OTP_REQUIRED
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("state", state)
@@ -313,11 +357,24 @@ data class CastPlaybackStatus(
         put("title", title)
         put("episodeLabel", episodeLabel)
         put("isSeries", isSeries)
+        put("seasonId", seasonId)
+        put("seasonNum", seasonNum)
+        put("episodeNum", episodeNum)
+        put("episodeTitle", episodeTitle)
         put("positionMs", positionMs)
         put("durationMs", durationMs)
         put("hasNext", hasNext)
         put("poster", poster)
+        put("backdrop", backdrop)
         put("errorMessage", errorMessage)
+        put("maxHeight", maxHeight)
+        put("activeSubtitleId", activeSubtitleId)
+        if (audioTracks.isNotEmpty()) {
+            put("audioTracks", JSONArray().apply { audioTracks.forEach { put(it.toJson()) } })
+        }
+        if (subtitleTracks.isNotEmpty()) {
+            put("subtitleTracks", JSONArray().apply { subtitleTracks.forEach { put(it.toJson()) } })
+        }
     }
 
     companion object {
@@ -326,6 +383,18 @@ data class CastPlaybackStatus(
         const val STATE_PLAYING = "playing"
         const val STATE_PAUSED = "paused"
         const val STATE_ERROR = "error"
+        const val STATE_OTP_REQUIRED = "otp_required"
+
+        private fun parseTrackList(arr: JSONArray?): List<CastTrackItem> {
+            if (arr == null) return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "")
+                    if (id.isNotBlank()) add(CastTrackItem.fromJson(o))
+                }
+            }
+        }
 
         fun fromJson(obj: JSONObject): CastPlaybackStatus = CastPlaybackStatus(
             state = obj.optString("state", STATE_IDLE),
@@ -335,11 +404,20 @@ data class CastPlaybackStatus(
             title = obj.optString("title", ""),
             episodeLabel = obj.optString("episodeLabel", ""),
             isSeries = obj.optBoolean("isSeries", false),
+            seasonId = obj.optString("seasonId", ""),
+            seasonNum = obj.optInt("seasonNum", 0),
+            episodeNum = obj.optInt("episodeNum", 0),
+            episodeTitle = obj.optString("episodeTitle", ""),
             positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
             durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
             hasNext = obj.optBoolean("hasNext", false),
             poster = obj.optString("poster", ""),
+            backdrop = obj.optString("backdrop", ""),
             errorMessage = obj.optString("errorMessage", ""),
+            maxHeight = obj.optInt("maxHeight", 0),
+            audioTracks = parseTrackList(obj.optJSONArray("audioTracks")),
+            subtitleTracks = parseTrackList(obj.optJSONArray("subtitleTracks")),
+            activeSubtitleId = obj.optString("activeSubtitleId", ""),
         )
     }
 }

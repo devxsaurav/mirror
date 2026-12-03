@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -67,6 +70,7 @@ import com.personal.mirror.tv.ui.components.TvPosterCard
 import com.personal.mirror.tv.ui.components.TvStateMessage
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
@@ -91,37 +95,63 @@ fun TvDetailScreen(
     var episodes by remember(ott, titleId) { mutableStateOf<List<EpisodeItem>>(emptyList()) }
     var nextPage by remember(ott, titleId) { mutableStateOf<Int?>(null) }
     var loadingEpisodes by remember(ott, titleId) { mutableStateOf(false) }
+    var seasonError by remember(ott, titleId) { mutableStateOf<String?>(null) }
     var epProgressMap by remember(ott, titleId) { mutableStateOf<Map<String, EpisodeProgressEntry>>(emptyMap()) }
+    var seasonLoadJob by remember(ott, titleId) { mutableStateOf<Job?>(null) }
 
     fun loadSeason(d: TitleDetail, season: SeasonInfo) {
+        seasonLoadJob?.cancel()
         selectedSeason = season
+        seasonError = null
         if (season.id == d.selectedSeasonId && d.episodes != null) {
             episodes = d.episodes!!.items
             nextPage = d.episodes!!.nextPage
+            loadingEpisodes = false
             return
         }
+        episodes = emptyList()
+        nextPage = null
         loadingEpisodes = true
-        scope.launch {
+        seasonLoadJob = scope.launch {
             runCatching { api.season(d.ott, season.id, page = 1) }
                 .onSuccess { page ->
-                    episodes = page.items
-                    nextPage = page.nextPage
+                    if (selectedSeason?.id == season.id) {
+                        episodes = page.items
+                        nextPage = page.nextPage
+                    }
                 }
-            loadingEpisodes = false
+                .onFailure { err ->
+                    if (selectedSeason?.id == season.id) {
+                        seasonError = err.message ?: "Unable to load episodes"
+                    }
+                }
+            if (selectedSeason?.id == season.id) {
+                loadingEpisodes = false
+            }
         }
     }
 
     fun loadMoreEpisodes(d: TitleDetail, season: SeasonInfo, pageNum: Int) {
         if (loadingEpisodes) return
         loadingEpisodes = true
-        scope.launch {
+        seasonError = null
+        seasonLoadJob = scope.launch {
             runCatching { api.season(d.ott, season.id, page = pageNum) }
                 .onSuccess { page ->
-                    val existing = episodes.map { it.id }.toSet()
-                    episodes = episodes + page.items.filterNot { it.id in existing }
-                    nextPage = page.nextPage
+                    if (selectedSeason?.id == season.id) {
+                        val existing = episodes.map { it.id }.toSet()
+                        episodes = episodes + page.items.filterNot { it.id in existing }
+                        nextPage = page.nextPage
+                    }
                 }
-            loadingEpisodes = false
+                .onFailure { err ->
+                    if (selectedSeason?.id == season.id) {
+                        seasonError = err.message ?: "Unable to load more episodes"
+                    }
+                }
+            if (selectedSeason?.id == season.id) {
+                loadingEpisodes = false
+            }
         }
     }
 
@@ -178,6 +208,10 @@ fun TvDetailScreen(
 
     val d = detail ?: return
     val context = LocalContext.current
+    val primaryFocus = remember(d.id) { FocusRequester() }
+    LaunchedEffect(d.id) {
+        runCatching { primaryFocus.requestFocus() }
+    }
 
     fun playMovie() {
         val resumePos = if (historyEntry != null && !TrackLogic.isCompleted(historyEntry.positionMs, historyEntry.durationMs)) {
@@ -267,7 +301,7 @@ fun TvDetailScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(310.dp),
+                    .heightIn(min = 320.dp),
             ) {
                 val bg = d.backdrop.ifBlank { d.poster }
                 AsyncImage(
@@ -280,11 +314,11 @@ fun TvDetailScreen(
                     },
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.matchParentSize(),
                 )
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .matchParentSize()
                         .background(
                             Brush.horizontalGradient(
                                 colors = listOf(Color(0xF50B0B0D), Color(0xCC0B0B0D), Color(0x330B0B0D)),
@@ -293,7 +327,7 @@ fun TvDetailScreen(
                 )
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .matchParentSize()
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(Color.Transparent, TvColors.Canvas),
@@ -305,16 +339,10 @@ fun TvDetailScreen(
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .fillMaxWidth(0.72f)
-                        .padding(horizontal = TvDimens.OverscanHorizontal, vertical = 20.dp),
+                        .fillMaxWidth(0.76f)
+                        .padding(horizontal = TvDimens.OverscanHorizontal, vertical = 22.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    TvActionButton(
-                        label = "Back",
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        onClick = onBack,
-                    )
-
                     Text(
                         text = d.title,
                         style = MaterialTheme.typography.headlineLarge,
@@ -322,11 +350,8 @@ fun TvDetailScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
 
-                    // Metadata line
                     val meta = listOfNotNull(
-                        d.ott.displayName,
                         d.year.takeIf { it.isNotBlank() },
-                        d.rating.takeIf { it.isNotBlank() },
                         d.runtime.takeIf { it.isNotBlank() },
                         d.quality.takeIf { it.isNotBlank() },
                     ).joinToString("  ·  ")
@@ -336,11 +361,27 @@ fun TvDetailScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(7.dp)
                                 .clip(CircleShape)
                                 .background(TvColors.ottDot(d.ott)),
                         )
-                        Text(text = meta, style = MaterialTheme.typography.labelMedium, color = TvColors.TextSecondary)
+                        Text(
+                            text = d.ott.displayName.uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(color = TvColors.TextPrimary),
+                        )
+                        if (d.rating.isNotBlank()) {
+                            Text(
+                                text = d.rating,
+                                style = MaterialTheme.typography.labelSmall.copy(color = TvColors.TextSecondary),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0x26FFFFFF))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (meta.isNotBlank()) {
+                            Text(text = meta, style = MaterialTheme.typography.labelMedium, color = TvColors.TextSecondary)
+                        }
                     }
 
                     if (d.desc.isNotBlank()) {
@@ -359,6 +400,7 @@ fun TvDetailScreen(
                             label = primaryCtaLabel,
                             icon = Icons.Rounded.PlayArrow,
                             primary = true,
+                            modifier = Modifier.focusRequester(primaryFocus),
                             onClick = {
                                 if (!d.isSeries) {
                                     playMovie()
@@ -399,6 +441,12 @@ fun TvDetailScreen(
                             icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                             onClick = { onToggleBookmark(d) },
                         )
+
+                        TvActionButton(
+                            label = "Back",
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            onClick = onBack,
+                        )
                     }
                 }
             }
@@ -430,6 +478,14 @@ fun TvDetailScreen(
                         ) {
                             CircularProgressIndicator(color = TvColors.Accent, modifier = Modifier.size(28.dp))
                         }
+                    } else if (seasonError != null && episodes.isEmpty()) {
+                        val season = selectedSeason ?: d.seasons.first()
+                        TvStateMessage(
+                            title = "Could not load ${season.label}",
+                            subtitle = seasonError.orEmpty(),
+                            actionLabel = "Retry",
+                            onAction = { loadSeason(d, season) },
+                        )
                     } else if (episodes.isNotEmpty()) {
                         val season = selectedSeason ?: d.seasons.first()
                         LazyRow(
@@ -573,13 +629,13 @@ private fun TvEpisodeCard(
                         .align(Alignment.Center)
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(TvColors.Accent),
+                        .background(TvColors.ActionPrimaryBg),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        tint = TvColors.Canvas,
+                        tint = TvColors.ActionPrimaryFg,
                         modifier = Modifier.size(24.dp),
                     )
                 }
