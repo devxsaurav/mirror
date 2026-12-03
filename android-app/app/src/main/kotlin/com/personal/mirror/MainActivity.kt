@@ -823,6 +823,9 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
             onToggleAutoNext = { enabled ->
                 app.prefs.updateTrackPrefs { it.copy(autoNext = enabled) }
             },
+            onSelectStreamQuality = { height ->
+                app.prefs.updateTrackPrefs { it.copy(maxHeight = height) }
+            },
             onUpdateDownloadPrefs = { updater ->
                 app.prefs.updateDownloadPrefs(updater)
             },

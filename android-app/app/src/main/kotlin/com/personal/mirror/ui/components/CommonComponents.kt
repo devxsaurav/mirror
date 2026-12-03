@@ -566,6 +566,7 @@ fun SettingsBottomSheet(
     onSaveApiConfig: (ApiConfig) -> Unit,
     onResetApiConfig: () -> Unit,
     onToggleAutoNext: (Boolean) -> Unit,
+    onSelectStreamQuality: (Int) -> Unit,
     onUpdateDownloadPrefs: ((DownloadPrefs) -> DownloadPrefs) -> Unit,
     onToggleAutoUpdate: (Boolean) -> Unit,
     onCheckForUpdate: () -> Unit,
@@ -623,10 +624,44 @@ fun SettingsBottomSheet(
                     ),
                 )
             }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Default streaming quality", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(0, 480, 720, 1080, 9999).forEach { h ->
+                        val selected = trackPrefs.maxHeight == h
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) MirrorColors.AccentMuted else MirrorColors.Surface2)
+                                .border(
+                                    0.75.dp,
+                                    if (selected) MirrorColors.Accent else MirrorColors.Hairline,
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .clickable { onSelectStreamQuality(h) }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = TrackLogic.qualityPrefLabel(h),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = if (selected) MirrorColors.Accent else MirrorColors.TextSecondary,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
             val prefSummary = buildString {
                 append("Audio: ${trackPrefs.preferredAudio ?: "Default"}")
                 append("  ·  Subtitles: ${if (trackPrefs.subtitlesOff) "Off" else trackPrefs.preferredSubtitle ?: "Auto"}")
-                append("  ·  Quality: ${trackPrefs.fixedHeight?.let { "${it}p" } ?: "Auto"}")
+                append("  ·  Quality: ${TrackLogic.qualityPrefLabel(trackPrefs.maxHeight)}")
             }
             Text(prefSummary, style = MaterialTheme.typography.bodySmall)
 
