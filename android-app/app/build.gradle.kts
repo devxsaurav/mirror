@@ -59,6 +59,10 @@ android {
 }
 
 dependencies {
+    implementation(project(":core-data"))
+    implementation(project(":core-player"))
+    implementation(project(":core-cast"))
+
     val composeBom = platform("androidx.compose:compose-bom:2025.05.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
@@ -74,19 +78,12 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.0")
 
-    // Coroutines
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-
-    // Networking & Image loading
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Image loading
     implementation("io.coil-kt:coil-compose:2.7.0")
 
-    // Media3 / ExoPlayer (proven HLS, disguised-segment, & lossless MP4 transmux support)
+    // Media3 UI + Transformer (offline lossless MP4 transmux is mobile-only)
     val media3 = "1.11.1"
-    implementation("androidx.media3:media3-exoplayer:$media3")
-    implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-ui:$media3")
-    implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-transformer:$media3")
 
     // Unit tests

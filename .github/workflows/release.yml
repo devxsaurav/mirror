@@ -141,7 +141,7 @@ jobs:
       - name: Run Android unit tests
         run: ./gradlew testDebugUnitTest
 
-      - name: Build Android APK
+      - name: Build Android Mobile & TV APKs
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -153,25 +153,36 @@ jobs:
           VERSION_NAME="${TAG#v}"
           mkdir -p release-out
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
-            ./gradlew assembleRelease "-PmirrorVersionName=${VERSION_NAME}"
+            ./gradlew :app:assembleRelease :app-tv:assembleRelease "-PmirrorVersionName=${VERSION_NAME}"
             echo "$KEYSTORE_B64" | base64 --decode > release.keystore
             BUILD_TOOLS_DIR="$(dirname "$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)")"
-            UNSIGNED_APK="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
-            ALIGNED_APK="release-out/aligned.apk"
-            OUT_APK="release-out/Mirror-${TAG}-android.apk"
-            "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
-            "${BUILD_TOOLS_DIR}/apksigner" sign \
-              --ks release.keystore \
-              --ks-pass "pass:${KEYSTORE_PASS}" \
-              --ks-key-alias "${KEY_ALIAS}" \
-              --key-pass "pass:${KEY_PASS:-$KEYSTORE_PASS}" \
-              --out "$OUT_APK" \
-              "$ALIGNED_APK"
-            "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "$OUT_APK"
-            rm -f release.keystore "$ALIGNED_APK" "${OUT_APK}.idsig"
+
+            sign_apk() {
+              local src_dir="$1"
+              local out_name="$2"
+              local unsigned_apk
+              unsigned_apk="$(find "$src_dir" -name '*.apk' | head -n 1)"
+              local aligned_apk="release-out/aligned-${out_name}"
+              local out_apk="release-out/${out_name}"
+              "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 "$unsigned_apk" "$aligned_apk"
+              "${BUILD_TOOLS_DIR}/apksigner" sign \
+                --ks release.keystore \
+                --ks-pass "pass:${KEYSTORE_PASS}" \
+                --ks-key-alias "${KEY_ALIAS}" \
+                --key-pass "pass:${KEY_PASS:-$KEYSTORE_PASS}" \
+                --out "$out_apk" \
+                "$aligned_apk"
+              "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "$out_apk"
+              rm -f "$aligned_apk" "${out_apk}.idsig"
+            }
+
+            sign_apk "app/build/outputs/apk/release" "Mirror-${TAG}-android.apk"
+            sign_apk "app-tv/build/outputs/apk/release" "Mirror-${TAG}-android-tv.apk"
+            rm -f release.keystore
           else
-            ./gradlew assembleDebug "-PmirrorVersionName=${VERSION_NAME}"
+            ./gradlew :app:assembleDebug :app-tv:assembleDebug "-PmirrorVersionName=${VERSION_NAME}"
             cp app/build/outputs/apk/debug/app-debug.apk "release-out/Mirror-${TAG}-android.apk"
+            cp app-tv/build/outputs/apk/debug/app-tv-debug.apk "release-out/Mirror-${TAG}-android-tv.apk"
           fi
 
       - name: Upload Android APK asset
@@ -209,6 +220,7 @@ jobs:
             ### Downloads
             - **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`
             - **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`
-            - **Android:** `Mirror-*-android.apk`
+            - **Android (Mobile):** `Mirror-*-android.apk`
+            - **Android TV:** `Mirror-*-android-tv.apk`
 
             > **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.

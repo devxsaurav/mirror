@@ -9,12 +9,14 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.personal.mirror.cast.MobileCastManager
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.download.DownloadManager
-import com.personal.mirror.data.local.AppPrefs
+import com.personal.mirror.data.download.MobileAppPrefs
+import com.personal.mirror.data.download.MobileMirrorDatabase
 import com.personal.mirror.data.local.LocalRepository
-import com.personal.mirror.data.local.MirrorDatabase
 import com.personal.mirror.data.update.AppUpdater
+import com.personal.mirror.data.update.UpdateTarget
 import com.personal.mirror.player.PreferIpv4Dns
 import com.personal.mirror.player.StreamingConfig
 import okhttp3.OkHttpClient
@@ -22,7 +24,7 @@ import java.util.concurrent.TimeUnit
 
 @OptIn(UnstableApi::class)
 class MirrorApp : Application(), ImageLoaderFactory {
-    lateinit var prefs: AppPrefs
+    lateinit var prefs: MobileAppPrefs
         private set
     lateinit var api: NetMirrorClient
         private set
@@ -31,6 +33,8 @@ class MirrorApp : Application(), ImageLoaderFactory {
     lateinit var downloads: DownloadManager
         private set
     lateinit var updater: AppUpdater
+        private set
+    lateinit var cast: MobileCastManager
         private set
     lateinit var httpClient: OkHttpClient
         private set
@@ -45,7 +49,7 @@ class MirrorApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         instance = this
-        prefs = AppPrefs(this)
+        prefs = MobileAppPrefs(this)
         httpClient = NetMirrorClient.defaultHttpClient()
         streamHttpClient = StreamingConfig.createStreamHttpClient()
         bandwidthMeter = StreamingConfig.createBandwidthMeter(this)
@@ -54,7 +58,7 @@ class MirrorApp : Application(), ImageLoaderFactory {
             tokenProvider = { prefs.currentToken() },
             http = httpClient,
         )
-        val database = MirrorDatabase(this)
+        val database = MobileMirrorDatabase(this)
         local = LocalRepository(database)
         downloads = DownloadManager(
             context = this,
@@ -65,6 +69,14 @@ class MirrorApp : Application(), ImageLoaderFactory {
         updater = AppUpdater(
             context = this,
             http = httpClient,
+            currentVersion = BuildConfig.VERSION_NAME,
+            applicationId = BuildConfig.APPLICATION_ID,
+            target = UpdateTarget.MOBILE,
+        )
+        cast = MobileCastManager(
+            context = this,
+            baseHttpClient = httpClient,
+            prefs = prefs,
         )
     }
 

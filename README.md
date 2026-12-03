@@ -31,7 +31,8 @@ Pre-built binaries for **Linux**, **Windows**, and **Android** are published on 
 | --- | --- |
 | **Linux** | `.AppImage`, `.deb`, `.rpm` |
 | **Windows** | `*-setup.exe` (NSIS installer with bundled `ffmpeg`), `.msi` |
-| **Android** | `Mirror-*-android.apk` (Android 7.0+ / API 24+) |
+| **Android (Mobile)** | `Mirror-*-android.apk` (Android 7.0+ / API 24+) |
+| **Android TV** | `Mirror-*-android-tv.apk` (Android TV 7.0+ / API 24+, lean & R8-optimized, no downloads) |
 
 ### Built-In Update Checker
 Both **Mirror Desktop** and **Mirror Android** check [GitHub Releases](https://github.com/ksaurav24/mirror/releases) for newer versions and let you download updates directly inside the app (and launch the installer / Android package installer). You can toggle **Auto-check for updates** off at any time in **Settings → Updates** and still trigger manual checks whenever you like.
@@ -43,7 +44,8 @@ Both **Mirror Desktop** and **Mirror Android** check [GitHub Releases](https://g
 | Client | Directory | Stack | Platforms |
 | --- | --- | --- | --- |
 | **Mirror Desktop** | [`desktop/`](desktop/) | Tauri v2, Rust (`axum`, `rusqlite`, `reqwest`, `souvlaki`), React 19, TypeScript, Tailwind CSS v4, `hls.js`, optional `mpv` | Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS, MSI) |
-| **Mirror Android** | [`android-app/`](android-app/) | Kotlin, Jetpack Compose (Material 3), Media3 / ExoPlayer, OkHttp, Coil, SQLite | Android 7.0+ (API 24+, Target SDK 36) |
+| **Mirror Android** | [`android-app/app/`](android-app/app/) | Kotlin, Jetpack Compose (Material 3), Media3 / ExoPlayer, OkHttp, Coil, SQLite, LAN Cast Client | Android 7.0+ (API 24+, Target SDK 36) |
+| **Mirror Android TV** | [`android-app/app-tv/`](android-app/app-tv/) | Kotlin, Compose 10-foot TV UI, Media3 (`SurfaceView` + low-RAM profile), LAN Cast Receiver, R8-minified | Android TV 7.0+ (API 24+, Target SDK 36) |
 
 ## Repository Structure
 
@@ -106,10 +108,10 @@ Prerequisites: JDK 17 and Android SDK (API 36) with `ANDROID_HOME` configured (o
 ```bash
 cd android-app
 ./gradlew testDebugUnitTest
-./gradlew assembleDebug
+./gradlew :app:assembleDebug :app-tv:assembleDebug
 ```
 
-The debug APK is written to `android-app/app/build/outputs/apk/debug/app-debug.apk`.
+Debug APKs are written to `android-app/app/build/outputs/apk/debug/app-debug.apk` (Mobile) and `android-app/app-tv/build/outputs/apk/debug/app-tv-debug.apk` (Android TV).
 
 ## Documentation
 
