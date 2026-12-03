@@ -203,6 +203,7 @@ fun HomeScreen(
                                     ContinueWatchingCard(
                                         entry = entry,
                                         onResume = { onResumeHistory(entry) },
+                                        onOpenDetails = { onOpenTitle(entry.ott, entry.titleId) },
                                         onLongPress = { actionTarget = entry },
                                         isDownloaded = offlineReady,
                                     )
