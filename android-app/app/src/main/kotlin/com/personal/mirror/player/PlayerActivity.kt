@@ -70,6 +70,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
@@ -132,6 +133,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -170,7 +172,7 @@ data class TrackOption(
 
 data class PlayerTracksState(
     val audio: List<TrackOption> = emptyList(),
-    val video: List<TrackOption> = emptyList(),
+    val video: List<VideoQualityOption> = emptyList(),
     val autoQuality: Boolean = true,
     val activeVideoHeight: Int = 0,
 )
@@ -239,7 +241,9 @@ class PlayerActivity : ComponentActivity() {
     private var otpSubmitting by mutableStateOf(false)
     private var otpError by mutableStateOf<String?>(null)
 
-    private var appliedInitialPrefs = false
+    private var appliedAudioPref = false
+    private var appliedVideoPref = false
+    private var liveVideoHeight by mutableIntStateOf(0)
     private var tokenRetryCount = 0
     private var pendingSeekMs = 0L
     private var endedReported = false
@@ -422,7 +426,10 @@ class PlayerActivity : ComponentActivity() {
         lastSavedPosMs = -1L
         countdownSeconds = 0
         countdownCancelled = false
-        appliedInitialPrefs = false
+        appliedAudioPref = false
+        appliedVideoPref = false
+        liveVideoHeight = 0
+        tracksState = PlayerTracksState()
         isPlayingOffline = false
         pendingSeekMs = seekMs.coerceAtLeast(0L)
 
@@ -436,6 +443,10 @@ class PlayerActivity : ComponentActivity() {
                 isMp4 = offlineDownload.isMp4,
             )
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .clearVideoSizeConstraints()
+                .setMinVideoSize(0, 0)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .build()
             player.setMediaSource(mediaSource)
@@ -488,6 +499,10 @@ class PlayerActivity : ComponentActivity() {
                     // Disable Media3's internal HLS text renderer — NetMirror's WebVTT segments lack
                     // X-TIMESTAMP-MAP so Media3 shifts timestamps on seek; we render WebVTT directly.
                     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                        .clearVideoSizeConstraints()
+                        .setMinVideoSize(0, 0)
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                         .build()
                     player.setMediaSource(mediaSource)
@@ -740,36 +755,48 @@ class PlayerActivity : ComponentActivity() {
 
     /**
      * Applies saved track preferences with normalized cross-OTT language matching
-     * (so "en" matches Netflix's "en" AND Prime's "en-us.[CC]").
+     * (so "en" matches Netflix's "en" AND Prime's "en-us.[CC]") and tier-normalized
+     * video quality overrides (so 1080p matches both 1920x1080 and 1920x816 cinema streams).
      */
-    private fun applySavedTrackPrefs() {
-        if (appliedInitialPrefs) return
-        val tracks = player.currentTracks
+    private fun applySavedTrackPrefs(tracks: Tracks = player.currentTracks) {
         if (tracks.groups.isEmpty()) return
-        appliedInitialPrefs = true
+        val hasAudioGroups = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO }
+        val hasVideoGroups = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
+        val needAudio = !appliedAudioPref && hasAudioGroups
+        val needVideo = !appliedVideoPref && hasVideoGroups
+        if (!needAudio && !needVideo) return
 
         val prefs = app.prefs.currentTrackPrefs()
         val builder = player.trackSelectionParameters.buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
 
-        // Audio matching
-        prefs.preferredAudio?.let { prefAudio ->
-            val matched = findFirstMatchingTrack(tracks, C.TRACK_TYPE_AUDIO, prefAudio)
-            if (matched != null) {
-                builder.setOverrideForType(TrackSelectionOverride(matched.first, matched.second))
-            } else {
-                builder.setPreferredAudioLanguage(prefAudio)
+        if (needAudio) {
+            appliedAudioPref = true
+            builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            prefs.preferredAudio?.let { prefAudio ->
+                val matched = findFirstMatchingTrack(tracks, C.TRACK_TYPE_AUDIO, prefAudio)
+                if (matched != null) {
+                    builder.setOverrideForType(TrackSelectionOverride(matched.first, matched.second))
+                } else {
+                    builder.setPreferredAudioLanguage(prefAudio)
+                }
             }
         }
 
-        // Quality cap
-        val fixedH = prefs.fixedHeight
-        if (fixedH != null) {
-            builder.setMaxVideoSize(Int.MAX_VALUE, fixedH)
-                .setMinVideoSize(0, fixedH)
-        } else {
-            builder.clearVideoSizeConstraints()
+        if (needVideo) {
+            appliedVideoPref = true
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .clearVideoSizeConstraints()
+                .setMinVideoSize(0, 0)
+            val fixedH = prefs.fixedHeight
+            if (fixedH != null && !isPlayingOffline) {
+                val options = TrackLogic.buildVideoQualityOptions(extractVideoCandidates(tracks))
+                val picked = TrackLogic.pickVideoTrackForPreference(options, fixedH)
+                val group = picked?.let { tracks.groups.getOrNull(it.groupIndex) }
+                if (picked != null && group != null && group.type == C.TRACK_TYPE_VIDEO && picked.trackIndex in 0 until group.length) {
+                    builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, picked.trackIndex))
+                }
+            }
         }
         player.trackSelectionParameters = builder.build()
     }
@@ -782,7 +809,7 @@ class PlayerActivity : ComponentActivity() {
         for (g in tracks.groups) {
             if (g.type != trackType) continue
             for (ti in 0 until g.length) {
-                if (!g.isTrackSupported(ti)) continue
+                if (!g.isTrackSupported(ti, /* allowExceedsCapabilities = */ true)) continue
                 val f = g.getTrackFormat(ti)
                 if (TrackLogic.matchesLanguage(f.language, f.label, preferred)) {
                     return g.mediaTrackGroup to ti
@@ -792,59 +819,99 @@ class PlayerActivity : ComponentActivity() {
         return null
     }
 
+    private fun extractVideoCandidates(tracks: Tracks): List<VideoTrackCandidate> {
+        val out = mutableListOf<VideoTrackCandidate>()
+        tracks.groups.forEachIndexed { gi, g ->
+            if (g.type != C.TRACK_TYPE_VIDEO) return@forEachIndexed
+            for (ti in 0 until g.length) {
+                val f = g.getTrackFormat(ti)
+                val bitrate = when {
+                    f.bitrate > 0 -> f.bitrate
+                    f.peakBitrate > 0 -> f.peakBitrate
+                    f.averageBitrate > 0 -> f.averageBitrate
+                    else -> 0
+                }
+                out.add(
+                    VideoTrackCandidate(
+                        groupIndex = gi,
+                        trackIndex = ti,
+                        width = f.width,
+                        height = f.height,
+                        bitrate = bitrate,
+                        supported = g.isTrackSupported(ti, /* allowExceedsCapabilities = */ true),
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    private fun findActiveVideoOverride(tracks: Tracks): Pair<Int, Int>? {
+        val overrides = player.trackSelectionParameters.overrides
+        tracks.groups.forEachIndexed { gi, g ->
+            if (g.type != C.TRACK_TYPE_VIDEO) return@forEachIndexed
+            val ov = overrides[g.mediaTrackGroup] ?: return@forEachIndexed
+            val ti = ov.trackIndices.firstOrNull() ?: return@forEachIndexed
+            if (ti in 0 until g.length) return gi to ti
+        }
+        return null
+    }
+
     private fun refreshTracksState(tracks: Tracks = player.currentTracks) {
         val audio = mutableListOf<TrackOption>()
-        val video = mutableListOf<TrackOption>()
         val params = player.trackSelectionParameters
-        val hasVideoOverride = params.overrides.values.any { it.type == C.TRACK_TYPE_VIDEO } ||
-            (params.maxVideoHeight != Int.MAX_VALUE && params.maxVideoHeight == params.minVideoHeight)
-        var activeHeight = 0
+        val activeVideoOverride = findActiveVideoOverride(tracks)
 
         tracks.groups.forEachIndexed { gi, g ->
+            if (g.type != C.TRACK_TYPE_AUDIO) return@forEachIndexed
+            val audioOverride = params.overrides[g.mediaTrackGroup]
             for (ti in 0 until g.length) {
-                if (!g.isTrackSupported(ti)) continue
+                if (!g.isTrackSupported(ti, /* allowExceedsCapabilities = */ true)) continue
                 val f = g.getTrackFormat(ti)
-                when (g.type) {
-                    C.TRACK_TYPE_AUDIO -> {
-                        audio.add(
-                            TrackOption(
-                                groupIndex = gi,
-                                trackIndex = ti,
-                                label = TrackLogic.cleanTrackLabel(f.label, f.language),
-                                lang = f.language.orEmpty(),
-                                selected = g.isTrackSelected(ti),
-                            ),
-                        )
-                    }
-                    C.TRACK_TYPE_VIDEO -> {
-                        if (f.height > 0) {
-                            if (g.isTrackSelected(ti)) activeHeight = f.height
-                            video.add(
-                                TrackOption(
-                                    groupIndex = gi,
-                                    trackIndex = ti,
-                                    label = "${f.height}p",
-                                    lang = "",
-                                    height = f.height,
-                                    selected = hasVideoOverride && g.isTrackSelected(ti),
-                                ),
-                            )
-                        }
-                    }
+                val isSelected = if (audioOverride != null) {
+                    ti in audioOverride.trackIndices
+                } else {
+                    g.isTrackSelected(ti)
                 }
+                audio.add(
+                    TrackOption(
+                        groupIndex = gi,
+                        trackIndex = ti,
+                        label = TrackLogic.cleanTrackLabel(f.label, f.language),
+                        lang = f.language.orEmpty(),
+                        selected = isSelected,
+                    ),
+                )
             }
+        }
+
+        val videoOptions = TrackLogic.buildVideoQualityOptions(
+            candidates = extractVideoCandidates(tracks),
+            overriddenTrack = activeVideoOverride,
+        )
+        val formatHeight = player.videoFormat?.let { vf ->
+            TrackLogic.effectiveQualityHeight(vf.width, vf.height)
+        } ?: 0
+        val selectedOptionHeight = videoOptions.firstOrNull { it.selected }?.height ?: 0
+        val activeHeight = when {
+            selectedOptionHeight > 0 -> selectedOptionHeight
+            liveVideoHeight > 0 -> liveVideoHeight
+            formatHeight > 0 -> formatHeight
+            else -> videoOptions.firstOrNull()?.height ?: 0
         }
 
         tracksState = PlayerTracksState(
             audio = audio,
-            video = video.distinctBy { it.height }.sortedByDescending { it.height },
-            autoQuality = !hasVideoOverride,
+            video = videoOptions,
+            autoQuality = activeVideoOverride == null,
             activeVideoHeight = activeHeight,
         )
     }
 
     private fun selectAudioTrack(option: TrackOption) {
-        val group = player.currentTracks.groups.getOrNull(option.groupIndex) ?: return
+        appliedAudioPref = true
+        val group = player.currentTracks.groups.getOrNull(option.groupIndex)
+        if (group == null || group.type != C.TRACK_TYPE_AUDIO || option.trackIndex !in 0 until group.length) return
         val params = player.trackSelectionParameters.buildUpon()
             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
             .build()
@@ -854,17 +921,25 @@ class PlayerActivity : ComponentActivity() {
         refreshTracksState()
     }
 
-    private fun selectVideoQuality(option: TrackOption?) {
+    private fun selectVideoQuality(option: VideoQualityOption?) {
+        appliedVideoPref = true
         val builder = player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .clearVideoSizeConstraints()
+            .setMinVideoSize(0, 0)
         if (option == null) {
-            builder.clearVideoSizeConstraints()
             app.prefs.updateTrackPrefs { it.copy(maxHeight = 0) }
+            hudBanner = "Quality · Auto"
         } else {
-            val group = player.currentTracks.groups.getOrNull(option.groupIndex) ?: return
-            builder.clearVideoSizeConstraints()
-                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
-            app.prefs.updateTrackPrefs { it.copy(maxHeight = option.height) }
+            val group = player.currentTracks.groups.getOrNull(option.groupIndex)
+            if (group == null || group.type != C.TRACK_TYPE_VIDEO || option.trackIndex !in 0 until group.length) {
+                return
+            }
+            builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
+            if (option.height > 0) {
+                app.prefs.updateTrackPrefs { it.copy(maxHeight = option.height) }
+            }
+            hudBanner = "Quality · ${option.label}"
         }
         player.trackSelectionParameters = builder.build()
         refreshTracksState()
@@ -915,8 +990,16 @@ class PlayerActivity : ComponentActivity() {
         }
 
         override fun onTracksChanged(tracks: Tracks) {
-            applySavedTrackPrefs()
+            applySavedTrackPrefs(tracks)
             refreshTracksState(tracks)
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            val h = TrackLogic.effectiveQualityHeight(videoSize.width, videoSize.height)
+            if (h > 0 && h != liveVideoHeight) {
+                liveVideoHeight = h
+                refreshTracksState()
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -954,6 +1037,7 @@ class PlayerActivity : ComponentActivity() {
         var controlsVisible by remember { mutableStateOf(true) }
         var locked by remember { mutableStateOf(false) }
         var openPanel by remember { mutableStateOf(SidePanel.NONE) }
+        var tracksInitialTab by remember { mutableIntStateOf(0) }
         var showRemainingTime by remember { mutableStateOf(false) }
 
         // Gesture HUD states
@@ -1385,13 +1469,23 @@ class PlayerActivity : ComponentActivity() {
                                         }
                                         if (tracksState.activeVideoHeight > 0) {
                                             Text(
-                                                text = "${tracksState.activeVideoHeight}p",
+                                                text = TrackLogic.formatQualityLabel(tracksState.activeVideoHeight),
                                                 style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
                                                     color = MirrorColors.TextSecondary,
                                                 ),
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(4.dp))
                                                     .background(Color(0x991C1C22))
+                                                    .then(
+                                                        if (!isPlayingOffline) {
+                                                            Modifier.clickable {
+                                                                tracksInitialTab = 2
+                                                                openPanel = SidePanel.TRACKS
+                                                            }
+                                                        } else {
+                                                            Modifier
+                                                        },
+                                                    )
                                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                                             )
                                         }
@@ -1590,8 +1684,36 @@ class PlayerActivity : ComponentActivity() {
                                         icon = Icons.Rounded.Subtitles,
                                         label = if (subTag != null) "Audio · $subTag" else "Audio & Subs",
                                         highlighted = subTag != null,
-                                        onClick = { openPanel = SidePanel.TRACKS },
+                                        onClick = {
+                                            tracksInitialTab = 0
+                                            openPanel = SidePanel.TRACKS
+                                        },
                                     )
+                                    if (!isPlayingOffline) {
+                                        val qualityPillLabel = if (tracksState.autoQuality) {
+                                            if (tracksState.activeVideoHeight > 0) {
+                                                "Auto · ${TrackLogic.formatQualityLabel(tracksState.activeVideoHeight)}"
+                                            } else {
+                                                "Auto"
+                                            }
+                                        } else {
+                                            tracksState.video.firstOrNull { it.selected }?.label
+                                                ?: if (tracksState.activeVideoHeight > 0) {
+                                                    TrackLogic.formatQualityLabel(tracksState.activeVideoHeight)
+                                                } else {
+                                                    "Quality"
+                                                }
+                                        }
+                                        PlayerPillButton(
+                                            icon = Icons.Rounded.HighQuality,
+                                            label = qualityPillLabel,
+                                            highlighted = !tracksState.autoQuality,
+                                            onClick = {
+                                                tracksInitialTab = 2
+                                                openPanel = SidePanel.TRACKS
+                                            },
+                                        )
+                                    }
                                     PlayerPillButton(
                                         icon = Icons.Rounded.Speed,
                                         label = if (playbackSpeed == 1.0f) "1x" else "${playbackSpeed}x",
@@ -1717,6 +1839,11 @@ class PlayerActivity : ComponentActivity() {
                         .width(320.dp)
                         .fillMaxHeight()
                         .background(MirrorColors.Surface1)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        )
                         .drawBehind {
                             drawLine(
                                 color = MirrorColors.Hairline,
@@ -1734,6 +1861,9 @@ class PlayerActivity : ComponentActivity() {
                             selectedSub = selectedSubTrack,
                             subtitleOffsetMs = subtitleOffsetMs,
                             prefs = trackPrefs,
+                            initialTab = tracksInitialTab,
+                            isOffline = isPlayingOffline,
+                            isBuffering = isBuffering,
                             onSelectAudio = { selectAudioTrack(it) },
                             onSelectSubtitle = { loadExternalSubtitleTrack(it, savePreference = true) },
                             onAdjustSubtitleOffset = { delta -> subtitleOffsetMs = (subtitleOffsetMs + delta).coerceIn(-10_000L, 10_000L) },
@@ -2063,16 +2193,19 @@ class PlayerActivity : ComponentActivity() {
         selectedSub: ExternalSubtitleTrack?,
         subtitleOffsetMs: Long,
         prefs: TrackPrefs,
+        initialTab: Int,
+        isOffline: Boolean,
+        isBuffering: Boolean,
         onSelectAudio: (TrackOption) -> Unit,
         onSelectSubtitle: (ExternalSubtitleTrack?) -> Unit,
         onAdjustSubtitleOffset: (Long) -> Unit,
         onResetSubtitleOffset: () -> Unit,
-        onSelectQuality: (TrackOption?) -> Unit,
+        onSelectQuality: (VideoQualityOption?) -> Unit,
         onSelectSubSize: (SubtitleSize) -> Unit,
         onSelectSubStyle: (SubtitleStyle) -> Unit,
         onClose: () -> Unit,
     ) {
-        var tab by remember { mutableIntStateOf(0) } // 0 Audio, 1 Subtitles, 2 Quality
+        var tab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0 Audio, 1 Subtitles, 2 Quality
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -2288,11 +2421,55 @@ class PlayerActivity : ComponentActivity() {
                     }
 
                     2 -> {
-                        item {
-                            SidePanelOptionRow("Auto", state.autoQuality) { onSelectQuality(null) }
-                        }
-                        items(state.video) { opt ->
-                            SidePanelOptionRow(opt.label, opt.selected) { onSelectQuality(opt) }
+                        if (isOffline) {
+                            item {
+                                Text(
+                                    text = if (state.activeVideoHeight > 0) {
+                                        "Offline download · ${TrackLogic.formatQualityLabel(state.activeVideoHeight)}"
+                                    } else {
+                                        "Playing offline download"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                        } else {
+                            item {
+                                val autoSub = if (state.autoQuality && state.activeVideoHeight > 0) {
+                                    TrackLogic.formatQualityLabel(state.activeVideoHeight)
+                                } else {
+                                    ""
+                                }
+                                SidePanelOptionRow(
+                                    label = "Auto",
+                                    selected = state.autoQuality,
+                                    subtitle = autoSub,
+                                ) { onSelectQuality(null) }
+                            }
+                            if (state.video.isEmpty()) {
+                                item {
+                                    Text(
+                                        text = if (isBuffering) {
+                                            "Loading available qualities…"
+                                        } else {
+                                            "Single quality stream"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    )
+                                }
+                            } else {
+                                items(
+                                    items = state.video,
+                                    key = { "${it.groupIndex}:${it.trackIndex}" },
+                                ) { opt ->
+                                    SidePanelOptionRow(
+                                        label = opt.label,
+                                        selected = opt.selected,
+                                        subtitle = opt.subtitle,
+                                    ) { onSelectQuality(opt) }
+                                }
+                            }
                         }
                     }
                 }
@@ -2438,6 +2615,7 @@ class PlayerActivity : ComponentActivity() {
     private fun SidePanelOptionRow(
         label: String,
         selected: Boolean,
+        subtitle: String = "",
         onClick: () -> Unit,
     ) {
         Row(
@@ -2457,13 +2635,26 @@ class PlayerActivity : ComponentActivity() {
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 ),
             )
-            if (selected) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = MirrorColors.Accent,
-                    modifier = Modifier.size(18.dp),
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (subtitle.isNotEmpty()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
+                            color = if (selected) MirrorColors.Accent.copy(alpha = 0.85f) else MirrorColors.TextTertiary,
+                        ),
+                    )
+                }
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = MirrorColors.Accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
