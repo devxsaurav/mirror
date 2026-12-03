@@ -86,5 +86,8 @@ dependencies {
     // Media3 UI (SurfaceView PlayerView; NO media3-transformer)
     implementation("androidx.media3:media3-ui:1.11.1")
 
+    // Compact QR encoder only (R8 strips unused barcode formats in release)
+    implementation("com.google.zxing:core:3.5.3")
+
     testImplementation("junit:junit:4.13.2")
 }

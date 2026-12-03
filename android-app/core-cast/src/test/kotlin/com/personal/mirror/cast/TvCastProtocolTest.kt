@@ -4,14 +4,20 @@ import com.personal.mirror.data.api.ApiConfig
 import com.personal.mirror.data.api.Ott
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 
 class TvCastProtocolTest {
@@ -20,14 +26,29 @@ class TvCastProtocolTest {
     private var lastPlay: CastPlayCommand? = null
     private var lastControl: CastControlCommand? = null
     private var lastTokenSync: CastTokenSyncRequest? = null
+    private var pinObservedInRegisterCallback: String? = null
+    private var playBlockedReason: String? = null
     private var status = CastPlaybackStatus(
         state = CastPlaybackStatus.STATE_PLAYING,
         ott = "nf",
         titleId = "81234",
         contentId = "81234",
         title = "Inception",
+        seasonId = "s1",
+        seasonNum = 1,
+        episodeNum = 2,
+        episodeTitle = "Dream",
         positionMs = 42_000L,
         durationMs = 120_000L,
+        maxHeight = 720,
+        audioTracks = listOf(
+            CastTrackItem("0:0", "English", "en", selected = true),
+            CastTrackItem("0:1", "Hindi", "hi", selected = false),
+        ),
+        subtitleTracks = listOf(
+            CastTrackItem("sub_en", "English", "en", selected = true),
+        ),
+        activeSubtitleId = "sub_en",
     )
 
     private lateinit var server: TvCastServer
@@ -52,7 +73,10 @@ class TvCastProtocolTest {
 
             override fun registerPairedClient(clientName: String, token: String) {
                 validTokens.add(token)
+                pinObservedInRegisterCallback = server.currentPin
             }
+
+            override fun canAcceptPlay(): String? = playBlockedReason
 
             override fun onPlay(command: CastPlayCommand) {
                 lastPlay = command
@@ -107,11 +131,12 @@ class TvCastProtocolTest {
         assertTrue(badPair.exceptionOrNull() is CastApiException)
         assertEquals(403, (badPair.exceptionOrNull() as CastApiException).httpCode)
 
-        // 4. Correct PIN pairs cleanly and rotates PIN
+        // 4. Correct PIN pairs cleanly and rotates PIN BEFORE registerPairedClient callback
         val paired = client.pair("127.0.0.1", port, initialPin, "Pixel 9").getOrThrow()
         assertTrue(paired.token.length >= 32)
         assertEquals("tv-living-room", paired.deviceId)
         assertNotEquals(initialPin, server.currentPin)
+        assertEquals(server.currentPin, pinObservedInRegisterCallback)
 
         // 5. /v1/info with Bearer token now reports paired=true
         val infoAfter = client.fetchInfo("127.0.0.1", port, paired.token).getOrThrow()
@@ -136,15 +161,35 @@ class TvCastProtocolTest {
         client.sendPlay("127.0.0.1", port, paired.token, playCmd).getOrThrow()
         assertEquals(playCmd, lastPlay)
 
-        // 7. Control actions round-trip
+        // 7. Control actions round-trip (including seek to 0 and track/quality switches)
         val seekCmd = CastControlCommand(action = CastControlAction.SEEK_DELTA, deltaMs = 10_000L)
         client.sendControl("127.0.0.1", port, paired.token, seekCmd).getOrThrow()
         assertEquals(seekCmd, lastControl)
 
-        // 8. Playback status fetch
+        val seekZero = CastControlCommand(action = CastControlAction.SEEK, positionMs = 0L)
+        client.sendControl("127.0.0.1", port, paired.token, seekZero).getOrThrow()
+        assertEquals(seekZero, lastControl)
+
+        val audioCmd = CastControlCommand(action = CastControlAction.SET_AUDIO, value = "0:1")
+        client.sendControl("127.0.0.1", port, paired.token, audioCmd).getOrThrow()
+        assertEquals(audioCmd, lastControl)
+
+        val subCmd = CastControlCommand(action = CastControlAction.SET_SUBTITLE, value = "sub_en")
+        client.sendControl("127.0.0.1", port, paired.token, subCmd).getOrThrow()
+        assertEquals(subCmd, lastControl)
+
+        val qualityCmd = CastControlCommand(action = CastControlAction.SET_QUALITY, value = "720")
+        client.sendControl("127.0.0.1", port, paired.token, qualityCmd).getOrThrow()
+        assertEquals(qualityCmd, lastControl)
+
+        // 8. Playback status fetch including tracks & metadata
         val fetchedStatus = client.fetchStatus("127.0.0.1", port, paired.token).getOrThrow()
         assertEquals("Inception", fetchedStatus.title)
         assertEquals(42_000L, fetchedStatus.positionMs)
+        assertEquals(720, fetchedStatus.maxHeight)
+        assertEquals(2, fetchedStatus.audioTracks.size)
+        assertEquals("sub_en", fetchedStatus.activeSubtitleId)
+        assertEquals("Dream", fetchedStatus.episodeTitle)
         assertTrue(fetchedStatus.isActive)
 
         // 9. Explicit OTP token + API config sync
@@ -164,5 +209,159 @@ class TvCastProtocolTest {
         }
         val locked = client.pair("127.0.0.1", port, server.currentPin, "Attacker")
         assertEquals(429, (locked.exceptionOrNull() as? CastApiException)?.httpCode)
+    }
+
+    @Test
+    fun backgroundPlayBlockedReturns409Conflict() = runTest {
+        val paired = client.pair("127.0.0.1", port, server.currentPin, "Pixel 9").getOrThrow()
+        playBlockedReason = "Open Mirror TV on your TV screen first"
+        val res = client.sendPlay(
+            host = "127.0.0.1",
+            port = port,
+            pairToken = paired.token,
+            command = CastPlayCommand(
+                ott = Ott.NF,
+                titleId = "100",
+                title = "Movie",
+                isSeries = false,
+                contentId = "100",
+            ),
+        )
+        val err = res.exceptionOrNull() as? CastApiException
+        assertNotNull(err)
+        assertEquals(409, err?.httpCode)
+        assertTrue(err?.message.orEmpty().contains("Open Mirror TV"))
+    }
+
+    @Test
+    fun formatHostForUrlHandlesIpv4Ipv6AndSchemes() {
+        assertEquals("192.168.1.42", TvCastClient.formatHostForUrl("192.168.1.42"))
+        assertEquals("192.168.1.42", TvCastClient.formatHostForUrl("http://192.168.1.42/"))
+        assertEquals("[fe80::1]", TvCastClient.formatHostForUrl("fe80::1%wlan0"))
+        assertEquals("[2001:db8::1]", TvCastClient.formatHostForUrl("[2001:db8::1]"))
+        assertEquals("http://[fe80::1]:8787/v1/info", TvCastClient.buildUrl("fe80::1%wlan0", 8787, "/v1/info"))
+    }
+
+    @Test
+    fun nsdUtf8TruncationRespectsByteLimit() {
+        val multiByte = "लिविंग रूम टीवी 📺🔥 Living Room TV Extended Name That Is Way Too Long"
+        val truncated = TvNsdAdvertiser.truncateUtf8Bytes(multiByte, 60)
+        assertTrue(truncated.toByteArray(Charsets.UTF_8).size <= 60)
+        assertTrue(truncated.isNotEmpty())
+    }
+
+    @Test
+    fun castPairingUriRoundTripForQrAndDeepLinks() {
+        val hosts = listOf("192.168.1.42", "10.0.0.15")
+        val qrUrl = CastPairingUri.buildQrUrl(
+            hosts = hosts,
+            port = 8787,
+            pin = "4829",
+            deviceId = "tv-living-1",
+            deviceName = "Living Room & Den TV",
+        )
+        assertTrue(qrUrl.startsWith("http://192.168.1.42:8787/pair?"))
+
+        val fromQr = CastPairingUri.parse(qrUrl)
+        assertNotNull(fromQr)
+        assertEquals(hosts, fromQr!!.hosts)
+        assertEquals(8787, fromQr.port)
+        assertEquals("4829", fromQr.pin)
+        assertEquals("Living Room & Den TV", fromQr.deviceName)
+
+        val deepLink = CastPairingUri.buildDeepLink(
+            hosts = hosts,
+            port = 8787,
+            pin = "4829",
+            deviceId = "tv-living-1",
+            deviceName = "Living Room & Den TV",
+        )
+        assertTrue(deepLink.startsWith("mirror://pair?"))
+        val fromDeep = CastPairingUri.parse(deepLink)
+        assertNotNull(fromDeep)
+        assertEquals(hosts, fromDeep!!.hosts)
+        assertEquals(8787, fromDeep.port)
+        assertEquals("4829", fromDeep.pin)
+        assertEquals("tv-living-1", fromDeep.deviceId)
+        assertEquals("Living Room & Den TV", fromDeep.deviceName)
+
+        val intentUrl = CastPairingUri.buildAndroidIntentUrl(
+            hosts = hosts,
+            port = 8787,
+            pin = "4829",
+            deviceId = "tv-living-1",
+            deviceName = "Living Room & Den TV",
+        )
+        assertTrue(intentUrl.startsWith("intent://pair?"))
+        assertTrue(intentUrl.endsWith("#Intent;scheme=mirror;package=com.personal.mirror;end"))
+
+        assertNull(CastPairingUri.parse("https://example.com/other"))
+        assertNull(CastPairingUri.parse("mirror://other?h=192.168.1.2"))
+        assertNull(CastPairingUri.parse("not-a-uri"))
+    }
+
+    @Test
+    fun pairBridgeEndpointServesHtmlIntentRedirect() {
+        val http = OkHttpClient()
+        val req = Request.Builder()
+            .url("http://127.0.0.1:$port/pair?pin=${server.currentPin}&alt=10.0.0.5")
+            .get()
+            .build()
+        http.newCall(req).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val contentType = resp.header("Content-Type").orEmpty()
+            assertTrue(contentType.startsWith("text/html"))
+            val html = resp.body?.string().orEmpty()
+            assertTrue(html.contains("Living Room TV"))
+            assertTrue(html.contains("intent://pair?"))
+            assertTrue(html.contains("pin=${server.currentPin}"))
+            assertTrue(html.contains("#Intent;scheme=mirror;package=com.personal.mirror;end"))
+            assertTrue(html.contains("getElementById(\"openBtn\")"))
+            assertFalse(html.substringAfter("<script>").contains("&amp;"))
+        }
+    }
+
+    @Test
+    fun udpDiscoveryResponderRepliesToProbe() {
+        val freePort = DatagramSocket(0).use { it.localPort }
+        val responder = TvUdpDiscoveryResponder(
+            infoProvider = { Triple("tv-udp-1", "Bedroom TV", 8787) },
+            udpPort = freePort,
+        )
+        responder.start()
+        try {
+            // Brief yield for listener coroutine startup
+            Thread.sleep(80)
+            DatagramSocket().use { probeSock ->
+                probeSock.soTimeout = 2_000
+                val payload = CastProtocol.DISCOVERY_MAGIC.toByteArray(Charsets.UTF_8)
+                probeSock.send(DatagramPacket(payload, payload.size, InetAddress.getByName("127.0.0.1"), freePort))
+
+                val buf = ByteArray(512)
+                val reply = DatagramPacket(buf, buf.size)
+                probeSock.receive(reply)
+                val json = JSONObject(String(reply.data, reply.offset, reply.length, Charsets.UTF_8))
+                assertEquals("tv-udp-1", json.getString("id"))
+                assertEquals("Bedroom TV", json.getString("name"))
+                assertEquals(8787, json.getInt("port"))
+                assertEquals(CastProtocol.PROTOCOL_VERSION, json.getInt("v"))
+            }
+        } finally {
+            responder.stop()
+        }
+    }
+
+    @Test
+    fun lanSubnetScannerGenerates253CandidateHostsExcludingSelf() {
+        val hosts = LanSubnetScanner.candidateHostsForLocalIp("192.168.1.42")
+        assertEquals(253, hosts.size)
+        assertFalse(hosts.contains("192.168.1.42"))
+        assertFalse(hosts.contains("192.168.1.0"))
+        assertFalse(hosts.contains("192.168.1.255"))
+        assertTrue(hosts.contains("192.168.1.1"))
+        assertTrue(hosts.contains("192.168.1.254"))
+
+        assertTrue(LanSubnetScanner.candidateHostsForLocalIp("not-an-ip").isEmpty())
+        assertTrue(LanSubnetScanner.candidateHostsForLocalIp("999.1.1.1").isEmpty())
     }
 }

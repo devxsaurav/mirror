@@ -16,6 +16,7 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -25,6 +26,7 @@ interface TvCastCommandHandler {
     fun currentStatus(): CastPlaybackStatus
     fun isTokenValid(token: String): Boolean
     fun registerPairedClient(clientName: String, token: String)
+    fun canAcceptPlay(): String? = null
     fun onPlay(command: CastPlayCommand)
     fun onControl(command: CastControlCommand)
     fun onSyncToken(request: CastTokenSyncRequest)
@@ -110,13 +112,21 @@ class TvCastServer(
     }
 
     fun regeneratePin(): String {
-        val next = generatePin()
+        val next = generateDistinctPin(currentPin)
         currentPin = next
         failedAttempts.clear()
         return next
     }
 
     private fun generatePin(): String = "%04d".format(random.nextInt(10_000))
+
+    private fun generateDistinctPin(previous: String): String {
+        var next = generatePin()
+        while (next == previous) {
+            next = generatePin()
+        }
+        return next
+    }
 
     private fun generateToken(): String {
         val bytes = ByteArray(24)
@@ -131,12 +141,26 @@ class TvCastServer(
                 val input = BufferedInputStream(s.getInputStream())
                 val output = s.getOutputStream()
 
-                val req = readHttpRequest(input) ?: return
+                val readResult = readHttpRequest(input) ?: return
                 val remoteIp = (s.remoteSocketAddress as? InetSocketAddress)?.address?.hostAddress ?: "unknown"
-                val response = route(req, remoteIp)
-                writeHttpResponse(output, response.statusCode, response.statusText, response.bodyJson)
+                val response = when (readResult) {
+                    is ReadResult.Ok -> route(readResult.request, remoteIp)
+                    ReadResult.PayloadTooLarge -> HttpResponse(413, "Payload Too Large", """{"error":"Payload too large"}""")
+                }
+                writeHttpResponse(
+                    output = output,
+                    statusCode = response.statusCode,
+                    statusText = response.statusText,
+                    body = response.body,
+                    contentType = response.contentType,
+                )
             }
         }
+    }
+
+    private sealed interface ReadResult {
+        data class Ok(val request: HttpRequest) : ReadResult
+        data object PayloadTooLarge : ReadResult
     }
 
     private data class HttpRequest(
@@ -149,7 +173,8 @@ class TvCastServer(
     private data class HttpResponse(
         val statusCode: Int,
         val statusText: String,
-        val bodyJson: String,
+        val body: String,
+        val contentType: String = "application/json; charset=utf-8",
     )
 
     private fun route(req: HttpRequest, remoteIp: String): HttpResponse {
@@ -158,6 +183,10 @@ class TvCastServer(
         val cleanPath = req.path.substringBefore('?')
 
         return when {
+            req.method == "GET" && (cleanPath == "/pair" || cleanPath == "/pair/") -> {
+                handlePairLandingPage(req)
+            }
+
             req.method == "GET" && cleanPath == "/v1/info" -> {
                 ok(handler.currentDeviceInfo(authorized).toJson().toString())
             }
@@ -173,6 +202,10 @@ class TvCastServer(
 
             req.method == "POST" && cleanPath == "/v1/play" -> {
                 if (!authorized) return unauthorized()
+                val blockedReason = handler.canAcceptPlay()
+                if (!blockedReason.isNullOrBlank()) {
+                    return HttpResponse(409, "Conflict", JSONObject().put("error", blockedReason).toString())
+                }
                 val cmd = runCatching { CastPlayCommand.fromJson(JSONObject(req.body)) }.getOrElse {
                     return badRequest(it.message ?: "Invalid play payload")
                 }
@@ -205,8 +238,109 @@ class TvCastServer(
         }
     }
 
+    private fun handlePairLandingPage(req: HttpRequest): HttpResponse {
+        val rawQuery = req.path.substringAfter('?', "")
+        val query = CastPairingUri.parseQuery(rawQuery)
+        val info = handler.currentDeviceInfo(isAuthorized = false)
+        val pin = query["pin"]?.filter { it.isDigit() }?.take(4).orEmpty()
+
+        // Prefer the exact host the phone reached in the HTTP Host header, falling back to LAN IPv4s.
+        val hostHeader = req.headers["host"]
+            ?.trim()
+            ?.let { h ->
+                if (h.startsWith("[")) h.substringBefore("]").removePrefix("[")
+                else h.substringBefore(':')
+            }
+            .orEmpty()
+        val alts = query["alt"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        val hosts = buildList {
+            if (hostHeader.isNotBlank()) add(hostHeader)
+            addAll(alts)
+            addAll(localIpv4Addresses())
+        }.distinct()
+
+        val port = boundPort.takeIf { it > 0 } ?: preferredPort
+        val intentUrl = CastPairingUri.buildAndroidIntentUrl(
+            hosts = hosts,
+            port = port,
+            pin = pin,
+            deviceId = info.deviceId,
+            deviceName = info.deviceName,
+        )
+        val deepLink = CastPairingUri.buildDeepLink(
+            hosts = hosts,
+            port = port,
+            pin = pin,
+            deviceId = info.deviceId,
+            deviceName = info.deviceName,
+        )
+
+        val safeName = escapeHtml(info.deviceName)
+        val safeAddr = escapeHtml("${hosts.firstOrNull().orEmpty()}:$port")
+        val safeIntent = escapeHtml(intentUrl.ifBlank { deepLink })
+        val safePinText = if (pin.length == 4) "PIN ${escapeHtml(pin)}" else "Enter PIN shown on TV"
+
+        val html = """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1" />
+              <title>Pair with $safeName · Mirror TV</title>
+              <style>
+                body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#09090B;color:#F3F2EE;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;padding:24px;box-sizing:border-box}
+                .card{max-width:380px;width:100%;background:#121217;border:1px solid rgba(255,255,255,0.09);border-radius:18px;padding:28px 24px;text-align:center}
+                .logo{width:52px;height:52px;margin:0 auto 16px;border-radius:13px;background:#0E0E12;border:1px solid rgba(255,255,255,0.12);display:flex;align-items:center;justify-content:center}
+                h1{font-size:20px;margin:0 0 6px;font-weight:600}
+                p{font-size:14px;color:#B0AFB8;margin:0 0 20px;line-height:1.45}
+                .meta{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#E5A93C;background:#09090B;border:1px solid rgba(229,169,60,0.35);border-radius:10px;padding:10px 12px;margin-bottom:20px}
+                a.btn{display:block;background:#F3F2EE;color:#09090B;text-decoration:none;font-weight:600;font-size:15px;padding:14px 18px;border-radius:12px}
+                .hint{font-size:12px;color:#72717C;margin-top:14px}
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <div class="logo">
+                  <svg viewBox="0 0 108 108" width="36" height="36"><path fill="#E5A93C" d="M36,30h6v48h-6z"/><path fill="#F3F2EE" d="M48,32l28,22-28,22z"/></svg>
+                </div>
+                <h1>Pair with $safeName</h1>
+                <p>Open Mirror Mobile to confirm pairing and start casting over Wi-Fi.</p>
+                <div class="meta">$safeAddr · $safePinText</div>
+                <a class="btn" id="openBtn" href="$safeIntent">Open in Mirror Mobile</a>
+                <div class="hint">If the app did not open automatically, tap the button above.</div>
+              </div>
+              <script>
+                setTimeout(function(){ var b = document.getElementById("openBtn"); if (b && b.href) window.location.href = b.href; }, 120);
+              </script>
+            </body>
+            </html>
+        """.trimIndent()
+        return HttpResponse(
+            statusCode = 200,
+            statusText = "OK",
+            body = html,
+            contentType = "text/html; charset=utf-8",
+        )
+    }
+
+    private fun escapeHtml(input: String): String = buildString(input.length) {
+        input.forEach { ch ->
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&#39;")
+                else -> append(ch)
+            }
+        }
+    }
+
     private fun handlePair(body: String, remoteIp: String): HttpResponse {
         val now = System.currentTimeMillis()
+        if (failedAttempts.size > MAX_TRACKED_IPS) {
+            failedAttempts.entries.removeIf { now - it.value.second > PAIR_WINDOW_MS }
+        }
         val bucket = failedAttempts[remoteIp]
         if (bucket != null) {
             if (now - bucket.second > PAIR_WINDOW_MS) {
@@ -221,7 +355,12 @@ class TvCastServer(
         val pin = json.optString("pin", "").trim()
         val clientName = json.optString("clientName", "Mirror Mobile").trim().ifEmpty { "Mirror Mobile" }.take(48)
 
-        if (pin.isEmpty() || pin != currentPin) {
+        val expectedPin = currentPin
+        val pinMatches = pin.isNotEmpty() && MessageDigest.isEqual(
+            pin.toByteArray(Charsets.UTF_8),
+            expectedPin.toByteArray(Charsets.UTF_8),
+        )
+        if (!pinMatches) {
             val entry = failedAttempts.compute(remoteIp) { _, existing ->
                 if (existing == null || now - existing.second > PAIR_WINDOW_MS) {
                     AtomicInteger(1) to now
@@ -243,10 +382,10 @@ class TvCastServer(
 
         failedAttempts.remove(remoteIp)
         val token = generateToken()
+        // Rotate PIN *before* notifying handler so observers reading server.currentPin immediately see the new PIN.
+        currentPin = generateDistinctPin(expectedPin)
         handler.registerPairedClient(clientName, token)
         val info = handler.currentDeviceInfo(isAuthorized = true)
-        // Rotate PIN after successful pairing so an observer cannot reuse it.
-        currentPin = generatePin()
         return ok(
             CastPairResult(
                 token = token,
@@ -266,7 +405,7 @@ class TvCastServer(
         }
     }
 
-    private fun readHttpRequest(input: BufferedInputStream): HttpRequest? {
+    private fun readHttpRequest(input: BufferedInputStream): ReadResult? {
         val headerBytes = ByteArrayOutputStream()
         var matched = 0
         while (headerBytes.size() < MAX_HEADER_BYTES) {
@@ -304,12 +443,15 @@ class TvCastServer(
             }
         }
 
-        val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
-        val body = if (contentLength > 0) {
-            val buf = ByteArray(contentLength)
+        val rawContentLength = headers["content-length"]?.toIntOrNull() ?: 0
+        if (rawContentLength < 0 || rawContentLength > MAX_BODY_BYTES) {
+            return ReadResult.PayloadTooLarge
+        }
+        val body = if (rawContentLength > 0) {
+            val buf = ByteArray(rawContentLength)
             var offset = 0
-            while (offset < contentLength) {
-                val read = input.read(buf, offset, contentLength - offset)
+            while (offset < rawContentLength) {
+                val read = input.read(buf, offset, rawContentLength - offset)
                 if (read < 0) break
                 offset += read
             }
@@ -318,19 +460,20 @@ class TvCastServer(
             ""
         }
 
-        return HttpRequest(method = method, path = path, headers = headers, body = body)
+        return ReadResult.Ok(HttpRequest(method = method, path = path, headers = headers, body = body))
     }
 
     private fun writeHttpResponse(
         output: OutputStream,
         statusCode: Int,
         statusText: String,
-        bodyJson: String,
+        body: String,
+        contentType: String = "application/json; charset=utf-8",
     ) {
-        val bodyBytes = bodyJson.toByteArray(Charsets.UTF_8)
+        val bodyBytes = body.toByteArray(Charsets.UTF_8)
         val headers = buildString {
             append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
-            append("Content-Type: application/json; charset=utf-8\r\n")
+            append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(bodyBytes.size).append("\r\n")
             append("Connection: close\r\n")
             append("\r\n")
@@ -350,6 +493,7 @@ class TvCastServer(
         private const val MAX_BODY_BYTES = 64 * 1024
         private const val MAX_FAILED_PAIR_ATTEMPTS = 5
         private const val PAIR_WINDOW_MS = 30_000L
+        private const val MAX_TRACKED_IPS = 128
 
         /** Returns non-loopback LAN IPv4 addresses for displaying manual connect info on TV. */
         fun localIpv4Addresses(): List<String> = runCatching {

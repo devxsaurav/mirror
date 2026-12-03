@@ -1,10 +1,12 @@
 package com.personal.mirror.tv
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
@@ -83,6 +85,22 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             context = this,
             prefs = prefs,
             appVersion = BuildConfig.VERSION_NAME,
+            onApiConfigChanged = { api.clearCache() },
+        )
+        registerActivityLifecycleCallbacks(
+            object : ActivityLifecycleCallbacks {
+                override fun onActivityStarted(activity: Activity) {
+                    castController.onActivityStarted()
+                }
+                override fun onActivityStopped(activity: Activity) {
+                    castController.onActivityStopped()
+                }
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+                override fun onActivityResumed(activity: Activity) = Unit
+                override fun onActivityPaused(activity: Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            },
         )
         castController.startIfEnabled()
     }

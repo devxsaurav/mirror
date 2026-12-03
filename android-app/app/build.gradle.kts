@@ -81,6 +81,9 @@ dependencies {
     // Image loading
     implementation("io.coil-kt:coil-compose:2.7.0")
 
+    // Zero-permission in-app QR scanner via Google Play Services
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+
     // Media3 UI + Transformer (offline lossless MP4 transmux is mobile-only)
     val media3 = "1.11.1"
     implementation("androidx.media3:media3-ui:$media3")

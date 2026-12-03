@@ -77,6 +77,7 @@ class MirrorApp : Application(), ImageLoaderFactory {
             context = this,
             baseHttpClient = httpClient,
             prefs = prefs,
+            local = local,
         )
     }
 

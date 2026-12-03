@@ -1,6 +1,11 @@
 package com.personal.mirror.tv.remote
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import com.personal.mirror.cast.CastControlCommand
 import com.personal.mirror.cast.CastDeviceInfo
 import com.personal.mirror.cast.CastPlayCommand
@@ -12,6 +17,7 @@ import com.personal.mirror.cast.TvCastCommandHandler
 import com.personal.mirror.cast.TvCastServer
 import com.personal.mirror.cast.TvNsdAdvertiser
 import com.personal.mirror.cast.TvPairingStore
+import com.personal.mirror.cast.TvUdpDiscoveryResponder
 import com.personal.mirror.data.local.AppPrefs
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -20,6 +26,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Coordinates the TV's LAN HTTP receiver, NSD mDNS advertisement, PIN pairing store,
@@ -29,9 +36,30 @@ class TvCastController(
     context: Context,
     private val prefs: AppPrefs,
     private val appVersion: String,
+    private val onApiConfigChanged: () -> Unit = {},
 ) {
-    val store = TvPairingStore(context)
-    private val advertiser = TvNsdAdvertiser(context)
+    private val appContext = context.applicationContext
+    val store = TvPairingStore(appContext)
+    private val advertiser = TvNsdAdvertiser(appContext)
+    private val udpResponder = TvUdpDiscoveryResponder(
+        infoProvider = { Triple(store.deviceId, store.currentDeviceName(), _boundPort.value) },
+    )
+    private val connectivityManager =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val foregroundActivities = AtomicInteger(0)
+
+    @Volatile
+    var isPlayerForeground: Boolean = false
+
+    fun onActivityStarted() {
+        foregroundActivities.incrementAndGet()
+    }
+
+    fun onActivityStopped() {
+        foregroundActivities.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+    }
 
     private val _playbackStatus = MutableStateFlow(CastPlaybackStatus())
     val playbackStatus: StateFlow<CastPlaybackStatus> = _playbackStatus.asStateFlow()
@@ -93,11 +121,24 @@ class TvCastController(
             _notifications.tryEmit("Paired with $clientName")
         }
 
+        override fun canAcceptPlay(): String? {
+            return if (foregroundActivities.get() <= 0) {
+                "Open Mirror TV on your TV screen first"
+            } else {
+                null
+            }
+        }
+
         override fun onPlay(command: CastPlayCommand) {
-            // Apply upstream config & OTP token from phone if provided so TV can start immediately
-            // without forcing D-pad OTP entry.
-            command.apiConfig?.let { prefs.updateApiConfig(it) }
-            if (command.userToken.isNotBlank() && prefs.currentToken().isBlank()) {
+            // Apply upstream config & OTP token from phone so TV can start immediately
+            // even when TV's previous token expired or is empty.
+            command.apiConfig?.let { incomingCfg ->
+                if (incomingCfg != prefs.currentApiConfig()) {
+                    prefs.updateApiConfig(incomingCfg)
+                    onApiConfigChanged()
+                }
+            }
+            if (command.userToken.isNotBlank() && command.userToken != prefs.currentToken()) {
                 prefs.saveToken(command.userToken)
             }
             if (command.audioLang.isNotBlank() || command.subtitleLang.isNotBlank()) {
@@ -108,6 +149,19 @@ class TvCastController(
                     )
                 }
             }
+            if (prefs.currentToken().isBlank()) {
+                _playbackStatus.value = CastPlaybackStatus(
+                    state = CastPlaybackStatus.STATE_OTP_REQUIRED,
+                    ott = command.ott.code,
+                    titleId = command.titleId,
+                    contentId = command.contentId,
+                    title = command.title,
+                    isSeries = command.isSeries,
+                    poster = command.poster.ifBlank { command.backdrop },
+                    backdrop = command.backdrop,
+                    errorMessage = "TV needs OTP login — tap \"Sync Login Token\" on your phone or enter OTP on TV.",
+                )
+            }
             _incomingPlay.tryEmit(command)
         }
 
@@ -116,11 +170,19 @@ class TvCastController(
         }
 
         override fun onSyncToken(request: CastTokenSyncRequest) {
-            request.apiConfig?.let { prefs.updateApiConfig(it) }
+            request.apiConfig?.let { incomingCfg ->
+                if (incomingCfg != prefs.currentApiConfig()) {
+                    prefs.updateApiConfig(incomingCfg)
+                    onApiConfigChanged()
+                }
+            }
             if (request.userToken.isNotBlank()) {
                 prefs.saveToken(request.userToken)
+                if (_playbackStatus.value.state == CastPlaybackStatus.STATE_OTP_REQUIRED) {
+                    _playbackStatus.value = CastPlaybackStatus(state = CastPlaybackStatus.STATE_IDLE)
+                }
             }
-            _notifications.tryEmit("Login token synced from phone")
+            _notifications.tryEmit("Login token & config synced from phone")
         }
     }
 
@@ -140,14 +202,59 @@ class TvCastController(
         _isRunning.value = true
         refreshLanAddresses()
         advertiser.start(store.deviceId, store.currentDeviceName(), port)
+        udpResponder.start()
+        registerNetworkCallback()
     }
 
     @Synchronized
     fun stop() {
+        unregisterNetworkCallback()
+        udpResponder.stop()
         advertiser.stop()
         server.stop()
         _isRunning.value = false
         _boundPort.value = 0
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = connectivityManager ?: return
+        if (networkCallback != null) return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                reAdvertiseOnNetworkChange()
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                reAdvertiseOnNetworkChange()
+            }
+
+            override fun onLost(network: Network) {
+                refreshLanAddresses()
+            }
+        }
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cm = connectivityManager ?: return
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
+    @Synchronized
+    private fun reAdvertiseOnNetworkChange() {
+        if (!_isRunning.value) return
+        val port = _boundPort.value
+        if (port <= 0) return
+        refreshLanAddresses()
+        advertiser.start(store.deviceId, store.currentDeviceName(), port)
     }
 
     fun setReceiverEnabled(enabled: Boolean) {

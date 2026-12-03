@@ -23,11 +23,11 @@ class TvNsdAdvertiser(context: Context) {
         stop()
         val mgr = nsdManager ?: return
         val info = NsdServiceInfo().apply {
-            serviceName = "Mirror TV ($deviceName)".take(56)
+            serviceName = truncateUtf8Bytes("Mirror TV ($deviceName)", 60)
             serviceType = CastProtocol.SERVICE_TYPE
             setPort(port)
             setAttribute("id", deviceId.take(36))
-            setAttribute("name", deviceName.take(40))
+            setAttribute("name", truncateUtf8Bytes(deviceName, 40))
             setAttribute("v", CastProtocol.PROTOCOL_VERSION.toString())
         }
         val listener = object : NsdManager.RegistrationListener {
@@ -49,6 +49,30 @@ class TvNsdAdvertiser(context: Context) {
         regListener = null
         runCatching { mgr.unregisterService(listener) }
     }
+
+    companion object {
+        internal fun truncateUtf8Bytes(input: String, maxBytes: Int): String {
+            if (input.toByteArray(Charsets.UTF_8).size <= maxBytes) return input
+            val sb = StringBuilder()
+            var used = 0
+            var i = 0
+            while (i < input.length) {
+                val cp = input.codePointAt(i)
+                val charCount = Character.charCount(cp)
+                val utf8Len = when {
+                    cp <= 0x7F -> 1
+                    cp <= 0x7FF -> 2
+                    cp <= 0xFFFF -> 3
+                    else -> 4
+                }
+                if (used + utf8Len > maxBytes) break
+                sb.appendCodePoint(cp)
+                used += utf8Len
+                i += charCount
+            }
+            return sb.toString()
+        }
+    }
 }
 
 /**
@@ -68,13 +92,18 @@ class MobileNsdScanner(context: Context) {
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private val pendingResolve = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
+    private var scanGeneration = 0
     private val discoveredByKey = LinkedHashMap<String, DiscoveredTv>()
+    private val serviceNameToKey = HashMap<String, String>()
 
     fun start() {
         val mgr = nsdManager ?: return
         synchronized(lock) {
             if (discoveryListener != null) return
+            scanGeneration++
+            val myGen = scanGeneration
             discoveredByKey.clear()
+            serviceNameToKey.clear()
             pendingResolve.clear()
             resolving = false
             _devices.value = emptyList()
@@ -90,26 +119,37 @@ class MobileNsdScanner(context: Context) {
                 }
 
                 override fun onDiscoveryStarted(serviceType: String) {
-                    _scanning.value = true
+                    synchronized(lock) {
+                        if (scanGeneration == myGen) _scanning.value = true
+                    }
                 }
 
                 override fun onDiscoveryStopped(serviceType: String) {
-                    _scanning.value = false
+                    synchronized(lock) {
+                        if (scanGeneration == myGen) _scanning.value = false
+                    }
                 }
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                     if (!serviceInfo.serviceType.contains("_mirror-tv", ignoreCase = true)) return
                     synchronized(lock) {
+                        if (scanGeneration != myGen) return
                         pendingResolve.addLast(serviceInfo)
-                        drainResolveQueueLocked(mgr)
+                        drainResolveQueueLocked(mgr, myGen)
                     }
                 }
 
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                     synchronized(lock) {
-                        val removed = discoveredByKey.entries.removeAll { (_, tv) ->
-                            tv.name.equals(serviceInfo.serviceName, ignoreCase = true) ||
-                                serviceInfo.serviceName.contains(tv.name, ignoreCase = true)
+                        if (scanGeneration != myGen) return
+                        val lostName = serviceInfo.serviceName
+                        val mappedKey = serviceNameToKey.remove(lostName)
+                        val removed = if (mappedKey != null) {
+                            discoveredByKey.remove(mappedKey) != null
+                        } else {
+                            discoveredByKey.entries.removeAll { (_, tv) ->
+                                tv.name.equals(lostName, ignoreCase = true)
+                            }
                         }
                         if (removed) {
                             _devices.value = discoveredByKey.values.toList()
@@ -132,6 +172,7 @@ class MobileNsdScanner(context: Context) {
         synchronized(lock) {
             val listener = discoveryListener ?: return
             discoveryListener = null
+            scanGeneration++
             pendingResolve.clear()
             resolving = false
             _scanning.value = false
@@ -140,8 +181,8 @@ class MobileNsdScanner(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun drainResolveQueueLocked(mgr: NsdManager) {
-        if (resolving || pendingResolve.isEmpty()) return
+    private fun drainResolveQueueLocked(mgr: NsdManager, generation: Int) {
+        if (scanGeneration != generation || resolving || pendingResolve.isEmpty()) return
         val next = pendingResolve.removeFirst()
         resolving = true
         runCatching {
@@ -150,29 +191,31 @@ class MobileNsdScanner(context: Context) {
                 object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                         synchronized(lock) {
+                            if (scanGeneration != generation) return
                             resolving = false
-                            drainResolveQueueLocked(mgr)
+                            drainResolveQueueLocked(mgr, generation)
                         }
                     }
 
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                         val host = resolvePreferredHost(serviceInfo)
                         val port = serviceInfo.port
-                        if (!host.isNullOrBlank() && port > 0) {
-                            val attrs = serviceInfo.attributes
-                            val id = attrs["id"]?.toString(Charsets.UTF_8)?.trim().orEmpty()
-                                .ifEmpty { "$host:$port" }
-                            val name = attrs["name"]?.toString(Charsets.UTF_8)?.trim().orEmpty()
-                                .ifEmpty {
-                                    serviceInfo.serviceName
-                                        .removePrefix("Mirror TV (")
-                                        .removeSuffix(")")
-                                        .ifBlank { "Mirror TV" }
-                                }
-                            val version = attrs["v"]?.toString(Charsets.UTF_8)?.toIntOrNull()
-                                ?: CastProtocol.PROTOCOL_VERSION
+                        synchronized(lock) {
+                            if (scanGeneration != generation) return
+                            if (!host.isNullOrBlank() && port > 0) {
+                                val attrs = serviceInfo.attributes
+                                val id = attrs["id"]?.toString(Charsets.UTF_8)?.trim().orEmpty()
+                                    .ifEmpty { "$host:$port" }
+                                val name = attrs["name"]?.toString(Charsets.UTF_8)?.trim().orEmpty()
+                                    .ifEmpty {
+                                        serviceInfo.serviceName
+                                            .removePrefix("Mirror TV (")
+                                            .removeSuffix(")")
+                                            .ifBlank { "Mirror TV" }
+                                    }
+                                val version = attrs["v"]?.toString(Charsets.UTF_8)?.toIntOrNull()
+                                    ?: CastProtocol.PROTOCOL_VERSION
 
-                            synchronized(lock) {
                                 discoveredByKey[id] = DiscoveredTv(
                                     deviceId = id,
                                     name = name,
@@ -180,19 +223,20 @@ class MobileNsdScanner(context: Context) {
                                     port = port,
                                     protocolVersion = version,
                                 )
+                                serviceNameToKey[serviceInfo.serviceName] = id
                                 _devices.value = discoveredByKey.values.toList()
                             }
-                        }
-                        synchronized(lock) {
                             resolving = false
-                            drainResolveQueueLocked(mgr)
+                            drainResolveQueueLocked(mgr, generation)
                         }
                     }
                 },
             )
         }.onFailure {
-            resolving = false
-            drainResolveQueueLocked(mgr)
+            if (scanGeneration == generation) {
+                resolving = false
+                drainResolveQueueLocked(mgr, generation)
+            }
         }
     }
 

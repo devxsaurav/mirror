@@ -3,41 +3,56 @@ package com.personal.mirror.tv.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.personal.mirror.cast.PairedMobileClient
 import com.personal.mirror.data.local.AppPrefs
 import com.personal.mirror.data.update.UpdateInfo
 import com.personal.mirror.data.update.UpdateState
 import com.personal.mirror.player.StreamingProfile
 import com.personal.mirror.player.SubtitleSize
 import com.personal.mirror.tv.BuildConfig
+import com.personal.mirror.tv.remote.TvCastController
 import com.personal.mirror.tv.ui.components.TvActionButton
+import com.personal.mirror.tv.ui.components.TvConfirmDialog
 import com.personal.mirror.tv.ui.components.TvFilterChip
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
+import com.personal.mirror.tv.ui.theme.TvTabularStyle
 import java.io.File
 
 @Composable
 fun TvSettingsScreen(
     prefs: AppPrefs,
+    castController: TvCastController,
     streamingProfile: StreamingProfile,
     updateState: UpdateState,
     onOpenOtp: () -> Unit,
@@ -49,6 +64,10 @@ fun TvSettingsScreen(
     val trackPrefs by prefs.trackPrefs.collectAsState()
     val autoUpdate by prefs.autoUpdate.collectAsState()
     val apiConfig by prefs.apiConfig.collectAsState()
+    val pairedClients by castController.pairedClients.collectAsState()
+    var confirmClearToken by remember { mutableStateOf(false) }
+    var confirmRevokeAll by remember { mutableStateOf(false) }
+    var clientToRevoke by remember { mutableStateOf<PairedMobileClient?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -58,72 +77,74 @@ fun TvSettingsScreen(
             horizontal = TvDimens.OverscanHorizontal,
             vertical = TvDimens.OverscanVertical,
         ),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        item(key = "title") {
-            Text(text = "Settings", style = MaterialTheme.typography.headlineMedium)
+        item(key = "header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(text = "Settings", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    text = "v${BuildConfig.VERSION_NAME} · ${streamingProfile.name} · ${streamingProfile.targetBufferBytes / (1024 * 1024)} MB cap",
+                    style = MaterialTheme.typography.labelMedium.merge(TvTabularStyle),
+                    color = TvColors.TextTertiary,
+                )
+            }
         }
 
-        // 1. Account & Playback Token
-        item(key = "token") {
-            SettingsCard(
-                title = "Playback Session (OTP)",
-                subtitle = if (userToken.isNotBlank()) {
-                    "Active token saved. You can refresh anytime or sync from Mirror Mobile."
-                } else {
-                    "No token yet. Verify via OTP keypad or send from Mirror Mobile."
-                },
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvActionButton(
-                        label = if (userToken.isNotBlank()) "Refresh OTP Token" else "Enter OTP Code",
-                        icon = Icons.Rounded.Key,
-                        primary = userToken.isBlank(),
-                        onClick = onOpenOtp,
-                    )
-                    if (userToken.isNotBlank()) {
+        // 1. Streaming Session
+        item(key = "session") {
+            SettingsGroup(sectionLabel = "STREAMING SESSION") {
+                SettingsRow(
+                    title = "Playback Access",
+                    detail = if (userToken.isNotBlank()) "Signed in · syncs automatically from Mirror Mobile" else "Sign in with Mirror Mobile or 6-digit OTP",
+                    statusDotColor = if (userToken.isNotBlank()) TvColors.Success else TvColors.Accent,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         TvActionButton(
-                            label = "Clear Token",
-                            onClick = { prefs.clearToken() },
+                            label = if (userToken.isNotBlank()) "Refresh Session" else "Sign In",
+                            icon = Icons.Rounded.Key,
+                            primary = userToken.isBlank(),
+                            onClick = onOpenOtp,
                         )
+                        if (userToken.isNotBlank()) {
+                            TvActionButton(
+                                label = "Sign Out",
+                                danger = true,
+                                onClick = { confirmClearToken = true },
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // 2. Playback Quality & Low-Resource Cap
-        item(key = "quality") {
-            val qualities = listOf(0 to "Auto", 1080 to "1080p", 720 to "720p (Low-RAM friendly)", 480 to "480p")
-            SettingsCard(
-                title = "Video Quality & Resource Profile",
-                subtitle = "Active profile: ${streamingProfile.name} · Buffer cap: ${streamingProfile.targetBufferBytes / (1024 * 1024)} MB · Disk media cache: Off (protects TV flash)",
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    qualities.forEach { (height, label) ->
-                        TvFilterChip(
-                            label = label,
-                            selected = trackPrefs.maxHeight == height,
-                            onClick = { prefs.updateTrackPrefs { it.copy(maxHeight = height) } },
-                        )
-                    }
-                }
-            }
-        }
-
-        // 3. Audio, Subtitles & Auto-Next
-        item(key = "tracks") {
+        // 2. Playback & Tracks (clean horizontal divided rows: label left, controls right)
+        item(key = "playback") {
+            val qualities = listOf(0 to "Auto", 1080 to "1080p", 720 to "720p", 480 to "480p")
             val audioOpts = listOf("" to "Default", "en" to "English", "hi" to "Hindi")
-            val subOpts = listOf("en" to "English", "hi" to "Hindi", "off" to "Off")
-            SettingsCard(
-                title = "Audio, Subtitles & Playback",
-                subtitle = "Defaults applied automatically when playback starts.",
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text("Audio:", style = MaterialTheme.typography.labelMedium)
+            val subOpts = listOf("" to "Auto", "en" to "English", "hi" to "Hindi", "off" to "Off")
+
+            SettingsGroup(sectionLabel = "PLAYBACK") {
+                SettingsRow(
+                    title = "Max Video Quality",
+                    detail = "720p recommended on 1 GB sticks",
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        qualities.forEach { (height, label) ->
+                            TvFilterChip(
+                                label = label,
+                                selected = trackPrefs.maxHeight == height,
+                                onClick = { prefs.updateTrackPrefs { it.copy(maxHeight = height) } },
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = TvColors.HairlineSubtle)
+                SettingsRow(title = "Audio Language") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         audioOpts.forEach { (code, label) ->
                             TvFilterChip(
                                 label = label,
@@ -132,11 +153,10 @@ fun TvSettingsScreen(
                             )
                         }
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text("Subtitles:", style = MaterialTheme.typography.labelMedium)
+                }
+                HorizontalDivider(color = TvColors.HairlineSubtle)
+                SettingsRow(title = "Subtitles") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         subOpts.forEach { (code, label) ->
                             TvFilterChip(
                                 label = label,
@@ -145,11 +165,10 @@ fun TvSettingsScreen(
                             )
                         }
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text("Subtitle Size:", style = MaterialTheme.typography.labelMedium)
+                }
+                HorizontalDivider(color = TvColors.HairlineSubtle)
+                SettingsRow(title = "Subtitle Size") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SubtitleSize.entries.forEach { sz ->
                             TvFilterChip(
                                 label = sz.label,
@@ -157,81 +176,230 @@ fun TvSettingsScreen(
                                 onClick = { prefs.updateTrackPrefs { it.copy(subtitleSize = sz) } },
                             )
                         }
+                    }
+                }
+                HorizontalDivider(color = TvColors.HairlineSubtle)
+                SettingsRow(title = "Auto-Play Next Episode") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TvFilterChip(
-                            label = if (trackPrefs.autoNext) "Auto-Next: On" else "Auto-Next: Off",
+                            label = "On",
                             selected = trackPrefs.autoNext,
-                            onClick = { prefs.updateTrackPrefs { it.copy(autoNext = !it.autoNext) } },
+                            onClick = { prefs.updateTrackPrefs { it.copy(autoNext = true) } },
+                        )
+                        TvFilterChip(
+                            label = "Off",
+                            selected = !trackPrefs.autoNext,
+                            onClick = { prefs.updateTrackPrefs { it.copy(autoNext = false) } },
                         )
                     }
                 }
             }
         }
 
-        // 4. App Updates & Info
-        item(key = "updates") {
-            val statusText = when (updateState) {
-                is UpdateState.Idle -> "Mirror TV v${BuildConfig.VERSION_NAME} · Endpoint: ${apiConfig.baseUrl}"
-                is UpdateState.Checking -> "Checking GitHub Releases for TV updates…"
-                is UpdateState.UpToDate -> "You're on the latest Mirror TV version (v${updateState.currentVersion})"
-                is UpdateState.Available -> "Mirror TV v${updateState.info.latestVersion} is available!"
-                is UpdateState.Downloading -> "Downloading update… ${(updateState.progress * 100).toInt()}%"
-                is UpdateState.Downloaded -> "Mirror TV v${updateState.info.latestVersion} downloaded and ready to install."
-                is UpdateState.Error -> "Update check failed: ${updateState.message}"
-            }
-            SettingsCard(
-                title = "App Updates",
-                subtitle = statusText,
+        // 3. Paired Phones (LAN Phone Remote management)
+        item(key = "paired_phones") {
+            SettingsGroup(
+                sectionLabel = if (pairedClients.isEmpty()) "PAIRED PHONES" else "PAIRED PHONES (${pairedClients.size})",
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    when (updateState) {
-                        is UpdateState.Available -> TvActionButton(
-                            label = "Download v${updateState.info.latestVersion}",
-                            icon = Icons.Rounded.SystemUpdate,
-                            primary = true,
-                            onClick = { onDownloadUpdate(updateState.info) },
-                        )
-                        is UpdateState.Downloaded -> TvActionButton(
-                            label = "Install Update",
-                            icon = Icons.Rounded.SystemUpdate,
-                            primary = true,
-                            onClick = { onInstallUpdate(updateState.apkFile) },
-                        )
-                        else -> TvActionButton(
-                            label = "Check for Updates",
-                            icon = Icons.Rounded.SystemUpdate,
-                            onClick = onCheckUpdates,
-                        )
+                if (pairedClients.isEmpty()) {
+                    SettingsRow(
+                        title = "No phones paired",
+                        detail = "Open Phone Remote to scan the QR code or pair with the 4-digit PIN.",
+                    ) {}
+                } else {
+                    pairedClients.forEachIndexed { idx, client ->
+                        if (idx > 0) {
+                            HorizontalDivider(color = TvColors.HairlineSubtle)
+                        }
+                        SettingsRow(
+                            title = client.name,
+                            detail = "Authorized on local Wi-Fi",
+                            statusDotColor = TvColors.Success,
+                        ) {
+                            TvActionButton(
+                                label = "Remove",
+                                icon = Icons.Rounded.DeleteOutline,
+                                danger = true,
+                                onClick = { clientToRevoke = client },
+                            )
+                        }
                     }
-                    TvFilterChip(
-                        label = if (autoUpdate) "Auto-Check: On" else "Auto-Check: Off",
-                        selected = autoUpdate,
-                        onClick = { prefs.setAutoUpdate(!autoUpdate) },
-                    )
+                    if (pairedClients.size > 1) {
+                        HorizontalDivider(color = TvColors.HairlineSubtle)
+                        SettingsRow(
+                            title = "Revoke All Paired Phones",
+                            detail = "Disconnect all ${pairedClients.size} phones and require re-pairing",
+                        ) {
+                            TvActionButton(
+                                label = "Revoke All",
+                                danger = true,
+                                onClick = { confirmRevokeAll = true },
+                            )
+                        }
+                    }
                 }
             }
+        }
+
+        // 4. Updates & Upstream Endpoint
+        item(key = "updates") {
+            val statusText = when (updateState) {
+                is UpdateState.Idle -> "Endpoint: ${apiConfig.baseUrl}"
+                is UpdateState.Checking -> "Checking GitHub Releases…"
+                is UpdateState.UpToDate -> "Up to date (v${updateState.currentVersion})"
+                is UpdateState.Available -> "Update v${updateState.info.latestVersion} available"
+                is UpdateState.Downloading -> "Downloading… ${(updateState.progress * 100).toInt()}%"
+                is UpdateState.Downloaded -> "v${updateState.info.latestVersion} ready to install"
+                is UpdateState.Error -> updateState.message
+            }
+            SettingsGroup(sectionLabel = "APP & UPDATES") {
+                SettingsRow(
+                    title = "Mirror TV Updates",
+                    detail = statusText,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when (updateState) {
+                            is UpdateState.Checking -> TvActionButton(
+                                label = "Checking…",
+                                icon = Icons.Rounded.SystemUpdate,
+                                enabled = false,
+                                onClick = {},
+                            )
+                            is UpdateState.Downloading -> TvActionButton(
+                                label = "${(updateState.progress * 100).toInt()}%",
+                                icon = Icons.Rounded.SystemUpdate,
+                                enabled = false,
+                                onClick = {},
+                            )
+                            is UpdateState.Available -> TvActionButton(
+                                label = "Download v${updateState.info.latestVersion}",
+                                icon = Icons.Rounded.SystemUpdate,
+                                primary = true,
+                                onClick = { onDownloadUpdate(updateState.info) },
+                            )
+                            is UpdateState.Downloaded -> TvActionButton(
+                                label = "Install Update",
+                                icon = Icons.Rounded.SystemUpdate,
+                                primary = true,
+                                onClick = { onInstallUpdate(updateState.apkFile) },
+                            )
+                            else -> TvActionButton(
+                                label = "Check Updates",
+                                icon = Icons.Rounded.SystemUpdate,
+                                onClick = onCheckUpdates,
+                            )
+                        }
+                        TvFilterChip(
+                            label = if (autoUpdate) "Auto-Check: On" else "Auto-Check: Off",
+                            selected = autoUpdate,
+                            onClick = { prefs.setAutoUpdate(!autoUpdate) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmClearToken) {
+        TvConfirmDialog(
+            title = "Sign Out of Playback Session?",
+            message = "You will need to verify OTP or sync from Mirror Mobile before streaming.",
+            confirmLabel = "Sign Out",
+            onConfirm = { prefs.clearToken() },
+            onDismiss = { confirmClearToken = false },
+        )
+    }
+
+    if (confirmRevokeAll) {
+        TvConfirmDialog(
+            title = "Revoke All Paired Phones?",
+            message = "All ${pairedClients.size} paired phones will need to scan the QR code or enter the PIN again.",
+            confirmLabel = "Revoke All",
+            onConfirm = { castController.revokeAllClients() },
+            onDismiss = { confirmRevokeAll = false },
+        )
+    }
+
+    clientToRevoke?.let { client ->
+        TvConfirmDialog(
+            title = "Remove ${client.name}?",
+            message = "This phone will be disconnected and will need to pair again to control this TV.",
+            confirmLabel = "Remove",
+            onConfirm = { castController.revokeClient(client.token) },
+            onDismiss = { clientToRevoke = null },
+        )
+    }
+}
+
+@Composable
+private fun SettingsGroup(
+    sectionLabel: String,
+    content: @Composable () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = sectionLabel,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.1.sp,
+            ),
+            color = TvColors.TextTertiary,
+            modifier = Modifier.padding(start = 4.dp),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(TvColors.Surface1)
+                .border(1.dp, TvColors.HairlineSubtle, RoundedCornerShape(14.dp))
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+        ) {
+            content()
         }
     }
 }
 
 @Composable
-private fun SettingsCard(
+private fun SettingsRow(
     title: String,
-    subtitle: String,
-    content: @Composable () -> Unit,
+    detail: String? = null,
+    statusDotColor: androidx.compose.ui.graphics.Color? = null,
+    control: @Composable () -> Unit,
 ) {
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(TvColors.Surface1)
-            .border(1.dp, TvColors.Hairline, RoundedCornerShape(14.dp))
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(text = title, style = MaterialTheme.typography.titleMedium)
-            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = TvColors.TextSecondary)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (statusDotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor),
+                    )
+                }
+                Text(text = title, style = MaterialTheme.typography.titleMedium)
+            }
+            if (!detail.isNullOrBlank()) {
+                Text(text = detail, style = MaterialTheme.typography.bodySmall, color = TvColors.TextSecondary)
+            }
         }
-        content()
+        control()
     }
 }

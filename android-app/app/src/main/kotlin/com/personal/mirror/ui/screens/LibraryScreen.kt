@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkRemove
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
@@ -66,6 +68,8 @@ fun LibraryScreen(
     onResumeHistory: (WatchHistoryEntry) -> Unit,
     onRemoveHistory: (WatchHistoryEntry) -> Unit,
     onClearHistory: () -> Unit,
+    isTvConnected: Boolean = false,
+    onOpenCast: () -> Unit = {},
     contentPadding: PaddingValues,
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Bookmarks, 1 = History
@@ -89,9 +93,33 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Library", style = MaterialTheme.typography.headlineMedium)
-                if (selectedTab == 1 && history.isNotEmpty()) {
-                    TextButton(onClick = onClearHistory) {
-                        Text("Clear All", color = MirrorColors.TextSecondary)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (selectedTab == 1 && history.isNotEmpty()) {
+                        TextButton(onClick = onClearHistory) {
+                            Text("Clear All", color = MirrorColors.TextSecondary)
+                        }
+                    }
+                    IconButton(
+                        onClick = onOpenCast,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(if (isTvConnected) MirrorColors.AccentMuted else MirrorColors.Surface1)
+                            .border(
+                                0.75.dp,
+                                if (isTvConnected) MirrorColors.Accent else MirrorColors.Hairline,
+                                CircleShape,
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                            contentDescription = "Connect to Mirror TV",
+                            tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
+                            modifier = Modifier.size(19.dp),
+                        )
                     }
                 }
             }
