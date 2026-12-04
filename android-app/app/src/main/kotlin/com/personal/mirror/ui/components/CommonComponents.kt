@@ -1,5 +1,6 @@
 package com.personal.mirror.ui.components
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -31,8 +32,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -171,6 +176,7 @@ fun PosterCard(
 fun ContinueWatchingCard(
     entry: WatchHistoryEntry,
     onResume: () -> Unit,
+    onOpenDetails: () -> Unit,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
     isDownloaded: Boolean = false,
@@ -221,22 +227,44 @@ fun ContinueWatchingCard(
                     .align(Alignment.TopStart)
                     .padding(8.dp),
             )
-            if (isDownloaded) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isDownloaded) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC111116))
+                            .border(0.5.dp, MirrorColors.Accent.copy(alpha = 0.6f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DownloadDone,
+                            contentDescription = "Available offline",
+                            tint = MirrorColors.Accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .size(22.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
                         .background(Color(0xCC111116))
-                        .border(0.5.dp, MirrorColors.Accent.copy(alpha = 0.6f), CircleShape),
+                        .border(0.5.dp, Color(0x44F3F2EE), CircleShape)
+                        .clickable(onClick = onOpenDetails),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.DownloadDone,
-                        contentDescription = "Available offline",
-                        tint = MirrorColors.Accent,
-                        modifier = Modifier.size(13.dp),
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = "Details for ${entry.title}",
+                        tint = MirrorColors.TextPrimary,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
