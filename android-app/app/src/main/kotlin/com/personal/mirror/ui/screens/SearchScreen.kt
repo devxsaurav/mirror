@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -79,6 +80,8 @@ fun SearchScreen(
     onDeleteSearch: (String) -> Unit,
     onClearSearches: () -> Unit,
     onOpenTitle: (Ott, String) -> Unit,
+    onOpenSettings: () -> Unit = {},
+    hasUpdateBadge: Boolean = false,
     isTvConnected: Boolean = false,
     onOpenCast: () -> Unit = {},
     contentPadding: PaddingValues,
@@ -131,24 +134,56 @@ fun SearchScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Search", style = MaterialTheme.typography.headlineMedium)
-                IconButton(
-                    onClick = onOpenCast,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(if (isTvConnected) MirrorColors.AccentMuted else MirrorColors.Surface1)
-                        .border(
-                            0.75.dp,
-                            if (isTvConnected) MirrorColors.Accent else MirrorColors.Hairline,
-                            CircleShape,
-                        ),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-                        contentDescription = if (isTvConnected) "Mirror TV connected" else "Connect to Mirror TV",
-                        tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    IconButton(
+                        onClick = onOpenCast,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (isTvConnected) MirrorColors.AccentMuted else MirrorColors.Surface1)
+                            .border(
+                                0.75.dp,
+                                if (isTvConnected) MirrorColors.Accent else MirrorColors.Hairline,
+                                CircleShape,
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                            contentDescription = if (isTvConnected) "Mirror TV connected" else "Connect to Mirror TV",
+                            tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(MirrorColors.Surface1)
+                                .border(0.75.dp, MirrorColors.Hairline, CircleShape),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = if (hasUpdateBadge) "Settings — update available" else "Settings",
+                                tint = MirrorColors.TextPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        if (hasUpdateBadge) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(2.dp)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(MirrorColors.Accent),
+                            )
+                        }
+                    }
                 }
             }
 

@@ -87,7 +87,6 @@ import com.personal.mirror.ui.components.CastMiniBar
 import com.personal.mirror.ui.components.DownloadItemActionSheet
 import com.personal.mirror.ui.components.DownloadOptionsBottomSheet
 import com.personal.mirror.ui.components.OtpBottomSheet
-import com.personal.mirror.ui.components.SettingsBottomSheet
 import com.personal.mirror.ui.components.UpdateBanner
 import com.personal.mirror.ui.screens.DetailScreen
 import com.personal.mirror.ui.screens.DownloadsScreen
@@ -95,6 +94,8 @@ import com.personal.mirror.ui.screens.HomeScreen
 import com.personal.mirror.ui.screens.LibraryScreen
 import com.personal.mirror.ui.screens.PlayRequest
 import com.personal.mirror.ui.screens.SearchScreen
+import com.personal.mirror.ui.screens.SettingsRoute
+import com.personal.mirror.ui.screens.SettingsScreen
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorTheme
 import kotlinx.coroutines.delay
@@ -286,7 +287,9 @@ private fun MirrorRoot(
         }
     }
 
-    var showSettings by remember { mutableStateOf(false) }
+    var settingsInitialRoute by remember { mutableStateOf<SettingsRoute?>(null) }
+    val showSettings = settingsInitialRoute != null
+    val hasActionableUpdate = updateState is UpdateState.Available || updateState is UpdateState.Downloaded
 
     // Download sheets state
     var pendingDownloadSheet by remember { mutableStateOf<PendingDownloadRequest?>(null) }
@@ -610,7 +613,7 @@ private fun MirrorRoot(
         }
     }
 
-    BackHandler(enabled = detailStack.isNotEmpty() || currentTab != MainTab.HOME) {
+    BackHandler(enabled = !showSettings && (detailStack.isNotEmpty() || currentTab != MainTab.HOME)) {
         if (detailStack.isNotEmpty()) {
             detailStack.removeAt(detailStack.lastIndex)
         } else {
@@ -619,7 +622,71 @@ private fun MirrorRoot(
     }
 
     val topDetail = detailStack.lastOrNull()
-    if (topDetail != null) {
+    if (showSettings) {
+        SettingsScreen(
+            initialRoute = settingsInitialRoute ?: SettingsRoute.HUB,
+            apiConfig = apiConfig,
+            trackPrefs = trackPrefs,
+            downloadPrefs = downloadPrefs,
+            storageStats = storageStats,
+            autoUpdate = autoUpdate,
+            updateState = updateState,
+            hasToken = userToken.isNotBlank(),
+            activeTv = activeTv,
+            isTvReachable = tvReachable,
+            watchHistoryCount = watchHistory.size,
+            recentSearchesCount = recentSearches.size,
+            onSaveApiConfig = { cfg ->
+                app.prefs.updateApiConfig(cfg)
+                app.api.clearCache()
+                if (activeTv != null) {
+                    scope.launch { app.cast.syncApiConfigToTv() }
+                }
+            },
+            onResetApiConfig = {
+                app.prefs.resetApiConfig()
+                app.api.clearCache()
+                if (activeTv != null) {
+                    scope.launch { app.cast.syncApiConfigToTv() }
+                }
+            },
+            onUpdateTrackPrefs = { updater ->
+                app.prefs.updateTrackPrefs(updater)
+            },
+            onUpdateDownloadPrefs = { updater ->
+                app.prefs.updateDownloadPrefs(updater)
+            },
+            onToggleAutoUpdate = { enabled ->
+                app.prefs.setAutoUpdate(enabled)
+            },
+            onCheckForUpdate = {
+                updateBannerDismissed = false
+                scope.launch { app.updater.checkForUpdate(silent = false) }
+            },
+            onDownloadUpdate = { info ->
+                scope.launch { app.updater.downloadUpdate(info) }
+            },
+            onInstallUpdate = { file -> handleInstallApk(file) },
+            onOpenReleaseUrl = { url -> openReleaseInBrowser(url) },
+            onClearToken = { app.prefs.clearToken() },
+            onOpenOtp = {
+                requestOtp()
+            },
+            onOpenCast = {
+                pendingCastPlay = null
+                castSheetError = null
+                showCastSheet = true
+            },
+            onOpenDownloads = {
+                detailStack.clear()
+                currentTab = MainTab.DOWNLOADS
+            },
+            onClearHistory = { scope.launch { app.local.clearHistory() } },
+            onClearSearchHistory = { scope.launch { app.local.clearSearchHistory() } },
+            onClearCatalogCache = { app.api.clearCache() },
+            onBack = { settingsInitialRoute = null },
+        )
+    } else if (topDetail != null) {
         val isBookmarked = bookmarks.any { it.ott == topDetail.ott && it.titleId == topDetail.id }
         val hist = watchHistory.firstOrNull { it.ott == topDetail.ott && it.titleId == topDetail.id }
         Column(modifier = Modifier.fillMaxSize()) {
@@ -771,7 +838,8 @@ private fun MirrorRoot(
                             }
                         }
                     },
-                    onOpenSettings = { showSettings = true },
+                    onOpenSettings = { settingsInitialRoute = SettingsRoute.HUB },
+                    hasUpdateBadge = hasActionableUpdate,
                     isTvConnected = activeTv != null && tvReachable,
                     onOpenCast = {
                         pendingCastPlay = null
@@ -787,6 +855,8 @@ private fun MirrorRoot(
                     onDeleteSearch = { q -> scope.launch { app.local.deleteSearch(q) } },
                     onClearSearches = { scope.launch { app.local.clearSearchHistory() } },
                     onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                    onOpenSettings = { settingsInitialRoute = SettingsRoute.HUB },
+                    hasUpdateBadge = hasActionableUpdate,
                     isTvConnected = activeTv != null && tvReachable,
                     onOpenCast = {
                         pendingCastPlay = null
@@ -836,6 +906,8 @@ private fun MirrorRoot(
                         scope.launch { app.local.removeHistory(entry.ott, entry.titleId) }
                     },
                     onClearHistory = { scope.launch { app.local.clearHistory() } },
+                    onOpenSettings = { settingsInitialRoute = SettingsRoute.HUB },
+                    hasUpdateBadge = hasActionableUpdate,
                     isTvConnected = activeTv != null && tvReachable,
                     onOpenCast = {
                         pendingCastPlay = null
@@ -998,58 +1070,6 @@ private fun MirrorRoot(
             onVerifyOtp = { requestOtp() },
             onDelete = { app.downloads.delete(latestTarget.ott, latestTarget.contentId) },
             onDismiss = { manageDownloadTarget = null },
-        )
-    }
-
-    if (showSettings) {
-        SettingsBottomSheet(
-            apiConfig = apiConfig,
-            trackPrefs = trackPrefs,
-            downloadPrefs = downloadPrefs,
-            autoUpdate = autoUpdate,
-            updateState = updateState,
-            hasToken = userToken.isNotBlank(),
-            onSaveApiConfig = { cfg ->
-                app.prefs.updateApiConfig(cfg)
-                app.api.clearCache()
-                if (activeTv != null) {
-                    scope.launch { app.cast.syncApiConfigToTv() }
-                }
-            },
-            onResetApiConfig = {
-                app.prefs.resetApiConfig()
-                app.api.clearCache()
-                if (activeTv != null) {
-                    scope.launch { app.cast.syncApiConfigToTv() }
-                }
-            },
-            onToggleAutoNext = { enabled ->
-                app.prefs.updateTrackPrefs { it.copy(autoNext = enabled) }
-            },
-            onUpdateDownloadPrefs = { updater ->
-                app.prefs.updateDownloadPrefs(updater)
-            },
-            onToggleAutoUpdate = { enabled ->
-                app.prefs.setAutoUpdate(enabled)
-            },
-            onCheckForUpdate = {
-                updateBannerDismissed = false
-                scope.launch { app.updater.checkForUpdate(silent = false) }
-            },
-            onDownloadUpdate = { info ->
-                scope.launch { app.updater.downloadUpdate(info) }
-            },
-            onInstallUpdate = { file -> handleInstallApk(file) },
-            onOpenReleaseUrl = { url -> openReleaseInBrowser(url) },
-            onClearToken = { app.prefs.clearToken() },
-            onOpenOtp = {
-                showSettings = false
-                requestOtp()
-            },
-            onClearHistory = { scope.launch { app.local.clearHistory() } },
-            onClearSearchHistory = { scope.launch { app.local.clearSearchHistory() } },
-            onClearCatalogCache = { app.api.clearCache() },
-            onDismiss = { showSettings = false },
         )
     }
 
