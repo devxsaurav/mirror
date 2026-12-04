@@ -33,8 +33,10 @@ Rust Core (desktop/src-tauri/src/)
 ├── downloader/      # Background HLS -> MP4 remux queue powered by ffmpeg
 ├── db/              # Local SQLite database (rusqlite, bundled)
 │                    #   - Continue Watching, Watchlist, episode checkmarks, track prefs,
-│                    #     skip-intro timestamps, catalog TTL cache, recommendation taste state
-├── cache/           # Local disk cache for posters/backdrops
+│                    #     skip-intro timestamps, paired TVs, catalog TTL cache, taste state
+├── cast/            # Zero-cloud LAN TV Remote & Cast controller (mDNS + UDP + /24 subnet scan,
+│                    #   PIN/link pairing, live TV status/progress merge, auto OTP token sync)
+├── cache/           # Local disk & concurrent RwLock in-memory cache for posters/backdrops
 ├── metadata/        # Optional BYOK TMDB metadata enrichment (cast, ratings, trailers)
 ├── recommend/       # Keyless genre-strict recommendations (Cinemeta + Wikipedia + Wikidata
 │                    #   + optional static embeddings) with manual inline Refine tuner
@@ -52,31 +54,32 @@ Rust Core (desktop/src-tauri/src/)
 
 ## Android Architecture (`android-app/`)
 
-Mirror Android is a single-module native Kotlin application using **Jetpack Compose (Material 3)**, **Media3 / ExoPlayer**, **OkHttp**, **Coil**, and a lightweight **SQLite** database (`SQLiteOpenHelper` with WAL mode).
+Mirror Android is a **Gradle multi-module Kotlin monorepo** producing two tailored native APKs from shared core libraries:
 
 ```text
-Jetpack Compose UI (app/src/main/kotlin/com/personal/mirror/)
-├── ui/
-│   ├── screens/     # HomeScreen, SearchScreen, DetailScreen, LibraryScreen, DownloadsScreen
-│   ├── components/  # Reusable media cards, OTT badges, OTP sheet, Settings sheet, download UI
-│   └── theme/       # Warm Obsidian Cinema palette & typography
-├── player/
-│   ├── PlayerActivity.kt   # Landscape fullscreen Media3 PlayerView, PiP, touch gestures,
-│   │                       #   speed/zoom/lock, cleaned track selector, 10s auto-next,
-│   │                       #   periodic progress sync, silent 403/410 token recovery
-│   ├── StreamingConfig.kt  # OkHttp DataSource + Referer header + disguised-segment handling
-│   ├── TrackLogic.kt       # Track label normalization & preference matching
-│   └── WebVttParser.kt     # WebVTT subtitle fetching & parsing
-└── data/
-    ├── api/                # NetMirrorClient & loose JSON Models
-    ├── local/              # MirrorDatabase (SQLite), LocalRepository, AppPrefs, WatchProgressLogic
-    └── download/           # DownloadForegroundService, DownloadManager (1–3 concurrent items),
-                            #   HlsManifestParser, ParallelSegmentDownloader (mid-download token
-                            #   refresh), Mp4Remuxer (Media3 Transformer lossless transmux),
-                            #   PublicMediaStorage (exports MP4 to Movies/Mirror)
+android-app/
+├── core-data/        # Shared API (NetMirrorClient, Models), SQLite (MirrorDatabase, LocalRepository),
+│                     # AppPrefs, WatchProgressLogic, TrackLogic, PlayRequest, AppUpdater (Mobile/TV)
+├── core-player/      # Shared Media3/ExoPlayer HLS pipeline with hardware-aware StreamingProfile
+│                     # (Mobile vs TvStandard vs TvLowRam) & WebVttParser — NO media3-transformer
+├── core-cast/        # Local LAN Controller <-> TV protocol: NSD/mDNS + UDP (:8788) + /24 subnet
+│                     # discovery, pure-Kotlin ServerSocket HTTP/1.1 JSON server (:8787, 4-digit PIN
+│                     # + Bearer auth, QR /pair deep link), TvCastClient, and paired device stores
+├── app/              # Mobile APK (com.personal.mirror)
+│   ├── data/download/# Mobile-only offline HLS -> MP4 downloader + media3-transformer + MobileMirrorDatabase
+│   ├── cast/         # MobileCastManager (discovers TVs, pairs via PIN, casts PlayRequest, syncs OTP)
+│   ├── player/       # Touch PlayerActivity (gestures, PiP, zoom, lock, speed, auto-next)
+│   └── ui/           # Material 3 touch UI + Cast picker, mini-remote bar, and Play on TV actions
+└── app-tv/           # Lean Android TV APK (com.personal.mirror.tv) — NO downloads, R8-minified
+    ├── remote/       # TvCastController (hosts LAN HTTP server, NSD advertiser, command bus)
+    ├── player/       # Hardware SurfaceView TvPlayerActivity (D-pad & media keys, 403/410 recovery)
+    └── ui/           # 10-foot Warm Obsidian Cinema TV UI (left nav rail, D-pad carousels,
+                      # Phone Remote PIN pairing screen, built-in D-pad OTP keypad)
 ```
 
 ### Key Design Decisions
 - **Native Media3 Pipeline:** Uses `media3-exoplayer-hls` with `media3-datasource-okhttp` so `Referer` headers and disguised MPEG-TS segments play natively without a local HTTP proxy.
-- **Resilient Offline Downloads:** Downloads run in a `dataSync` foreground service with parallel segment fetching, automatic pause/resume across connectivity changes or Wi-Fi-only switches, mid-download `403`/`410` token refresh without discarding fetched segments, and lossless MP4 transmuxing via `media3-transformer` directly into public `Movies/Mirror` storage.
+- **Low-Resource Android TV Optimization:** `app-tv` omits the entire download stack and `media3-transformer`, enables R8 minification + resource shrinking, forces `RGB_565` Coil decoding with `8–12%` RAM / `24–44 MB` disk caps and clears image memory before entering playback, disables ExoPlayer disk segment caching to protect TV eMMC flash, and enforces strict byte-capped buffers via `StreamingProfile.forTv(context)` (`14 MB` cap / zero back-buffer on `isLowRamDevice` TV sticks).
+- **Zero-Cloud Mobile & Desktop → TV Handoff (`core-cast` & `desktop/src-tauri/src/cast/`):** Both Android Mobile and Mirror Desktop send logical playback intents (`ott`, `titleId`, `contentId`, `positionMs`, optional `userToken`) over LAN HTTP after a one-time 4-digit PIN or QR/link pairing. The TV resolves `player.php` directly on the same public IP—so the controller can lock or close immediately, mid-stream 403/410 recovery works natively on TV, session tokens auto-sync without typing OTPs on a TV remote, and TV watch progress merges back into local SQLite libraries.
+- **Resilient Offline Downloads (Mobile Only):** Mobile downloads run in a `dataSync` foreground service with parallel segment fetching, automatic pause/resume across connectivity changes, mid-download `403`/`410` token refresh, and lossless MP4 transmuxing via `media3-transformer` directly into public `Movies/Mirror` storage.
 - **Configurable Upstream Overrides:** Base URL, `x-requested-with`, and `Referer` values are stored in `AppPrefs` and editable from Settings so users can adapt if upstream hosts change.

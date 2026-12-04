@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod cast;
 pub mod db;
 pub mod deps;
 pub mod downloader;
@@ -21,6 +22,10 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::cache::{CacheStats, ImageCache};
+use crate::cast::{
+    CastControlRequest, CastPairingPayload, CastPlayRequest, CastProbeResponse, CastSnapshot,
+    DesktopCastManager, SavedTvDevice,
+};
 use crate::db::{
     AppDb, AppSettings, DownloadRecord, SkipRange, TasteStats, TrackPref, WatchProgress,
     WatchlistItem,
@@ -50,6 +55,7 @@ pub struct AppState {
     pub media_controls: Arc<OsMediaControls>,
     pub recommender: Arc<Recommender>,
     pub pending_update: Arc<updater::PendingUpdateState>,
+    pub cast: Arc<DesktopCastManager>,
     pub prefetch_inflight: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -385,6 +391,7 @@ async fn submit_otp(state: State<'_, AppState>, code: String) -> Result<TokenSta
         .await
         .map_err(|e| e.to_string())?;
     state.db.set_token(&tok).map_err(|e| e.to_string())?;
+    state.cast.on_desktop_token_updated();
     Ok(build_token_status(&state.db))
 }
 
@@ -717,6 +724,133 @@ async fn open_downloaded_update(file_path: String, open_folder: bool) -> Result<
     updater::open_downloaded_update(&file_path, open_folder)
 }
 
+#[tauri::command]
+async fn cast_get_state(state: State<'_, AppState>) -> Result<CastSnapshot, String> {
+    Ok(state.cast.snapshot())
+}
+
+#[tauri::command]
+async fn cast_start_discovery(state: State<'_, AppState>) -> Result<(), String> {
+    state.cast.start_discovery();
+    Ok(())
+}
+
+#[tauri::command]
+async fn cast_stop_discovery(state: State<'_, AppState>) -> Result<(), String> {
+    state.cast.stop_discovery();
+    Ok(())
+}
+
+#[tauri::command]
+async fn cast_start_subnet_scan(state: State<'_, AppState>) -> Result<(), String> {
+    state.cast.start_subnet_scan();
+    Ok(())
+}
+
+#[tauri::command]
+async fn cast_stop_subnet_scan(state: State<'_, AppState>) -> Result<(), String> {
+    state.cast.stop_subnet_scan();
+    Ok(())
+}
+
+#[tauri::command]
+async fn cast_set_remote_active(state: State<'_, AppState>, active: bool) -> Result<(), String> {
+    state.cast.set_remote_drawer_active(active);
+    Ok(())
+}
+
+#[tauri::command]
+async fn cast_probe_tv(
+    state: State<'_, AppState>,
+    host: String,
+    port: Option<u16>,
+) -> Result<CastProbeResponse, String> {
+    state
+        .cast
+        .probe_tv(&host, port.unwrap_or(cast::DEFAULT_PORT))
+        .await
+}
+
+#[tauri::command]
+async fn cast_parse_pairing_link(
+    state: State<'_, AppState>,
+    raw: String,
+) -> Result<CastPairingPayload, String> {
+    state.cast.parse_pairing_link(&raw)
+}
+
+#[tauri::command]
+async fn cast_pair_tv(
+    state: State<'_, AppState>,
+    host: String,
+    port: Option<u16>,
+    pin: String,
+) -> Result<SavedTvDevice, String> {
+    state
+        .cast
+        .pair_tv(&host, port.unwrap_or(cast::DEFAULT_PORT), &pin)
+        .await
+}
+
+#[tauri::command]
+async fn cast_pair_from_payload(
+    state: State<'_, AppState>,
+    payload: CastPairingPayload,
+    pin_override: Option<String>,
+) -> Result<SavedTvDevice, String> {
+    state
+        .cast
+        .pair_from_payload(&payload, pin_override.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn cast_select_tv(
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<SavedTvDevice, String> {
+    state.cast.select_saved_tv(&device_id).await
+}
+
+#[tauri::command]
+async fn cast_disconnect_tv(state: State<'_, AppState>) -> Result<(), String> {
+    state.cast.disconnect_tv();
+    Ok(())
+}
+
+#[tauri::command]
+async fn cast_forget_tv(state: State<'_, AppState>, device_id: String) -> Result<(), String> {
+    state.cast.forget_tv(&device_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn cast_refresh_status(state: State<'_, AppState>) -> Result<CastSnapshot, String> {
+    state.cast.refresh_status().await;
+    Ok(state.cast.snapshot())
+}
+
+#[tauri::command]
+async fn cast_clear_error(state: State<'_, AppState>) -> Result<(), String> {
+    state.cast.clear_error_status();
+    Ok(())
+}
+
+#[tauri::command]
+async fn cast_play(state: State<'_, AppState>, req: CastPlayRequest) -> Result<(), String> {
+    state.cast.cast_play(req).await
+}
+
+#[tauri::command]
+async fn cast_control(state: State<'_, AppState>, cmd: CastControlRequest) -> Result<(), String> {
+    state.cast.send_control(cmd).await
+}
+
+#[tauri::command]
+async fn cast_sync_token(state: State<'_, AppState>) -> Result<(), String> {
+    state.cast.sync_token_to_tv().await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -778,6 +912,11 @@ pub fn run() {
             theme::spawn_theme_watcher(app.handle().clone());
 
             let pending_update = Arc::new(updater::PendingUpdateState::default());
+            let cast = DesktopCastManager::new(
+                Arc::clone(&db),
+                Some(app.handle().clone()),
+                Some(Arc::clone(&recommender)),
+            );
 
             app.manage(AppState {
                 client,
@@ -789,6 +928,7 @@ pub fn run() {
                 media_controls,
                 recommender,
                 pending_update,
+                cast,
                 prefetch_inflight: Arc::new(Mutex::new(HashSet::new())),
             });
 
@@ -847,12 +987,33 @@ pub fn run() {
             download_app_update,
             restart_app_for_update,
             open_downloaded_update,
+            cast_get_state,
+            cast_start_discovery,
+            cast_stop_discovery,
+            cast_start_subnet_scan,
+            cast_stop_subnet_scan,
+            cast_set_remote_active,
+            cast_probe_tv,
+            cast_parse_pairing_link,
+            cast_pair_tv,
+            cast_pair_from_payload,
+            cast_select_tv,
+            cast_disconnect_tv,
+            cast_forget_tv,
+            cast_refresh_status,
+            cast_clear_error,
+            cast_play,
+            cast_control,
+            cast_sync_token,
         ])
         .build(tauri::generate_context!())
         .expect("error while building NetMirror desktop application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.cast.flush_active_progress();
+                    state.cast.stop_discovery();
+                    tauri::async_runtime::block_on(state.mpv.stop());
                     updater::apply_pending_on_exit(&state.pending_update);
                 }
             }

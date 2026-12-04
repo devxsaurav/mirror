@@ -26,8 +26,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkRemove
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +72,10 @@ fun LibraryScreen(
     onResumeHistory: (WatchHistoryEntry) -> Unit,
     onRemoveHistory: (WatchHistoryEntry) -> Unit,
     onClearHistory: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+    hasUpdateBadge: Boolean = false,
+    isTvConnected: Boolean = false,
+    onOpenCast: () -> Unit = {},
     onBrowseHome: () -> Unit = {},
     contentPadding: PaddingValues,
 ) {
@@ -94,9 +101,60 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Library", style = MaterialTheme.typography.headlineMedium)
-                if (selectedTab == 1 && history.isNotEmpty()) {
-                    TextButton(onClick = { confirmClearHistory = true }) {
-                        Text("Clear All", color = MirrorColors.TextSecondary)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (selectedTab == 1 && history.isNotEmpty()) {
+                        TextButton(onClick = { confirmClearHistory = true }) {
+                            Text("Clear All", color = MirrorColors.TextSecondary)
+                        }
+                    }
+                    IconButton(
+                        onClick = onOpenCast,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (isTvConnected) MirrorColors.AccentMuted else MirrorColors.Surface1)
+                            .border(
+                                0.75.dp,
+                                if (isTvConnected) MirrorColors.Accent else MirrorColors.Hairline,
+                                CircleShape,
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                            contentDescription = if (isTvConnected) "Mirror TV connected" else "Connect to Mirror TV",
+                            tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(MirrorColors.Surface1)
+                                .border(0.75.dp, MirrorColors.Hairline, CircleShape),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = if (hasUpdateBadge) "Settings — update available" else "Settings",
+                                tint = MirrorColors.TextPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        if (hasUpdateBadge) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(2.dp)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(MirrorColors.Accent),
+                            )
+                        }
                     }
                 }
             }

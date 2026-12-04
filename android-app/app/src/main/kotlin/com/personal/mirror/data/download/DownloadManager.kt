@@ -13,8 +13,6 @@ import com.personal.mirror.data.api.NetMirrorException
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SeasonInfo
 import com.personal.mirror.data.api.TitleDetail
-import com.personal.mirror.data.local.AppPrefs
-import com.personal.mirror.data.local.MirrorDatabase
 import com.personal.mirror.player.SubtitleFetcher
 import com.personal.mirror.player.TrackLogic
 import kotlinx.coroutines.CancellationException
@@ -63,9 +61,9 @@ data class EnqueueDownloadSpec(
  */
 class DownloadManager(
     private val context: Context,
-    private val db: MirrorDatabase,
+    private val db: MobileMirrorDatabase,
     private val api: NetMirrorClient,
-    private val prefs: AppPrefs,
+    private val prefs: MobileAppPrefs,
 ) {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val dbDispatcher = Dispatchers.IO.limitedParallelism(1)

@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.util.Rational
 import android.view.View
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.annotation.OptIn
@@ -66,6 +67,8 @@ import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
@@ -146,6 +149,7 @@ import com.personal.mirror.data.api.NetMirrorException
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.local.NextEpisodeRef
 import com.personal.mirror.data.local.loadSeasonQueueContaining
+import com.personal.mirror.ui.components.CastControlBottomSheet
 import com.personal.mirror.ui.components.OtpBottomSheet
 import com.personal.mirror.ui.screens.PlayRequest
 import com.personal.mirror.ui.theme.MirrorColors
@@ -234,12 +238,15 @@ class PlayerActivity : ComponentActivity() {
     private var countdownSeconds by mutableIntStateOf(0)
     private var countdownCancelled by mutableStateOf(false)
 
-    // In-player OTP recovery state
+    // In-player OTP recovery & TV handoff state
     private var showOtpSheet by mutableStateOf(false)
     private var otpImageUrl by mutableStateOf<String?>(null)
     private var otpLoadingImage by mutableStateOf(false)
     private var otpSubmitting by mutableStateOf(false)
     private var otpError by mutableStateOf<String?>(null)
+    private var showCastSheet by mutableStateOf(false)
+    private var pendingCastHandoff by mutableStateOf<PlayRequest?>(null)
+    private var castHandoffError by mutableStateOf<String?>(null)
 
     private var appliedAudioPref = false
     private var appliedVideoPref = false
@@ -289,7 +296,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         persistProgressNow(force = true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && player.isPlaying && !showOtpSheet) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && player.isPlaying && !showOtpSheet && !showCastSheet) {
             enterPip()
         }
     }
@@ -298,6 +305,13 @@ class PlayerActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPip = isInPictureInPictureMode
         if (!isInPictureInPictureMode) hideSystemBars()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (app.cast.activeTv.value != null) {
+            lifecycleScope.launch { app.cast.refreshStatus() }
+        }
     }
 
     override fun onPause() {
@@ -625,6 +639,7 @@ class PlayerActivity : ComponentActivity() {
                 .onSuccess { tok ->
                     app.prefs.saveToken(tok)
                     app.downloads.onTokenRefreshed()
+                    app.cast.onMobileTokenUpdated()
                     showOtpSheet = false
                     loadCurrentStream(player.currentPosition.coerceAtLeast(pendingSeekMs))
                 }
@@ -959,6 +974,63 @@ class PlayerActivity : ComponentActivity() {
         player.playbackParameters = PlaybackParameters(if (enabled) 2.0f else playbackSpeed)
     }
 
+    private fun buildCurrentPlayRequestForCast(): PlayRequest = PlayRequest(
+        ott = ott,
+        titleId = titleId,
+        title = titleName,
+        isSeries = isSeries,
+        poster = poster,
+        backdrop = backdrop,
+        contentId = currentContentId,
+        seasonId = seasonId,
+        seasonNum = seasonNum,
+        episodeNum = currentEpisodeNum,
+        episodeTitle = currentEpisodeTitle,
+        stillUrl = currentStillUrl.ifBlank { backdrop },
+        startPositionMs = player.currentPosition.coerceAtLeast(positionMs),
+    )
+
+    private fun handleInPlayerCastClick() {
+        persistProgressNow(force = true)
+        if (isPlayingOffline && !app.downloads.isOnline.value) {
+            Toast.makeText(
+                this,
+                "Connect to Wi-Fi to cast this title to Mirror TV",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        val req = buildCurrentPlayRequestForCast()
+        val tv = app.cast.activeTv.value
+        if (tv == null) {
+            player.pause()
+            castHandoffError = null
+            pendingCastHandoff = req
+            showCastSheet = true
+            return
+        }
+        player.pause()
+        lifecycleScope.launch {
+            app.cast.castPlay(req)
+                .onSuccess {
+                    castHandoffError = null
+                    Toast.makeText(
+                        this@PlayerActivity,
+                        "Handed off to ${tv.name}",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    finish()
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Could not reach ${tv.name}"
+                    Toast.makeText(this@PlayerActivity, msg, Toast.LENGTH_LONG).show()
+                    castHandoffError = msg
+                    pendingCastHandoff = req
+                    showCastSheet = true
+                }
+        }
+    }
+
     private fun enterPip() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val params = PictureInPictureParams.Builder()
@@ -1033,6 +1105,9 @@ class PlayerActivity : ComponentActivity() {
     @Composable
     private fun PlayerScreenContent() {
         val trackPrefs by app.prefs.trackPrefs.collectAsState()
+        val activeTv by app.cast.activeTv.collectAsState()
+        val tvReachable by app.cast.reachable.collectAsState()
+        val isTvConnected = activeTv != null && tvReachable
 
         var controlsVisible by remember { mutableStateOf(true) }
         var locked by remember { mutableStateOf(false) }
@@ -1510,6 +1585,13 @@ class PlayerActivity : ComponentActivity() {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
+                                IconButton(onClick = { handleInPlayerCastClick() }) {
+                                    Icon(
+                                        imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                                        contentDescription = "Cast to Mirror TV",
+                                        tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
+                                    )
+                                }
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                     IconButton(onClick = { enterPip() }) {
                                         Icon(
@@ -1947,6 +2029,39 @@ class PlayerActivity : ComponentActivity() {
                     onDismiss = {
                         showOtpSheet = false
                         if (!player.isPlaying) finish()
+                    },
+                )
+            }
+
+            // In-player Cast to Mirror TV Handoff Sheet
+            if (showCastSheet) {
+                CastControlBottomSheet(
+                    castManager = app.cast,
+                    pendingPlay = pendingCastHandoff,
+                    initialErrorMessage = castHandoffError,
+                    onClearInitialError = { castHandoffError = null },
+                    onNeedMobileOtp = {
+                        showCastSheet = false
+                        openOtpPrompt()
+                    },
+                    onPlaySent = { tvName ->
+                        showCastSheet = false
+                        pendingCastHandoff = null
+                        castHandoffError = null
+                        Toast.makeText(
+                            this@PlayerActivity,
+                            "Handed off to $tvName",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        finish()
+                    },
+                    onToast = { msg ->
+                        Toast.makeText(this@PlayerActivity, msg, Toast.LENGTH_SHORT).show()
+                    },
+                    onDismiss = {
+                        showCastSheet = false
+                        pendingCastHandoff = null
+                        castHandoffError = null
                     },
                 )
             }
