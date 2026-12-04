@@ -69,10 +69,13 @@ fun TvRemoteScreen(
 
     var showNamePicker by remember { mutableStateOf(false) }
     val newPinFocus = remember { FocusRequester() }
+    val toggleReceiverFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
         castController.refreshLanAddresses()
-        runCatching { newPinFocus.requestFocus() }
+        runCatching {
+            if (isRunning) newPinFocus.requestFocus() else toggleReceiverFocus.requestFocus()
+        }
     }
 
     val primaryAddress = lanAddresses.firstOrNull()?.let { ip ->
@@ -205,84 +208,88 @@ fun TvRemoteScreen(
                     .clip(RoundedCornerShape(16.dp))
                     .background(TvColors.Surface1)
                     .border(1.dp, TvColors.HairlineSubtle, RoundedCornerShape(16.dp))
-                    .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "PAIRING PIN",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.1.sp,
-                        ),
-                        color = TvColors.TextTertiary,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        val displayPin = if (isRunning && pin.length == 4) pin else "----"
-                        displayPin.forEach { digit ->
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(68.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(TvColors.Canvas)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isRunning) TvColors.Accent.copy(alpha = 0.55f) else TvColors.Hairline,
-                                        shape = RoundedCornerShape(12.dp),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = digit.toString(),
-                                    style = TvTabularStyle.copy(
-                                        fontSize = 32.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isRunning) TvColors.TextPrimary else TvColors.TextMuted,
-                                    ),
-                                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "PAIRING PIN",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.1.sp,
+                            ),
+                            color = TvColors.TextTertiary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            val displayPin = if (isRunning && pin.length == 4) pin else "----"
+                            displayPin.forEach { digit ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(68.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(TvColors.Canvas)
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isRunning) TvColors.Accent.copy(alpha = 0.55f) else TvColors.Hairline,
+                                            shape = RoundedCornerShape(12.dp),
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = digit.toString(),
+                                        style = TvTabularStyle.copy(
+                                            fontSize = 32.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isRunning) TvColors.TextPrimary else TvColors.TextMuted,
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
+
+                    HorizontalDivider(color = TvColors.HairlineSubtle)
+
+                    // Stacked 1-2-3 connection instructions
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "HOW TO CONNECT",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.1.sp,
+                            ),
+                            color = TvColors.TextTertiary,
+                        )
+                        PairingStepRow(
+                            number = "1",
+                            title = "Connect both devices to the same Wi-Fi",
+                            detail = "Keep your phone and TV on the same local network.",
+                        )
+                        PairingStepRow(
+                            number = "2",
+                            title = "Scan the QR code on the right",
+                            detail = "Use Mirror Mobile or your camera, or tap Cast and pick \"$deviceName\".",
+                        )
+                        PairingStepRow(
+                            number = "3",
+                            title = "Tap Pair on your phone to confirm",
+                            detail = "Manage paired phones anytime in Settings.",
+                        )
+                    }
                 }
-
-                HorizontalDivider(color = TvColors.HairlineSubtle)
-
-                // Stacked 1-2-3 connection instructions
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "HOW TO CONNECT",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.1.sp,
-                        ),
-                        color = TvColors.TextTertiary,
-                    )
-                    PairingStepRow(
-                        number = "1",
-                        title = "Connect both devices to the same Wi-Fi",
-                        detail = "Keep your phone and TV on the same local network.",
-                    )
-                    PairingStepRow(
-                        number = "2",
-                        title = "Scan the QR code on the right",
-                        detail = "Use Mirror Mobile or your camera, or tap Cast and pick \"$deviceName\".",
-                    )
-                    PairingStepRow(
-                        number = "3",
-                        title = "Tap Pair on your phone to confirm",
-                        detail = "Manage paired phones anytime in Settings.",
-                    )
-                }
-
-                Spacer(Modifier.weight(1f))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TvActionButton(
@@ -298,6 +305,7 @@ fun TvRemoteScreen(
                         icon = Icons.Rounded.PowerSettingsNew,
                         primary = !receiverEnabled,
                         onClick = { castController.setReceiverEnabled(!receiverEnabled) },
+                        modifier = Modifier.focusRequester(toggleReceiverFocus),
                     )
                 }
             }

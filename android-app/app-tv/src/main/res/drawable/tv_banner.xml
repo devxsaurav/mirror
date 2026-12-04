@@ -6,27 +6,34 @@
     android:viewportHeight="180">
     <!-- Obsidian cinema background -->
     <path
-        android:fillColor="#FF0B0B0D"
+        android:fillColor="#FF09090B"
         android:pathData="M0,0h320v180h-320z" />
-    <!-- Subtle dark frame accent -->
+    <!-- Subtle dark surface frame -->
     <path
-        android:fillColor="#FF15151B"
+        android:fillColor="#FF121217"
         android:pathData="M14,14h292v152h-292z" />
-    <!-- Minimal Mirror emblem: stylized play lens with warm amber highlight -->
+    <!-- Authentic Mirror Cinema Aperture squircle mark -->
     <path
-        android:fillColor="#FF1F1F28"
-        android:pathData="M56,50h80a16,16 0 0 1 16,16v48a16,16 0 0 1 -16,16h-80a16,16 0 0 1 -16,-16v-48a16,16 0 0 1 16,-16z" />
+        android:fillColor="#FF0E0E12"
+        android:strokeColor="#28FFFFFF"
+        android:strokeWidth="2"
+        android:pathData="M62,48h64a18,18 0 0 1 18,18v48a18,18 0 0 1 -18,18h-64a18,18 0 0 1 -18,-18v-48a18,18 0 0 1 18,-18z" />
+    <!-- Warm amber vertical cinema aperture bar -->
     <path
         android:fillColor="#FFE5A93C"
-        android:pathData="M86,70 L118,90 L86,110 Z" />
-    <!-- Geometric wordmark bars ("MIRROR TV" minimalist lockup) -->
+        android:pathData="M72,68h6v44h-6z" />
+    <!-- Alabaster play triangle -->
     <path
         android:fillColor="#FFF3F2EE"
-        android:pathData="M174,72h8v36h-8z M182,72l12,18l12,-18h8v36h-8v-22l-12,17l-12,-17v22z" />
+        android:pathData="M85,70 L114,90 L85,110 Z" />
+    <!-- Geometric wordmark lockup ("MIRROR TV") -->
+    <path
+        android:fillColor="#FFF3F2EE"
+        android:pathData="M168,72h8v36h-8z M176,72l12,18l12,-18h8v36h-8v-22l-12,17l-12,-17v22z" />
     <path
         android:fillColor="#FFE5A93C"
-        android:pathData="M226,72h42v7h-17v29h-8v-29h-17z" />
+        android:pathData="M220,72h44v7h-18v29h-8v-29h-18z" />
     <path
-        android:fillColor="#FF9E9DA6"
-        android:pathData="M174,118h94v3h-94z" />
+        android:fillColor="#FF72717C"
+        android:pathData="M168,118h96v3h-96z" />
 </vector>

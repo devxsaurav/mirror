@@ -3,8 +3,10 @@ package com.personal.mirror.cast
 import com.personal.mirror.data.api.ApiConfig
 import com.personal.mirror.data.api.Ott
 import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -18,7 +20,10 @@ import org.junit.Test
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 
 class TvCastProtocolTest {
 
@@ -28,6 +33,25 @@ class TvCastProtocolTest {
     private var lastTokenSync: CastTokenSyncRequest? = null
     private var pinObservedInRegisterCallback: String? = null
     private var playBlockedReason: String? = null
+    private var controlBlockedReason: String? = null
+    private var historyItems: List<CastHistoryItem> = listOf(
+        CastHistoryItem(
+            ott = Ott.NF,
+            titleId = "81234",
+            title = "Inception",
+            isSeries = false,
+            poster = "https://img/p.jpg",
+            backdrop = "https://img/b.jpg",
+            lastContentId = "81234",
+            lastSeasonId = "",
+            lastSeasonNum = 0,
+            lastEpisodeNum = 0,
+            lastEpisodeTitle = "",
+            positionMs = 45_000L,
+            durationMs = 120_000L,
+            updatedAt = 1_700_000_500_000L,
+        ),
+    )
     private var status = CastPlaybackStatus(
         state = CastPlaybackStatus.STATE_PLAYING,
         ott = "nf",
@@ -69,6 +93,8 @@ class TvCastProtocolTest {
 
             override fun currentStatus(): CastPlaybackStatus = status
 
+            override fun currentHistory(): List<CastHistoryItem> = historyItems
+
             override fun isTokenValid(token: String): Boolean = validTokens.contains(token)
 
             override fun registerPairedClient(clientName: String, token: String) {
@@ -77,6 +103,8 @@ class TvCastProtocolTest {
             }
 
             override fun canAcceptPlay(): String? = playBlockedReason
+
+            override fun canAcceptControl(): String? = controlBlockedReason
 
             override fun onPlay(command: CastPlayCommand) {
                 lastPlay = command
@@ -237,9 +265,132 @@ class TvCastProtocolTest {
     fun formatHostForUrlHandlesIpv4Ipv6AndSchemes() {
         assertEquals("192.168.1.42", TvCastClient.formatHostForUrl("192.168.1.42"))
         assertEquals("192.168.1.42", TvCastClient.formatHostForUrl("http://192.168.1.42/"))
+        assertEquals("192.168.1.42", TvCastClient.formatHostForUrl("192.168.1.42:8787"))
         assertEquals("[fe80::1]", TvCastClient.formatHostForUrl("fe80::1%wlan0"))
         assertEquals("[2001:db8::1]", TvCastClient.formatHostForUrl("[2001:db8::1]"))
         assertEquals("http://[fe80::1]:8787/v1/info", TvCastClient.buildUrl("fe80::1%wlan0", 8787, "/v1/info"))
+
+        assertEquals("192.168.1.42" to 8787, TvCastClient.parseHostAndPort("192.168.1.42:8787", 9999))
+        assertEquals("192.168.1.42" to 9001, TvCastClient.parseHostAndPort("http://192.168.1.42:9001/", 8787))
+        assertEquals("2001:db8::1" to 8787, TvCastClient.parseHostAndPort("[2001:db8::1]:8787", 9999))
+        assertEquals("fe80::1" to 8787, TvCastClient.parseHostAndPort("fe80::1%wlan0", 8787))
+        assertNull(TvCastClient.parseHostAndPort("192.168.1.42:0", 8787))
+        assertNull(TvCastClient.parseHostAndPort("192.168.1.42:70000", 8787))
+        assertNull(TvCastClient.parseHostAndPort("192.168.1.42", 0))
+    }
+
+    @Test
+    fun backgroundControlBlockedReturns409Conflict() = runTest {
+        val paired = client.pair("127.0.0.1", port, server.currentPin, "Pixel 9").getOrThrow()
+        controlBlockedReason = "Mirror TV player is not active on screen"
+        val res = client.sendControl(
+            host = "127.0.0.1",
+            port = port,
+            pairToken = paired.token,
+            command = CastControlCommand(action = CastControlAction.PLAY),
+        )
+        val err = res.exceptionOrNull() as? CastApiException
+        assertNotNull(err)
+        assertEquals(409, err?.httpCode)
+        assertTrue(err?.message.orEmpty().contains("not active"))
+    }
+
+    @Test
+    fun historyEndpointReturnsTvWatchHistoryWhenAuthorized() = runTest {
+        val unauth = client.fetchHistory("127.0.0.1", port, "bogus")
+        assertTrue(unauth.exceptionOrNull() is CastAuthException)
+
+        val paired = client.pair("127.0.0.1", port, server.currentPin, "Pixel 9").getOrThrow()
+        val fetched = client.fetchHistory("127.0.0.1", port, paired.token).getOrThrow()
+        assertEquals(1, fetched.size)
+        assertEquals("81234", fetched.first().titleId)
+        assertEquals("Inception", fetched.first().title)
+        assertEquals(45_000L, fetched.first().positionMs)
+        assertEquals(1_700_000_500_000L, fetched.first().updatedAt)
+    }
+
+    @Test
+    fun crossOriginAndNonJsonPostRequestsAreRejected() {
+        val http = OkHttpClient()
+        val corsReq = Request.Builder()
+            .url("http://127.0.0.1:$port/v1/info")
+            .header("Origin", "https://evil.example")
+            .get()
+            .build()
+        http.newCall(corsReq).execute().use { resp ->
+            assertEquals(403, resp.code)
+        }
+
+        val textPost = Request.Builder()
+            .url("http://127.0.0.1:$port/v1/pair")
+            .post("""{"pin":"${server.currentPin}"}""".toRequestBody("text/plain".toMediaType()))
+            .build()
+        http.newCall(textPost).execute().use { resp ->
+            assertEquals(415, resp.code)
+        }
+    }
+
+    @Test
+    fun pinGenerationUsesAsciiDigitsRegardlessOfLocale() {
+        val prevLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"))
+            repeat(20) {
+                val pin = server.regeneratePin()
+                assertEquals(4, pin.length)
+                assertTrue("PIN must be ASCII digits: $pin", pin.all { it in '0'..'9' })
+            }
+        } finally {
+            Locale.setDefault(prevLocale)
+        }
+    }
+
+    @Test
+    fun concurrentPairingWithSamePinAllowsOnlyOneClient() {
+        val pin = server.currentPin
+        val gate = CountDownLatch(1)
+        val done = CountDownLatch(2)
+        val successes = AtomicInteger(0)
+        val failures = AtomicInteger(0)
+        val http = OkHttpClient()
+
+        repeat(2) { idx ->
+            Thread {
+                try {
+                    gate.await()
+                    val body = """{"pin":"$pin","clientName":"Phone $idx"}"""
+                        .toRequestBody("application/json; charset=utf-8".toMediaType())
+                    val req = Request.Builder()
+                        .url("http://127.0.0.1:$port/v1/pair")
+                        .post(body)
+                        .build()
+                    http.newCall(req).execute().use { resp ->
+                        if (resp.code == 200) successes.incrementAndGet() else failures.incrementAndGet()
+                    }
+                } finally {
+                    done.countDown()
+                }
+            }.start()
+        }
+        gate.countDown()
+        done.await()
+        assertEquals(1, successes.get())
+        assertEquals(1, failures.get())
+    }
+
+    @Test
+    fun lanInterfaceFilterExcludesVpnAndCellularAndPrioritizesWifi() {
+        val filtered = TvCastServer.filterAndSortLanCandidates(
+            listOf(
+                "tun0" to "10.8.0.2",
+                "rmnet_data0" to "100.64.12.5",
+                "p2p-wlan0-0" to "192.168.49.1",
+                "usb0" to "192.168.42.10",
+                "wlan0" to "192.168.1.42",
+                "eth0" to "10.0.0.15",
+            ),
+        )
+        assertEquals(listOf("192.168.1.42", "10.0.0.15", "192.168.42.10"), filtered)
     }
 
     @Test
@@ -309,6 +460,7 @@ class TvCastProtocolTest {
             .build()
         http.newCall(req).execute().use { resp ->
             assertEquals(200, resp.code)
+            assertEquals("no-store", resp.header("Cache-Control"))
             val contentType = resp.header("Content-Type").orEmpty()
             assertTrue(contentType.startsWith("text/html"))
             val html = resp.body?.string().orEmpty()

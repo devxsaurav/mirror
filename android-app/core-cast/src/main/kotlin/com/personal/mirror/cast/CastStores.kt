@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.util.UUID
 
 data class PairedMobileClient(
@@ -49,8 +50,13 @@ class TvPairingStore(context: Context) {
         _receiverEnabled.value = enabled
     }
 
-    fun isTokenValid(token: String): Boolean =
-        token.isNotBlank() && _pairedClients.value.any { it.token == token }
+    fun isTokenValid(token: String): Boolean {
+        if (token.isBlank()) return false
+        val candidate = token.toByteArray(Charsets.UTF_8)
+        return _pairedClients.value.any { client ->
+            MessageDigest.isEqual(candidate, client.token.toByteArray(Charsets.UTF_8))
+        }
+    }
 
     @Synchronized
     fun addClient(name: String, token: String) {

@@ -3,9 +3,11 @@ package com.personal.mirror.player
 import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -17,10 +19,14 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
@@ -28,6 +34,8 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.BandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
@@ -214,7 +222,7 @@ object StreamingConfig {
             /* bandwidthFraction = */ 0.70f,
         )
         val trackSelector = DefaultTrackSelector(context, adaptiveFactory)
-        val renderersFactory = DefaultRenderersFactory(context)
+        val renderersFactory = AdaptiveCropSafeRenderersFactory(context)
             .setEnableDecoderFallback(true)
 
         val audioAttributes = AudioAttributes.Builder()
@@ -303,6 +311,82 @@ object StreamingConfig {
         val clean = path?.lowercase().orEmpty()
         // Never serve HLS playlists from disk cache so token refreshes and playlist updates stay fresh.
         return !clean.endsWith(".m3u8")
+    }
+
+    /**
+     * Goldfish hardware decoders (Android Emulator) fail to update SurfaceFlinger sourceCrop
+     * during in-place adaptive resolution changes, leaving smaller frames drawn in the top-left
+     * corner over frozen higher-resolution pixels. Resetting the decoder and sizing its buffers
+     * to the active format avoids the crop bug without affecting real hardware adaptive playback.
+     */
+    internal fun needsResolutionChangeCodecReset(codecName: String): Boolean =
+        codecName.startsWith("c2.goldfish.", ignoreCase = true) ||
+            codecName.startsWith("OMX.goldfish.", ignoreCase = true)
+}
+
+@OptIn(UnstableApi::class)
+private class AdaptiveCropSafeRenderersFactory(
+    context: Context,
+) : DefaultRenderersFactory(context) {
+    override fun buildVideoRenderers(
+        context: Context,
+        extensionRendererMode: Int,
+        mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        eventHandler: Handler,
+        eventListener: VideoRendererEventListener,
+        allowedVideoJoiningTimeMs: Long,
+        out: ArrayList<Renderer>,
+    ) {
+        val builder = MediaCodecVideoRenderer.Builder(context)
+            .setCodecAdapterFactory(codecAdapterFactory)
+            .setMediaCodecSelector(mediaCodecSelector)
+            .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
+            .setEnableDecoderFallback(enableDecoderFallback)
+            .setEventHandler(eventHandler)
+            .setEventListener(eventListener)
+            .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
+        out.add(AdaptiveCropSafeVideoRenderer(builder))
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class AdaptiveCropSafeVideoRenderer(
+    builder: Builder,
+) : MediaCodecVideoRenderer(builder) {
+    override fun canReuseCodec(
+        codecInfo: MediaCodecInfo,
+        oldFormat: Format,
+        newFormat: Format,
+        isNewFormatComplete: Boolean,
+    ): DecoderReuseEvaluation {
+        if (StreamingConfig.needsResolutionChangeCodecReset(codecInfo.name) &&
+            (oldFormat.width != newFormat.width || oldFormat.height != newFormat.height)
+        ) {
+            return DecoderReuseEvaluation(
+                codecInfo.name,
+                oldFormat,
+                newFormat,
+                DecoderReuseEvaluation.REUSE_RESULT_NO,
+                DecoderReuseEvaluation.DISCARD_REASON_VIDEO_RESOLUTION_CHANGED,
+            )
+        }
+        return super.canReuseCodec(codecInfo, oldFormat, newFormat, isNewFormatComplete)
+    }
+
+    override fun getCodecMaxValues(
+        codecInfo: MediaCodecInfo,
+        format: Format,
+        streamFormats: Array<Format>,
+    ): CodecMaxValues {
+        val base = super.getCodecMaxValues(codecInfo, format, streamFormats)
+        if (StreamingConfig.needsResolutionChangeCodecReset(codecInfo.name) &&
+            format.width > 0 &&
+            format.height > 0
+        ) {
+            return CodecMaxValues(format.width, format.height, base.inputSize)
+        }
+        return base
     }
 }
 

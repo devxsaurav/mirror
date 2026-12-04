@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.CastConnected
@@ -762,6 +765,7 @@ fun TvOtpDialog(
         Row(
             modifier = Modifier
                 .width(840.dp)
+                .heightIn(max = 504.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(TvColors.Surface1)
                 .border(1.dp, TvColors.Hairline, RoundedCornerShape(18.dp))
@@ -784,20 +788,22 @@ fun TvOtpDialog(
                         else -> false
                     }
                 }
-                .padding(26.dp),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                .padding(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
             verticalAlignment = Alignment.Top,
         ) {
             // Left: Zero-typing Mobile Sync Card + OTP Challenge Image
             Column(
-                modifier = Modifier.weight(1.1f),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .weight(1.1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    MirrorLogoMark(size = 30.dp)
+                    MirrorLogoMark(size = 28.dp)
                     Column {
                         Text(text = "Unlock Streaming", style = MaterialTheme.typography.headlineMedium)
                         Text(
@@ -808,7 +814,7 @@ fun TvOtpDialog(
                     }
                 }
 
-                // Quick phone-sync strip with scannable QR + PIN (auto-dismisses dialog once phone syncs!)
+                // Quick phone-sync strip with couch-scannable QR + PIN (auto-dismisses dialog once phone syncs!)
                 if (castRunning && pairingPin.length == 4) {
                     Row(
                         modifier = Modifier
@@ -818,10 +824,10 @@ fun TvOtpDialog(
                             .border(1.dp, TvColors.Hairline, RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         if (pairingQrUrl.isNotBlank()) {
-                            TvQrCodeBox(payload = pairingQrUrl, size = 70.dp)
+                            TvQrCodeBox(payload = pairingQrUrl, size = 108.dp)
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.CastConnected,
@@ -860,7 +866,7 @@ fun TvOtpDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(98.dp)
+                        .height(82.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(TvColors.Canvas)
                         .border(1.dp, TvColors.Hairline, RoundedCornerShape(10.dp)),

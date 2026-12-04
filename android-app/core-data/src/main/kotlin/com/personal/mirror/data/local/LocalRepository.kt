@@ -244,6 +244,43 @@ class LocalRepository(private val db: MirrorDatabase) {
     }
 
     /**
+     * Merges a watch-history entry synced from Mirror TV only if this device has no record
+     * for `(ott, titleId)` or the TV record has a strictly newer [WatchHistoryEntry.updatedAt].
+     * Preserves the original timestamp so repeat syncs are idempotent.
+     */
+    fun mergeRemoteHistoryAsync(remote: WatchHistoryEntry) {
+        if (remote.titleId.isBlank() || remote.lastContentId.isBlank() || remote.updatedAt <= 0L) return
+        val existing = _watchHistory.value.firstOrNull { it.ott == remote.ott && it.titleId == remote.titleId }
+        if (existing != null && existing.updatedAt >= remote.updatedAt) return
+
+        val epEntry = if (remote.isSeries) {
+            EpisodeProgressEntry(
+                ott = remote.ott,
+                titleId = remote.titleId,
+                episodeId = remote.lastContentId,
+                seasonId = remote.lastSeasonId,
+                seasonNum = remote.lastSeasonNum,
+                episodeNum = remote.lastEpisodeNum,
+                episodeTitle = remote.lastEpisodeTitle,
+                stillUrl = remote.backdrop.ifBlank { remote.poster },
+                positionMs = remote.positionMs.coerceAtLeast(0L),
+                durationMs = remote.durationMs.coerceAtLeast(0L),
+                updatedAt = remote.updatedAt,
+            )
+        } else {
+            null
+        }
+
+        _watchHistory.update { current -> mergeWatchHistory(current, remote) }
+        writeScope.launch {
+            db.upsertWatchHistory(remote)
+            if (epEntry != null) {
+                db.upsertEpisodeProgress(epEntry)
+            }
+        }
+    }
+
+    /**
      * Attaches the resolved next episode (or marks the series finished) to an existing
      * watch-history row, guarded by [expectedLastContentId] so stale resolutions cannot
      * overwrite newer playback.

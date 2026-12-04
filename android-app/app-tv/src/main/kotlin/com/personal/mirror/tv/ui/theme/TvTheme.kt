@@ -128,6 +128,13 @@ val TvTypography = Typography(
         letterSpacing = (-0.1).sp,
         color = TvColors.TextPrimary,
     ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 19.sp,
+        color = TvColors.TextPrimary,
+    ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,

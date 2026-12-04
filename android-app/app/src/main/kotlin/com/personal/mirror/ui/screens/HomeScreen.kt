@@ -393,7 +393,7 @@ private fun TopOttHeader(
             ) {
                 Icon(
                     imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-                    contentDescription = "Connect to Mirror TV",
+                    contentDescription = if (isTvConnected) "Mirror TV connected" else "Connect to Mirror TV",
                     tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
                     modifier = Modifier.size(20.dp),
                 )

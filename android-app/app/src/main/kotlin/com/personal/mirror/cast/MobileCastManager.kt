@@ -23,11 +23,18 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+
+enum class TvTokenSyncState {
+    IDLE,
+    AUTO_SYNCING,
+    NEEDS_PHONE_OTP,
+}
 
 /**
  * Coordinates LAN Android TV discovery, PIN pairing, playback handoff, remote control,
- * watch-progress mirror sync, and OTP token/config synchronization from the mobile app.
+ * watch-progress mirror sync, and automatic OTP token/config synchronization from the mobile app.
  */
 class MobileCastManager(
     context: Context,
@@ -37,7 +44,7 @@ class MobileCastManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scanner = MobileNsdScanner(context)
-    private val udpScanner = MobileUdpScanner()
+    private val udpScanner = MobileUdpScanner(context)
     private val store = MobileTvStore(context)
     private val client = TvCastClient(baseHttpClient)
 
@@ -67,7 +74,11 @@ class MobileCastManager(
         byId.values.toList()
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    val isScanning: StateFlow<Boolean> = scanner.scanning
+    val isScanning: StateFlow<Boolean> = combine(
+        scanner.scanning,
+        udpScanner.isScanning,
+    ) { nsd, udp -> nsd || udp }.stateIn(scope, SharingStarted.Eagerly, false)
+
     val savedTvs: StateFlow<List<SavedTvDevice>> = store.savedDevices
 
     private val _activeTv = MutableStateFlow(store.currentActiveDevice())
@@ -79,6 +90,12 @@ class MobileCastManager(
     private val _reachable = MutableStateFlow(false)
     val reachable: StateFlow<Boolean> = _reachable.asStateFlow()
 
+    private val _remoteSheetActive = MutableStateFlow(false)
+    val isRemoteSheetActive: StateFlow<Boolean> = _remoteSheetActive.asStateFlow()
+
+    private val _tokenSyncState = MutableStateFlow(TvTokenSyncState.IDLE)
+    val tokenSyncState: StateFlow<TvTokenSyncState> = _tokenSyncState.asStateFlow()
+
     private val _events = MutableSharedFlow<String>(
         replay = 0,
         extraBufferCapacity = 4,
@@ -89,6 +106,24 @@ class MobileCastManager(
     private var lastSyncedContentId: String = ""
     private var lastSyncedPosMs: Long = -1L
     private var lastSyncedAtMs: Long = 0L
+    private var consecutiveFailures: Int = 0
+    private var lastAutoHealAtMs: Long = 0L
+    private var lastHistorySyncDeviceId: String = ""
+    private var lastHistorySyncAtMs: Long = 0L
+    private val syncedTokensByDevice = ConcurrentHashMap<String, String>()
+    private val autoOtpAttemptedTokenByDevice = ConcurrentHashMap<String, String>()
+    private var autoSyncJob: Job? = null
+
+    fun setRemoteSheetActive(active: Boolean) {
+        _remoteSheetActive.value = active
+    }
+
+    fun clearErrorStatus() {
+        if (_tvStatus.value.isError) {
+            _tvStatus.value = CastPlaybackStatus(state = CastPlaybackStatus.STATE_IDLE)
+            _tokenSyncState.value = TvTokenSyncState.IDLE
+        }
+    }
 
     init {
         // Keep saved TV IP/port automatically fresh when NSD discovers a known TV whose DHCP IP changed.
@@ -156,6 +191,8 @@ class MobileCastManager(
         val fresh = store.findByDeviceId(device.deviceId) ?: device
         store.setActiveDevice(fresh.deviceId)
         _activeTv.value = fresh
+        _tokenSyncState.value = TvTokenSyncState.IDLE
+        consecutiveFailures = 0
         scope.launch { refreshStatus() }
     }
 
@@ -166,14 +203,22 @@ class MobileCastManager(
         _activeTv.value = null
         _reachable.value = false
         _tvStatus.value = CastPlaybackStatus()
+        _tokenSyncState.value = TvTokenSyncState.IDLE
+        autoSyncJob?.cancel()
+        consecutiveFailures = 0
     }
 
     fun forgetTv(deviceId: String) {
         store.forgetDevice(deviceId)
+        syncedTokensByDevice.remove(deviceId)
+        autoOtpAttemptedTokenByDevice.remove(deviceId)
         if (_activeTv.value?.deviceId == deviceId) {
             _activeTv.value = null
             _reachable.value = false
             _tvStatus.value = CastPlaybackStatus()
+            _tokenSyncState.value = TvTokenSyncState.IDLE
+            autoSyncJob?.cancel()
+            consecutiveFailures = 0
         }
     }
 
@@ -183,22 +228,24 @@ class MobileCastManager(
     }
 
     /**
-     * Probes a TV at [host]:[port]. If its DHCP IP changed since last pairing, automatically
-     * re-checks with the saved pairToken matched by `deviceId` and persists the new endpoint.
+     * Probes a TV at [host]:[port]. Supports `ip:port` input as well as raw IPv4/IPv6.
+     * If the TV's DHCP IP changed since last pairing, automatically re-checks with the saved
+     * pairToken matched by `deviceId` and persists the new endpoint.
      */
     suspend fun probeTv(host: String, port: Int): Result<CastDeviceInfo> {
-        val cleanHost = TvCastClient.formatHostForUrl(host).removePrefix("[").removeSuffix("]")
-        val byEndpoint = savedTvs.value.firstOrNull { it.host == cleanHost && it.port == port }
-        val first = client.fetchInfo(cleanHost, port, byEndpoint?.pairToken)
+        val (cleanHost, resolvedPort) = TvCastClient.parseHostAndPort(host, port)
+            ?: return Result.failure(IllegalArgumentException("Enter a valid TV IP address and port (1–65535)"))
+        val byEndpoint = savedTvs.value.firstOrNull { it.host == cleanHost && it.port == resolvedPort }
+        val first = client.fetchInfo(cleanHost, resolvedPort, byEndpoint?.pairToken)
         val info = first.getOrNull() ?: return first
 
         if (!info.paired && info.deviceId.isNotBlank()) {
             val byId = store.findByDeviceId(info.deviceId)
             if (byId != null) {
-                val recheck = client.fetchInfo(cleanHost, port, byId.pairToken)
+                val recheck = client.fetchInfo(cleanHost, resolvedPort, byId.pairToken)
                 val verified = recheck.getOrNull()
                 if (verified != null && verified.paired) {
-                    store.updateEndpoint(info.deviceId, cleanHost, port, verified.deviceName)
+                    store.updateEndpoint(info.deviceId, cleanHost, resolvedPort, verified.deviceName)
                     if (_activeTv.value?.deviceId == info.deviceId) {
                         _activeTv.value = store.findByDeviceId(info.deviceId)
                     }
@@ -206,31 +253,38 @@ class MobileCastManager(
                 }
             }
         } else if (info.paired && byEndpoint != null) {
-            store.updateEndpoint(byEndpoint.deviceId, cleanHost, port, info.deviceName)
+            store.updateEndpoint(byEndpoint.deviceId, cleanHost, resolvedPort, info.deviceName)
         }
         return first
     }
 
     suspend fun pairTv(host: String, port: Int, pin: String): Result<SavedTvDevice> {
+        val (cleanHost, resolvedPort) = TvCastClient.parseHostAndPort(host, port)
+            ?: return Result.failure(IllegalArgumentException("Enter a valid TV IP address and port (1–65535)"))
         val clientName = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() } ?: "Mirror Mobile"
-        return client.pair(host.trim(), port, pin.trim(), clientName).map { pair ->
+        return client.pair(cleanHost, resolvedPort, pin.trim(), clientName).map { pair ->
             val saved = SavedTvDevice(
-                deviceId = pair.deviceId.ifBlank { "${host.trim()}:$port" },
+                deviceId = pair.deviceId.ifBlank { "$cleanHost:$resolvedPort" },
                 name = pair.deviceName.ifBlank { "Mirror TV" },
-                host = host.trim(),
-                port = port,
+                host = cleanHost,
+                port = resolvedPort,
                 pairToken = pair.token,
                 lastUsedAt = System.currentTimeMillis(),
             )
             store.saveAndSelect(saved)
             _activeTv.value = saved
             _reachable.value = true
+            consecutiveFailures = 0
 
             // Automatically push mobile's active OTP token & API config right after pairing
             // so the TV is immediately ready to play without D-pad OTP typing!
             val tok = prefs.currentToken()
+            autoOtpAttemptedTokenByDevice.remove(saved.deviceId)
             if (tok.isNotBlank()) {
-                client.syncToken(saved.host, saved.port, saved.pairToken, tok, prefs.currentApiConfig())
+                val synced = client.syncToken(saved.host, saved.port, saved.pairToken, tok, prefs.currentApiConfig())
+                if (synced.isSuccess) {
+                    syncedTokensByDevice[saved.deviceId] = tok
+                }
             }
             refreshStatus()
             saved
@@ -268,8 +322,12 @@ class MobileCastManager(
                     _activeTv.value = existing
                     _reachable.value = true
                     val tok = prefs.currentToken()
+                    autoOtpAttemptedTokenByDevice.remove(existing.deviceId)
                     if (tok.isNotBlank()) {
-                        client.syncToken(existing.host, existing.port, existing.pairToken, tok, prefs.currentApiConfig())
+                        val synced = client.syncToken(existing.host, existing.port, existing.pairToken, tok, prefs.currentApiConfig())
+                        if (synced.isSuccess) {
+                            syncedTokensByDevice[existing.deviceId] = tok
+                        }
                     }
                     refreshStatus()
                     return Result.success(existing)
@@ -339,6 +397,10 @@ class MobileCastManager(
         value: String = "",
     ): Result<Unit> {
         val tv = _activeTv.value ?: return Result.failure(IllegalStateException("No TV connected"))
+        val previous = _tvStatus.value
+        // Apply optimistic state immediately before the HTTP round-trip so the seek slider
+        // and play/pause controls never rubber-band while awaiting LAN response.
+        applyOptimisticControl(action, positionMs, deltaMs, value)
         val res = client.sendControl(
             tv.host,
             tv.port,
@@ -346,11 +408,13 @@ class MobileCastManager(
             CastControlCommand(action, positionMs, deltaMs, value),
         )
         if (res.isSuccess) {
-            applyOptimisticControl(action, positionMs, deltaMs, value)
             delay(250L)
             refreshStatus()
-        } else if (res.exceptionOrNull() is CastAuthException) {
-            handleAuthExpired(tv)
+        } else {
+            _tvStatus.value = previous
+            if (res.exceptionOrNull() is CastAuthException) {
+                handleAuthExpired(tv)
+            }
         }
         return res
     }
@@ -398,20 +462,62 @@ class MobileCastManager(
         val tv = _activeTv.value ?: return Result.failure(IllegalStateException("No TV connected"))
         val tok = prefs.currentToken()
         if (tok.isBlank()) {
-            return Result.failure(IllegalStateException("Verify OTP on your phone first"))
+            _tokenSyncState.value = TvTokenSyncState.NEEDS_PHONE_OTP
+            return Result.failure(IllegalStateException("Sign in on your phone first"))
         }
+        _tokenSyncState.value = TvTokenSyncState.AUTO_SYNCING
         val res = client.syncToken(tv.host, tv.port, tv.pairToken, tok, prefs.currentApiConfig())
-        if (res.exceptionOrNull() is CastAuthException) {
+        if (res.isSuccess) {
+            syncedTokensByDevice[tv.deviceId] = tok
+            autoOtpAttemptedTokenByDevice.remove(tv.deviceId)
+            _tokenSyncState.value = TvTokenSyncState.IDLE
+        } else if (res.exceptionOrNull() is CastAuthException) {
             handleAuthExpired(tv)
+        } else {
+            _tokenSyncState.value = if (_tvStatus.value.state == CastPlaybackStatus.STATE_OTP_REQUIRED) {
+                TvTokenSyncState.NEEDS_PHONE_OTP
+            } else {
+                TvTokenSyncState.IDLE
+            }
         }
         return res
+    }
+
+    /**
+     * Called immediately after the user signs in (completes OTP) on mobile.
+     * Silently pushes the fresh session token to the active TV and refreshes status so TV
+     * playback auto-recovers with zero extra taps.
+     */
+    fun onMobileTokenUpdated() {
+        val tv = _activeTv.value ?: return
+        val tok = prefs.currentToken()
+        if (tok.isBlank()) return
+        autoOtpAttemptedTokenByDevice.remove(tv.deviceId)
+        autoSyncJob?.cancel()
+        autoSyncJob = scope.launch {
+            _tokenSyncState.value = TvTokenSyncState.AUTO_SYNCING
+            val res = client.syncToken(tv.host, tv.port, tv.pairToken, tok, prefs.currentApiConfig())
+            if (res.isSuccess) {
+                syncedTokensByDevice[tv.deviceId] = tok
+                delay(450L)
+                refreshStatus()
+            } else if (res.exceptionOrNull() is CastAuthException) {
+                handleAuthExpired(tv)
+            }
+            if (_tokenSyncState.value == TvTokenSyncState.AUTO_SYNCING) {
+                _tokenSyncState.value = TvTokenSyncState.IDLE
+            }
+        }
     }
 
     /** Syncs current API config (and token if available) to the connected TV. */
     suspend fun syncApiConfigToTv(): Result<Unit> {
         val tv = _activeTv.value ?: return Result.failure(IllegalStateException("No TV connected"))
-        val res = client.syncToken(tv.host, tv.port, tv.pairToken, prefs.currentToken(), prefs.currentApiConfig())
-        if (res.exceptionOrNull() is CastAuthException) {
+        val tok = prefs.currentToken()
+        val res = client.syncToken(tv.host, tv.port, tv.pairToken, tok, prefs.currentApiConfig())
+        if (res.isSuccess && tok.isNotBlank()) {
+            syncedTokensByDevice[tv.deviceId] = tok
+        } else if (res.exceptionOrNull() is CastAuthException) {
             handleAuthExpired(tv)
         }
         return res
@@ -421,24 +527,136 @@ class MobileCastManager(
         val tv = _activeTv.value ?: run {
             _reachable.value = false
             _tvStatus.value = CastPlaybackStatus()
+            consecutiveFailures = 0
             return
         }
+        val wasReachable = _reachable.value
         val previous = _tvStatus.value
         client.fetchStatus(tv.host, tv.port, tv.pairToken)
             .onSuccess { status ->
+                consecutiveFailures = 0
                 _reachable.value = true
                 _tvStatus.value = status
-                if (status.isActive) {
-                    mirrorTvProgressToLocal(status, force = false)
-                } else if (previous.isActive && status.state == CastPlaybackStatus.STATE_IDLE) {
+
+                // Flush previous episode progress if TV auto-advanced to a different episode or stopped.
+                if (previous.isActive &&
+                    previous.contentId.isNotBlank() &&
+                    (status.state == CastPlaybackStatus.STATE_IDLE || status.contentId != previous.contentId)
+                ) {
                     mirrorTvProgressToLocal(previous, force = true)
                 }
+                if (status.isActive) {
+                    mirrorTvProgressToLocal(status, force = false)
+                }
+
+                // Pull TV watch history on initial connect / reconnect (and at most once every 60s)
+                // so episodes watched while phone was asleep sync into Mobile Continue Watching.
+                val now = System.currentTimeMillis()
+                if (!wasReachable || lastHistorySyncDeviceId != tv.deviceId || (now - lastHistorySyncAtMs) > 60_000L) {
+                    lastHistorySyncDeviceId = tv.deviceId
+                    lastHistorySyncAtMs = now
+                    scope.launch { syncHistoryFromTv(tv) }
+                }
+
+                // Automatic, frictionless session token syncing:
+                // 1) If TV requests OTP, silently push phone's current token once before ever asking the user.
+                // 2) On connect/reconnect or whenever phone has a newer token, proactively sync it silently.
+                handleAutomaticTokenSync(tv, status, justConnected = !wasReachable)
             }
             .onFailure { err ->
                 if (err is CastAuthException) {
                     handleAuthExpired(tv)
                 } else {
+                    consecutiveFailures++
                     _reachable.value = false
+                    // Auto-heal DHCP IP changes silently after 2 consecutive failures via 1-shot UDP probe.
+                    val now = System.currentTimeMillis()
+                    if (consecutiveFailures == 2 && (now - lastAutoHealAtMs) > 20_000L) {
+                        lastAutoHealAtMs = now
+                        scope.launch { tryAutoHealActiveTvIp(tv) }
+                    }
+                    // Clear stale active playback bar after 3 unreachable polls so CastMiniBar never freezes.
+                    if (consecutiveFailures >= 3 && previous.isActive) {
+                        mirrorTvProgressToLocal(previous, force = true)
+                        _tvStatus.value = CastPlaybackStatus(state = CastPlaybackStatus.STATE_IDLE)
+                    }
+                }
+            }
+    }
+
+    private fun handleAutomaticTokenSync(
+        tv: SavedTvDevice,
+        status: CastPlaybackStatus,
+        justConnected: Boolean,
+    ) {
+        val currentToken = prefs.currentToken()
+        if (status.state == CastPlaybackStatus.STATE_OTP_REQUIRED) {
+            if (currentToken.isBlank()) {
+                _tokenSyncState.value = TvTokenSyncState.NEEDS_PHONE_OTP
+                return
+            }
+            if (autoOtpAttemptedTokenByDevice[tv.deviceId] == currentToken) {
+                // We already pushed this exact token and TV still needs OTP -> phone's token is also expired.
+                if (autoSyncJob?.isActive != true) {
+                    _tokenSyncState.value = TvTokenSyncState.NEEDS_PHONE_OTP
+                }
+                return
+            }
+            // Attempt automatic silent recovery once with mobile's current token.
+            autoOtpAttemptedTokenByDevice[tv.deviceId] = currentToken
+            _tokenSyncState.value = TvTokenSyncState.AUTO_SYNCING
+            autoSyncJob?.cancel()
+            autoSyncJob = scope.launch {
+                val res = client.syncToken(tv.host, tv.port, tv.pairToken, currentToken, prefs.currentApiConfig())
+                if (res.isSuccess) {
+                    syncedTokensByDevice[tv.deviceId] = currentToken
+                    delay(600L)
+                    refreshStatus()
+                } else if (res.exceptionOrNull() is CastAuthException) {
+                    handleAuthExpired(tv)
+                } else {
+                    _tokenSyncState.value = TvTokenSyncState.NEEDS_PHONE_OTP
+                }
+            }
+            return
+        }
+
+        // TV is healthy (not requesting OTP) — clear any OTP banner & proactively sync if phone token is newer.
+        if (_tokenSyncState.value != TvTokenSyncState.IDLE && autoSyncJob?.isActive != true) {
+            _tokenSyncState.value = TvTokenSyncState.IDLE
+        }
+        if (currentToken.isNotBlank() && (justConnected || syncedTokensByDevice[tv.deviceId] != currentToken)) {
+            if (autoSyncJob?.isActive != true) {
+                autoSyncJob = scope.launch {
+                    val res = client.syncToken(tv.host, tv.port, tv.pairToken, currentToken, prefs.currentApiConfig())
+                    if (res.isSuccess) {
+                        syncedTokensByDevice[tv.deviceId] = currentToken
+                    } else if (res.exceptionOrNull() is CastAuthException) {
+                        handleAuthExpired(tv)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun tryAutoHealActiveTvIp(tv: SavedTvDevice) {
+        val found = udpScanner.probeOnce(timeoutMs = 1_100L)
+        val match = found.firstOrNull { it.deviceId == tv.deviceId } ?: return
+        if (match.host != tv.host || match.port != tv.port || match.name != tv.name) {
+            store.updateEndpoint(tv.deviceId, match.host, match.port, match.name)
+            if (_activeTv.value?.deviceId == tv.deviceId) {
+                _activeTv.value = store.findByDeviceId(tv.deviceId)
+                refreshStatus()
+            }
+        }
+    }
+
+    private suspend fun syncHistoryFromTv(tv: SavedTvDevice) {
+        val repo = local ?: return
+        client.fetchHistory(tv.host, tv.port, tv.pairToken)
+            .onSuccess { items ->
+                items.forEach { item ->
+                    repo.mergeRemoteHistoryAsync(item.toWatchHistoryEntry())
                 }
             }
     }

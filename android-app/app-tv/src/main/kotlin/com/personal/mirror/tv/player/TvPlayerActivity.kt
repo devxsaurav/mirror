@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Toast
@@ -30,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
@@ -57,13 +59,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -75,6 +83,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.personal.mirror.cast.CastControlAction
+import com.personal.mirror.cast.CastPairingUri
 import com.personal.mirror.cast.CastPlaybackStatus
 import com.personal.mirror.cast.CastTrackItem
 import com.personal.mirror.data.api.EpisodeItem
@@ -88,12 +97,16 @@ import com.personal.mirror.player.ExternalSubtitleTrack
 import com.personal.mirror.player.PlayRequest
 import com.personal.mirror.player.StreamingConfig
 import com.personal.mirror.player.SubtitleFetcher
+import com.personal.mirror.player.SubtitleStyle
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.player.VttCue
 import com.personal.mirror.tv.TvMirrorApp
+import com.personal.mirror.tv.acceleratedSeekDeltaMs
+import com.personal.mirror.tv.shouldAutoDismissOtpDialog
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvFilterChip
 import com.personal.mirror.tv.ui.components.TvFocusableSurface
+import com.personal.mirror.tv.ui.components.TvOtpDialog
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvMirrorTheme
 import kotlinx.coroutines.Job
@@ -123,17 +136,28 @@ class TvPlayerActivity : ComponentActivity() {
     private var isBuffering by mutableStateOf(false)
     private var isPlaying by mutableStateOf(false)
     private var errorMessage by mutableStateOf<String?>(null)
+    private var isOtpError by mutableStateOf(false)
     private var positionMs by mutableLongStateOf(0L)
     private var durationMs by mutableLongStateOf(0L)
 
     private var osdVisible by mutableStateOf(true)
     private var showTracksDrawer by mutableStateOf(false)
+    private var resizeMode by mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT)
     private var seekBadgeText by mutableStateOf<String?>(null)
     private var quickSeekBarVisible by mutableStateOf(false)
     private var seekAccumSec = 0
 
+    // In-player OTP recovery state (also auto-recovers when Phone syncs a fresh token)
+    private var showOtpDialog by mutableStateOf(false)
+    private var tokenAtOtpError by mutableStateOf("")
+    private var otpImageUrl by mutableStateOf<String?>(null)
+    private var otpLoading by mutableStateOf(false)
+    private var otpSubmitting by mutableStateOf(false)
+    private var otpError by mutableStateOf<String?>(null)
+
     private var audioTracks by mutableStateOf<List<TvTrackOption>>(emptyList())
     private var externalSubTracks by mutableStateOf<List<ExternalSubtitleTrack>>(emptyList())
+    private var subtitlesLoading by mutableStateOf(false)
     private var activeSubTrackId by mutableStateOf<String?>(null)
     private var activeSubCues by mutableStateOf<List<VttCue>>(emptyList())
     private var activeSubLines by mutableStateOf<List<String>>(emptyList())
@@ -153,12 +177,14 @@ class TvPlayerActivity : ComponentActivity() {
     private var hasAppliedInitialPrefs = false
     private var hasPreparedCurrentStream = false
     private var currentStreamReferer: String = ""
+    private var sessionAudioLangOverride: String = ""
+    private var sessionSubtitleLangOverride: String = ""
+    private var playerViewRef: PlayerView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app = TvMirrorApp.instance
         app.clearImageMemoryForPlayback()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         subtitleFetcher = SubtitleFetcher(app.streamHttpClient)
 
@@ -167,6 +193,12 @@ class TvPlayerActivity : ComponentActivity() {
             bandwidthMeter = app.bandwidthMeter,
             profile = app.streamingProfile,
         )
+        // Disable Media3's internal HLS text renderer — NetMirror's WebVTT segments lack
+        // X-TIMESTAMP-MAP and TvPlayerScreen renders external WebVTT directly in Compose.
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .build()
         exoPlayer = player
         attachPlayerListener(player)
 
@@ -177,12 +209,17 @@ class TvPlayerActivity : ComponentActivity() {
         }
 
         startPlayback(initialReq)
-        startTickerLoop()
-        observeCastCommands()
+        startForegroundLoops()
 
         setContent {
             TvMirrorTheme {
                 val trackPrefs by app.prefs.trackPrefs.collectAsState()
+                val castRunning by app.castController.isRunning.collectAsState()
+                val currentPin by app.castController.currentPin.collectAsState()
+                val boundPort by app.castController.boundPort.collectAsState()
+                val lanAddresses by app.castController.lanAddresses.collectAsState()
+                val tvDeviceName by app.castController.deviceName.collectAsState()
+
                 TvPlayerScreen(
                     player = player,
                     request = currentRequest,
@@ -190,20 +227,26 @@ class TvPlayerActivity : ComponentActivity() {
                     isBuffering = isBuffering,
                     isPlaying = isPlaying,
                     errorMessage = errorMessage,
+                    isOtpError = isOtpError,
                     positionMs = positionMs,
                     durationMs = durationMs,
                     osdVisible = osdVisible,
                     quickSeekBarVisible = quickSeekBarVisible,
                     showTracksDrawer = showTracksDrawer,
+                    resizeMode = resizeMode,
+                    keepScreenOn = isPlaying || isLoading || isBuffering,
                     seekBadgeText = seekBadgeText,
                     subtitleLines = activeSubLines,
                     subtitleFontSp = trackPrefs.subtitleSize.fontSp,
+                    subtitleStyle = trackPrefs.subtitleStyle,
                     audioTracks = audioTracks,
                     subTracks = externalSubTracks,
+                    subtitlesLoading = subtitlesLoading,
                     activeSubTrackId = activeSubTrackId,
                     maxHeight = trackPrefs.maxHeight,
                     nextEpisode = nextEpisode,
                     upNextCountdown = upNextCountdown,
+                    onPlayerViewBound = { playerViewRef = it },
                     onTogglePlayPause = { togglePlayPause() },
                     onSeekDelta = { seekBy(it, showFullOsd = true) },
                     onOpenTracks = {
@@ -217,22 +260,109 @@ class TvPlayerActivity : ComponentActivity() {
                     onSelectAudio = { selectAudioTrack(it) },
                     onSelectSubtitle = { selectSubtitleTrack(it, persist = true) },
                     onSelectQuality = { applyMaxHeight(it) },
+                    onSelectResizeMode = { resizeMode = it },
                     onPlayNextNow = { playNextEpisode() },
                     onCancelUpNext = { cancelUpNext() },
+                    onOpenOtp = { openInPlayerOtp() },
                     onRetry = { currentRequest?.let { startPlayback(it.copy(startPositionMs = positionMs)) } },
                     onExit = { finish() },
                 )
+
+                if (showOtpDialog) {
+                    val lanAddr = lanAddresses.firstOrNull()?.let { ip ->
+                        if (boundPort > 0) "$ip:$boundPort" else ip
+                    } ?: "Same Wi-Fi"
+                    val pairingQrUrl = remember(castRunning, lanAddresses, boundPort, currentPin, tvDeviceName) {
+                        if (castRunning && lanAddresses.isNotEmpty() && boundPort > 0 && currentPin.length == 4) {
+                            CastPairingUri.buildQrUrl(
+                                hosts = lanAddresses,
+                                port = boundPort,
+                                pin = currentPin,
+                                deviceId = app.castController.store.deviceId,
+                                deviceName = tvDeviceName,
+                            )
+                        } else {
+                            ""
+                        }
+                    }
+                    TvOtpDialog(
+                        imageUrl = otpImageUrl,
+                        loadingImage = otpLoading,
+                        submitting = otpSubmitting,
+                        error = otpError,
+                        pairingPin = currentPin,
+                        pairingAddress = lanAddr,
+                        pairingQrUrl = pairingQrUrl,
+                        castRunning = castRunning,
+                        onRefreshImage = { loadOtpImage() },
+                        onSubmit = { code ->
+                            otpSubmitting = true
+                            otpError = null
+                            lifecycleScope.launch {
+                                runCatching { app.api.login(code) }
+                                    .onSuccess { token ->
+                                        app.prefs.saveToken(token)
+                                        showOtpDialog = false
+                                        isOtpError = false
+                                        errorMessage = null
+                                        currentRequest?.let { req ->
+                                            startPlayback(req.copy(startPositionMs = positionMs))
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        otpError = err.message ?: "Invalid OTP code"
+                                    }
+                                otpSubmitting = false
+                            }
+                        },
+                        onDismiss = { showOtpDialog = false },
+                    )
+                }
             }
+        }
+    }
+
+    private fun updateKeepScreenOn() {
+        val active = isPlaying || isLoading || isBuffering
+        if (active) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        playerViewRef?.keepScreenOn = active
+    }
+
+    private fun openInPlayerOtp() {
+        tokenAtOtpError = app.prefs.currentToken()
+        showOtpDialog = true
+        app.castController.refreshLanAddresses()
+        loadOtpImage()
+    }
+
+    private fun loadOtpImage() {
+        otpLoading = true
+        otpError = null
+        lifecycleScope.launch {
+            runCatching { app.api.loginImage() }
+                .onSuccess { otpImageUrl = it }
+                .onFailure { otpError = it.message ?: "Unable to fetch OTP image" }
+            otpLoading = false
         }
     }
 
     override fun onStart() {
         super.onStart()
         app.castController.isPlayerForeground = true
+        updateKeepScreenOn()
+        publishCastStatus()
     }
 
     override fun onStop() {
         app.castController.isPlayerForeground = false
+        saveProgressNow()
+        app.castController.clearPlaybackStatus()
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        playerViewRef?.keepScreenOn = false
         super.onStop()
     }
 
@@ -249,8 +379,10 @@ class TvPlayerActivity : ComponentActivity() {
         saveProgressNow()
         if (exoPlayer?.isPlaying == true) {
             exoPlayer?.pause()
+            isPlaying = false
             osdVisible = true
         }
+        updateKeepScreenOn()
     }
 
     override fun onDestroy() {
@@ -259,12 +391,16 @@ class TvPlayerActivity : ComponentActivity() {
         loadJob?.cancel()
         subtitleLoadJob?.cancel()
         upNextJob?.cancel()
+        playerViewRef = null
         exoPlayer?.release()
         exoPlayer = null
         super.onDestroy()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (showOtpDialog) {
+            return super.dispatchKeyEvent(event)
+        }
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
@@ -278,15 +414,17 @@ class TvPlayerActivity : ComponentActivity() {
                 }
                 KeyEvent.KEYCODE_MEDIA_PAUSE -> {
                     exoPlayer?.pause()
+                    isPlaying = false
+                    updateKeepScreenOn()
                     showOsdTemporarily()
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    seekBy(-10_000L, showFullOsd = osdVisible)
+                    seekBy(acceleratedSeekDeltaMs(-1, event.repeatCount), showFullOsd = osdVisible)
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    seekBy(10_000L, showFullOsd = osdVisible)
+                    seekBy(acceleratedSeekDeltaMs(1, event.repeatCount), showFullOsd = osdVisible)
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_NEXT -> {
@@ -321,13 +459,13 @@ class TvPlayerActivity : ComponentActivity() {
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (!osdVisible && !showTracksDrawer && upNextCountdown < 0 && errorMessage == null) {
-                        seekBy(-10_000L, showFullOsd = false)
+                        seekBy(acceleratedSeekDeltaMs(-1, event.repeatCount), showFullOsd = false)
                         return true
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     if (!osdVisible && !showTracksDrawer && upNextCountdown < 0 && errorMessage == null) {
-                        seekBy(10_000L, showFullOsd = false)
+                        seekBy(acceleratedSeekDeltaMs(1, event.repeatCount), showFullOsd = false)
                         return true
                     }
                 }
@@ -345,83 +483,138 @@ class TvPlayerActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun observeCastCommands() {
+    /**
+     * Runs the status ticker, cast control/play collectors, notifications, and OTP auto-recovery
+     * strictly while the player Activity is foreground (`STARTED`) so backgrounded players never
+     * leak ticker ticks or resume hidden audio on remote commands.
+     */
+    private fun startForegroundLoops() {
         lifecycleScope.launch {
-            app.castController.incomingControl.collect { cmd ->
-                when (cmd.action) {
-                    CastControlAction.PLAY -> {
-                        playFromCurrentOrRestart()
-                        showOsdTemporarily()
-                        publishCastStatus()
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    app.castController.incomingControl.collect { cmd ->
+                        handleCastControl(cmd)
                     }
-                    CastControlAction.PAUSE -> {
-                        exoPlayer?.pause()
-                        isPlaying = false
-                        showOsdTemporarily()
-                        publishCastStatus()
-                    }
-                    CastControlAction.TOGGLE_PLAY_PAUSE -> {
-                        togglePlayPause()
-                        publishCastStatus()
-                    }
-                    CastControlAction.SEEK -> {
-                        val player = exoPlayer
-                        val dur = player?.duration?.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMs
-                        val clamped = cmd.positionMs.coerceAtLeast(0L).let { pos ->
-                            if (dur > 0L) pos.coerceAtMost(dur) else pos
-                        }
-                        player?.seekTo(clamped)
-                        positionMs = clamped
-                        showOsdTemporarily()
-                        publishCastStatus()
-                    }
-                    CastControlAction.SEEK_DELTA -> {
-                        seekBy(cmd.deltaMs, showFullOsd = false)
-                        publishCastStatus()
-                    }
-                    CastControlAction.NEXT -> {
-                        if (nextEpisode != null) playNextEpisode()
-                    }
-                    CastControlAction.STOP -> {
+                }
+                launch {
+                    app.castController.incomingPlay.collect { cmd ->
                         saveProgressNow()
-                        finish()
+                        Toast.makeText(this@TvPlayerActivity, "Playing from Phone: ${cmd.title}", Toast.LENGTH_SHORT).show()
+                        startPlayback(cmd.toPlayRequest())
                     }
-                    CastControlAction.SET_AUDIO -> {
-                        val target = audioTracks.firstOrNull { "${it.groupIndex}:${it.trackIndex}" == cmd.value }
-                            ?: audioTracks.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, cmd.value) }
-                        if (target != null) {
-                            selectAudioTrack(target, persist = true)
-                            publishCastStatus()
-                        }
+                }
+                launch {
+                    app.castController.notifications.collect { msg ->
+                        Toast.makeText(this@TvPlayerActivity, msg, Toast.LENGTH_SHORT).show()
                     }
-                    CastControlAction.SET_SUBTITLE -> {
-                        if (cmd.value.isBlank() || cmd.value.equals("off", ignoreCase = true)) {
-                            selectSubtitleTrack(null, persist = true)
-                        } else {
-                            val target = externalSubTracks.firstOrNull { it.id == cmd.value }
-                                ?: externalSubTracks.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, cmd.value) }
-                            if (target != null) {
-                                selectSubtitleTrack(target, persist = true)
+                }
+                launch {
+                    app.prefs.userToken.collect { latestToken ->
+                        if (isOtpError && shouldAutoDismissOtpDialog(true, latestToken, tokenAtOtpError)) {
+                            showOtpDialog = false
+                            isOtpError = false
+                            errorMessage = null
+                            currentRequest?.let { req ->
+                                startPlayback(req.copy(startPositionMs = positionMs))
                             }
                         }
-                        publishCastStatus()
                     }
-                    CastControlAction.SET_QUALITY -> {
-                        val height = cmd.value.toIntOrNull()
-                        if (height != null && height in listOf(0, 480, 720, 1080)) {
-                            applyMaxHeight(height, persist = true)
-                            publishCastStatus()
+                }
+                launch {
+                    var ticks = 0
+                    while (isActive) {
+                        val player = exoPlayer
+                        if (player != null) {
+                            val pos = player.currentPosition.coerceAtLeast(0L)
+                            val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMs
+                            positionMs = pos
+                            if (dur > 0L) durationMs = dur
+                            if (activeSubCues.isNotEmpty()) {
+                                activeSubLines = com.personal.mirror.player.WebVttParser.activeCuesAt(activeSubCues, pos)
+                            } else if (activeSubLines.isNotEmpty()) {
+                                activeSubLines = emptyList()
+                            }
+                            if (ticks % 4 == 0) {
+                                publishCastStatus()
+                            }
+                            if (ticks > 0 && ticks % 40 == 0 && player.isPlaying) {
+                                saveProgressNow()
+                            }
                         }
+                        ticks++
+                        delay(250L)
                     }
                 }
             }
         }
+    }
 
-        lifecycleScope.launch {
-            app.castController.incomingPlay.collect { cmd ->
+    private fun handleCastControl(cmd: com.personal.mirror.cast.CastControlCommand) {
+        when (cmd.action) {
+            CastControlAction.PLAY -> {
+                playFromCurrentOrRestart()
+                showOsdTemporarily()
+                publishCastStatus()
+            }
+            CastControlAction.PAUSE -> {
+                exoPlayer?.pause()
+                isPlaying = false
+                updateKeepScreenOn()
+                showOsdTemporarily()
+                publishCastStatus()
+            }
+            CastControlAction.TOGGLE_PLAY_PAUSE -> {
+                togglePlayPause()
+                publishCastStatus()
+            }
+            CastControlAction.SEEK -> {
+                val player = exoPlayer
+                val dur = player?.duration?.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMs
+                val clamped = cmd.positionMs.coerceAtLeast(0L).let { pos ->
+                    if (dur > 0L) pos.coerceAtMost(dur) else pos
+                }
+                player?.seekTo(clamped)
+                positionMs = clamped
+                showOsdTemporarily()
+                publishCastStatus()
+            }
+            CastControlAction.SEEK_DELTA -> {
+                seekBy(cmd.deltaMs, showFullOsd = false)
+                publishCastStatus()
+            }
+            CastControlAction.NEXT -> {
+                if (nextEpisode != null) playNextEpisode()
+            }
+            CastControlAction.STOP -> {
                 saveProgressNow()
-                Toast.makeText(this@TvPlayerActivity, "Playing from Phone: ${cmd.title}", Toast.LENGTH_SHORT).show()
-                startPlayback(cmd.toPlayRequest())
+                finish()
+            }
+            CastControlAction.SET_AUDIO -> {
+                val target = audioTracks.firstOrNull { "${it.groupIndex}:${it.trackIndex}" == cmd.value }
+                    ?: audioTracks.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, cmd.value) }
+                if (target != null) {
+                    selectAudioTrack(target, persist = true)
+                    publishCastStatus()
+                }
+            }
+            CastControlAction.SET_SUBTITLE -> {
+                if (cmd.value.isBlank() || cmd.value.equals("off", ignoreCase = true)) {
+                    selectSubtitleTrack(null, persist = true)
+                } else {
+                    val target = externalSubTracks.firstOrNull { it.id == cmd.value }
+                        ?: externalSubTracks.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, cmd.value) }
+                    if (target != null) {
+                        selectSubtitleTrack(target, persist = true)
+                    }
+                }
+                publishCastStatus()
+            }
+            CastControlAction.SET_QUALITY -> {
+                val height = cmd.value.toIntOrNull()
+                if (height != null && height in listOf(0, 480, 720, 1080)) {
+                    applyMaxHeight(height, persist = true)
+                    publishCastStatus()
+                }
             }
         }
     }
@@ -434,14 +627,19 @@ class TvPlayerActivity : ComponentActivity() {
         currentRequest = req
         isLoading = true
         errorMessage = null
+        isOtpError = false
+        showOtpDialog = false
         hasAppliedInitialPrefs = false
         hasPreparedCurrentStream = false
         currentStreamReferer = ""
+        sessionAudioLangOverride = req.audioLangOverride
+        sessionSubtitleLangOverride = req.subtitleLangOverride
         if (!isRecovery) {
             recoveryAttempts = 0
         }
         audioTracks = emptyList()
         externalSubTracks = emptyList()
+        subtitlesLoading = false
         activeSubTrackId = null
         activeSubCues = emptyList()
         activeSubLines = emptyList()
@@ -450,10 +648,16 @@ class TvPlayerActivity : ComponentActivity() {
         positionMs = req.startPositionMs
         durationMs = 0L
         showOsdTemporarily()
+        updateKeepScreenOn()
 
         val player = exoPlayer ?: return
         player.stop()
         player.clearMediaItems()
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .build()
 
         applyMaxHeight(app.prefs.currentTrackPrefs().maxHeight, persist = false)
         publishCastStatus()
@@ -484,14 +688,23 @@ class TvPlayerActivity : ComponentActivity() {
                 player.prepare()
                 player.playWhenReady = true
                 isLoading = false
+                updateKeepScreenOn()
 
                 // Load external WebVTT subtitles asynchronously
                 launch {
+                    subtitlesLoading = true
                     val tracks = subtitleFetcher.fetchTracksFromMaster(stream.url, referer, cfg.userAgent)
                     externalSubTracks = tracks
+                    subtitlesLoading = false
                     val prefs = app.prefs.currentTrackPrefs()
-                    if (!prefs.subtitlesOff && tracks.isNotEmpty()) {
-                        val preferred = prefs.preferredSubtitle
+                    val subOverride = sessionSubtitleLangOverride.trim()
+                    val subsOff = when {
+                        subOverride.equals("off", ignoreCase = true) -> true
+                        subOverride.isNotEmpty() -> false
+                        else -> prefs.subtitlesOff
+                    }
+                    if (!subsOff && tracks.isNotEmpty()) {
+                        val preferred = subOverride.takeIf { it.isNotEmpty() } ?: prefs.preferredSubtitle
                         val match = tracks.firstOrNull { t ->
                             preferred != null && TrackLogic.matchesLanguage(t.lang, t.label, preferred)
                         } ?: tracks.firstOrNull { it.isDefault } ?: tracks.first()
@@ -501,10 +714,15 @@ class TvPlayerActivity : ComponentActivity() {
                 }
             }.onFailure { err ->
                 isLoading = false
-                errorMessage = when (err) {
-                    is NetMirrorException.NoToken -> "Playback token missing or expired. Enter OTP in Settings or tap \"Sync Login Token\" in Mirror Mobile."
-                    else -> err.message ?: "Unable to resolve video stream"
+                if (err is NetMirrorException.NoToken) {
+                    isOtpError = true
+                    tokenAtOtpError = app.prefs.currentToken()
+                    errorMessage = "Playback token missing or expired. Sign in below or tap \"Sync Login Token\" on Mirror Mobile."
+                } else {
+                    isOtpError = false
+                    errorMessage = err.message ?: "Unable to resolve video stream"
                 }
+                updateKeepScreenOn()
                 publishCastStatus()
             }
         }
@@ -521,6 +739,7 @@ class TvPlayerActivity : ComponentActivity() {
                 episodeTitle = localNext.title,
                 stillUrl = localNext.still,
             )
+            publishCastStatus()
             return
         }
         when (
@@ -540,6 +759,7 @@ class TvPlayerActivity : ComponentActivity() {
             }
             else -> nextEpisode = null
         }
+        publishCastStatus()
     }
 
     private fun attachPlayerListener(player: ExoPlayer) {
@@ -562,11 +782,18 @@ class TvPlayerActivity : ComponentActivity() {
                             osdVisible = true
                         }
                     }
+                    updateKeepScreenOn()
                     publishCastStatus()
                 }
 
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
+                    updateKeepScreenOn()
+                    if (playing && osdVisible && !showTracksDrawer && upNextCountdown < 0 && errorMessage == null) {
+                        // Restart OSD auto-hide timer once actual playback starts so OSD never stays
+                        // stuck on screen after a >4.5s initial stream load/buffer.
+                        showOsdTemporarily()
+                    }
                     publishCastStatus()
                 }
 
@@ -589,8 +816,10 @@ class TvPlayerActivity : ComponentActivity() {
                     }
                     isLoading = false
                     isBuffering = false
+                    isOtpError = false
                     errorMessage = error.message ?: "Playback error (${error.errorCodeName})"
                     osdVisible = true
+                    updateKeepScreenOn()
                     publishCastStatus()
                 }
             },
@@ -633,7 +862,8 @@ class TvPlayerActivity : ComponentActivity() {
 
         if (!hasAppliedInitialPrefs && options.size > 1) {
             hasAppliedInitialPrefs = true
-            val prefAudio = app.prefs.currentTrackPrefs().preferredAudio
+            val prefAudio = sessionAudioLangOverride.trim().takeIf { it.isNotEmpty() }
+                ?: app.prefs.currentTrackPrefs().preferredAudio
             if (prefAudio != null) {
                 val match = options.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, prefAudio) }
                 if (match != null && !match.selected) {
@@ -699,6 +929,7 @@ class TvPlayerActivity : ComponentActivity() {
         }
         player.play()
         isPlaying = true
+        updateKeepScreenOn()
     }
 
     private fun togglePlayPause() {
@@ -706,6 +937,7 @@ class TvPlayerActivity : ComponentActivity() {
         if (player.isPlaying) {
             player.pause()
             isPlaying = false
+            updateKeepScreenOn()
         } else {
             playFromCurrentOrRestart()
         }
@@ -797,41 +1029,15 @@ class TvPlayerActivity : ComponentActivity() {
         )
     }
 
-    private fun startTickerLoop() {
-        lifecycleScope.launch {
-            var ticks = 0
-            while (isActive) {
-                val player = exoPlayer
-                if (player != null) {
-                    val pos = player.currentPosition.coerceAtLeast(0L)
-                    val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMs
-                    positionMs = pos
-                    if (dur > 0L) durationMs = dur
-                    if (activeSubCues.isNotEmpty()) {
-                        activeSubLines = com.personal.mirror.player.WebVttParser.activeCuesAt(activeSubCues, pos)
-                    } else if (activeSubLines.isNotEmpty()) {
-                        activeSubLines = emptyList()
-                    }
-                    if (ticks % 4 == 0) {
-                        publishCastStatus()
-                    }
-                    if (ticks > 0 && ticks % 40 == 0 && player.isPlaying) {
-                        saveProgressNow()
-                    }
-                }
-                ticks++
-                delay(250L)
-            }
-        }
-    }
-
     private fun publishCastStatus() {
+        if (!app.castController.isPlayerForeground) return
         val req = currentRequest
         if (req == null) {
             app.castController.clearPlaybackStatus()
             return
         }
         val state = when {
+            isOtpError -> CastPlaybackStatus.STATE_OTP_REQUIRED
             errorMessage != null -> CastPlaybackStatus.STATE_ERROR
             isLoading || isBuffering -> CastPlaybackStatus.STATE_BUFFERING
             isPlaying -> CastPlaybackStatus.STATE_PLAYING
@@ -927,6 +1133,8 @@ class TvPlayerActivity : ComponentActivity() {
         private const val EXTRA_STILL_URL = "still_url"
         private const val EXTRA_START_POS = "start_pos"
         private const val EXTRA_QUEUE_JSON = "queue_json"
+        private const val EXTRA_AUDIO_OVERRIDE = "audio_override"
+        private const val EXTRA_SUB_OVERRIDE = "sub_override"
 
         fun createIntent(context: Context, req: PlayRequest): Intent =
             Intent(context, TvPlayerActivity::class.java).apply {
@@ -943,6 +1151,8 @@ class TvPlayerActivity : ComponentActivity() {
                 putExtra(EXTRA_EPISODE_TITLE, req.episodeTitle)
                 putExtra(EXTRA_STILL_URL, req.stillUrl)
                 putExtra(EXTRA_START_POS, req.startPositionMs)
+                if (req.audioLangOverride.isNotBlank()) putExtra(EXTRA_AUDIO_OVERRIDE, req.audioLangOverride)
+                if (req.subtitleLangOverride.isNotBlank()) putExtra(EXTRA_SUB_OVERRIDE, req.subtitleLangOverride)
                 if (req.queue.isNotEmpty()) {
                     val arr = JSONArray()
                     req.queue.forEach { ep ->
@@ -1003,6 +1213,8 @@ class TvPlayerActivity : ComponentActivity() {
                 stillUrl = intent.getStringExtra(EXTRA_STILL_URL).orEmpty(),
                 startPositionMs = intent.getLongExtra(EXTRA_START_POS, 0L).coerceAtLeast(0L),
                 queue = queue,
+                audioLangOverride = intent.getStringExtra(EXTRA_AUDIO_OVERRIDE).orEmpty(),
+                subtitleLangOverride = intent.getStringExtra(EXTRA_SUB_OVERRIDE).orEmpty(),
             )
         }
     }
@@ -1017,20 +1229,26 @@ private fun TvPlayerScreen(
     isBuffering: Boolean,
     isPlaying: Boolean,
     errorMessage: String?,
+    isOtpError: Boolean,
     positionMs: Long,
     durationMs: Long,
     osdVisible: Boolean,
     quickSeekBarVisible: Boolean,
     showTracksDrawer: Boolean,
+    resizeMode: Int,
+    keepScreenOn: Boolean,
     seekBadgeText: String?,
     subtitleLines: List<String>,
     subtitleFontSp: Float,
+    subtitleStyle: SubtitleStyle,
     audioTracks: List<TvTrackOption>,
     subTracks: List<ExternalSubtitleTrack>,
+    subtitlesLoading: Boolean,
     activeSubTrackId: String?,
     maxHeight: Int,
     nextEpisode: NextEpisodeRef?,
     upNextCountdown: Int,
+    onPlayerViewBound: (PlayerView) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekDelta: (Long) -> Unit,
     onOpenTracks: () -> Unit,
@@ -1038,8 +1256,10 @@ private fun TvPlayerScreen(
     onSelectAudio: (TvTrackOption) -> Unit,
     onSelectSubtitle: (ExternalSubtitleTrack?) -> Unit,
     onSelectQuality: (Int) -> Unit,
+    onSelectResizeMode: (Int) -> Unit,
     onPlayNextNow: () -> Unit,
     onCancelUpNext: () -> Unit,
+    onOpenOtp: () -> Unit,
     onRetry: () -> Unit,
     onExit: () -> Unit,
 ) {
@@ -1062,47 +1282,80 @@ private fun TvPlayerScreen(
                 PlayerView(ctx).apply {
                     this.player = player
                     useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    subtitleView?.visibility = View.GONE
+                    this.resizeMode = resizeMode
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
-                    keepScreenOn = true
+                    this.keepScreenOn = keepScreenOn
+                    onPlayerViewBound(this)
                 }
+            },
+            update = { view ->
+                if (view.resizeMode != resizeMode) view.resizeMode = resizeMode
+                if (view.keepScreenOn != keepScreenOn) view.keepScreenOn = keepScreenOn
             },
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Subtitles overlay (10-foot legible)
+        // Subtitles overlay (10-foot legible, preserves italic/bold spans & honors subtitleStyle)
         if (subtitleLines.isNotEmpty()) {
+            val subBottomPad = when {
+                osdVisible -> 136.dp
+                quickSeekBarVisible -> 76.dp
+                else -> 40.dp
+            }
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = if (osdVisible) 136.dp else 40.dp, start = 64.dp, end = 64.dp),
+                    .padding(bottom = subBottomPad, start = 64.dp, end = 64.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 subtitleLines.forEach { rawLine ->
-                    val cleaned = TrackLogic.parseCueSpans(rawLine).joinToString("") { it.text }
-                    if (cleaned.isNotBlank()) {
-                        Text(
-                            text = cleaned,
-                            fontSize = (subtitleFontSp * 1.25f).sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White,
-                            textAlign = TextAlign.Center,
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                shadow = Shadow(
-                                    color = Color.Black,
-                                    offset = Offset(2f, 2f),
-                                    blurRadius = 6f,
+                    val spans = TrackLogic.parseCueSpans(rawLine)
+                    if (spans.isNotEmpty()) {
+                        val styled = buildAnnotatedString {
+                            spans.forEach { sp ->
+                                withStyle(
+                                    SpanStyle(
+                                        fontStyle = if (sp.italic) FontStyle.Italic else FontStyle.Normal,
+                                        fontWeight = if (sp.bold) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                ) {
+                                    append(sp.text)
+                                }
+                            }
+                        }
+                        if (styled.text.isNotBlank()) {
+                            val bgModifier = when (subtitleStyle) {
+                                SubtitleStyle.SHADOW -> Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                SubtitleStyle.PILL -> Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color(0x99000000))
+                                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                                SubtitleStyle.BOX -> Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xCC000000))
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                            }
+                            Text(
+                                text = styled,
+                                fontSize = (subtitleFontSp * 1.25f).sp,
+                                color = Color.White,
+                                textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    shadow = Shadow(
+                                        color = Color.Black,
+                                        offset = Offset(2f, 2f),
+                                        blurRadius = if (subtitleStyle == SubtitleStyle.SHADOW) 8f else 5f,
+                                    ),
                                 ),
-                            ),
-                            modifier = Modifier
-                                .padding(vertical = 2.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0x88000000))
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                        )
+                                modifier = Modifier
+                                    .padding(vertical = 2.dp)
+                                    .then(bgModifier),
+                            )
+                        }
                     }
                 }
             }
@@ -1174,8 +1427,8 @@ private fun TvPlayerScreen(
 
         // Error Overlay
         if (errorMessage != null) {
-            val retryFocus = remember { FocusRequester() }
-            LaunchedEffect(errorMessage) { runCatching { retryFocus.requestFocus() } }
+            val primaryErrorFocus = remember { FocusRequester() }
+            LaunchedEffect(errorMessage, isOtpError) { runCatching { primaryErrorFocus.requestFocus() } }
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -1187,19 +1440,33 @@ private fun TvPlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Playback Unavailable", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    text = if (isOtpError) "Session Expired" else "Playback Unavailable",
+                    style = MaterialTheme.typography.headlineMedium,
+                )
                 Text(
                     text = errorMessage,
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvActionButton(
-                        label = "Retry",
-                        primary = true,
-                        onClick = onRetry,
-                        modifier = Modifier.focusRequester(retryFocus),
-                    )
+                    if (isOtpError) {
+                        TvActionButton(
+                            label = "Sign In / OTP",
+                            icon = Icons.Rounded.Key,
+                            primary = true,
+                            onClick = onOpenOtp,
+                            modifier = Modifier.focusRequester(primaryErrorFocus),
+                        )
+                        TvActionButton(label = "Retry", onClick = onRetry)
+                    } else {
+                        TvActionButton(
+                            label = "Retry",
+                            primary = true,
+                            onClick = onRetry,
+                            modifier = Modifier.focusRequester(primaryErrorFocus),
+                        )
+                    }
                     TvActionButton(label = "Exit Player", onClick = onExit)
                 }
             }
@@ -1307,7 +1574,7 @@ private fun TvPlayerScreen(
                     ) {
                         Text(TrackLogic.formatTimeMs(positionMs), style = MaterialTheme.typography.labelMedium)
                         Text(
-                            text = "◀ / ▶ Seek 10s · OK Pause",
+                            text = "Back Hide Controls · When hidden: ◀/▶ Seek · Hold Fast-Seek · OK Pause",
                             style = MaterialTheme.typography.labelSmall,
                             color = TvColors.TextTertiary,
                         )
@@ -1404,6 +1671,24 @@ private fun TvPlayerScreen(
                         }
                     }
 
+                    item(key = "aspect_hdr") {
+                        Text("Aspect Ratio", style = MaterialTheme.typography.titleMedium)
+                    }
+                    item(key = "aspect_row") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                AspectRatioFrameLayout.RESIZE_MODE_FIT to "Fit",
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Zoom",
+                            ).forEach { (mode, lbl) ->
+                                TvFilterChip(
+                                    label = lbl,
+                                    selected = resizeMode == mode,
+                                    onClick = { onSelectResizeMode(mode) },
+                                )
+                            }
+                        }
+                    }
+
                     if (audioTracks.isNotEmpty()) {
                         item(key = "audio_hdr") {
                             Text("Audio Track", style = MaterialTheme.typography.titleMedium)
@@ -1447,6 +1732,23 @@ private fun TvPlayerScreen(
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            )
+                        }
+                    }
+                    if (subtitlesLoading && subTracks.isEmpty()) {
+                        item(key = "sub_loading") {
+                            Text(
+                                text = "Loading subtitles…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TvColors.TextTertiary,
+                            )
+                        }
+                    } else if (subTracks.isEmpty()) {
+                        item(key = "sub_empty") {
+                            Text(
+                                text = "No external subtitles available for this stream.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TvColors.TextTertiary,
                             )
                         }
                     }

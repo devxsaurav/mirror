@@ -130,6 +130,7 @@ private fun TvRoot() {
     val tvDeviceName by app.castController.deviceName.collectAsState()
 
     var showOtpDialog by remember { mutableStateOf(false) }
+    var tokenAtOtpOpen by remember { mutableStateOf("") }
     var pendingPlay by remember { mutableStateOf<PlayRequest?>(null) }
     var otpImageUrl by remember { mutableStateOf<String?>(null) }
     var otpLoading by remember { mutableStateOf(false) }
@@ -148,6 +149,7 @@ private fun TvRoot() {
     }
 
     fun requestOtp(forPlay: PlayRequest? = null) {
+        tokenAtOtpOpen = app.prefs.currentToken()
         pendingPlay = forPlay
         showOtpDialog = true
         app.castController.refreshLanAddresses()
@@ -162,9 +164,11 @@ private fun TvRoot() {
         context.startActivity(TvPlayerActivity.createIntent(context, req))
     }
 
-    // Auto-unlock OTP dialog and resume pending playback the moment Mirror Mobile syncs a token!
+    // Auto-unlock OTP dialog and resume pending playback the moment Mirror Mobile syncs a NEW token!
+    // Comparing against tokenAtOtpOpen ensures "Refresh Session" (with an existing expired token)
+    // does not immediately self-dismiss before the user can verify or sync a fresh token.
     LaunchedEffect(showOtpDialog, userToken) {
-        if (showOtpDialog && userToken.isNotBlank()) {
+        if (shouldAutoDismissOtpDialog(showOtpDialog, userToken, tokenAtOtpOpen)) {
             showOtpDialog = false
             val toPlay = pendingPlay
             pendingPlay = null
@@ -289,7 +293,64 @@ private fun TvRoot() {
             )
             return
         }
-        detailStack.add(TvDetailRoute(entry.ott, entry.titleId))
+        if (entry.seriesFinished) {
+            detailStack.add(TvDetailRoute(entry.ott, entry.titleId))
+            return
+        }
+        scope.launch {
+            when (
+                val res = resolveNextEpisodeFromApi(
+                    api = app.api,
+                    ott = entry.ott,
+                    titleId = entry.titleId,
+                    lastSeasonId = entry.lastSeasonId,
+                    lastSeasonNum = entry.lastSeasonNum,
+                    lastContentId = entry.lastContentId,
+                    lastEpisodeNum = entry.lastEpisodeNum,
+                )
+            ) {
+                is NextEpisodeResolution.Next -> {
+                    app.local.updateNextEpisodeAsync(
+                        ott = entry.ott,
+                        titleId = entry.titleId,
+                        expectedLastContentId = entry.lastContentId,
+                        next = res.ref,
+                        seriesFinished = false,
+                    )
+                    launchPlayer(
+                        PlayRequest(
+                            ott = entry.ott,
+                            titleId = entry.titleId,
+                            title = entry.title,
+                            isSeries = true,
+                            poster = entry.poster,
+                            backdrop = entry.backdrop,
+                            contentId = res.ref.contentId,
+                            seasonId = res.ref.seasonId,
+                            seasonNum = res.ref.seasonNum,
+                            episodeNum = res.ref.episodeNum,
+                            episodeTitle = res.ref.episodeTitle,
+                            stillUrl = res.ref.stillUrl.ifBlank { entry.backdrop.ifBlank { entry.poster } },
+                            startPositionMs = 0L,
+                            queue = res.queue,
+                        ),
+                    )
+                }
+                NextEpisodeResolution.SeriesFinished -> {
+                    app.local.updateNextEpisodeAsync(
+                        ott = entry.ott,
+                        titleId = entry.titleId,
+                        expectedLastContentId = entry.lastContentId,
+                        next = null,
+                        seriesFinished = true,
+                    )
+                    detailStack.add(TvDetailRoute(entry.ott, entry.titleId))
+                }
+                NextEpisodeResolution.Unknown -> {
+                    detailStack.add(TvDetailRoute(entry.ott, entry.titleId))
+                }
+            }
+        }
     }
 
     val railFocusRequesters = remember {

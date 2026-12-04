@@ -7,7 +7,7 @@ val resolvedVersionName = (project.findProperty("mirrorVersionName") as String?)
     ?.trim()
     ?.removePrefix("v")
     ?.ifEmpty { null }
-    ?: "0.2.2"
+    ?: "0.3.0"
 
 val resolvedVersionCode = (project.findProperty("mirrorVersionCode") as String?)
     ?.trim()
@@ -34,7 +34,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            manifestPlaceholders["appLabel"] = "Mirror Dev"
+        }
         release {
+            manifestPlaceholders["appLabel"] = "Mirror"
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

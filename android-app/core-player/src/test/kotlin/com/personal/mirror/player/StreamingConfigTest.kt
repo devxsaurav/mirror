@@ -53,4 +53,14 @@ class StreamingConfigTest {
         assertFalse(standardTv.prioritizeTimeOverSizeThresholds)
         assertTrue(standardTv.targetBufferBytes > lowRam.targetBufferBytes)
     }
+
+    @Test
+    fun resetsGoldfishDecodersOnResolutionChangeOnly() {
+        assertTrue(StreamingConfig.needsResolutionChangeCodecReset("c2.goldfish.h264.decoder"))
+        assertTrue(StreamingConfig.needsResolutionChangeCodecReset("c2.goldfish.hevc.decoder"))
+        assertTrue(StreamingConfig.needsResolutionChangeCodecReset("OMX.goldfish.h264.decoder"))
+        assertFalse(StreamingConfig.needsResolutionChangeCodecReset("c2.qti.avc.decoder"))
+        assertFalse(StreamingConfig.needsResolutionChangeCodecReset("c2.android.avc.decoder"))
+        assertFalse(StreamingConfig.needsResolutionChangeCodecReset(""))
+    }
 }
