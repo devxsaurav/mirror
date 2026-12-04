@@ -1,6 +1,7 @@
 import { memo } from "react";
 import {
   Bookmark,
+  Cast,
   Compass,
   Download,
   PanelLeftClose,
@@ -12,6 +13,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { formatTime } from "../api";
+import type { SavedTvDevice } from "../types";
 import { MirrorLogo } from "./MirrorLogo";
 
 export type NavTab = "discover" | "watchlist" | "downloads" | "search" | "settings";
@@ -38,6 +40,10 @@ interface SidebarProps {
   updateBadge?: "available" | "restart" | null;
   mpvStatus: MpvLiveStatus | null;
   onStopMpv: () => void;
+  activeTv: SavedTvDevice | null;
+  tvReachable: boolean;
+  tvPlaybackState: string;
+  onOpenTvRemote: () => void;
 }
 
 const IS_MAC =
@@ -58,6 +64,10 @@ export const Sidebar = memo(function Sidebar({
   updateBadge,
   mpvStatus,
   onStopMpv,
+  activeTv,
+  tvReachable,
+  tvPlaybackState,
+  onOpenTvRemote,
 }: SidebarProps) {
   const downloadBadge = isOffline
     ? offlineReadyCount || undefined
@@ -235,6 +245,86 @@ export const Sidebar = memo(function Sidebar({
             </span>
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={onOpenTvRemote}
+          title={
+            activeTv
+              ? `${activeTv.name} (${tvReachable ? "Connected" : "Offline"}) · ${IS_MAC ? "⌘T" : "Ctrl+T"}`
+              : `TV Remote (${IS_MAC ? "⌘T" : "Ctrl+T"})`
+          }
+          className={`btn-press relative w-full h-9 rounded-lg flex items-center overflow-hidden text-[13px] font-medium cursor-pointer ${
+            activeTv
+              ? "text-[#f4f4f6] bg-white/[0.045] hover:bg-white/[0.08]"
+              : "text-[#8a8a98] hover:text-[#f4f4f6] hover:bg-white/[0.035]"
+          }`}
+        >
+          <span className="w-10 h-full flex items-center justify-center shrink-0 relative">
+            <Cast
+              className={`h-4 w-4 transition-colors duration-150 ${
+                activeTv && tvReachable
+                  ? "text-[#e5a93b]"
+                  : activeTv
+                    ? "text-rose-400"
+                    : "text-[#636370]"
+              }`}
+            />
+            {activeTv && (
+              <span
+                className={`absolute top-2 right-2 h-1.5 w-1.5 rounded-full ${
+                  !tvReachable || tvPlaybackState === "error"
+                    ? "bg-rose-400"
+                    : tvPlaybackState === "playing" ||
+                        tvPlaybackState === "paused" ||
+                        tvPlaybackState === "buffering" ||
+                        tvPlaybackState === "otp_required"
+                      ? "bg-[#e5a93b]"
+                      : "bg-emerald-400"
+                }`}
+              />
+            )}
+          </span>
+          <span
+            aria-hidden={collapsed}
+            className={`${labelClass} flex-1 min-w-0 flex items-center justify-between gap-2 pr-2.5`}
+          >
+            <span className="truncate">{activeTv ? activeTv.name : "TV Remote"}</span>
+            {activeTv ? (
+              <span
+                className={`font-mono-num text-[10px] shrink-0 ${
+                  !tvReachable || tvPlaybackState === "error"
+                    ? "text-rose-300"
+                    : tvPlaybackState === "playing" ||
+                        tvPlaybackState === "buffering" ||
+                        tvPlaybackState === "otp_required"
+                      ? "text-[#e5a93b]"
+                      : tvPlaybackState === "paused"
+                        ? "text-[#8a8a98]"
+                        : "text-emerald-300/90"
+                }`}
+              >
+                {!tvReachable
+                  ? "Offline"
+                  : tvPlaybackState === "error"
+                    ? "Error"
+                    : tvPlaybackState === "otp_required"
+                      ? "Sign in"
+                      : tvPlaybackState === "buffering"
+                        ? "Loading"
+                        : tvPlaybackState === "playing"
+                          ? "Live"
+                          : tvPlaybackState === "paused"
+                            ? "Paused"
+                            : "Ready"}
+              </span>
+            ) : (
+              <kbd className="font-mono-num text-[10px] text-[#5c5c69] shrink-0">
+                {IS_MAC ? "⌘T" : "Ctrl T"}
+              </kbd>
+            )}
+          </span>
+        </button>
 
         <button
           type="button"

@@ -499,7 +499,7 @@ class TvPlayerActivity : ComponentActivity() {
                 launch {
                     app.castController.incomingPlay.collect { cmd ->
                         saveProgressNow()
-                        Toast.makeText(this@TvPlayerActivity, "Playing from Phone: ${cmd.title}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@TvPlayerActivity, "Playing from Remote: ${cmd.title}", Toast.LENGTH_SHORT).show()
                         startPlayback(cmd.toPlayRequest())
                     }
                 }
@@ -717,7 +717,7 @@ class TvPlayerActivity : ComponentActivity() {
                 if (err is NetMirrorException.NoToken) {
                     isOtpError = true
                     tokenAtOtpError = app.prefs.currentToken()
-                    errorMessage = "Playback token missing or expired. Sign in below or tap \"Sync Login Token\" on Mirror Mobile."
+                    errorMessage = "Playback token missing or expired. Sign in below or on your paired device."
                 } else {
                     isOtpError = false
                     errorMessage = err.message ?: "Unable to resolve video stream"

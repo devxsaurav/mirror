@@ -20,20 +20,25 @@ pub struct CacheStats {
     pub total_bytes: u64,
 }
 
+struct MemEntry {
+    bytes: Bytes,
+    ct: String,
+    last_used: AtomicU64,
+}
+
 #[derive(Default)]
 struct MemImageCache {
-    entries: HashMap<String, (Bytes, String, u64)>,
+    entries: HashMap<String, MemEntry>,
     total_bytes: usize,
-    tick: u64,
+    tick: AtomicU64,
 }
 
 impl MemImageCache {
-    fn get(&mut self, key: &str) -> Option<(Bytes, String)> {
-        self.tick = self.tick.wrapping_add(1);
-        let tick = self.tick;
-        let entry = self.entries.get_mut(key)?;
-        entry.2 = tick;
-        Some((entry.0.clone(), entry.1.clone()))
+    fn get(&self, key: &str) -> Option<(Bytes, String)> {
+        let entry = self.entries.get(key)?;
+        let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
+        entry.last_used.store(tick, Ordering::Relaxed);
+        Some((entry.bytes.clone(), entry.ct.clone()))
     }
 
     fn insert(&mut self, key: String, bytes: Bytes, ct: String) {
@@ -42,7 +47,7 @@ impl MemImageCache {
             return;
         }
         if let Some(old) = self.entries.remove(&key) {
-            self.total_bytes = self.total_bytes.saturating_sub(old.0.len());
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes.len());
         }
         while (self.entries.len() >= MAX_MEM_ENTRIES || self.total_bytes + size > MAX_MEM_BYTES)
             && !self.entries.is_empty()
@@ -50,19 +55,26 @@ impl MemImageCache {
             if let Some(oldest_key) = self
                 .entries
                 .iter()
-                .min_by_key(|(_, (_, _, t))| *t)
+                .min_by_key(|(_, e)| e.last_used.load(Ordering::Relaxed))
                 .map(|(k, _)| k.clone())
             {
                 if let Some(removed) = self.entries.remove(&oldest_key) {
-                    self.total_bytes = self.total_bytes.saturating_sub(removed.0.len());
+                    self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
                 }
             } else {
                 break;
             }
         }
-        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
         self.total_bytes += size;
-        self.entries.insert(key, (bytes, ct, self.tick));
+        self.entries.insert(
+            key,
+            MemEntry {
+                bytes,
+                ct,
+                last_used: AtomicU64::new(tick),
+            },
+        );
     }
 
     fn clear(&mut self) {
@@ -109,9 +121,9 @@ impl ImageCache {
     pub async fn get_or_fetch(&self, url: &str, bypass_cache: bool) -> Result<(Bytes, String), String> {
         let hex_key = Self::hash_key(url);
 
-        // 1. Hot in-memory cache hit (zero syscalls, zero disk I/O)
+        // 1. Hot in-memory cache hit (concurrent read lock, zero disk I/O)
         if !bypass_cache {
-            if let Ok(mut guard) = self.mem.write() {
+            if let Ok(guard) = self.mem.read() {
                 if let Some(hit) = guard.get(&hex_key) {
                     return Ok(hit);
                 }

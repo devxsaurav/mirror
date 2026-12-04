@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -17,7 +19,7 @@ const STREAM_UA: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::RwLock;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use url::Url;
 use uuid::Uuid;
 
@@ -38,8 +40,9 @@ pub struct ProxyState {
     pub client: Arc<NetMirrorClient>,
     pub db: Arc<AppDb>,
     pub images: Arc<ImageCache>,
-    pub sessions: Arc<RwLock<HashMap<String, StreamSession>>>,
-    pub local_subs: Arc<RwLock<HashMap<String, String>>>,
+    pub sessions: Arc<RwLock<HashMap<String, (StreamSession, u64)>>>,
+    pub local_subs: Arc<RwLock<HashMap<String, (String, u64)>>>,
+    seq: Arc<AtomicU64>,
     pub port: u16,
 }
 
@@ -50,13 +53,19 @@ impl ProxyState {
 
     pub async fn register_session(&self, session: StreamSession) -> (String, String) {
         let id = Uuid::new_v4().to_string();
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         {
             let mut guard = self.sessions.write().await;
-            // Keep session table bounded
-            if guard.len() > 64 {
-                guard.clear();
+            // Evict oldest sessions rather than clearing active ones
+            if guard.len() >= 64 {
+                let mut entries: Vec<(String, u64)> =
+                    guard.iter().map(|(k, (_, ts))| (k.clone(), *ts)).collect();
+                entries.sort_by_key(|(_, ts)| *ts);
+                for (old_k, _) in entries.into_iter().take(16) {
+                    guard.remove(&old_k);
+                }
             }
-            guard.insert(id.clone(), session);
+            guard.insert(id.clone(), (session, seq));
         }
         let local_master = format!("{}/hls/{}/master.m3u8", self.base_url(), id);
         (id, local_master)
@@ -69,7 +78,19 @@ impl ProxyState {
             content
         };
         let id = Uuid::new_v4().to_string();
-        self.local_subs.write().await.insert(id.clone(), vtt);
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut guard = self.local_subs.write().await;
+            if guard.len() >= 32 {
+                let mut entries: Vec<(String, u64)> =
+                    guard.iter().map(|(k, (_, ts))| (k.clone(), *ts)).collect();
+                entries.sort_by_key(|(_, ts)| *ts);
+                for (old_k, _) in entries.into_iter().take(8) {
+                    guard.remove(&old_k);
+                }
+            }
+            guard.insert(id.clone(), (vtt, seq));
+        }
         format!("{}/local-sub/{}.vtt", self.base_url(), id)
     }
 }
@@ -93,11 +114,21 @@ pub async fn start_proxy_server(
         images,
         sessions: Arc::new(RwLock::new(HashMap::new())),
         local_subs: Arc::new(RwLock::new(HashMap::new())),
+        seq: Arc::new(AtomicU64::new(1)),
         port,
     };
 
+    let allowed_origins = [
+        HeaderValue::from_static("tauri://localhost"),
+        HeaderValue::from_static("http://tauri.localhost"),
+        HeaderValue::from_static("https://tauri.localhost"),
+        HeaderValue::from_static("http://localhost:1420"),
+        HeaderValue::from_static("http://127.0.0.1:1420"),
+        HeaderValue::from_static("http://localhost:5173"),
+        HeaderValue::from_static("http://127.0.0.1:5173"),
+    ];
     let cors = CorsLayer::new()
-        .allow_origin(Any)
+        .allow_origin(AllowOrigin::list(allowed_origins))
         .allow_methods(Any)
         .allow_headers(Any);
 
@@ -144,7 +175,7 @@ async fn handle_master(
     State(state): State<ProxyState>,
     Path(session_id): Path<String>,
 ) -> Response {
-    let Some(mut sess) = state.sessions.read().await.get(&session_id).cloned() else {
+    let Some((mut sess, _)) = state.sessions.read().await.get(&session_id).cloned() else {
         return (StatusCode::NOT_FOUND, "unknown stream session").into_response();
     };
 
@@ -182,7 +213,7 @@ async fn handle_manifest(
     let Some(target) = decode_u(&q.u) else {
         return (StatusCode::BAD_REQUEST, "invalid url encoding").into_response();
     };
-    let Some(sess) = state.sessions.read().await.get(&session_id).cloned() else {
+    let Some((sess, _)) = state.sessions.read().await.get(&session_id).cloned() else {
         return (StatusCode::NOT_FOUND, "unknown stream session").into_response();
     };
 
@@ -248,7 +279,7 @@ async fn handle_segment(
         .read()
         .await
         .get(&session_id)
-        .map(|s| s.referer.clone())
+        .map(|(s, _)| s.referer.clone())
         .unwrap_or_else(|| STREAM_REFERER.to_string());
 
     let resp = match state
@@ -314,7 +345,7 @@ async fn handle_subtitle(
         .read()
         .await
         .get(&session_id)
-        .map(|s| s.referer.clone())
+        .map(|(s, _)| s.referer.clone())
         .unwrap_or_else(|| STREAM_REFERER.to_string());
 
     match fetch_text(&state.client, &target, &referer).await {
@@ -341,7 +372,7 @@ async fn handle_local_subtitle(
     Path(sub_id): Path<String>,
 ) -> Response {
     let key = sub_id.trim_end_matches(".vtt");
-    match state.local_subs.read().await.get(key).cloned() {
+    match state.local_subs.read().await.get(key).map(|(v, _)| v.clone()) {
         Some(vtt) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "text/vtt; charset=utf-8")],
@@ -352,10 +383,58 @@ async fn handle_local_subtitle(
     }
 }
 
+fn is_safe_public_http_url(raw: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.trim().to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return false;
+    }
+    let stripped = lower.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = stripped.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => {
+                !v4.is_loopback()
+                    && !v4.is_private()
+                    && !v4.is_link_local()
+                    && !v4.is_unspecified()
+                    && !v4.is_broadcast()
+                    && !v4.is_multicast()
+            }
+            IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                let is_ula = (seg0 & 0xfe00) == 0xfc00;
+                let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+                !v6.is_loopback()
+                    && !v6.is_unspecified()
+                    && !v6.is_multicast()
+                    && !is_ula
+                    && !is_link_local
+            }
+        };
+    }
+    true
+}
+
 async fn handle_image(State(state): State<ProxyState>, Query(q): Query<UrlQuery>) -> Response {
     let Some(target) = decode_u(&q.u) else {
         return (StatusCode::BAD_REQUEST, "invalid image url").into_response();
     };
+    if !is_safe_public_http_url(&target) {
+        return (StatusCode::FORBIDDEN, "disallowed image host").into_response();
+    }
     let bypass = q.nocache.unwrap_or(0) == 1;
     match state.images.get_or_fetch(&target, bypass).await {
         Ok((bytes, ct)) => {
@@ -420,6 +499,12 @@ async fn handle_offline_file(
                         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
                 }
             }
+        } else {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{file_size}"))
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
         }
     }
 
@@ -504,11 +589,12 @@ async fn try_refresh_session(
         master_url: resolved.url,
         referer: resolved.referer,
     };
+    let seq = state.seq.fetch_add(1, Ordering::Relaxed);
     state
         .sessions
         .write()
         .await
-        .insert(session_id.to_string(), updated.clone());
+        .insert(session_id.to_string(), (updated.clone(), seq));
     Some(updated)
 }
 

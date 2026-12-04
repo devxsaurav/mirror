@@ -36,6 +36,18 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -46,7 +58,6 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
     try {
       const status = await api.submitOtp(code.trim());
       onSuccess(status);
-      onClose();
     } catch (err) {
       setError(String(err));
     } finally {
@@ -56,20 +67,23 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
 
   return (
     <div
-      className="animate-backdrop fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+      className="animate-backdrop fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-4"
       onClick={onClose}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") onClose();
-      }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="otp-modal-title"
         className="animate-modal w-full max-w-[420px] rounded-xl surface-popover overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-3.5 border-b border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <KeyRound className="h-4 w-4 text-[#f4f4f6]" />
-            <h2 className="font-display text-[15px] font-semibold text-[#f4f4f6]">
+            <h2
+              id="otp-modal-title"
+              className="font-display text-[15px] font-semibold text-[#f4f4f6]"
+            >
               Playback verification
             </h2>
           </div>

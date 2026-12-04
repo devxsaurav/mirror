@@ -170,7 +170,7 @@ class TvCastController(
                     isSeries = command.isSeries,
                     poster = command.poster.ifBlank { command.backdrop },
                     backdrop = command.backdrop,
-                    errorMessage = "TV needs sign-in — confirm on your phone or enter OTP on TV.",
+                    errorMessage = "TV needs sign-in — sign in on your paired device or enter OTP on TV.",
                 )
             }
             _incomingPlay.tryEmit(command)
@@ -190,17 +190,18 @@ class TvCastController(
                 }
             }
             if (request.userToken.isNotBlank()) {
-                if (request.userToken != prefs.currentToken()) {
+                val tokenChanged = request.userToken != prefs.currentToken()
+                if (tokenChanged) {
                     prefs.saveToken(request.userToken)
                     changed = true
                 }
-                if (_playbackStatus.value.state == CastPlaybackStatus.STATE_OTP_REQUIRED) {
+                if (tokenChanged && _playbackStatus.value.state == CastPlaybackStatus.STATE_OTP_REQUIRED) {
                     _playbackStatus.value = CastPlaybackStatus(state = CastPlaybackStatus.STATE_IDLE)
                     changed = true
                 }
             }
             if (changed) {
-                _notifications.tryEmit("Session synced from phone")
+                _notifications.tryEmit("Session synced")
             }
         }
     }
