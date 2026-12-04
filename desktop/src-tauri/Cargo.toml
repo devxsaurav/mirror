@@ -1,6 +1,6 @@
 [package]
 name = "net-mirror-rust"
-version = "0.2.3"
+version = "0.3.0"
 description = "Cross-platform Rust desktop streaming client for NetMirror"
 authors = ["NetMirror Desktop"]
 edition = "2021"

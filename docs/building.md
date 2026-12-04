@@ -106,26 +106,29 @@ cd android-app
 ./gradlew testDebugUnitTest
 ```
 
-### Build Debug APK
+### Build Debug APKs (Mobile & Android TV)
 
 ```bash
 cd android-app
-./gradlew assembleDebug
+./gradlew :app:assembleDebug :app-tv:assembleDebug
 ```
 
-Output: `android-app/app/build/outputs/apk/debug/app-debug.apk`
+Outputs:
+- Mobile: `android-app/app/build/outputs/apk/debug/app-debug.apk`
+- Android TV: `android-app/app-tv/build/outputs/apk/debug/app-tv-debug.apk`
 
 Install onto a connected device or running emulator:
 
 ```bash
 adb install -r android-app/app/build/outputs/apk/debug/app-debug.apk
+adb install -r android-app/app-tv/build/outputs/apk/debug/app-tv-debug.apk
 ```
 
-### Build Release APK
+### Build Release APKs
 
 ```bash
 cd android-app
-./gradlew assembleRelease
+./gradlew :app:assembleRelease :app-tv:assembleRelease
 ```
 
 > **Note:** Release APKs require signing before installation on Android devices. Configure a local keystore outside of Git (never commit `.jks` or `.keystore` files).
@@ -141,7 +144,7 @@ GitHub Actions workflows in [`.github/workflows/`](../.github/workflows/) automa
 
 ### Publishing a New Release
 
-1. Bump versions in `desktop/package.json`, `desktop/src-tauri/Cargo.toml`, `desktop/src-tauri/tauri.conf.json`, and `android-app/app/build.gradle.kts` (`versionCode` and `versionName`).
+1. Bump versions in `desktop/package.json`, `desktop/src-tauri/Cargo.toml`, `desktop/src-tauri/tauri.conf.json`, `android-app/app/build.gradle.kts`, and `android-app/app-tv/build.gradle.kts` (`versionCode` and `versionName`), and update `CHANGELOG.md`.
 2. Commit and push a semver tag:
    ```bash
    git tag v0.3.0

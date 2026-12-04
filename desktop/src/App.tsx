@@ -1424,7 +1424,7 @@ export function App() {
           ) : nav === "settings" ? (
             <div key={viewKey} className="h-full w-full animate-view">
               <SettingsView
-                currentVersion={boot?.currentVersion ?? "0.2.0"}
+                currentVersion={boot?.currentVersion ?? "0.3.0"}
                 settings={settings}
                 cacheStats={boot?.cacheStats ?? { fileCount: 0, totalBytes: 0 }}
                 tokenStatus={tokenStatus}
