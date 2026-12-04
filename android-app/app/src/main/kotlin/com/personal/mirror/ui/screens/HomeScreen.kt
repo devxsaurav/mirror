@@ -92,6 +92,7 @@ fun HomeScreen(
     onResolveNextEpisode: (WatchHistoryEntry) -> Unit = {},
     onToggleHeroBookmark: (HeroSlide) -> Unit,
     onOpenSettings: () -> Unit,
+    hasUpdateBadge: Boolean = false,
     isTvConnected: Boolean = false,
     onOpenCast: () -> Unit = {},
     contentPadding: PaddingValues,
@@ -261,6 +262,7 @@ fun HomeScreen(
             isTvConnected = isTvConnected,
             onOpenCast = onOpenCast,
             onOpenSettings = onOpenSettings,
+            hasUpdateBadge = hasUpdateBadge,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth(),
@@ -320,6 +322,7 @@ private fun TopOttHeader(
     isTvConnected: Boolean,
     onOpenCast: () -> Unit,
     onOpenSettings: () -> Unit,
+    hasUpdateBadge: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -399,20 +402,32 @@ private fun TopOttHeader(
                 )
             }
 
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xCC131317))
-                    .border(0.75.dp, MirrorColors.Hairline, CircleShape),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = "Settings",
-                    tint = MirrorColors.TextPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
+            Box {
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC131317))
+                        .border(0.75.dp, MirrorColors.Hairline, CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = if (hasUpdateBadge) "Settings — update available" else "Settings",
+                        tint = MirrorColors.TextPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                if (hasUpdateBadge) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MirrorColors.Accent),
+                    )
+                }
             }
         }
     }
