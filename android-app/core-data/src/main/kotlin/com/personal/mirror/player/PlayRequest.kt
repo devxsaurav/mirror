@@ -18,4 +18,6 @@ data class PlayRequest(
     val stillUrl: String,
     val startPositionMs: Long,
     val queue: List<EpisodeItem> = emptyList(),
+    val audioLangOverride: String = "",
+    val subtitleLangOverride: String = "",
 )

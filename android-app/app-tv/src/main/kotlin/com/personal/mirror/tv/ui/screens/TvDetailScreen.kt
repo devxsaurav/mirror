@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,6 +64,7 @@ import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.resolveSeriesPrimaryCta
 import com.personal.mirror.player.PlayRequest
 import com.personal.mirror.player.TrackLogic
+import com.personal.mirror.tv.resolveQueueForSeriesCta
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvFilterChip
 import com.personal.mirror.tv.ui.components.TvFocusableSurface
@@ -90,6 +92,7 @@ fun TvDetailScreen(
     var detail by remember(ott, titleId) { mutableStateOf<TitleDetail?>(null) }
     var loading by remember(ott, titleId) { mutableStateOf(true) }
     var error by remember(ott, titleId) { mutableStateOf<String?>(null) }
+    var retryNonce by remember(ott, titleId) { mutableIntStateOf(0) }
 
     var selectedSeason by remember(ott, titleId) { mutableStateOf<SeasonInfo?>(null) }
     var episodes by remember(ott, titleId) { mutableStateOf<List<EpisodeItem>>(emptyList()) }
@@ -155,7 +158,7 @@ fun TvDetailScreen(
         }
     }
 
-    LaunchedEffect(ott, titleId) {
+    LaunchedEffect(ott, titleId, retryNonce) {
         loading = true
         error = null
         epProgressMap = local.getEpisodeProgressMap(ott, titleId)
@@ -190,18 +193,36 @@ fun TvDetailScreen(
     }
 
     if (error != null && detail == null) {
+        val retryFocus = remember { FocusRequester() }
+        LaunchedEffect(error) { runCatching { retryFocus.requestFocus() } }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(TvColors.Canvas),
             contentAlignment = Alignment.Center,
         ) {
-            TvStateMessage(
-                title = "Failed to load details",
-                subtitle = error.orEmpty(),
-                actionLabel = "Go Back",
-                onAction = onBack,
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TvStateMessage(
+                    title = "Failed to load details",
+                    subtitle = error.orEmpty(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvActionButton(
+                        label = "Retry",
+                        primary = true,
+                        onClick = { retryNonce++ },
+                        modifier = Modifier.focusRequester(retryFocus),
+                    )
+                    TvActionButton(
+                        label = "Go Back",
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        onClick = onBack,
+                    )
+                }
+            }
         }
         return
     }
@@ -279,14 +300,19 @@ fun TvDetailScreen(
         }
     }
 
+    val primaryCtaEnabled = !d.isSeries || seriesCta != null || episodes.isNotEmpty()
     val primaryCtaLabel = if (!d.isSeries) {
         if (historyEntry != null && historyEntry.positionMs > 15_000L && !TrackLogic.isCompleted(historyEntry.positionMs, historyEntry.durationMs)) {
             "Resume Movie"
         } else {
             "Play Movie"
         }
+    } else if (seriesCta != null) {
+        seriesCta.label
+    } else if (loadingEpisodes) {
+        "Loading Episodes…"
     } else {
-        seriesCta?.label ?: "Play Episode 1"
+        "Play Episode 1"
     }
 
     LazyColumn(
@@ -400,6 +426,7 @@ fun TvDetailScreen(
                             label = primaryCtaLabel,
                             icon = Icons.Rounded.PlayArrow,
                             primary = true,
+                            enabled = primaryCtaEnabled,
                             modifier = Modifier.focusRequester(primaryFocus),
                             onClick = {
                                 if (!d.isSeries) {
@@ -408,6 +435,11 @@ fun TvDetailScreen(
                                     val season = selectedSeason ?: d.seasons.firstOrNull()
                                     val cta = seriesCta
                                     if (cta != null) {
+                                        val matchingQueue = resolveQueueForSeriesCta(
+                                            selectedSeasonId = selectedSeason?.id,
+                                            ctaSeasonId = cta.seasonId,
+                                            loadedEpisodes = episodes,
+                                        )
                                         onPlay(
                                             PlayRequest(
                                                 ott = d.ott,
@@ -423,7 +455,7 @@ fun TvDetailScreen(
                                                 episodeTitle = cta.episodeTitle,
                                                 stillUrl = cta.stillUrl.ifBlank { d.backdrop },
                                                 startPositionMs = cta.startPositionMs,
-                                                queue = episodes,
+                                                queue = matchingQueue,
                                             ),
                                         )
                                     } else {

@@ -2,6 +2,7 @@ package com.personal.mirror.cast
 
 import com.personal.mirror.data.api.ApiConfig
 import com.personal.mirror.data.api.Ott
+import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.player.PlayRequest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -116,6 +117,8 @@ data class CastPlayCommand(
         episodeTitle = episodeTitle,
         stillUrl = stillUrl,
         startPositionMs = positionMs.coerceAtLeast(0L),
+        audioLangOverride = audioLang,
+        subtitleLangOverride = subtitleLang,
     )
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -419,5 +422,133 @@ data class CastPlaybackStatus(
             subtitleTracks = parseTrackList(obj.optJSONArray("subtitleTracks")),
             activeSubtitleId = obj.optString("activeSubtitleId", ""),
         )
+    }
+}
+
+data class CastHistoryItem(
+    val ott: Ott,
+    val titleId: String,
+    val title: String,
+    val isSeries: Boolean,
+    val poster: String,
+    val backdrop: String,
+    val lastContentId: String,
+    val lastSeasonId: String,
+    val lastSeasonNum: Int,
+    val lastEpisodeNum: Int,
+    val lastEpisodeTitle: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedAt: Long,
+    val nextContentId: String = "",
+    val nextSeasonId: String = "",
+    val nextSeasonNum: Int = 0,
+    val nextEpisodeNum: Int = 0,
+    val nextEpisodeTitle: String = "",
+    val nextStillUrl: String = "",
+    val seriesFinished: Boolean = false,
+) {
+    fun toWatchHistoryEntry(): WatchHistoryEntry = WatchHistoryEntry(
+        ott = ott,
+        titleId = titleId,
+        title = title,
+        isSeries = isSeries,
+        poster = poster,
+        backdrop = backdrop,
+        lastContentId = lastContentId,
+        lastSeasonId = lastSeasonId,
+        lastSeasonNum = lastSeasonNum,
+        lastEpisodeNum = lastEpisodeNum,
+        lastEpisodeTitle = lastEpisodeTitle,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        updatedAt = updatedAt,
+        nextContentId = nextContentId,
+        nextSeasonId = nextSeasonId,
+        nextSeasonNum = nextSeasonNum,
+        nextEpisodeNum = nextEpisodeNum,
+        nextEpisodeTitle = nextEpisodeTitle,
+        nextStillUrl = nextStillUrl,
+        seriesFinished = seriesFinished,
+    )
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("ott", ott.code)
+        put("titleId", titleId)
+        put("title", title)
+        put("isSeries", isSeries)
+        put("poster", poster)
+        put("backdrop", backdrop)
+        put("lastContentId", lastContentId)
+        put("lastSeasonId", lastSeasonId)
+        put("lastSeasonNum", lastSeasonNum)
+        put("lastEpisodeNum", lastEpisodeNum)
+        put("lastEpisodeTitle", lastEpisodeTitle)
+        put("positionMs", positionMs)
+        put("durationMs", durationMs)
+        put("updatedAt", updatedAt)
+        put("nextContentId", nextContentId)
+        put("nextSeasonId", nextSeasonId)
+        put("nextSeasonNum", nextSeasonNum)
+        put("nextEpisodeNum", nextEpisodeNum)
+        put("nextEpisodeTitle", nextEpisodeTitle)
+        put("nextStillUrl", nextStillUrl)
+        put("seriesFinished", seriesFinished)
+    }
+
+    companion object {
+        fun fromWatchHistoryEntry(e: WatchHistoryEntry): CastHistoryItem = CastHistoryItem(
+            ott = e.ott,
+            titleId = e.titleId,
+            title = e.title,
+            isSeries = e.isSeries,
+            poster = e.poster,
+            backdrop = e.backdrop,
+            lastContentId = e.lastContentId,
+            lastSeasonId = e.lastSeasonId,
+            lastSeasonNum = e.lastSeasonNum,
+            lastEpisodeNum = e.lastEpisodeNum,
+            lastEpisodeTitle = e.lastEpisodeTitle,
+            positionMs = e.positionMs,
+            durationMs = e.durationMs,
+            updatedAt = e.updatedAt,
+            nextContentId = e.nextContentId,
+            nextSeasonId = e.nextSeasonId,
+            nextSeasonNum = e.nextSeasonNum,
+            nextEpisodeNum = e.nextEpisodeNum,
+            nextEpisodeTitle = e.nextEpisodeTitle,
+            nextStillUrl = e.nextStillUrl,
+            seriesFinished = e.seriesFinished,
+        )
+
+        fun fromJson(obj: JSONObject): CastHistoryItem? {
+            val titleId = obj.optString("titleId", "").trim()
+            val lastContentId = obj.optString("lastContentId", "").trim()
+            val updatedAt = obj.optLong("updatedAt", 0L)
+            if (titleId.isBlank() || lastContentId.isBlank() || updatedAt <= 0L) return null
+            return CastHistoryItem(
+                ott = Ott.fromCode(obj.optString("ott", "nf")),
+                titleId = titleId,
+                title = obj.optString("title", ""),
+                isSeries = obj.optBoolean("isSeries", false),
+                poster = obj.optString("poster", ""),
+                backdrop = obj.optString("backdrop", ""),
+                lastContentId = lastContentId,
+                lastSeasonId = obj.optString("lastSeasonId", ""),
+                lastSeasonNum = obj.optInt("lastSeasonNum", 0),
+                lastEpisodeNum = obj.optInt("lastEpisodeNum", 0),
+                lastEpisodeTitle = obj.optString("lastEpisodeTitle", ""),
+                positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
+                durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+                updatedAt = updatedAt,
+                nextContentId = obj.optString("nextContentId", ""),
+                nextSeasonId = obj.optString("nextSeasonId", ""),
+                nextSeasonNum = obj.optInt("nextSeasonNum", 0),
+                nextEpisodeNum = obj.optInt("nextEpisodeNum", 0),
+                nextEpisodeTitle = obj.optString("nextEpisodeTitle", ""),
+                nextStillUrl = obj.optString("nextStillUrl", ""),
+                seriesFinished = obj.optBoolean("seriesFinished", false),
+            )
+        }
     }
 }

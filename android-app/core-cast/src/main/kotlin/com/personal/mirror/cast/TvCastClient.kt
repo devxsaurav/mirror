@@ -113,6 +113,29 @@ class TvCastClient(
         }
     }
 
+    suspend fun fetchHistory(
+        host: String,
+        port: Int,
+        pairToken: String,
+    ): Result<List<CastHistoryItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(buildUrl(host, port, "/v1/history"))
+                .header("Authorization", "Bearer $pairToken")
+                .get()
+                .build()
+            executeJson(req) { obj ->
+                val arr = obj.optJSONArray("items") ?: return@executeJson emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val itemObj = arr.optJSONObject(i) ?: continue
+                        CastHistoryItem.fromJson(itemObj)?.let(::add)
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun syncToken(
         host: String,
         port: Int,
@@ -149,21 +172,68 @@ class TvCastClient(
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
-        fun formatHostForUrl(rawHost: String): String {
+        /**
+         * Parses user-supplied host strings such as `192.168.1.42`, `192.168.1.42:8787`,
+         * `http://192.168.1.42:8787/`, `[fe80::1]:8787`, or `fe80::1%wlan0`.
+         * Returns `(cleanHost, resolvedPort)` or `null` if invalid.
+         */
+        fun parseHostAndPort(rawHost: String, defaultPort: Int = CastProtocol.DEFAULT_PORT): Pair<String, Int>? {
             var h = rawHost.trim()
                 .removePrefix("http://")
                 .removePrefix("https://")
                 .substringBefore('/')
                 .trim()
-            if (h.startsWith("[") && h.endsWith("]")) {
-                return h
+            if (h.isEmpty()) return null
+
+            // Bracketed IPv6 with optional :port -> [2001:db8::1]:8787
+            if (h.startsWith("[")) {
+                val endBracket = h.indexOf(']')
+                if (endBracket <= 1) return null
+                val ipv6 = h.substring(1, endBracket).substringBefore('%').trim()
+                if (ipv6.isEmpty()) return null
+                val tail = h.substring(endBracket + 1)
+                val port = if (tail.startsWith(":")) {
+                    tail.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+                } else if (tail.isEmpty()) {
+                    defaultPort.takeIf { it in 1..65535 } ?: return null
+                } else {
+                    return null
+                }
+                return ipv6 to port
             }
-            // Strip zone ID (e.g. %wlan0) on IPv6 link-local addresses and bracket IPv6 literals.
-            if (h.contains(':')) {
-                h = h.substringBefore('%')
-                return "[$h]"
+
+            val colonCount = h.count { it == ':' }
+            // Single colon: host:port (e.g. 192.168.1.42:8787)
+            if (colonCount == 1) {
+                val hostPart = h.substringBefore(':').trim()
+                val portPart = h.substringAfter(':').trim()
+                val parsedPort = portPart.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+                if (hostPart.isEmpty()) return null
+                return hostPart to parsedPort
             }
-            return h
+
+            // Multiple colons: raw IPv6 literal (optional %zoneId)
+            if (colonCount > 1) {
+                val ipv6 = h.substringBefore('%').trim()
+                val port = defaultPort.takeIf { it in 1..65535 } ?: return null
+                return ipv6 to port
+            }
+
+            val port = defaultPort.takeIf { it in 1..65535 } ?: return null
+            return h to port
+        }
+
+        fun formatHostForUrl(rawHost: String): String {
+            val parsed = parseHostAndPort(rawHost)
+            val h = parsed?.first ?: rawHost.trim()
+                .removePrefix("http://")
+                .removePrefix("https://")
+                .substringBefore('/')
+                .trim()
+                .removePrefix("[")
+                .removeSuffix("]")
+                .substringBefore('%')
+            return if (h.contains(':')) "[$h]" else h
         }
 
         internal fun buildUrl(host: String, port: Int, path: String): String =

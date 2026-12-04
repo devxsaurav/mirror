@@ -3,6 +3,7 @@ package com.personal.mirror.cast
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,9 +18,12 @@ import java.util.ArrayDeque
 class TvNsdAdvertiser(context: Context) {
     private val nsdManager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private var regListener: NsdManager.RegistrationListener? = null
+    private var lastRegistration: Triple<String, String, Int>? = null
 
     @Synchronized
-    fun start(deviceId: String, deviceName: String, port: Int) {
+    fun start(deviceId: String, deviceName: String, port: Int, force: Boolean = false) {
+        val next = Triple(deviceId, deviceName, port)
+        if (!force && regListener != null && lastRegistration == next) return
         stop()
         val mgr = nsdManager ?: return
         val info = NsdServiceInfo().apply {
@@ -32,13 +36,24 @@ class TvNsdAdvertiser(context: Context) {
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) = Unit
-            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
+            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                synchronized(this@TvNsdAdvertiser) {
+                    if (regListener === this) {
+                        regListener = null
+                        lastRegistration = null
+                    }
+                }
+            }
             override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
             override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
         }
         regListener = listener
+        lastRegistration = next
         runCatching {
             mgr.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+        }.onFailure {
+            regListener = null
+            lastRegistration = null
         }
     }
 
@@ -47,6 +62,7 @@ class TvNsdAdvertiser(context: Context) {
         val mgr = nsdManager ?: return
         val listener = regListener ?: return
         regListener = null
+        lastRegistration = null
         runCatching { mgr.unregisterService(listener) }
     }
 
@@ -81,6 +97,8 @@ class TvNsdAdvertiser(context: Context) {
  */
 class MobileNsdScanner(context: Context) {
     private val nsdManager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+    private val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     private val _devices = MutableStateFlow<List<DiscoveredTv>>(emptyList())
     val devices: StateFlow<List<DiscoveredTv>> = _devices.asStateFlow()
@@ -159,10 +177,19 @@ class MobileNsdScanner(context: Context) {
             }
             discoveryListener = listener
             runCatching {
+                if (multicastLock == null) {
+                    multicastLock = wifiManager?.createMulticastLock("mirror_nsd_scan")?.apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                if (multicastLock?.isHeld == false) multicastLock?.acquire()
+            }
+            runCatching {
                 mgr.discoverServices(CastProtocol.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
             }.onFailure {
                 discoveryListener = null
                 _scanning.value = false
+                runCatching { if (multicastLock?.isHeld == true) multicastLock?.release() }
             }
         }
     }
@@ -177,6 +204,7 @@ class MobileNsdScanner(context: Context) {
             resolving = false
             _scanning.value = false
             runCatching { mgr.stopServiceDiscovery(listener) }
+            runCatching { if (multicastLock?.isHeld == true) multicastLock?.release() }
         }
     }
 

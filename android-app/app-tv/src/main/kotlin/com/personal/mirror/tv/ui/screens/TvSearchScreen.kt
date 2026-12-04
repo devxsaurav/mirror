@@ -1,5 +1,6 @@
 package com.personal.mirror.tv.ui.screens
 
+import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -41,8 +42,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.personal.mirror.data.api.NetMirrorClient
@@ -70,6 +78,12 @@ fun TvSearchScreen(
     var searching by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var searchFieldFocused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val searchFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        runCatching { searchFocusRequester.requestFocus() }
+    }
 
     LaunchedEffect(query) {
         val clean = query.trim()
@@ -158,7 +172,18 @@ fun TvSearchScreen(
                         }),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { searchFieldFocused = it.isFocused },
+                            .focusRequester(searchFocusRequester)
+                            .onFocusChanged { searchFieldFocused = it.isFocused }
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (keyEvent.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_DOWN -> focusManager.moveFocus(FocusDirection.Down)
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        if (query.isEmpty()) focusManager.moveFocus(FocusDirection.Left) else false
+                                    }
+                                    else -> false
+                                }
+                            },
                     )
                 }
                 if (searching) {

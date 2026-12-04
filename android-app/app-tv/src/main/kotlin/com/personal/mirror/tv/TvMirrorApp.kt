@@ -15,6 +15,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.imageLoader
+import com.personal.mirror.cast.CastHistoryItem
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.local.AppPrefs
 import com.personal.mirror.data.local.LocalRepository
@@ -85,6 +86,9 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             context = this,
             prefs = prefs,
             appVersion = BuildConfig.VERSION_NAME,
+            historyProvider = {
+                local.watchHistory.value.take(30).map(CastHistoryItem::fromWatchHistoryEntry)
+            },
             onApiConfigChanged = { api.clearCache() },
         )
         registerActivityLifecycleCallbacks(

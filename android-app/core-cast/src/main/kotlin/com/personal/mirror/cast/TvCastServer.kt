@@ -7,6 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -18,15 +19,18 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 interface TvCastCommandHandler {
     fun currentDeviceInfo(isAuthorized: Boolean): CastDeviceInfo
     fun currentStatus(): CastPlaybackStatus
+    fun currentHistory(): List<CastHistoryItem> = emptyList()
     fun isTokenValid(token: String): Boolean
     fun registerPairedClient(clientName: String, token: String)
     fun canAcceptPlay(): String? = null
+    fun canAcceptControl(): String? = null
     fun onPlay(command: CastPlayCommand)
     fun onControl(command: CastControlCommand)
     fun onSyncToken(request: CastTokenSyncRequest)
@@ -47,6 +51,7 @@ class TvCastServer(
 ) {
     private val random = SecureRandom()
     private val failedAttempts = ConcurrentHashMap<String, Pair<AtomicInteger, Long>>()
+    private val pairLock = Any()
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -111,14 +116,14 @@ class TvCastServer(
         scope = null
     }
 
-    fun regeneratePin(): String {
+    fun regeneratePin(): String = synchronized(pairLock) {
         val next = generateDistinctPin(currentPin)
         currentPin = next
         failedAttempts.clear()
-        return next
+        next
     }
 
-    private fun generatePin(): String = "%04d".format(random.nextInt(10_000))
+    private fun generatePin(): String = String.format(Locale.US, "%04d", random.nextInt(10_000))
 
     private fun generateDistinctPin(previous: String): String {
         var next = generatePin()
@@ -131,7 +136,7 @@ class TvCastServer(
     private fun generateToken(): String {
         val bytes = ByteArray(24)
         random.nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }
+        return bytes.joinToString("") { String.format(Locale.US, "%02x", it) }
     }
 
     private fun handleConnection(socket: Socket) {
@@ -182,6 +187,20 @@ class TvCastServer(
         val authorized = bearer != null && handler.isTokenValid(bearer)
         val cleanPath = req.path.substringBefore('?')
 
+        // Block browser-initiated cross-origin requests (CSRF / CORS simple-request DoS) on API endpoints.
+        if (cleanPath.startsWith("/v1/")) {
+            val origin = req.headers["origin"]?.trim().orEmpty()
+            if (origin.isNotEmpty()) {
+                return HttpResponse(403, "Forbidden", """{"error":"Cross-origin requests are not allowed"}""")
+            }
+            if (req.method == "POST") {
+                val ct = req.headers["content-type"]?.lowercase(Locale.US).orEmpty()
+                if (!ct.contains("application/json")) {
+                    return HttpResponse(415, "Unsupported Media Type", """{"error":"Expected application/json"}""")
+                }
+            }
+        }
+
         return when {
             req.method == "GET" && (cleanPath == "/pair" || cleanPath == "/pair/") -> {
                 handlePairLandingPage(req)
@@ -200,6 +219,13 @@ class TvCastServer(
                 ok(handler.currentStatus().toJson().toString())
             }
 
+            req.method == "GET" && cleanPath == "/v1/history" -> {
+                if (!authorized) return unauthorized()
+                val arr = JSONArray()
+                handler.currentHistory().take(30).forEach { arr.put(it.toJson()) }
+                ok(JSONObject().put("items", arr).toString())
+            }
+
             req.method == "POST" && cleanPath == "/v1/play" -> {
                 if (!authorized) return unauthorized()
                 val blockedReason = handler.canAcceptPlay()
@@ -215,6 +241,10 @@ class TvCastServer(
 
             req.method == "POST" && cleanPath == "/v1/control" -> {
                 if (!authorized) return unauthorized()
+                val blockedReason = handler.canAcceptControl()
+                if (!blockedReason.isNullOrBlank()) {
+                    return HttpResponse(409, "Conflict", JSONObject().put("error", blockedReason).toString())
+                }
                 val cmd = runCatching { CastControlCommand.fromJson(JSONObject(req.body)) }.getOrElse {
                     return badRequest(it.message ?: "Invalid control payload")
                 }
@@ -336,7 +366,7 @@ class TvCastServer(
         }
     }
 
-    private fun handlePair(body: String, remoteIp: String): HttpResponse {
+    private fun handlePair(body: String, remoteIp: String): HttpResponse = synchronized(pairLock) {
         val now = System.currentTimeMillis()
         if (failedAttempts.size > MAX_TRACKED_IPS) {
             failedAttempts.entries.removeIf { now - it.value.second > PAIR_WINDOW_MS }
@@ -346,12 +376,12 @@ class TvCastServer(
             if (now - bucket.second > PAIR_WINDOW_MS) {
                 failedAttempts.remove(remoteIp)
             } else if (bucket.first.get() >= MAX_FAILED_PAIR_ATTEMPTS) {
-                return HttpResponse(429, "Too Many Requests", """{"error":"Too many invalid PIN attempts. Wait 30s."}""")
+                return@synchronized HttpResponse(429, "Too Many Requests", """{"error":"Too many invalid PIN attempts. Wait 30s."}""")
             }
         }
 
         val json = runCatching { JSONObject(body) }.getOrNull()
-            ?: return badRequest("Invalid JSON")
+            ?: return@synchronized badRequest("Invalid JSON")
         val pin = json.optString("pin", "").trim()
         val clientName = json.optString("clientName", "Mirror Mobile").trim().ifEmpty { "Mirror Mobile" }.take(48)
 
@@ -370,7 +400,7 @@ class TvCastServer(
                 }
             }
             val remaining = (MAX_FAILED_PAIR_ATTEMPTS - (entry?.first?.get() ?: 1)).coerceAtLeast(0)
-            return HttpResponse(
+            return@synchronized HttpResponse(
                 403,
                 "Forbidden",
                 JSONObject().apply {
@@ -386,7 +416,7 @@ class TvCastServer(
         currentPin = generateDistinctPin(expectedPin)
         handler.registerPairedClient(clientName, token)
         val info = handler.currentDeviceInfo(isAuthorized = true)
-        return ok(
+        ok(
             CastPairResult(
                 token = token,
                 deviceId = info.deviceId,
@@ -475,6 +505,7 @@ class TvCastServer(
             append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+            append("Cache-Control: no-store\r\n")
             append("Connection: close\r\n")
             append("\r\n")
         }.toByteArray(Charsets.US_ASCII)
@@ -495,25 +526,71 @@ class TvCastServer(
         private const val PAIR_WINDOW_MS = 30_000L
         private const val MAX_TRACKED_IPS = 128
 
-        /** Returns non-loopback LAN IPv4 addresses for displaying manual connect info on TV. */
+        /**
+         * Returns non-loopback LAN IPv4 addresses prioritized for Wi-Fi/Ethernet, excluding
+         * VPN tunnels, cellular data interfaces, Wi-Fi Direct (p2p), and link-local addresses.
+         */
         fun localIpv4Addresses(): List<String> = runCatching {
-            val result = mutableListOf<String>()
+            val candidates = mutableListOf<Pair<String, String>>() // (ifaceName, ip)
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
             while (interfaces.hasMoreElements()) {
                 val iface = interfaces.nextElement()
                 if (!iface.isUp || iface.isLoopback || iface.isVirtual) continue
+                val ifName = iface.name.orEmpty().lowercase(Locale.US)
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val ip = addr.hostAddress ?: continue
                         if (!ip.startsWith("169.254.")) {
-                            result.add(ip)
+                            candidates.add(ifName to ip)
                         }
                     }
                 }
             }
-            result.distinct()
+            filterAndSortLanCandidates(candidates)
         }.getOrDefault(emptyList())
+
+        internal fun isExcludedInterface(ifaceName: String): Boolean {
+            val lower = ifaceName.trim().lowercase(Locale.US)
+            return lower.startsWith("tun") ||
+                lower.startsWith("tap") ||
+                lower.startsWith("ppp") ||
+                lower.startsWith("rmnet") ||
+                lower.startsWith("ccmni") ||
+                lower.startsWith("p2p") ||
+                lower.startsWith("dummy") ||
+                lower.startsWith("docker") ||
+                lower.startsWith("veth") ||
+                lower.startsWith("br-") ||
+                lower.startsWith("wg") ||
+                lower.startsWith("lo")
+        }
+
+        internal fun isRfc1918Private(ip: String): Boolean {
+            val parts = ip.split('.')
+            if (parts.size != 4) return false
+            val a = parts[0].toIntOrNull() ?: return false
+            val b = parts[1].toIntOrNull() ?: return false
+            return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168)
+        }
+
+        internal fun filterAndSortLanCandidates(candidates: List<Pair<String, String>>): List<String> {
+            val filtered = candidates.filterNot { (name, _) -> isExcludedInterface(name) }
+            return filtered
+                .sortedWith(
+                    compareBy<Pair<String, String>>(
+                        { (name, _) ->
+                            when {
+                                name.startsWith("wlan") || name.startsWith("eth") || name.startsWith("en") -> 0
+                                else -> 1
+                            }
+                        },
+                        { (_, ip) -> if (isRfc1918Private(ip)) 0 else 1 },
+                    ),
+                )
+                .map { it.second }
+                .distinct()
+        }
     }
 }

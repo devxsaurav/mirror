@@ -6,8 +6,10 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import com.personal.mirror.cast.CastControlCommand
 import com.personal.mirror.cast.CastDeviceInfo
+import com.personal.mirror.cast.CastHistoryItem
 import com.personal.mirror.cast.CastPlayCommand
 import com.personal.mirror.cast.CastPlaybackStatus
 import com.personal.mirror.cast.CastProtocol
@@ -18,7 +20,9 @@ import com.personal.mirror.cast.TvCastServer
 import com.personal.mirror.cast.TvNsdAdvertiser
 import com.personal.mirror.cast.TvPairingStore
 import com.personal.mirror.cast.TvUdpDiscoveryResponder
+import com.personal.mirror.data.api.ApiConfig
 import com.personal.mirror.data.local.AppPrefs
+import com.personal.mirror.tv.BuildConfig
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +40,7 @@ class TvCastController(
     context: Context,
     private val prefs: AppPrefs,
     private val appVersion: String,
+    private val historyProvider: () -> List<CastHistoryItem> = { emptyList() },
     private val onApiConfigChanged: () -> Unit = {},
 ) {
     private val appContext = context.applicationContext
@@ -44,6 +49,8 @@ class TvCastController(
     private val udpResponder = TvUdpDiscoveryResponder(
         infoProvider = { Triple(store.deviceId, store.currentDeviceName(), _boundPort.value) },
     )
+    private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private var multicastLock: WifiManager.MulticastLock? = null
     private val connectivityManager =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -113,6 +120,8 @@ class TvCastController(
 
         override fun currentStatus(): CastPlaybackStatus = _playbackStatus.value
 
+        override fun currentHistory(): List<CastHistoryItem> = historyProvider()
+
         override fun isTokenValid(token: String): Boolean = store.isTokenValid(token)
 
         override fun registerPairedClient(clientName: String, token: String) {
@@ -129,25 +138,27 @@ class TvCastController(
             }
         }
 
+        override fun canAcceptControl(): String? {
+            return if (foregroundActivities.get() <= 0 || !isPlayerForeground) {
+                "Mirror TV player is not active on screen"
+            } else {
+                null
+            }
+        }
+
         override fun onPlay(command: CastPlayCommand) {
             // Apply upstream config & OTP token from phone so TV can start immediately
             // even when TV's previous token expired or is empty.
+            // Note: command.audioLang / subtitleLang are forwarded as session-only overrides
+            // via command.toPlayRequest() so casting never mutates TV's persistent Settings.
             command.apiConfig?.let { incomingCfg ->
-                if (incomingCfg != prefs.currentApiConfig()) {
+                if (isValidApiConfig(incomingCfg) && incomingCfg != prefs.currentApiConfig()) {
                     prefs.updateApiConfig(incomingCfg)
                     onApiConfigChanged()
                 }
             }
             if (command.userToken.isNotBlank() && command.userToken != prefs.currentToken()) {
                 prefs.saveToken(command.userToken)
-            }
-            if (command.audioLang.isNotBlank() || command.subtitleLang.isNotBlank()) {
-                prefs.updateTrackPrefs { cur ->
-                    cur.copy(
-                        audioLang = command.audioLang.ifBlank { cur.audioLang },
-                        subtitleLang = command.subtitleLang.ifBlank { cur.subtitleLang },
-                    )
-                }
             }
             if (prefs.currentToken().isBlank()) {
                 _playbackStatus.value = CastPlaybackStatus(
@@ -159,7 +170,7 @@ class TvCastController(
                     isSeries = command.isSeries,
                     poster = command.poster.ifBlank { command.backdrop },
                     backdrop = command.backdrop,
-                    errorMessage = "TV needs OTP login — tap \"Sync Login Token\" on your phone or enter OTP on TV.",
+                    errorMessage = "TV needs sign-in — confirm on your phone or enter OTP on TV.",
                 )
             }
             _incomingPlay.tryEmit(command)
@@ -170,19 +181,27 @@ class TvCastController(
         }
 
         override fun onSyncToken(request: CastTokenSyncRequest) {
+            var changed = false
             request.apiConfig?.let { incomingCfg ->
-                if (incomingCfg != prefs.currentApiConfig()) {
+                if (isValidApiConfig(incomingCfg) && incomingCfg != prefs.currentApiConfig()) {
                     prefs.updateApiConfig(incomingCfg)
                     onApiConfigChanged()
+                    changed = true
                 }
             }
             if (request.userToken.isNotBlank()) {
-                prefs.saveToken(request.userToken)
+                if (request.userToken != prefs.currentToken()) {
+                    prefs.saveToken(request.userToken)
+                    changed = true
+                }
                 if (_playbackStatus.value.state == CastPlaybackStatus.STATE_OTP_REQUIRED) {
                     _playbackStatus.value = CastPlaybackStatus(state = CastPlaybackStatus.STATE_IDLE)
+                    changed = true
                 }
             }
-            _notifications.tryEmit("Login token & config synced from phone")
+            if (changed) {
+                _notifications.tryEmit("Session synced from phone")
+            }
         }
     }
 
@@ -197,11 +216,12 @@ class TvCastController(
     @Synchronized
     fun start() {
         val port = runCatching { server.start() }.getOrElse { return }
+        acquireMulticastLock()
         _boundPort.value = port
         _currentPin.value = server.currentPin
         _isRunning.value = true
         refreshLanAddresses()
-        advertiser.start(store.deviceId, store.currentDeviceName(), port)
+        advertiser.start(store.deviceId, store.currentDeviceName(), port, force = true)
         udpResponder.start()
         registerNetworkCallback()
     }
@@ -212,8 +232,30 @@ class TvCastController(
         udpResponder.stop()
         advertiser.stop()
         server.stop()
+        releaseMulticastLock()
         _isRunning.value = false
         _boundPort.value = 0
+    }
+
+    private fun acquireMulticastLock() {
+        runCatching {
+            if (multicastLock == null) {
+                multicastLock = wifiManager?.createMulticastLock("mirror_tv_cast")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        runCatching {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        }
     }
 
     private fun registerNetworkCallback() {
@@ -253,8 +295,17 @@ class TvCastController(
         if (!_isRunning.value) return
         val port = _boundPort.value
         if (port <= 0) return
-        refreshLanAddresses()
-        advertiser.start(store.deviceId, store.currentDeviceName(), port)
+        val previous = _lanAddresses.value
+        val updated = resolveLanAddresses()
+        _lanAddresses.value = updated
+        if (!udpResponder.isRunning) {
+            udpResponder.start()
+        }
+        // Only tear down and re-register NSD when LAN IPv4 addresses actually changed,
+        // avoiding mDNS churn & "(2)" service suffix collisions on periodic IPv6 RA / DNS events.
+        if (updated != previous && updated.isNotEmpty()) {
+            advertiser.start(store.deviceId, store.currentDeviceName(), port, force = true)
+        }
     }
 
     fun setReceiverEnabled(enabled: Boolean) {
@@ -265,7 +316,7 @@ class TvCastController(
     fun renameDevice(name: String) {
         store.setDeviceName(name)
         if (_isRunning.value && _boundPort.value > 0) {
-            advertiser.start(store.deviceId, store.currentDeviceName(), _boundPort.value)
+            advertiser.start(store.deviceId, store.currentDeviceName(), _boundPort.value, force = true)
         }
     }
 
@@ -274,8 +325,24 @@ class TvCastController(
     }
 
     fun refreshLanAddresses() {
-        _lanAddresses.value = TvCastServer.localIpv4Addresses()
+        _lanAddresses.value = resolveLanAddresses()
     }
+
+    private fun resolveLanAddresses(): List<String> {
+        val local = TvCastServer.localIpv4Addresses()
+        if (!BuildConfig.DEBUG) return local
+        val override = readDebugLanHostOverride()
+        return if (override.isNotEmpty()) (listOf(override) + local).distinct() else local
+    }
+
+    private fun readDebugLanHostOverride(): String = runCatching {
+        val proc = ProcessBuilder("getprop", "debug.mirror.lan_host")
+            .redirectErrorStream(true)
+            .start()
+        val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+        proc.waitFor()
+        out
+    }.getOrDefault("")
 
     fun revokeClient(token: String) {
         store.revokeClient(token)
@@ -291,5 +358,16 @@ class TvCastController(
 
     fun clearPlaybackStatus() {
         _playbackStatus.value = CastPlaybackStatus(state = CastPlaybackStatus.STATE_IDLE)
+    }
+
+    companion object {
+        internal fun isValidApiConfig(cfg: ApiConfig): Boolean {
+            val baseOk = cfg.baseUrl.startsWith("https://", ignoreCase = true) ||
+                cfg.baseUrl.startsWith("http://", ignoreCase = true)
+            val refOk = cfg.streamReferer.isBlank() ||
+                cfg.streamReferer.startsWith("https://", ignoreCase = true) ||
+                cfg.streamReferer.startsWith("http://", ignoreCase = true)
+            return baseOk && refOk
+        }
     }
 }

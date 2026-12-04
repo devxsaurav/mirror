@@ -39,7 +39,9 @@ import com.personal.mirror.data.update.UpdateInfo
 import com.personal.mirror.data.update.UpdateState
 import com.personal.mirror.player.StreamingProfile
 import com.personal.mirror.player.SubtitleSize
+import com.personal.mirror.player.SubtitleStyle
 import com.personal.mirror.tv.BuildConfig
+import com.personal.mirror.tv.formatPairedAgo
 import com.personal.mirror.tv.remote.TvCastController
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvConfirmDialog
@@ -179,6 +181,18 @@ fun TvSettingsScreen(
                     }
                 }
                 HorizontalDivider(color = TvColors.HairlineSubtle)
+                SettingsRow(title = "Subtitle Style") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SubtitleStyle.entries.forEach { st ->
+                            TvFilterChip(
+                                label = st.label,
+                                selected = trackPrefs.subtitleStyle == st,
+                                onClick = { prefs.updateTrackPrefs { it.copy(subtitleStyle = st) } },
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = TvColors.HairlineSubtle)
                 SettingsRow(title = "Auto-Play Next Episode") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TvFilterChip(
@@ -213,7 +227,7 @@ fun TvSettingsScreen(
                         }
                         SettingsRow(
                             title = client.name,
-                            detail = "Authorized on local Wi-Fi",
+                            detail = formatPairedAgo(client.pairedAt),
                             statusDotColor = TvColors.Success,
                         ) {
                             TvActionButton(

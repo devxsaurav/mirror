@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -165,97 +166,88 @@ fun TvHomeScreen(
     ) {
         val currentFeed = feed
 
-        // Full-bleed Cinema Hero Stage with floating glass OTT switcher overlaid cleanly at top
-        item(key = "hero_stage_${selectedOtt.code}") {
-            if (loading && currentFeed == null) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HomeTopOverlayBar(
-                        selectedOtt = selectedOtt,
-                        onSelectOtt = onSelectOtt,
-                        hasToken = hasToken,
-                        onRefresh = { load(force = true) },
-                        onOpenAuth = onOpenAuth,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = TvDimens.OverscanHorizontal,
-                                vertical = TvDimens.OverscanVertical,
-                            ),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(280.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(color = TvColors.Accent, strokeWidth = 3.dp)
-                    }
-                }
-            } else if (error != null && currentFeed == null) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HomeTopOverlayBar(
-                        selectedOtt = selectedOtt,
-                        onSelectOtt = onSelectOtt,
-                        hasToken = hasToken,
-                        onRefresh = { load(force = true) },
-                        onOpenAuth = onOpenAuth,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = TvDimens.OverscanHorizontal,
-                                vertical = TvDimens.OverscanVertical,
-                            ),
-                    )
-                    TvStateMessage(
-                        title = "Couldn't load ${selectedOtt.displayName}",
-                        subtitle = error.orEmpty(),
-                        actionLabel = "Retry",
-                        onAction = { load(force = true) },
-                    )
-                }
-            } else if (currentFeed != null && currentFeed.slider.isNotEmpty()) {
-                val visibleSlides = remember(currentFeed.slider) { currentFeed.slider.take(6) }
+        // Full-bleed Cinema Hero Stage with a stable floating OTT switcher so switching platforms
+        // or transitioning loading -> loaded never unmounts the bar or drops D-pad focus.
+        item(key = "hero_stage") {
+            val visibleSlides = remember(currentFeed?.slider) { currentFeed?.slider.orEmpty().take(6) }
+            val hasSlides = currentFeed != null && visibleSlides.isNotEmpty()
+            var heroCtaFocused by remember { mutableStateOf(false) }
+
+            if (hasSlides) {
                 val safeIdx = heroIndex.coerceIn(0, visibleSlides.lastIndex)
                 val slide = visibleSlides[safeIdx]
                 val bookmarked = bookmarks.any { it.ott == slide.ott && it.titleId == slide.id }
 
-                LaunchedEffect(selectedOtt, visibleSlides.size) {
-                    if (visibleSlides.size > 1) {
-                        while (true) {
-                            delay(10_000L)
-                            heroIndex = (heroIndex + 1) % visibleSlides.size
-                        }
+                // Pause hero auto-rotation while user has D-pad focus on hero CTAs, and reset timer on manual advance.
+                LaunchedEffect(selectedOtt, visibleSlides.size, heroIndex, heroCtaFocused) {
+                    if (visibleSlides.size > 1 && !heroCtaFocused) {
+                        delay(10_000L)
+                        heroIndex = (heroIndex + 1) % visibleSlides.size
                     }
                 }
 
-                TvCinemaHeroStage(
-                    selectedOtt = selectedOtt,
-                    onSelectOtt = onSelectOtt,
-                    hasToken = hasToken,
-                    onRefresh = { load(force = true) },
-                    onOpenAuth = onOpenAuth,
-                    slides = visibleSlides,
-                    activeIndex = safeIdx,
-                    isBookmarked = bookmarked,
-                    primaryFocusRequester = heroPrimaryFocus,
-                    onNextSlide = { heroIndex = (safeIdx + 1) % visibleSlides.size },
-                    onOpen = { onOpenTitle(slide.ott, slide.id) },
-                    onToggleBookmark = { onToggleHeroBookmark(slide) },
-                )
-            } else {
-                HomeTopOverlayBar(
-                    selectedOtt = selectedOtt,
-                    onSelectOtt = onSelectOtt,
-                    hasToken = hasToken,
-                    onRefresh = { load(force = true) },
-                    onOpenAuth = onOpenAuth,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(
-                            horizontal = TvDimens.OverscanHorizontal,
-                            vertical = TvDimens.OverscanVertical,
-                        ),
-                )
+                        .height(368.dp),
+                ) {
+                    TvCinemaHeroBackdropAndSpotlight(
+                        slides = visibleSlides,
+                        activeIndex = safeIdx,
+                        isBookmarked = bookmarked,
+                        primaryFocusRequester = heroPrimaryFocus,
+                        onSpotlightFocusChanged = { heroCtaFocused = it },
+                        onNextSlide = { heroIndex = (safeIdx + 1) % visibleSlides.size },
+                        onOpen = { onOpenTitle(slide.ott, slide.id) },
+                        onToggleBookmark = { onToggleHeroBookmark(slide) },
+                    )
+                    HomeTopOverlayBar(
+                        selectedOtt = selectedOtt,
+                        onSelectOtt = onSelectOtt,
+                        hasToken = hasToken,
+                        onRefresh = { load(force = true) },
+                        onOpenAuth = onOpenAuth,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = TvDimens.OverscanHorizontal,
+                                vertical = TvDimens.OverscanVertical,
+                            ),
+                    )
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HomeTopOverlayBar(
+                        selectedOtt = selectedOtt,
+                        onSelectOtt = onSelectOtt,
+                        hasToken = hasToken,
+                        onRefresh = { load(force = true) },
+                        onOpenAuth = onOpenAuth,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = TvDimens.OverscanHorizontal,
+                                vertical = TvDimens.OverscanVertical,
+                            ),
+                    )
+                    when {
+                        loading && currentFeed == null -> Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(280.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(color = TvColors.Accent, strokeWidth = 3.dp)
+                        }
+                        error != null && currentFeed == null -> TvStateMessage(
+                            title = "Couldn't load ${selectedOtt.displayName}",
+                            subtitle = error.orEmpty(),
+                            actionLabel = "Retry",
+                            onAction = { load(force = true) },
+                        )
+                    }
+                }
             }
         }
 
@@ -409,16 +401,12 @@ private fun HomeTopOverlayBar(
 }
 
 @Composable
-private fun TvCinemaHeroStage(
-    selectedOtt: Ott,
-    onSelectOtt: (Ott) -> Unit,
-    hasToken: Boolean,
-    onRefresh: () -> Unit,
-    onOpenAuth: () -> Unit,
+private fun TvCinemaHeroBackdropAndSpotlight(
     slides: List<HeroSlide>,
     activeIndex: Int,
     isBookmarked: Boolean,
     primaryFocusRequester: FocusRequester,
+    onSpotlightFocusChanged: (Boolean) -> Unit,
     onNextSlide: () -> Unit,
     onOpen: () -> Unit,
     onToggleBookmark: () -> Unit,
@@ -426,11 +414,7 @@ private fun TvCinemaHeroStage(
     val context = LocalContext.current
     val slide = slides[activeIndex]
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(368.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         // Full-bleed edge-to-edge backdrop artwork
         AsyncImage(
             model = remember(slide.img) {
@@ -486,27 +470,12 @@ private fun TvCinemaHeroStage(
                 ),
         )
 
-        // Top floating OTT segmented bar + refresh (+ optional sign-in chip)
-        HomeTopOverlayBar(
-            selectedOtt = selectedOtt,
-            onSelectOtt = onSelectOtt,
-            hasToken = hasToken,
-            onRefresh = onRefresh,
-            onOpenAuth = onOpenAuth,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(
-                    horizontal = TvDimens.OverscanHorizontal,
-                    vertical = TvDimens.OverscanVertical,
-                ),
-        )
-
         // Bottom-left focal spotlight info & CTA cluster
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth(0.60f)
+                .onFocusChanged { onSpotlightFocusChanged(it.hasFocus) }
                 .padding(
                     start = TvDimens.OverscanHorizontal,
                     end = 24.dp,

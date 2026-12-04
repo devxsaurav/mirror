@@ -244,6 +244,7 @@ class PlayerActivity : ComponentActivity() {
     private var otpError by mutableStateOf<String?>(null)
     private var showCastSheet by mutableStateOf(false)
     private var pendingCastHandoff by mutableStateOf<PlayRequest?>(null)
+    private var castHandoffError by mutableStateOf<String?>(null)
 
     private var appliedInitialPrefs = false
     private var tokenRetryCount = 0
@@ -300,6 +301,13 @@ class PlayerActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPip = isInPictureInPictureMode
         if (!isInPictureInPictureMode) hideSystemBars()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (app.cast.activeTv.value != null) {
+            lifecycleScope.launch { app.cast.refreshStatus() }
+        }
     }
 
     override fun onPause() {
@@ -616,9 +624,7 @@ class PlayerActivity : ComponentActivity() {
                 .onSuccess { tok ->
                     app.prefs.saveToken(tok)
                     app.downloads.onTokenRefreshed()
-                    if (app.cast.activeTv.value != null) {
-                        launch { app.cast.syncTokenToTv() }
-                    }
+                    app.cast.onMobileTokenUpdated()
                     showOtpSheet = false
                     loadCurrentStream(player.currentPosition.coerceAtLeast(pendingSeekMs))
                 }
@@ -911,10 +917,19 @@ class PlayerActivity : ComponentActivity() {
 
     private fun handleInPlayerCastClick() {
         persistProgressNow(force = true)
+        if (isPlayingOffline && !app.downloads.isOnline.value) {
+            Toast.makeText(
+                this,
+                "Connect to Wi-Fi to cast this title to Mirror TV",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
         val req = buildCurrentPlayRequestForCast()
         val tv = app.cast.activeTv.value
         if (tv == null) {
             player.pause()
+            castHandoffError = null
             pendingCastHandoff = req
             showCastSheet = true
             return
@@ -923,6 +938,7 @@ class PlayerActivity : ComponentActivity() {
         lifecycleScope.launch {
             app.cast.castPlay(req)
                 .onSuccess {
+                    castHandoffError = null
                     Toast.makeText(
                         this@PlayerActivity,
                         "Handed off to ${tv.name}",
@@ -931,11 +947,9 @@ class PlayerActivity : ComponentActivity() {
                     finish()
                 }
                 .onFailure { err ->
-                    Toast.makeText(
-                        this@PlayerActivity,
-                        err.message ?: "Could not reach ${tv.name}",
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                    val msg = err.message ?: "Could not reach ${tv.name}"
+                    Toast.makeText(this@PlayerActivity, msg, Toast.LENGTH_LONG).show()
+                    castHandoffError = msg
                     pendingCastHandoff = req
                     showCastSheet = true
                 }
@@ -1894,9 +1908,16 @@ class PlayerActivity : ComponentActivity() {
                 CastControlBottomSheet(
                     castManager = app.cast,
                     pendingPlay = pendingCastHandoff,
+                    initialErrorMessage = castHandoffError,
+                    onClearInitialError = { castHandoffError = null },
+                    onNeedMobileOtp = {
+                        showCastSheet = false
+                        openOtpPrompt()
+                    },
                     onPlaySent = { tvName ->
                         showCastSheet = false
                         pendingCastHandoff = null
+                        castHandoffError = null
                         Toast.makeText(
                             this@PlayerActivity,
                             "Handed off to $tvName",
@@ -1910,6 +1931,7 @@ class PlayerActivity : ComponentActivity() {
                     onDismiss = {
                         showCastSheet = false
                         pendingCastHandoff = null
+                        castHandoffError = null
                     },
                 )
             }
