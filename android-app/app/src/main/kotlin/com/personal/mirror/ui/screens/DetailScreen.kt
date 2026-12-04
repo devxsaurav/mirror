@@ -34,6 +34,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -101,22 +103,7 @@ import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.launch
 
-data class PlayRequest(
-    val ott: Ott,
-    val titleId: String,
-    val title: String,
-    val isSeries: Boolean,
-    val poster: String,
-    val backdrop: String,
-    val contentId: String,
-    val seasonId: String,
-    val seasonNum: Int,
-    val episodeNum: Int,
-    val episodeTitle: String,
-    val stillUrl: String,
-    val startPositionMs: Long,
-    val queue: List<EpisodeItem> = emptyList(),
-)
+typealias PlayRequest = com.personal.mirror.player.PlayRequest
 
 internal fun resolveInitialSeason(
     seasons: List<SeasonInfo>,
@@ -155,6 +142,9 @@ fun DetailScreen(
     onBack: () -> Unit,
     onToggleBookmark: (TitleDetail) -> Unit,
     onPlay: (PlayRequest) -> Unit,
+    isTvConnected: Boolean = false,
+    onOpenCast: () -> Unit = {},
+    onCastPlay: (PlayRequest) -> Unit = {},
     onOpenRelated: (Ott, String) -> Unit,
     onDownloadMovie: (TitleDetail) -> Unit = {},
     onDownloadEpisode: (TitleDetail, SeasonInfo, EpisodeItem) -> Unit = { _, _, _ -> },
@@ -604,6 +594,48 @@ fun DetailScreen(
                                 else -> "Play"
                             }
 
+                            fun buildPrimaryPlayRequest(): PlayRequest? = if (d.isSeries) {
+                                val target = seriesCta ?: return null
+                                val matchingQueue = if (selectedSeason?.id == target.seasonId) {
+                                    episodes
+                                } else {
+                                    emptyList()
+                                }
+                                PlayRequest(
+                                    ott = d.ott,
+                                    titleId = d.id,
+                                    title = d.title,
+                                    isSeries = true,
+                                    poster = d.poster,
+                                    backdrop = d.backdrop,
+                                    contentId = target.contentId,
+                                    seasonId = target.seasonId,
+                                    seasonNum = target.seasonNum,
+                                    episodeNum = target.episodeNum,
+                                    episodeTitle = target.episodeTitle,
+                                    stillUrl = target.stillUrl,
+                                    startPositionMs = target.startPositionMs,
+                                    queue = matchingQueue,
+                                )
+                            } else {
+                                val startPos = if (canResumeMovie) historyEntry!!.positionMs else 0L
+                                PlayRequest(
+                                    ott = d.ott,
+                                    titleId = d.id,
+                                    title = d.title,
+                                    isSeries = false,
+                                    poster = d.poster,
+                                    backdrop = d.backdrop,
+                                    contentId = d.id,
+                                    seasonId = "",
+                                    seasonNum = 0,
+                                    episodeNum = 0,
+                                    episodeTitle = "",
+                                    stillUrl = d.backdrop,
+                                    startPositionMs = startPos,
+                                )
+                            }
+
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -613,51 +645,7 @@ fun DetailScreen(
                             ) {
                                 Button(
                                     onClick = {
-                                        if (d.isSeries) {
-                                            val target = seriesCta ?: return@Button
-                                            val matchingQueue = if (selectedSeason?.id == target.seasonId) {
-                                                episodes
-                                            } else {
-                                                emptyList()
-                                            }
-                                            onPlay(
-                                                PlayRequest(
-                                                    ott = d.ott,
-                                                    titleId = d.id,
-                                                    title = d.title,
-                                                    isSeries = true,
-                                                    poster = d.poster,
-                                                    backdrop = d.backdrop,
-                                                    contentId = target.contentId,
-                                                    seasonId = target.seasonId,
-                                                    seasonNum = target.seasonNum,
-                                                    episodeNum = target.episodeNum,
-                                                    episodeTitle = target.episodeTitle,
-                                                    stillUrl = target.stillUrl,
-                                                    startPositionMs = target.startPositionMs,
-                                                    queue = matchingQueue,
-                                                ),
-                                            )
-                                        } else {
-                                            val startPos = if (canResumeMovie) historyEntry!!.positionMs else 0L
-                                            onPlay(
-                                                PlayRequest(
-                                                    ott = d.ott,
-                                                    titleId = d.id,
-                                                    title = d.title,
-                                                    isSeries = false,
-                                                    poster = d.poster,
-                                                    backdrop = d.backdrop,
-                                                    contentId = d.id,
-                                                    seasonId = "",
-                                                    seasonNum = 0,
-                                                    episodeNum = 0,
-                                                    episodeTitle = "",
-                                                    stillUrl = d.backdrop,
-                                                    startPositionMs = startPos,
-                                                ),
-                                            )
-                                        }
+                                        buildPrimaryPlayRequest()?.let(onPlay)
                                     },
                                     enabled = !d.isSeries || (seriesCta != null && !waitingNextResolution),
                                     shape = RoundedCornerShape(MirrorDimens.ControlRadius),
@@ -755,6 +743,30 @@ fun DetailScreen(
                                             )
                                         }
                                     }
+                                }
+
+                                // Play on Mirror TV button
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(MirrorDimens.ControlRadius))
+                                        .background(if (isTvConnected) MirrorColors.AccentMuted else MirrorColors.Surface2)
+                                        .border(
+                                            0.75.dp,
+                                            if (isTvConnected) MirrorColors.Accent.copy(alpha = 0.7f) else MirrorColors.Hairline,
+                                            RoundedCornerShape(MirrorDimens.ControlRadius),
+                                        )
+                                        .clickable(enabled = !d.isSeries || (seriesCta != null && !waitingNextResolution)) {
+                                            buildPrimaryPlayRequest()?.let(onCastPlay)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                                        contentDescription = "Play on Mirror TV",
+                                        tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
+                                        modifier = Modifier.size(21.dp),
+                                    )
                                 }
 
                                 Box(
@@ -1011,6 +1023,36 @@ fun DetailScreen(
                                     onPauseDownload = { epDownload?.let(onPauseDownload) },
                                     onResumeDownload = { epDownload?.let(onResumeDownload) },
                                     onManageDownload = { onManageDownload(it) },
+                                    onCastClick = if (isTvConnected) {
+                                        {
+                                            val prog = episodeProgress[ep.id]
+                                            val startPos = if (prog != null && !TrackLogic.isCompleted(prog.positionMs, prog.durationMs)) {
+                                                prog.positionMs
+                                            } else {
+                                                0L
+                                            }
+                                            onCastPlay(
+                                                PlayRequest(
+                                                    ott = d.ott,
+                                                    titleId = d.id,
+                                                    title = d.title,
+                                                    isSeries = true,
+                                                    poster = d.poster,
+                                                    backdrop = d.backdrop,
+                                                    contentId = ep.id,
+                                                    seasonId = selectedSeason?.id.orEmpty(),
+                                                    seasonNum = selectedSeason?.number ?: 1,
+                                                    episodeNum = ep.num,
+                                                    episodeTitle = ep.title,
+                                                    stillUrl = ep.still,
+                                                    startPositionMs = startPos,
+                                                    queue = episodes,
+                                                ),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     onClick = {
                                         val prog = episodeProgress[ep.id]
                                         val startPos = if (prog != null && !TrackLogic.isCompleted(prog.positionMs, prog.durationMs)) {
@@ -1106,7 +1148,7 @@ fun DetailScreen(
             }
         }
 
-        // Collapsible sticky top bar + floating back button
+        // Collapsible sticky top bar + floating Back & Cast buttons
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1123,7 +1165,7 @@ fun DetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(start = 66.dp, end = MirrorDimens.ScreenHorizontal, top = 8.dp, bottom = 8.dp)
+                            .padding(start = 66.dp, end = 66.dp, top = 8.dp, bottom = 8.dp)
                             .height(44.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1138,25 +1180,61 @@ fun DetailScreen(
                 }
             }
 
-            IconButton(
-                onClick = onBack,
+            Row(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(if (showStickyHeader) Color.Transparent else Color(0xB80B0B0D))
-                    .then(
-                        if (showStickyHeader) Modifier
-                        else Modifier.border(0.75.dp, MirrorColors.Hairline, CircleShape),
-                    ),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
-                    tint = MirrorColors.TextPrimary,
-                    modifier = Modifier.size(21.dp),
-                )
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(if (showStickyHeader) Color.Transparent else Color(0xB80B0B0D))
+                        .then(
+                            if (showStickyHeader) Modifier
+                            else Modifier.border(0.75.dp, MirrorColors.Hairline, CircleShape),
+                        ),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MirrorColors.TextPrimary,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+
+                IconButton(
+                    onClick = onOpenCast,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                isTvConnected -> MirrorColors.AccentMuted
+                                showStickyHeader -> Color.Transparent
+                                else -> Color(0xB80B0B0D)
+                            },
+                        )
+                        .then(
+                            if (showStickyHeader && !isTvConnected) Modifier
+                            else Modifier.border(
+                                0.75.dp,
+                                if (isTvConnected) MirrorColors.Accent else MirrorColors.Hairline,
+                                CircleShape,
+                            ),
+                        ),
+                ) {
+                    Icon(
+                        imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                        contentDescription = "Mirror TV Remote",
+                        tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }
@@ -1269,6 +1347,7 @@ private fun EpisodeRowCard(
     onPauseDownload: () -> Unit,
     onResumeDownload: () -> Unit,
     onManageDownload: (DownloadEntry) -> Unit,
+    onCastClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val frac = if (progress != null) TrackLogic.progressFraction(progress.positionMs, progress.durationMs) else 0f
@@ -1369,6 +1448,17 @@ private fun EpisodeRowCard(
                         style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(color = dlColor),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (onCastClick != null) {
+                IconButton(onClick = onCastClick, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.CastConnected,
+                        contentDescription = "Play episode on TV",
+                        tint = MirrorColors.Accent,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             }

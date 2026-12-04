@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Check, Download, ExternalLink, FolderOpen, KeyRound, Loader2, RefreshCw, RotateCw, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Cast, Check, Download, ExternalLink, FolderOpen, KeyRound, Loader2, RefreshCw, RotateCw, Trash2 } from "lucide-react";
 import { api, formatBytes } from "../api";
 import type {
   AppSettings,
@@ -7,6 +7,7 @@ import type {
   DepInstallProgress,
   DependencyStatus,
   InstalledUpdate,
+  SavedTvDevice,
   SemanticModelStatus,
   TasteStats,
   TokenStatus,
@@ -33,6 +34,10 @@ interface SettingsViewProps {
   installedUpdate: InstalledUpdate | null;
   restartingForUpdate: boolean;
   updateError: string | null;
+  activeTv: SavedTvDevice | null;
+  tvReachable: boolean;
+  savedTvCount: number;
+  onOpenTvRemote: () => void;
   onCheckUpdates: () => void;
   onDownloadUpdate: () => void;
   onRestartForUpdate: () => void;
@@ -76,14 +81,20 @@ const SUB_LANG_OPTIONS: SelectOption[] = [
   { value: "fr", label: "French", hint: "fr" },
 ];
 
-const SHORTCUTS = [
-  ["Ctrl K / /", "Quick search"],
-  ["Ctrl B", "Toggle sidebar"],
-  ["Ctrl + / -", "Zoom in / out"],
-  ["Ctrl 0", "Reset zoom"],
+const IS_MAC =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const MOD = IS_MAC ? "⌘" : "Ctrl ";
+
+const SHORTCUTS: [string, string][] = [
+  [`${MOD}K / /`, "Quick search"],
+  [`${MOD}T`, "TV Remote / Cast"],
+  [`${MOD}B`, "Toggle sidebar"],
+  [`${MOD}+ / -`, "Zoom in / out"],
+  [`${MOD}0`, "Reset zoom"],
   ["1 / 2 / 3", "Switch OTT platform"],
-  ["Space / K", "Play or pause"],
-  ["← / →", "Seek ±10s (silent)"],
+  ["Space / K", "Play or pause (local & TV)"],
+  ["← / →", "Seek ±10s (local & TV)"],
   ["J / L", "Seek ±15s (silent)"],
   ["0 – 9", "Jump 0% – 90%"],
   [", / .", "Frame step (paused)"],
@@ -92,6 +103,8 @@ const SHORTCUTS = [
   ["F", "Fullscreen"],
   ["P", "Mini-player"],
   ["C", "Toggle subtitles"],
+  ["S", "Skip intro"],
+  ["Shift + N", "Next episode"],
 ];
 
 export function SettingsView({
@@ -111,6 +124,10 @@ export function SettingsView({
   installedUpdate,
   restartingForUpdate,
   updateError,
+  activeTv,
+  tvReachable,
+  savedTvCount,
+  onOpenTvRemote,
   onCheckUpdates,
   onDownloadUpdate,
   onRestartForUpdate,
@@ -126,9 +143,29 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [tmdbInput, setTmdbInput] = useState(settings.tmdbApiKey);
   const [dlDirInput, setDlDirInput] = useState(settings.downloadDir);
+  const [subDraft, setSubDraft] = useState(settings.subtitleStyle);
+  const subSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [tasteStats, setTasteStats] = useState<TasteStats | null>(null);
   const [modelStatus, setModelStatus] = useState<SemanticModelStatus | null>(null);
   const [downloadingModel, setDownloadingModel] = useState(false);
+
+  useEffect(() => {
+    setTmdbInput(settings.tmdbApiKey);
+  }, [settings.tmdbApiKey]);
+
+  useEffect(() => {
+    setDlDirInput(settings.downloadDir);
+  }, [settings.downloadDir]);
+
+  useEffect(() => {
+    setSubDraft(settings.subtitleStyle);
+  }, [settings.subtitleStyle]);
+
+  useEffect(() => {
+    return () => {
+      if (subSaveTimerRef.current) clearTimeout(subSaveTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!settings.smartRecommendations) {
@@ -165,11 +202,27 @@ export function SettingsView({
     onUpdateSettings({ ...settings, ...partial });
   };
 
-  const patchSubStyle = (partial: Partial<AppSettings["subtitleStyle"]>) => {
-    onUpdateSettings({
-      ...settings,
-      subtitleStyle: { ...settings.subtitleStyle, ...partial },
-    });
+  const patchSubStyle = (partial: Partial<AppSettings["subtitleStyle"]>, debounce = false) => {
+    const nextSub = { ...subDraft, ...partial };
+    setSubDraft(nextSub);
+    if (subSaveTimerRef.current) {
+      clearTimeout(subSaveTimerRef.current);
+      subSaveTimerRef.current = null;
+    }
+    if (debounce) {
+      subSaveTimerRef.current = setTimeout(() => {
+        subSaveTimerRef.current = null;
+        onUpdateSettings({
+          ...settings,
+          subtitleStyle: nextSub,
+        });
+      }, 200);
+    } else {
+      onUpdateSettings({
+        ...settings,
+        subtitleStyle: nextSub,
+      });
+    }
   };
 
   const handleSavePaths = () => {
@@ -447,11 +500,11 @@ export function SettingsView({
                     className="px-3.5 py-1.5 rounded-lg text-center leading-[1.38] transition-[margin] duration-150"
                     style={{
                       marginBottom: `${Math.round(
-                        Math.max(10, Math.min(54, settings.subtitleStyle.bottomOffset * 0.34)),
+                        Math.max(10, Math.min(54, subDraft.bottomOffset * 0.34)),
                       )}px`,
-                      fontSize: `${Math.min(28, settings.subtitleStyle.fontSize)}px`,
-                      color: settings.subtitleStyle.color,
-                      backgroundColor: `rgba(8, 8, 10, ${settings.subtitleStyle.bgOpacity})`,
+                      fontSize: `${Math.min(28, subDraft.fontSize)}px`,
+                      color: subDraft.color,
+                      backgroundColor: `rgba(8, 8, 10, ${subDraft.bgOpacity})`,
                       textShadow:
                         "0 2px 6px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 0.95)",
                     }}
@@ -462,8 +515,13 @@ export function SettingsView({
                 </div>
 
                 <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                    Preferred audio language
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                      Preferred audio language
+                    </div>
+                    <div className="text-[11.5px] text-[#5c5c69]">
+                      Also forwarded when casting to Mirror TV
+                    </div>
                   </div>
                   <Select
                     ariaLabel="Preferred audio language"
@@ -475,8 +533,13 @@ export function SettingsView({
                 </div>
 
                 <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                    Preferred subtitle language
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                      Preferred subtitle language
+                    </div>
+                    <div className="text-[11.5px] text-[#5c5c69]">
+                      Also forwarded when casting to Mirror TV
+                    </div>
                   </div>
                   <Select
                     ariaLabel="Preferred subtitle language"
@@ -493,8 +556,7 @@ export function SettingsView({
                   </div>
                   <div className="flex items-center gap-2">
                     {SUB_COLORS.map((c) => {
-                      const selected =
-                        settings.subtitleStyle.color.toLowerCase() === c.hex;
+                      const selected = subDraft.color.toLowerCase() === c.hex;
                       return (
                         <button
                           key={c.hex}
@@ -523,14 +585,14 @@ export function SettingsView({
                       min={16}
                       max={40}
                       step={2}
-                      value={settings.subtitleStyle.fontSize}
+                      value={subDraft.fontSize}
                       onChange={(e) =>
-                        patchSubStyle({ fontSize: Number(e.target.value) })
+                        patchSubStyle({ fontSize: Number(e.target.value) }, true)
                       }
                       className="player-range w-36"
                     />
                     <span className="font-mono-num text-[12px] text-[#9b9ba8] w-10 text-right">
-                      {settings.subtitleStyle.fontSize}px
+                      {subDraft.fontSize}px
                     </span>
                   </div>
                 </div>
@@ -545,14 +607,14 @@ export function SettingsView({
                       min={0}
                       max={1}
                       step={0.05}
-                      value={settings.subtitleStyle.bgOpacity}
+                      value={subDraft.bgOpacity}
                       onChange={(e) =>
-                        patchSubStyle({ bgOpacity: Number(e.target.value) })
+                        patchSubStyle({ bgOpacity: Number(e.target.value) }, true)
                       }
                       className="player-range w-36"
                     />
                     <span className="font-mono-num text-[12px] text-[#9b9ba8] w-10 text-right">
-                      {Math.round(settings.subtitleStyle.bgOpacity * 100)}%
+                      {Math.round(subDraft.bgOpacity * 100)}%
                     </span>
                   </div>
                 </div>
@@ -572,14 +634,14 @@ export function SettingsView({
                       min={28}
                       max={180}
                       step={4}
-                      value={settings.subtitleStyle.bottomOffset}
+                      value={subDraft.bottomOffset}
                       onChange={(e) =>
-                        patchSubStyle({ bottomOffset: Number(e.target.value) })
+                        patchSubStyle({ bottomOffset: Number(e.target.value) }, true)
                       }
                       className="player-range w-36"
                     />
                     <span className="font-mono-num text-[12px] text-[#9b9ba8] w-10 text-right">
-                      {settings.subtitleStyle.bottomOffset}px
+                      {subDraft.bottomOffset}px
                     </span>
                   </div>
                 </div>
@@ -592,6 +654,29 @@ export function SettingsView({
                 Storage & Session
               </h2>
               <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                      Mirror TV LAN cast
+                    </div>
+                    <div className="font-mono-num text-[11.5px] text-[#5c5c69] truncate">
+                      {activeTv
+                        ? `${activeTv.name} · ${tvReachable ? "Connected" : "Offline"} (${activeTv.host}:${activeTv.port})`
+                        : savedTvCount > 0
+                          ? `${savedTvCount} paired ${savedTvCount === 1 ? "TV" : "TVs"} saved`
+                          : "No TV paired on LAN"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenTvRemote}
+                    className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[12.5px] font-medium text-[#f4f4f6] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <Cast className="h-3.5 w-3.5 text-[#e5a93b]" />
+                    <span>{activeTv ? "Open Remote" : "Connect TV"}</span>
+                  </button>
+                </div>
+
                 <div className="px-4 py-3.5 flex items-center justify-between gap-4">
                   <div>
                     <div className="text-[13.5px] font-medium text-[#f4f4f6]">

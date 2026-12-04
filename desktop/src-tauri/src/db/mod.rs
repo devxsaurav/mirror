@@ -175,6 +175,17 @@ pub struct SkipRange {
     pub intro_end: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedTvRecord {
+    pub device_id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub pair_token: String,
+    pub last_used_at: i64,
+}
+
 pub struct AppDb {
     conn: Mutex<Connection>,
 }
@@ -320,6 +331,15 @@ impl AppDb {
                 created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_rec_feedback_created ON rec_feedback(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS paired_tvs (
+                device_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                host TEXT NOT NULL,
+                port INTEGER NOT NULL DEFAULT 8787,
+                pair_token TEXT NOT NULL,
+                last_used_at INTEGER NOT NULL DEFAULT 0
+            );
             ",
         )?;
         Ok(())
@@ -424,7 +444,9 @@ impl AppDb {
         let mut out = Vec::new();
         for row in rows.flatten() {
             let key = (row.ott.clone(), row.title_id.clone());
-            if seen.insert(key) && !row.completed && row.position_sec >= 5.0 {
+            let is_up_next_queued =
+                row.position_sec == 0.0 && row.duration_sec == 0.0 && !row.ep_label.is_empty();
+            if seen.insert(key) && !row.completed && (row.position_sec >= 5.0 || is_up_next_queued) {
                 out.push(row);
                 if out.len() >= limit {
                     break;
@@ -1005,6 +1027,180 @@ impl AppDb {
         })
     }
 
+    /// Merges watch progress synced from a paired TV without overwriting newer local progress.
+    /// Returns `Ok(true)` if the row was inserted or updated.
+    pub fn merge_remote_progress(&self, item: &WatchProgress) -> Result<bool, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let incoming_ts = if item.updated_at > 0 {
+            item.updated_at
+        } else {
+            Utc::now().timestamp()
+        };
+        let existing_ts: Option<i64> = conn
+            .query_row(
+                "SELECT updated_at FROM watch_progress WHERE ott = ?1 AND content_id = ?2",
+                params![item.ott, item.content_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(local_ts) = existing_ts {
+            if incoming_ts <= local_ts {
+                return Ok(false);
+            }
+        }
+        let completed = item.completed
+            || (item.duration_sec > 60.0 && item.position_sec / item.duration_sec >= 0.92);
+        conn.execute(
+            "INSERT INTO watch_progress (
+                ott, content_id, title_id, season_id, title, ep_label, ep_title,
+                poster, backdrop, position_sec, duration_sec, completed, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(ott, content_id) DO UPDATE SET
+                title_id = excluded.title_id,
+                season_id = CASE WHEN excluded.season_id != '' THEN excluded.season_id ELSE watch_progress.season_id END,
+                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE watch_progress.title END,
+                ep_label = CASE WHEN excluded.ep_label != '' THEN excluded.ep_label ELSE watch_progress.ep_label END,
+                ep_title = CASE WHEN excluded.ep_title != '' THEN excluded.ep_title ELSE watch_progress.ep_title END,
+                poster = CASE WHEN excluded.poster != '' THEN excluded.poster ELSE watch_progress.poster END,
+                backdrop = CASE WHEN excluded.backdrop != '' THEN excluded.backdrop ELSE watch_progress.backdrop END,
+                position_sec = excluded.position_sec,
+                duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE watch_progress.duration_sec END,
+                completed = excluded.completed,
+                updated_at = excluded.updated_at",
+            params![
+                item.ott,
+                item.content_id,
+                item.title_id,
+                item.season_id,
+                item.title,
+                item.ep_label,
+                item.ep_title,
+                item.poster,
+                item.backdrop,
+                item.position_sec,
+                item.duration_sec,
+                i32::from(completed),
+                incoming_ts,
+            ],
+        )?;
+        Ok(true)
+    }
+
+    pub fn list_paired_tvs(&self) -> Result<Vec<SavedTvRecord>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let mut stmt = conn.prepare(
+            "SELECT device_id, name, host, port, pair_token, last_used_at
+             FROM paired_tvs
+             ORDER BY last_used_at DESC, name ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(SavedTvRecord {
+                device_id: r.get(0)?,
+                name: r.get(1)?,
+                host: r.get(2)?,
+                port: r.get::<_, i64>(3)?.clamp(1, 65535) as u16,
+                pair_token: r.get(4)?,
+                last_used_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn find_paired_tv(&self, device_id: &str) -> Result<Option<SavedTvRecord>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let rec = conn
+            .query_row(
+                "SELECT device_id, name, host, port, pair_token, last_used_at
+                 FROM paired_tvs WHERE device_id = ?1",
+                params![device_id],
+                |r| {
+                    Ok(SavedTvRecord {
+                        device_id: r.get(0)?,
+                        name: r.get(1)?,
+                        host: r.get(2)?,
+                        port: r.get::<_, i64>(3)?.clamp(1, 65535) as u16,
+                        pair_token: r.get(4)?,
+                        last_used_at: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(rec)
+    }
+
+    pub fn upsert_paired_tv(&self, tv: &SavedTvRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute(
+            "INSERT INTO paired_tvs (device_id, name, host, port, pair_token, last_used_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(device_id) DO UPDATE SET
+                name = excluded.name,
+                host = excluded.host,
+                port = excluded.port,
+                pair_token = excluded.pair_token,
+                last_used_at = excluded.last_used_at",
+            params![
+                tv.device_id,
+                tv.name,
+                tv.host,
+                tv.port as i64,
+                tv.pair_token,
+                tv.last_used_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_paired_tv_endpoint(
+        &self,
+        device_id: &str,
+        host: &str,
+        port: u16,
+        name: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let clean_name = name.map(str::trim).filter(|s| !s.is_empty());
+        let rows = if let Some(n) = clean_name {
+            conn.execute(
+                "UPDATE paired_tvs SET host = ?2, port = ?3, name = ?4 WHERE device_id = ?1",
+                params![device_id, host, port as i64, n],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE paired_tvs SET host = ?2, port = ?3 WHERE device_id = ?1",
+                params![device_id, host, port as i64],
+            )?
+        };
+        Ok(rows > 0)
+    }
+
+    pub fn touch_paired_tv(&self, device_id: &str, last_used_at: i64) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute(
+            "UPDATE paired_tvs SET last_used_at = ?2 WHERE device_id = ?1",
+            params![device_id, last_used_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_paired_tv(&self, device_id: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute(
+            "DELETE FROM paired_tvs WHERE device_id = ?1",
+            params![device_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_active_tv_id(&self) -> Result<Option<String>, DbError> {
+        self.get_kv("active_tv_id")
+            .map(|opt| opt.filter(|s| !s.trim().is_empty()))
+    }
+
+    pub fn set_active_tv_id(&self, device_id: Option<&str>) -> Result<(), DbError> {
+        self.set_kv("active_tv_id", device_id.unwrap_or("").trim())
+    }
+
     pub fn clear_taste_history(&self) -> Result<(), DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
         conn.execute_batch(
@@ -1210,5 +1406,60 @@ mod tests {
         assert_eq!(pruned, 1);
         assert!(db.get_catalog_cache("expired_key").unwrap().is_none());
         assert!(db.get_catalog_cache("live_key").unwrap().is_some());
+    }
+
+    #[test]
+    fn test_paired_tvs_and_merge_remote_progress() {
+        let db = AppDb::open_in_memory().unwrap();
+        let tv = SavedTvRecord {
+            device_id: "tv-1".into(),
+            name: "Living Room TV".into(),
+            host: "192.168.1.40".into(),
+            port: 8787,
+            pair_token: "secret-tok-123".into(),
+            last_used_at: 1000,
+        };
+        db.upsert_paired_tv(&tv).unwrap();
+        db.set_active_tv_id(Some("tv-1")).unwrap();
+        assert_eq!(db.get_active_tv_id().unwrap().as_deref(), Some("tv-1"));
+        assert_eq!(db.list_paired_tvs().unwrap().len(), 1);
+
+        db.update_paired_tv_endpoint("tv-1", "192.168.1.99", 8788, Some("Cinema TV"))
+            .unwrap();
+        let updated = db.find_paired_tv("tv-1").unwrap().unwrap();
+        assert_eq!(updated.host, "192.168.1.99");
+        assert_eq!(updated.port, 8788);
+        assert_eq!(updated.name, "Cinema TV");
+
+        // Merge remote progress respects timestamps
+        let remote_new = WatchProgress {
+            ott: "nf".into(),
+            content_id: "m1".into(),
+            title_id: "m1".into(),
+            season_id: "".into(),
+            title: "Inception".into(),
+            ep_label: "".into(),
+            ep_title: "".into(),
+            poster: "p.jpg".into(),
+            backdrop: "b.jpg".into(),
+            position_sec: 120.0,
+            duration_sec: 7200.0,
+            completed: false,
+            updated_at: 2_000_000,
+        };
+        assert!(db.merge_remote_progress(&remote_new).unwrap());
+
+        let remote_older = WatchProgress {
+            position_sec: 30.0,
+            updated_at: 1_500_000,
+            ..remote_new.clone()
+        };
+        assert!(!db.merge_remote_progress(&remote_older).unwrap());
+
+        let map = db.title_progress("nf", "m1").unwrap();
+        assert_eq!(map["m1"].position_sec, 120.0);
+
+        db.delete_paired_tv("tv-1").unwrap();
+        assert!(db.list_paired_tvs().unwrap().is_empty());
     }
 }

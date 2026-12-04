@@ -33,7 +33,9 @@ object MirrorColors {
 
     val Accent = Color(0xFFE5A93C)
     val AccentMuted = Color(0x33E5A93C)
+    val Success = Color(0xFF4CAF7D)
     val Danger = Color(0xFFD9534F)
+    val DangerMuted = Color(0x26D9534F)
 
     // Restrained platform indicator dots (used at 6dp, never loud neon fills).
     val OttNetflix = Color(0xFFD93B3B)

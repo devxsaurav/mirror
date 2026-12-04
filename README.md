@@ -5,7 +5,7 @@
 <h1 align="center">Mirror</h1>
 
 <p align="center">
-  Cross-platform <strong>Desktop (Linux &amp; Windows)</strong> and native <strong>Android</strong> streaming clients for the NetMirror TV HTTP API.
+  Cross-platform <strong>Desktop (Linux &amp; Windows)</strong>, native <strong>Android</strong>, and lean <strong>Android TV</strong> streaming clients for the NetMirror TV HTTP API.
 </p>
 
 ---
@@ -31,10 +31,11 @@ Pre-built binaries for **Linux**, **Windows**, and **Android** are published on 
 | --- | --- |
 | **Linux** | `.AppImage`, `.deb`, `.rpm` |
 | **Windows** | `*-setup.exe` (NSIS installer with bundled `ffmpeg`), `.msi` |
-| **Android** | `Mirror-*-android.apk` (Android 7.0+ / API 24+) |
+| **Android (Mobile)** | `Mirror-*-android.apk` (Android 7.0+ / API 24+) |
+| **Android TV** | `Mirror-*-android-tv.apk` (Android TV 7.0+ / API 24+, lean & R8-optimized, no downloads) |
 
 ### Built-In Update Checker
-Both **Mirror Desktop** and **Mirror Android** check [GitHub Releases](https://github.com/ksaurav24/mirror/releases) for newer versions and let you download updates directly inside the app (and launch the installer / Android package installer). You can toggle **Auto-check for updates** off at any time in **Settings → Updates** and still trigger manual checks whenever you like.
+**Mirror Desktop**, **Mirror Android (Mobile)**, and **Mirror Android TV** check [GitHub Releases](https://github.com/ksaurav24/mirror/releases) for newer versions and let you download updates directly inside the app (and launch the installer / Android package installer). You can toggle **Auto-check for updates** off at any time in **Settings → Updates** and still trigger manual checks whenever you like.
 
 ---
 
@@ -42,8 +43,9 @@ Both **Mirror Desktop** and **Mirror Android** check [GitHub Releases](https://g
 
 | Client | Directory | Stack | Platforms |
 | --- | --- | --- | --- |
-| **Mirror Desktop** | [`desktop/`](desktop/) | Tauri v2, Rust (`axum`, `rusqlite`, `reqwest`, `souvlaki`), React 19, TypeScript, Tailwind CSS v4, `hls.js`, optional `mpv` | Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS, MSI) |
-| **Mirror Android** | [`android-app/`](android-app/) | Kotlin, Jetpack Compose (Material 3), Media3 / ExoPlayer, OkHttp, Coil, SQLite | Android 7.0+ (API 24+, Target SDK 36) |
+| **Mirror Desktop** | [`desktop/`](desktop/) | Tauri v2, Rust (`axum`, `rusqlite`, `reqwest`, `souvlaki`, `mdns-sd`), React 19, TypeScript, Tailwind CSS v4, `hls.js`, optional `mpv`, LAN TV Remote | Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS, MSI) |
+| **Mirror Android** | [`android-app/app/`](android-app/app/) | Kotlin, Jetpack Compose (Material 3), Media3 / ExoPlayer, OkHttp, Coil, SQLite, LAN Cast Client | Android 7.0+ (API 24+, Target SDK 36) |
+| **Mirror Android TV** | [`android-app/app-tv/`](android-app/app-tv/) | Kotlin, Compose 10-foot TV UI, Media3 (`SurfaceView` + low-RAM profile), LAN Cast Receiver, R8-minified | Android TV 7.0+ (API 24+, Target SDK 36) |
 
 ## Repository Structure
 
@@ -62,23 +64,24 @@ mirror/
 
 ## Feature Comparison
 
-| Feature | Desktop (`desktop/`) | Android (`android-app/`) |
-| --- | --- | --- |
-| Multi-OTT catalog (`nf`, `pv`, `hs`) | Yes (`1` / `2` / `3` hotkeys) | Yes (top switcher) |
-| Unified parallel cross-OTT search | Yes (`Ctrl+K` / `/`) | Yes (debounced + platform chips + recent queries) |
-| Local Continue Watching & exact resume | Yes (SQLite) | Yes (SQLite) |
-| Watchlist / Bookmarks & watched episode state | Yes | Yes |
-| Per-series audio & subtitle track memory | Yes | Yes |
-| In-app OTP token refresh | Yes (inline modal) | Yes (bottom sheet) |
-| Embedded HLS player + mid-stream token recovery | Yes (`hls.js` + local Rust Axum proxy) | Yes (Media3 / ExoPlayer) |
-| External native player engine | Optional `mpv` IPC (Unix socket / Named Pipe) | — |
-| Picture-in-Picture / Mini-Player | Always-on-top Mini-Player (`P`) | System Picture-in-Picture |
-| Offline downloads (MP4) | Background queue via `ffmpeg` remux | Parallel segment downloader + lossless Media3 MP4 export to `Movies/Mirror` |
-| Up Next auto-play countdown | Yes | Yes (10s countdown) |
-| OS media controls | Linux MPRIS + Windows SMTC | Android Media3 / system controls |
-| GitHub Releases auto-updater (toggleable) | Yes (checks & downloads OS installer) | Yes (checks, downloads & installs APK) |
-| Smart genre-strict recommendations | Yes (keyless Cinemeta/Wikipedia/Wikidata + inline Refine tuner) | Catalog "More Like This" |
-| Optional TMDB metadata enrichment | Yes (bring your own key in Settings) | — |
+| Feature | Desktop (`desktop/`) | Android Mobile (`android-app/app/`) | Android TV (`android-app/app-tv/`) |
+| --- | --- | --- | --- |
+| Multi-OTT catalog (`nf`, `pv`, `hs`) | Yes (`1` / `2` / `3` hotkeys) | Yes (top switcher) | Yes (left sidebar rail) |
+| Unified parallel cross-OTT search | Yes (`Ctrl+K` / `/`) | Yes (debounced + platform chips + recent queries) | Yes (D-pad search) |
+| Local Continue Watching & exact resume | Yes (SQLite + TV progress sync) | Yes (SQLite + TV progress sync) | Yes (SQLite) |
+| Watchlist / Bookmarks & watched episode state | Yes | Yes | Yes |
+| Per-series audio & subtitle track memory | Yes | Yes | Yes |
+| In-app OTP token refresh | Yes (inline modal + auto-sync to TV) | Yes (bottom sheet + auto-sync to TV) | Yes (QR code, D-pad keypad, or auto-sync from paired device) |
+| Embedded HLS player + mid-stream token recovery | Yes (`hls.js` + local Rust Axum proxy) | Yes (Media3 / ExoPlayer) | Yes (Media3 `SurfaceView` + low-RAM profile) |
+| TV Remote & Zero-Cloud LAN Cast | Yes (Controller: mDNS/UDP/subnet, PIN/link, `Ctrl+T`, Mini-Bar, Handoff) | Yes (Controller: QR/deep-link/PIN, mDNS/UDP/subnet, Mini-Remote, Handoff) | Yes (Receiver: `:8787` HTTP + `:8788` UDP, QR/PIN pairing) |
+| External native player engine | Optional `mpv` IPC (Unix socket / Named Pipe) | — | — |
+| Picture-in-Picture / Mini-Player | Always-on-top Mini-Player (`P`) | System Picture-in-Picture | — |
+| Offline downloads (MP4) | Background queue via `ffmpeg` remux | Parallel segment downloader + lossless Media3 MP4 export to `Movies/Mirror` | Intentionally omitted (keeps TV APK & storage lean) |
+| Up Next auto-play countdown | Yes | Yes (10s countdown) | Yes |
+| OS media controls | Linux MPRIS + Windows SMTC | Android Media3 / system controls | Android TV D-pad & media keys |
+| GitHub Releases auto-updater (toggleable) | Yes (background in-place update / OS installer) | Yes (checks, downloads & installs APK) | Yes (checks, downloads & installs TV APK) |
+| Smart genre-strict recommendations | Yes (keyless Cinemeta/Wikipedia/Wikidata + inline Refine tuner) | Catalog "More Like This" | Catalog "More Like This" |
+| Optional TMDB metadata enrichment | Yes (bring your own key in Settings) | — | — |
 
 ## Quick Start
 
@@ -106,14 +109,15 @@ Prerequisites: JDK 17 and Android SDK (API 36) with `ANDROID_HOME` configured (o
 ```bash
 cd android-app
 ./gradlew testDebugUnitTest
-./gradlew assembleDebug
+./gradlew :app:assembleDebug :app-tv:assembleDebug
 ```
 
-The debug APK is written to `android-app/app/build/outputs/apk/debug/app-debug.apk`.
+Debug APKs are written to `android-app/app/build/outputs/apk/debug/app-debug.apk` (Mobile) and `android-app/app-tv/build/outputs/apk/debug/app-tv-debug.apk` (Android TV).
 
 ## Documentation
 
-- **[Architecture Overview](docs/architecture.md)** — How both clients handle the NetMirror API, disguised HLS segments, local persistence, downloads, and recommendations.
+- **[Changelog](CHANGELOG.md)** — Detailed release history and what's new in each version.
+- **[Architecture Overview](docs/architecture.md)** — How Desktop, Android Mobile, and Android TV handle the NetMirror API, disguised HLS segments, LAN Cast, local persistence, downloads, and recommendations.
 - **[Building & Packaging](docs/building.md)** — Full setup instructions for Linux, Windows, Android, and publishing GitHub Releases.
 - **[API Reference](docs/api.md)** — Technical specification of the third-party NetMirror TV `/newtv/*.php` endpoints, headers, OTP flow, and HLS stream quirks.
 - **[Desktop README](desktop/README.md)** — Desktop-specific details and commands.

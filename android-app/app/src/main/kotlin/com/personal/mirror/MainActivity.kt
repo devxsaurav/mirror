@@ -63,6 +63,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.personal.mirror.cast.CastControlAction
+import com.personal.mirror.cast.CastPairingPayload
+import com.personal.mirror.cast.CastPairingUri
+import com.personal.mirror.cast.TvTokenSyncState
 import com.personal.mirror.data.api.EpisodeItem
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SeasonInfo
@@ -79,10 +86,11 @@ import com.personal.mirror.data.update.InstallApkResult
 import com.personal.mirror.data.update.UpdateState
 import com.personal.mirror.player.PlayerActivity
 import com.personal.mirror.player.TrackLogic
+import com.personal.mirror.ui.components.CastControlBottomSheet
+import com.personal.mirror.ui.components.CastMiniBar
 import com.personal.mirror.ui.components.DownloadItemActionSheet
 import com.personal.mirror.ui.components.DownloadOptionsBottomSheet
 import com.personal.mirror.ui.components.OtpBottomSheet
-import com.personal.mirror.ui.components.SettingsBottomSheet
 import com.personal.mirror.ui.components.UpdateBanner
 import com.personal.mirror.ui.screens.DetailScreen
 import com.personal.mirror.ui.screens.DownloadsScreen
@@ -90,8 +98,12 @@ import com.personal.mirror.ui.screens.HomeScreen
 import com.personal.mirror.ui.screens.LibraryScreen
 import com.personal.mirror.ui.screens.PlayRequest
 import com.personal.mirror.ui.screens.SearchScreen
+import com.personal.mirror.ui.screens.SettingsRoute
+import com.personal.mirror.ui.screens.SettingsScreen
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
@@ -120,19 +132,24 @@ private sealed class PendingDownloadRequest {
 
 class MainActivity : ComponentActivity() {
     private var openDownloadsNonce by mutableIntStateOf(0)
+    private var pendingDeepLinkPair by mutableStateOf<CastPairingPayload?>(null)
+    private var deepLinkPairNonce by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent?.getBooleanExtra(DownloadForegroundService.EXTRA_OPEN_DOWNLOADS, false) == true) {
-            openDownloadsNonce++
-        }
+        handleIncomingIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         setContent {
             MirrorTheme {
-                MirrorRoot(openDownloadsNonce = openDownloadsNonce)
+                MirrorRoot(
+                    openDownloadsNonce = openDownloadsNonce,
+                    pendingDeepLinkPair = pendingDeepLinkPair,
+                    deepLinkPairNonce = deepLinkPairNonce,
+                    onConsumeDeepLinkPair = { pendingDeepLinkPair = null },
+                )
             }
         }
     }
@@ -140,14 +157,29 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
         if (intent.getBooleanExtra(DownloadForegroundService.EXTRA_OPEN_DOWNLOADS, false)) {
             openDownloadsNonce++
+        }
+        val parsed = CastPairingUri.parse(intent.dataString)
+        if (parsed != null) {
+            pendingDeepLinkPair = parsed
+            deepLinkPairNonce++
         }
     }
 }
 
 @Composable
-private fun MirrorRoot(openDownloadsNonce: Int) {
+private fun MirrorRoot(
+    openDownloadsNonce: Int,
+    pendingDeepLinkPair: CastPairingPayload?,
+    deepLinkPairNonce: Int,
+    onConsumeDeepLinkPair: () -> Unit,
+) {
     val app = MirrorApp.instance
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -166,6 +198,47 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
     val userToken by app.prefs.userToken.collectAsState()
     val updateState by app.updater.state.collectAsState()
     var updateBannerDismissed by remember { mutableStateOf(false) }
+
+    val activeTv by app.cast.activeTv.collectAsState()
+    val tvStatus by app.cast.tvStatus.collectAsState()
+    val tvReachable by app.cast.reachable.collectAsState()
+    val tvTokenSyncState by app.cast.tokenSyncState.collectAsState()
+    var showCastSheet by remember { mutableStateOf(false) }
+    var pendingCastPlay by remember { mutableStateOf<PlayRequest?>(null) }
+    var activeQrPairing by remember { mutableStateOf<CastPairingPayload?>(null) }
+    var castSheetError by remember { mutableStateOf<String?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Open Cast sheet with 1-tap confirmation whenever a `mirror://pair?...` deep link arrives
+    LaunchedEffect(deepLinkPairNonce, pendingDeepLinkPair) {
+        val payload = pendingDeepLinkPair ?: return@LaunchedEffect
+        activeQrPairing = payload
+        pendingCastPlay = null
+        castSheetError = null
+        showCastSheet = true
+        onConsumeDeepLinkPair()
+    }
+
+    // Keep CastMiniBar & TV status live whenever the mobile app is foregrounded
+    // (skips polling while CastControlBottomSheet's faster 2.5s remote poll is active).
+    LaunchedEffect(activeTv, lifecycleOwner) {
+        if (activeTv != null) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (isActive) {
+                    if (!app.cast.isRemoteSheetActive.value) {
+                        app.cast.refreshStatus()
+                    }
+                    delay(4_000L)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        app.cast.events.collect { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
 
     val downloads by app.downloads.downloads.collectAsState()
     val liveMetrics by app.downloads.liveMetrics.collectAsState()
@@ -218,16 +291,19 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
         }
     }
 
-    var showSettings by remember { mutableStateOf(false) }
+    var settingsInitialRoute by remember { mutableStateOf<SettingsRoute?>(null) }
+    val showSettings = settingsInitialRoute != null
+    val hasActionableUpdate = updateState is UpdateState.Available || updateState is UpdateState.Downloaded
 
     // Download sheets state
     var pendingDownloadSheet by remember { mutableStateOf<PendingDownloadRequest?>(null) }
     var pendingDownloadAfterOtp by remember { mutableStateOf<PendingDownloadRequest?>(null) }
     var manageDownloadTarget by remember { mutableStateOf<DownloadEntry?>(null) }
 
-    // Inline OTP Sheet state (triggered on online Play or Download when no token exists, or manually from Settings)
+    // Inline OTP Sheet state (triggered on online Play, Cast, or Download when no token exists, or manually from Settings)
     var showOtpSheet by remember { mutableStateOf(false) }
     var pendingPlay by remember { mutableStateOf<PlayRequest?>(null) }
+    var pendingCastAfterOtp by remember { mutableStateOf<PlayRequest?>(null) }
     var otpImageUrl by remember { mutableStateOf<String?>(null) }
     var otpLoadingImage by remember { mutableStateOf(false) }
     var otpSubmitting by remember { mutableStateOf(false) }
@@ -267,8 +343,13 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
         }
     }
 
-    fun requestOtp(forPlay: PlayRequest? = null, forDownload: PendingDownloadRequest? = null) {
+    fun requestOtp(
+        forPlay: PlayRequest? = null,
+        forCast: PlayRequest? = null,
+        forDownload: PendingDownloadRequest? = null,
+    ) {
         pendingPlay = forPlay
+        pendingCastAfterOtp = forCast
         pendingDownloadAfterOtp = forDownload
         showOtpSheet = true
         loadOtpImage()
@@ -291,6 +372,57 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
             return
         }
         context.startActivity(PlayerActivity.createIntent(context, req))
+    }
+
+    fun castToTv(req: PlayRequest) {
+        if (app.prefs.currentToken().isBlank()) {
+            requestOtp(forCast = req)
+            return
+        }
+        val tv = activeTv
+        if (tv == null) {
+            castSheetError = null
+            pendingCastPlay = req
+            showCastSheet = true
+            return
+        }
+        scope.launch {
+            app.cast.castPlay(req)
+                .onSuccess {
+                    castSheetError = null
+                    Toast.makeText(context, "Playing \"${req.title}\" on ${tv.name}", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Could not reach ${tv.name}. Select or re-pair TV."
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    castSheetError = msg
+                    pendingCastPlay = req
+                    showCastSheet = true
+                }
+        }
+    }
+
+    fun unlockTvFromMiniBar() {
+        val tv = activeTv ?: return
+        if (tvTokenSyncState == TvTokenSyncState.NEEDS_PHONE_OTP) {
+            requestOtp()
+            return
+        }
+        scope.launch {
+            app.cast.syncTokenToTv()
+                .onSuccess {
+                    delay(450L)
+                    app.cast.refreshStatus()
+                    if (app.cast.tvStatus.value.state == com.personal.mirror.cast.CastPlaybackStatus.STATE_OTP_REQUIRED) {
+                        requestOtp()
+                    } else {
+                        Toast.makeText(context, "Unlocked ${tv.name}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .onFailure {
+                    requestOtp()
+                }
+        }
     }
 
     fun playDownloadedEntry(entry: DownloadEntry, queue: List<EpisodeItem>) {
@@ -485,7 +617,7 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
         }
     }
 
-    BackHandler(enabled = detailStack.isNotEmpty() || currentTab != MainTab.HOME) {
+    BackHandler(enabled = !showSettings && (detailStack.isNotEmpty() || currentTab != MainTab.HOME)) {
         if (detailStack.isNotEmpty()) {
             detailStack.removeAt(detailStack.lastIndex)
         } else {
@@ -494,44 +626,140 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
     }
 
     val topDetail = detailStack.lastOrNull()
-    if (topDetail != null) {
-        val isBookmarked = bookmarks.any { it.ott == topDetail.ott && it.titleId == topDetail.id }
-        val hist = watchHistory.firstOrNull { it.ott == topDetail.ott && it.titleId == topDetail.id }
-        DetailScreen(
-            ott = topDetail.ott,
-            titleId = topDetail.id,
-            api = app.api,
-            local = app.local,
-            isBookmarked = isBookmarked,
-            historyEntry = hist,
-            downloadsByKey = downloadsByKey,
-            liveMetrics = liveMetrics,
-            onBack = { detailStack.removeAt(detailStack.lastIndex) },
-            onToggleBookmark = { detail ->
-                scope.launch { app.local.toggleBookmark(detail) }
-            },
-            onPlay = { req -> launchPlayer(req) },
-            onOpenRelated = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
-            onDownloadMovie = { detail ->
-                startDownloadFlow(PendingDownloadRequest.Movie(detail))
-            },
-            onDownloadEpisode = { detail, season, ep ->
-                startDownloadFlow(PendingDownloadRequest.Episode(detail, season, ep))
-            },
-            onDownloadSeason = { detail, season, loadedEps ->
-                startDownloadFlow(PendingDownloadRequest.Season(detail, season, loadedEps))
-            },
-            onPauseDownload = { entry -> app.downloads.pause(entry.ott, entry.contentId) },
-            onResumeDownload = { entry ->
-                if (entry.errorMessage.contains("OTP", ignoreCase = true)) {
-                    requestOtp()
-                } else {
-                    app.downloads.resume(entry.ott, entry.contentId)
+    if (showSettings) {
+        SettingsScreen(
+            initialRoute = settingsInitialRoute ?: SettingsRoute.HUB,
+            apiConfig = apiConfig,
+            trackPrefs = trackPrefs,
+            downloadPrefs = downloadPrefs,
+            storageStats = storageStats,
+            autoUpdate = autoUpdate,
+            updateState = updateState,
+            hasToken = userToken.isNotBlank(),
+            activeTv = activeTv,
+            isTvReachable = tvReachable,
+            watchHistoryCount = watchHistory.size,
+            recentSearchesCount = recentSearches.size,
+            onSaveApiConfig = { cfg ->
+                app.prefs.updateApiConfig(cfg)
+                app.api.clearCache()
+                if (activeTv != null) {
+                    scope.launch { app.cast.syncApiConfigToTv() }
                 }
             },
-            onManageDownload = { entry -> manageDownloadTarget = entry },
-            onOpenExternalDownload = { entry -> openExternal(entry) },
+            onResetApiConfig = {
+                app.prefs.resetApiConfig()
+                app.api.clearCache()
+                if (activeTv != null) {
+                    scope.launch { app.cast.syncApiConfigToTv() }
+                }
+            },
+            onUpdateTrackPrefs = { updater ->
+                app.prefs.updateTrackPrefs(updater)
+            },
+            onUpdateDownloadPrefs = { updater ->
+                app.prefs.updateDownloadPrefs(updater)
+            },
+            onToggleAutoUpdate = { enabled ->
+                app.prefs.setAutoUpdate(enabled)
+            },
+            onCheckForUpdate = {
+                updateBannerDismissed = false
+                scope.launch { app.updater.checkForUpdate(silent = false) }
+            },
+            onDownloadUpdate = { info ->
+                scope.launch { app.updater.downloadUpdate(info) }
+            },
+            onInstallUpdate = { file -> handleInstallApk(file) },
+            onOpenReleaseUrl = { url -> openReleaseInBrowser(url) },
+            onClearToken = { app.prefs.clearToken() },
+            onOpenOtp = {
+                requestOtp()
+            },
+            onOpenCast = {
+                pendingCastPlay = null
+                castSheetError = null
+                showCastSheet = true
+            },
+            onOpenDownloads = {
+                detailStack.clear()
+                currentTab = MainTab.DOWNLOADS
+            },
+            onClearHistory = { scope.launch { app.local.clearHistory() } },
+            onClearSearchHistory = { scope.launch { app.local.clearSearchHistory() } },
+            onClearCatalogCache = { app.api.clearCache() },
+            onBack = { settingsInitialRoute = null },
         )
+    } else if (topDetail != null) {
+        val isBookmarked = bookmarks.any { it.ott == topDetail.ott && it.titleId == topDetail.id }
+        val hist = watchHistory.firstOrNull { it.ott == topDetail.ott && it.titleId == topDetail.id }
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.weight(1f)) {
+                DetailScreen(
+                    ott = topDetail.ott,
+                    titleId = topDetail.id,
+                    api = app.api,
+                    local = app.local,
+                    isBookmarked = isBookmarked,
+                    historyEntry = hist,
+                    downloadsByKey = downloadsByKey,
+                    liveMetrics = liveMetrics,
+                    onBack = { detailStack.removeAt(detailStack.lastIndex) },
+                    onToggleBookmark = { detail ->
+                        scope.launch { app.local.toggleBookmark(detail) }
+                    },
+                    onPlay = { req -> launchPlayer(req) },
+                    isTvConnected = activeTv != null && tvReachable,
+                    onOpenCast = {
+                        pendingCastPlay = null
+                        showCastSheet = true
+                    },
+                    onCastPlay = { req -> castToTv(req) },
+                    onOpenRelated = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                    onDownloadMovie = { detail ->
+                        startDownloadFlow(PendingDownloadRequest.Movie(detail))
+                    },
+                    onDownloadEpisode = { detail, season, ep ->
+                        startDownloadFlow(PendingDownloadRequest.Episode(detail, season, ep))
+                    },
+                    onDownloadSeason = { detail, season, loadedEps ->
+                        startDownloadFlow(PendingDownloadRequest.Season(detail, season, loadedEps))
+                    },
+                    onPauseDownload = { entry -> app.downloads.pause(entry.ott, entry.contentId) },
+                    onResumeDownload = { entry ->
+                        if (entry.errorMessage.contains("OTP", ignoreCase = true)) {
+                            requestOtp()
+                        } else {
+                            app.downloads.resume(entry.ott, entry.contentId)
+                        }
+                    },
+                    onManageDownload = { entry -> manageDownloadTarget = entry },
+                    onOpenExternalDownload = { entry -> openExternal(entry) },
+                )
+            }
+            if (activeTv != null && (tvStatus.isActive || tvStatus.isError)) {
+                HorizontalDivider(thickness = 0.75.dp, color = MirrorColors.Hairline)
+                CastMiniBar(
+                    tv = activeTv!!,
+                    status = tvStatus,
+                    tokenSyncState = tvTokenSyncState,
+                    onTogglePlayPause = {
+                        scope.launch {
+                            app.cast.sendControl(CastControlAction.TOGGLE_PLAY_PAUSE)
+                                .onFailure { Toast.makeText(context, it.message ?: "TV unreachable", Toast.LENGTH_SHORT).show() }
+                        }
+                    },
+                    onOpenRemote = {
+                        pendingCastPlay = null
+                        castSheetError = null
+                        showCastSheet = true
+                    },
+                    onUnlockTv = { unlockTvFromMiniBar() },
+                    onDismissError = { app.cast.clearErrorStatus() },
+                    modifier = Modifier.navigationBarsPadding(),
+                )
+            }
+        }
     } else {
         Scaffold(
             containerColor = MirrorColors.Canvas,
@@ -549,6 +777,27 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
                             onInstall = { file -> handleInstallApk(file) },
                             onOpenRelease = { url -> openReleaseInBrowser(url) },
                             onDismiss = { updateBannerDismissed = true },
+                        )
+                    }
+                    if (activeTv != null && (tvStatus.isActive || tvStatus.isError)) {
+                        HorizontalDivider(thickness = 0.75.dp, color = MirrorColors.Hairline)
+                        CastMiniBar(
+                            tv = activeTv!!,
+                            status = tvStatus,
+                            tokenSyncState = tvTokenSyncState,
+                            onTogglePlayPause = {
+                                scope.launch {
+                                    app.cast.sendControl(CastControlAction.TOGGLE_PLAY_PAUSE)
+                                        .onFailure { Toast.makeText(context, it.message ?: "TV unreachable", Toast.LENGTH_SHORT).show() }
+                                }
+                            },
+                            onOpenRemote = {
+                                pendingCastPlay = null
+                                castSheetError = null
+                                showCastSheet = true
+                            },
+                            onUnlockTv = { unlockTvFromMiniBar() },
+                            onDismissError = { app.cast.clearErrorStatus() },
                         )
                     }
                     MirrorBottomBar(
@@ -593,7 +842,13 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
                             }
                         }
                     },
-                    onOpenSettings = { showSettings = true },
+                    onOpenSettings = { settingsInitialRoute = SettingsRoute.HUB },
+                    hasUpdateBadge = hasActionableUpdate,
+                    isTvConnected = activeTv != null && tvReachable,
+                    onOpenCast = {
+                        pendingCastPlay = null
+                        showCastSheet = true
+                    },
                     contentPadding = innerPadding,
                 )
 
@@ -604,6 +859,13 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
                     onDeleteSearch = { q -> scope.launch { app.local.deleteSearch(q) } },
                     onClearSearches = { scope.launch { app.local.clearSearchHistory() } },
                     onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                    onOpenSettings = { settingsInitialRoute = SettingsRoute.HUB },
+                    hasUpdateBadge = hasActionableUpdate,
+                    isTvConnected = activeTv != null && tvReachable,
+                    onOpenCast = {
+                        pendingCastPlay = null
+                        showCastSheet = true
+                    },
                     contentPadding = innerPadding,
                 )
 
@@ -648,6 +910,13 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
                         scope.launch { app.local.removeHistory(entry.ott, entry.titleId) }
                     },
                     onClearHistory = { scope.launch { app.local.clearHistory() } },
+                    onOpenSettings = { settingsInitialRoute = SettingsRoute.HUB },
+                    hasUpdateBadge = hasActionableUpdate,
+                    isTvConnected = activeTv != null && tvReachable,
+                    onOpenCast = {
+                        pendingCastPlay = null
+                        showCastSheet = true
+                    },
                     onBrowseHome = { currentTab = MainTab.HOME },
                     contentPadding = innerPadding,
                 )
@@ -809,55 +1078,6 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
         )
     }
 
-    if (showSettings) {
-        SettingsBottomSheet(
-            apiConfig = apiConfig,
-            trackPrefs = trackPrefs,
-            downloadPrefs = downloadPrefs,
-            autoUpdate = autoUpdate,
-            updateState = updateState,
-            hasToken = userToken.isNotBlank(),
-            onSaveApiConfig = { cfg ->
-                app.prefs.updateApiConfig(cfg)
-                app.api.clearCache()
-            },
-            onResetApiConfig = {
-                app.prefs.resetApiConfig()
-                app.api.clearCache()
-            },
-            onToggleAutoNext = { enabled ->
-                app.prefs.updateTrackPrefs { it.copy(autoNext = enabled) }
-            },
-            onSelectStreamQuality = { height ->
-                app.prefs.updateTrackPrefs { it.copy(maxHeight = height) }
-            },
-            onUpdateDownloadPrefs = { updater ->
-                app.prefs.updateDownloadPrefs(updater)
-            },
-            onToggleAutoUpdate = { enabled ->
-                app.prefs.setAutoUpdate(enabled)
-            },
-            onCheckForUpdate = {
-                updateBannerDismissed = false
-                scope.launch { app.updater.checkForUpdate(silent = false) }
-            },
-            onDownloadUpdate = { info ->
-                scope.launch { app.updater.downloadUpdate(info) }
-            },
-            onInstallUpdate = { file -> handleInstallApk(file) },
-            onOpenReleaseUrl = { url -> openReleaseInBrowser(url) },
-            onClearToken = { app.prefs.clearToken() },
-            onOpenOtp = {
-                showSettings = false
-                requestOtp()
-            },
-            onClearHistory = { scope.launch { app.local.clearHistory() } },
-            onClearSearchHistory = { scope.launch { app.local.clearSearchHistory() } },
-            onClearCatalogCache = { app.api.clearCache() },
-            onDismiss = { showSettings = false },
-        )
-    }
-
     if (showOtpSheet) {
         OtpBottomSheet(
             imageUrl = otpImageUrl,
@@ -873,12 +1093,17 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
                         .onSuccess { tok ->
                             app.prefs.saveToken(tok)
                             app.downloads.onTokenRefreshed()
+                            app.cast.onMobileTokenUpdated()
                             showOtpSheet = false
                             val toPlay = pendingPlay
                             pendingPlay = null
+                            val toCast = pendingCastAfterOtp
+                            pendingCastAfterOtp = null
                             val toDownload = pendingDownloadAfterOtp
                             pendingDownloadAfterOtp = null
-                            if (toPlay != null) {
+                            if (toCast != null) {
+                                castToTv(toCast)
+                            } else if (toPlay != null) {
                                 context.startActivity(PlayerActivity.createIntent(context, toPlay))
                             } else if (toDownload != null) {
                                 ensureDownloadPermissions()
@@ -894,7 +1119,44 @@ private fun MirrorRoot(openDownloadsNonce: Int) {
             onDismiss = {
                 showOtpSheet = false
                 pendingPlay = null
+                pendingCastAfterOtp = null
                 pendingDownloadAfterOtp = null
+            },
+        )
+    }
+
+    if (showCastSheet) {
+        CastControlBottomSheet(
+            castManager = app.cast,
+            pendingPlay = pendingCastPlay,
+            initialQrPairing = activeQrPairing,
+            onClearInitialQrPairing = { activeQrPairing = null },
+            initialErrorMessage = castSheetError,
+            onClearInitialError = { castSheetError = null },
+            onNeedMobileOtp = {
+                val queuedCast = pendingCastPlay
+                showCastSheet = false
+                pendingCastPlay = null
+                requestOtp(forCast = queuedCast)
+            },
+            onPlaySent = { tvName ->
+                val title = pendingCastPlay?.title.orEmpty()
+                pendingCastPlay = null
+                castSheetError = null
+                Toast.makeText(
+                    context,
+                    if (title.isNotBlank()) "Playing \"$title\" on $tvName" else "Sent to $tvName",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
+            onToast = { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = {
+                showCastSheet = false
+                pendingCastPlay = null
+                activeQrPairing = null
+                castSheetError = null
             },
         )
     }

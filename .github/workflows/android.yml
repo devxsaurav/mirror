@@ -34,12 +34,14 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest
 
-      - name: Build debug APK
-        run: ./gradlew assembleDebug
+      - name: Build debug APKs (Mobile & TV)
+        run: ./gradlew :app:assembleDebug :app-tv:assembleDebug
 
-      - name: Upload debug APK
+      - name: Upload debug APKs
         uses: actions/upload-artifact@v4
         with:
-          name: mirror-android-debug-apk
-          path: android-app/app/build/outputs/apk/debug/*.apk
+          name: mirror-android-debug-apks
+          path: |
+            android-app/app/build/outputs/apk/debug/*.apk
+            android-app/app-tv/build/outputs/apk/debug/*.apk
           if-no-files-found: ignore

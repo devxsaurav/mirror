@@ -1,8 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ActivePlaybackTarget,
   AppSettings,
   BootstrapInfo,
   CacheStats,
+  CastControlRequest,
+  CastPairingPayload,
+  CastPlayRequest,
+  CastProbeResponse,
+  CastSnapshot,
   DependencyStatus,
   DiscoverShelf,
   DownloadRecord,
@@ -13,6 +19,7 @@ import type {
   Ott,
   PlaybackSession,
   RecommendFilterOptions,
+  SavedTvDevice,
   SearchItem,
   SemanticModelStatus,
   SkipRange,
@@ -87,6 +94,43 @@ export function parseRuntimeSeconds(runtime: string): number {
   if (h) total += parseInt(h[1], 10) * 3600;
   if (m) total += parseInt(m[1], 10) * 60;
   return total > 0 ? total : 3600;
+}
+
+export function buildCastPlayRequest(
+  target: ActivePlaybackTarget,
+  positionSecOverride?: number,
+  trackOverride?: { audioLang?: string; subtitleLang?: string },
+): CastPlayRequest {
+  const m = target.epLabel.match(/S(\d+)\s*(?:·\s*)?E(\d+)/i);
+  const seasonNum = m ? parseInt(m[1], 10) : 0;
+  const episodeNum = m ? parseInt(m[2], 10) : 0;
+  const isSeries = Boolean(target.seasonId || m || target.contentId !== target.titleId);
+  const posSec = Math.max(0, positionSecOverride ?? target.startSec ?? 0);
+  const audioLang =
+    trackOverride?.audioLang !== undefined
+      ? trackOverride.audioLang
+      : target.trackPref?.audioLang ?? "";
+  const subtitleLang =
+    trackOverride?.subtitleLang !== undefined
+      ? trackOverride.subtitleLang
+      : target.trackPref?.subLang ?? "";
+  return {
+    ott: target.ott,
+    titleId: target.titleId,
+    title: target.title,
+    isSeries,
+    poster: target.poster,
+    backdrop: target.backdrop,
+    contentId: target.contentId,
+    seasonId: target.seasonId,
+    seasonNum,
+    episodeNum,
+    episodeTitle: target.epTitle,
+    stillUrl: target.backdrop || target.poster,
+    positionMs: Math.round(posSec * 1000),
+    audioLang,
+    subtitleLang,
+  };
 }
 
 export const api = {
@@ -246,4 +290,33 @@ export const api = {
   restartAppForUpdate: () => invoke<void>("restart_app_for_update"),
   openDownloadedUpdate: (filePath: string, openFolder = false) =>
     invoke<void>("open_downloaded_update", { filePath, openFolder }),
+
+  // Mirror TV LAN Remote / Cast
+  castGetState: () => invoke<CastSnapshot>("cast_get_state"),
+  castStartDiscovery: () => invoke<void>("cast_start_discovery"),
+  castStopDiscovery: () => invoke<void>("cast_stop_discovery"),
+  castStartSubnetScan: () => invoke<void>("cast_start_subnet_scan"),
+  castStopSubnetScan: () => invoke<void>("cast_stop_subnet_scan"),
+  castSetRemoteActive: (active: boolean) =>
+    invoke<void>("cast_set_remote_active", { active }),
+  castProbeTv: (host: string, port?: number) =>
+    invoke<CastProbeResponse>("cast_probe_tv", { host, port: port ?? null }),
+  castParsePairingLink: (raw: string) =>
+    invoke<CastPairingPayload>("cast_parse_pairing_link", { raw }),
+  castPairTv: (host: string, pin: string, port?: number) =>
+    invoke<SavedTvDevice>("cast_pair_tv", { host, port: port ?? null, pin }),
+  castPairFromPayload: (payload: CastPairingPayload, pinOverride?: string) =>
+    invoke<SavedTvDevice>("cast_pair_from_payload", {
+      payload,
+      pinOverride: pinOverride ?? null,
+    }),
+  castSelectTv: (deviceId: string) =>
+    invoke<SavedTvDevice>("cast_select_tv", { deviceId }),
+  castDisconnectTv: () => invoke<void>("cast_disconnect_tv"),
+  castForgetTv: (deviceId: string) => invoke<void>("cast_forget_tv", { deviceId }),
+  castRefreshStatus: () => invoke<CastSnapshot>("cast_refresh_status"),
+  castClearError: () => invoke<void>("cast_clear_error"),
+  castPlay: (req: CastPlayRequest) => invoke<void>("cast_play", { req }),
+  castControl: (cmd: CastControlRequest) => invoke<void>("cast_control", { cmd }),
+  castSyncToken: () => invoke<void>("cast_sync_token"),
 };

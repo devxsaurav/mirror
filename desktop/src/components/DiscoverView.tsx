@@ -1,10 +1,12 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Cast,
   ChevronLeft,
   ChevronRight,
   Download,
   HardDrive,
   Info,
+  Loader2,
   Play,
   RefreshCw,
   Search,
@@ -21,6 +23,7 @@ import type {
   Ott,
   RecommendedTitle,
   Row,
+  SavedTvDevice,
   Slide,
   WatchProgress,
 } from "../types";
@@ -37,13 +40,17 @@ interface DiscoverViewProps {
   downloads: DownloadRecord[];
   isOffline: boolean;
   checkingOnline: boolean;
+  activeTv: SavedTvDevice | null;
+  tvReachable: boolean;
   onMarkOffline: () => void;
   onRetryOnline: () => void;
   onOpenDownloads: () => void;
   onOpenSearch: () => void;
   onPlayOffline: (target: ActivePlaybackTarget) => void;
   onOpenTitle: (ott: Ott, id: string) => void;
+  onPlayNow: (ott: Ott, id: string) => Promise<void>;
   onResumeProgress: (item: WatchProgress) => void;
+  onCastProgress: (item: WatchProgress) => void;
   onRemoveContinue: (ott: Ott, titleId: string) => void;
 }
 
@@ -67,13 +74,17 @@ export function DiscoverView({
   downloads,
   isOffline,
   checkingOnline,
+  activeTv,
+  tvReachable,
   onMarkOffline,
   onRetryOnline,
   onOpenDownloads,
   onOpenSearch,
   onPlayOffline,
   onOpenTitle,
+  onPlayNow,
   onResumeProgress,
+  onCastProgress,
   onRemoveContinue,
 }: DiscoverViewProps) {
   const [home, setHome] = useState<Home | null>(null);
@@ -81,14 +92,18 @@ export function DiscoverView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [scrolled, setScrolled] = useState(false);
+  const homeReqIdRef = useRef(0);
 
   const loadHome = async (targetOtt: Ott, force = false) => {
+    const reqId = ++homeReqIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const data = await api.getHome(targetOtt, force);
+      if (homeReqIdRef.current !== reqId) return;
       setHome(data);
     } catch (e) {
+      if (homeReqIdRef.current !== reqId) return;
       const msg = String(e);
       setError(msg);
       const lower = msg.toLowerCase();
@@ -101,7 +116,9 @@ export function DiscoverView({
         onMarkOffline();
       }
     } finally {
-      setLoading(false);
+      if (homeReqIdRef.current === reqId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -231,6 +248,7 @@ export function DiscoverView({
             slides={home.slider}
             proxyBaseUrl={proxyBaseUrl}
             onOpenTitle={onOpenTitle}
+            onPlayNow={onPlayNow}
           />
         ) : (
           <div className="h-16" />
@@ -456,7 +474,9 @@ export function DiscoverView({
                           {item.title}
                         </p>
                         <p className="text-[11.5px] text-[#7a7a88] truncate">
-                          {item.epLabel || "Resume"}
+                          {item.positionSec === 0 && item.durationSec === 0 && item.epLabel
+                            ? `Up next · ${item.epLabel}`
+                            : item.epLabel || "Resume"}
                           {remaining ? (
                             <span className="font-mono-num">
                               {" "}
@@ -468,14 +488,41 @@ export function DiscoverView({
                         </p>
                       </div>
                     </button>
-                    <button
-                      type="button"
-                      title="Remove from Continue watching"
-                      onClick={() => onRemoveContinue(item.ott, item.titleId)}
-                      className="card-overlay absolute top-2 right-2 h-6 w-6 rounded-full bg-[#08080a]/90 text-[#9b9ba8] hover:text-white flex items-center justify-center cursor-pointer"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="card-overlay absolute top-2 right-2 flex items-center gap-1">
+                      {!isOffline && (
+                        <button
+                          type="button"
+                          title={activeTv ? `Cast to ${activeTv.name}` : "Cast to Mirror TV"}
+                          aria-label={`Cast ${item.title} to TV`}
+                          onClick={() => onCastProgress(item)}
+                          className={`h-6 w-6 rounded-full bg-[#08080a]/90 flex items-center justify-center cursor-pointer ${
+                            activeTv && tvReachable
+                              ? "text-[#e5a93b] hover:text-[#f3ca74]"
+                              : "text-[#9b9ba8] hover:text-white"
+                          }`}
+                        >
+                          <Cast className="h-3 w-3" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title="Open title details"
+                        aria-label={`Details for ${item.title}`}
+                        onClick={() => onOpenTitle(item.ott, item.titleId)}
+                        className="h-6 w-6 rounded-full bg-[#08080a]/90 text-[#9b9ba8] hover:text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <Info className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Remove from Continue watching"
+                        aria-label={`Remove ${item.title} from Continue watching`}
+                        onClick={() => onRemoveContinue(item.ott, item.titleId)}
+                        className="h-6 w-6 rounded-full bg-[#08080a]/90 text-[#9b9ba8] hover:text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -539,12 +586,15 @@ const HeroSpotlight = memo(function HeroSpotlight({
   slides,
   proxyBaseUrl,
   onOpenTitle,
+  onPlayNow,
 }: {
   slides: Slide[];
   proxyBaseUrl: string;
   onOpenTitle: (ott: Ott, id: string) => void;
+  onPlayNow: (ott: Ott, id: string) => Promise<void>;
 }) {
   const [slideIdx, setSlideIdx] = useState(0);
+  const [startingPlayId, setStartingPlayId] = useState<string | null>(null);
 
   useEffect(() => {
     setSlideIdx(0);
@@ -608,11 +658,28 @@ const HeroSpotlight = memo(function HeroSpotlight({
         <div className="flex items-center gap-2.5 pt-1">
           <button
             type="button"
-            onClick={() => onOpenTitle(activeSlide.ott, activeSlide.id)}
-            className="btn-press h-10 px-5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold text-[13.5px] flex items-center gap-2 cursor-pointer"
+            disabled={startingPlayId !== null}
+            onClick={async () => {
+              const key = `${activeSlide.ott}:${activeSlide.id}`;
+              setStartingPlayId(key);
+              try {
+                await onPlayNow(activeSlide.ott, activeSlide.id);
+              } finally {
+                setStartingPlayId((curr) => (curr === key ? null : curr));
+              }
+            }}
+            className="btn-press h-10 px-5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold text-[13.5px] flex items-center gap-2 cursor-pointer disabled:opacity-65"
           >
-            <Play className="h-3.5 w-3.5 fill-current translate-x-[1px]" />
-            <span>Watch now</span>
+            {startingPlayId === `${activeSlide.ott}:${activeSlide.id}` ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Play className="h-3.5 w-3.5 fill-current translate-x-[1px]" />
+            )}
+            <span>
+              {startingPlayId === `${activeSlide.ott}:${activeSlide.id}`
+                ? "Starting…"
+                : "Watch now"}
+            </span>
           </button>
           <button
             type="button"
