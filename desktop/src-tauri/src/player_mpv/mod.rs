@@ -164,6 +164,29 @@ impl MpvManager {
         tokio::spawn(async move {
             let mut last_pos = req_clone.start_sec;
             let mut last_dur = 0.0f64;
+            let mut last_saved_pos = req_clone.start_sec;
+            let mut was_paused = false;
+
+            let persist_mpv = |pos: f64, dur: f64| {
+                if pos < 2.0 {
+                    return;
+                }
+                let _ = db.upsert_progress(&WatchProgress {
+                    ott: req_clone.ott.clone(),
+                    content_id: req_clone.content_id.clone(),
+                    title_id: req_clone.title_id.clone(),
+                    season_id: req_clone.season_id.clone(),
+                    title: req_clone.title.clone(),
+                    ep_label: req_clone.ep_label.clone(),
+                    ep_title: req_clone.ep_title.clone(),
+                    poster: req_clone.poster.clone(),
+                    backdrop: req_clone.backdrop.clone(),
+                    position_sec: pos,
+                    duration_sec: dur,
+                    completed: false,
+                    updated_at: 0,
+                });
+            };
 
             loop {
                 if *stop_rx.borrow() {
@@ -180,21 +203,13 @@ impl MpvManager {
                     if dur > 0.0 {
                         last_dur = dur;
                     }
-                    let _ = db.upsert_progress(&WatchProgress {
-                        ott: req_clone.ott.clone(),
-                        content_id: req_clone.content_id.clone(),
-                        title_id: req_clone.title_id.clone(),
-                        season_id: req_clone.season_id.clone(),
-                        title: req_clone.title.clone(),
-                        ep_label: req_clone.ep_label.clone(),
-                        ep_title: req_clone.ep_title.clone(),
-                        poster: req_clone.poster.clone(),
-                        backdrop: req_clone.backdrop.clone(),
-                        position_sec: last_pos,
-                        duration_sec: last_dur,
-                        completed: false,
-                        updated_at: 0,
-                    });
+                    let moved_enough = !paused && (pos - last_saved_pos).abs() >= 3.0;
+                    let just_paused = paused && !was_paused && (pos - last_saved_pos).abs() >= 1.0;
+                    if moved_enough || just_paused {
+                        persist_mpv(last_pos, last_dur);
+                        last_saved_pos = last_pos;
+                    }
+                    was_paused = paused;
                     let _ = app.emit(
                         "mpv-status",
                         MpvStatusEvent {
@@ -212,6 +227,10 @@ impl MpvManager {
                     _ = tokio::time::sleep(Duration::from_secs(2)) => {}
                     _ = stop_rx.changed() => break,
                 }
+            }
+
+            if (last_pos - last_saved_pos).abs() >= 1.0 {
+                persist_mpv(last_pos, last_dur);
             }
 
             let _ = app.emit(

@@ -116,7 +116,7 @@ fun TvRemoteScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text(text = "Phone Remote", style = MaterialTheme.typography.headlineMedium)
+                Text(text = "Connect Device", style = MaterialTheme.typography.headlineMedium)
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -275,18 +275,18 @@ fun TvRemoteScreen(
                         )
                         PairingStepRow(
                             number = "1",
-                            title = "Connect both devices to the same Wi-Fi",
-                            detail = "Keep your phone and TV on the same local network.",
+                            title = "Use the same Wi-Fi",
+                            detail = "Keep your phone or computer on the same Wi-Fi as this TV.",
                         )
                         PairingStepRow(
                             number = "2",
-                            title = "Scan the QR code on the right",
-                            detail = "Use Mirror Mobile or your camera, or tap Cast and pick \"$deviceName\".",
+                            title = "Open Mirror on your phone or computer",
+                            detail = "Scan the QR code on the right with a phone, or open TV Remote on desktop.",
                         )
                         PairingStepRow(
                             number = "3",
-                            title = "Tap Pair on your phone to confirm",
-                            detail = "Manage paired phones anytime in Settings.",
+                            title = "Enter the 4-digit code above",
+                            detail = "You can manage paired devices anytime in Settings.",
                         )
                     }
                 }
@@ -343,13 +343,13 @@ fun TvRemoteScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "Point Mirror Mobile or your camera",
+                                text = "Scan with your phone",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = TvColors.TextPrimary,
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                text = primaryAddress,
+                                text = "TV Address: $primaryAddress",
                                 style = MaterialTheme.typography.labelMedium.merge(TvTabularStyle),
                                 color = TvColors.TextSecondary,
                                 maxLines = 1,
@@ -430,7 +430,7 @@ private fun PairingStepRow(
                 text = detail,
                 style = MaterialTheme.typography.bodySmall.merge(TvTabularStyle),
                 color = TvColors.TextSecondary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }

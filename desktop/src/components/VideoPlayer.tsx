@@ -5,6 +5,7 @@ import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import {
   ArrowLeft,
   Captions,
+  Cast,
   Check,
   FastForward,
   Gauge,
@@ -32,6 +33,7 @@ import type {
   ActivePlaybackTarget,
   AppSettings,
   PlaybackSession,
+  SavedTvDevice,
   SkipRange,
   SubtitleStyle,
 } from "../types";
@@ -43,10 +45,19 @@ interface VideoPlayerProps {
   settings: AppSettings;
   mpvAvailable: boolean;
   embeddedCodecsReady: boolean;
+  activeTv: SavedTvDevice | null;
+  tvReachable: boolean;
+  overlayOpen?: boolean;
+  isOffline?: boolean;
   onUpdateSubtitleStyle: (patch: Partial<SubtitleStyle>) => void;
   onExit: () => void;
   onPlayNext: (next: ActivePlaybackTarget, prefetched?: PlaybackSession) => void;
   onHandoffMpv: (target: ActivePlaybackTarget, currentTime: number) => void;
+  onCastHandoff: (
+    target: ActivePlaybackTarget,
+    currentTime: number,
+    trackOverride?: { audioLang?: string; subtitleLang?: string },
+  ) => void;
   onNeedOtp: () => void;
   onProgressSaved: () => void;
   onToast: (msg: string) => void;
@@ -184,10 +195,15 @@ export function VideoPlayer({
   settings,
   mpvAvailable,
   embeddedCodecsReady,
+  activeTv,
+  tvReachable,
+  overlayOpen = false,
+  isOffline = false,
   onUpdateSubtitleStyle,
   onExit,
   onPlayNext,
   onHandoffMpv,
+  onCastHandoff,
   onNeedOtp,
   onProgressSaved,
   onToast,
@@ -213,8 +229,11 @@ export function VideoPlayer({
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const savedWindowSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const fullscreenRef = useRef(false);
+  const miniModeRef = useRef(false);
   const recoveredOnceRef = useRef(false);
   const preResolvedRef = useRef<PlaybackSession | null>(null);
+  const preResolvingRef = useRef(false);
   const lastCueSigRef = useRef("");
   const subOffsetMsRef = useRef(target.trackPref?.subOffsetMs ?? 0);
 
@@ -455,6 +474,7 @@ export function VideoPlayer({
 
     recoveredOnceRef.current = false;
     preResolvedRef.current = null;
+    preResolvingRef.current = false;
     upNextDismissedRef.current = false;
     upNextActiveRef.current = false;
     seekTargetRef.current = null;
@@ -770,15 +790,27 @@ export function VideoPlayer({
         continue;
       }
 
-      const cues = track.cues;
-      if (!cues) continue;
-      for (let j = 0; j < cues.length; j++) {
-        const cue = cues[j] as VTTCue;
-        if (cue.startTime <= effectiveTime && effectiveTime <= cue.endTime) {
+      if (subOffsetMsRef.current === 0 && track.activeCues) {
+        const activeList = track.activeCues;
+        for (let j = 0; j < activeList.length; j++) {
+          const cue = activeList[j] as VTTCue;
           const text = (cue.text || "").trim();
           if (text && !seen.has(text)) {
             seen.add(text);
             found.push(text);
+          }
+        }
+      } else {
+        const cues = track.cues;
+        if (!cues) continue;
+        for (let j = 0; j < cues.length; j++) {
+          const cue = cues[j] as VTTCue;
+          if (cue.startTime <= effectiveTime && effectiveTime <= cue.endTime) {
+            const text = (cue.text || "").trim();
+            if (text && !seen.has(text)) {
+              seen.add(text);
+              found.push(text);
+            }
           }
         }
       }
@@ -815,7 +847,9 @@ export function VideoPlayer({
 
     let iv: ReturnType<typeof setInterval> | null = null;
     if (activeSub >= 0 || externalSubUrl) {
-      iv = setInterval(syncCustomSubtitles, 100);
+      iv = setInterval(() => {
+        if (!video.paused) syncCustomSubtitles();
+      }, 100);
     } else if (lastCueSigRef.current !== "") {
       lastCueSigRef.current = "";
       setActiveSubtitleCues([]);
@@ -829,32 +863,34 @@ export function VideoPlayer({
   }, [activeSub, externalSubUrl, subOffsetMs, syncCustomSubtitles]);
 
   useEffect(() => {
-    const unlistenPromise = listen<string>("os-media-control", (ev) => {
-      const v = videoRef.current;
-      if (!v) return;
-      switch (ev.payload) {
-        case "play":
-          v.play().catch(() => {});
-          break;
-        case "pause":
-          v.pause();
-          break;
-        case "toggle":
-          if (v.paused) v.play().catch(() => {});
-          else v.pause();
-          break;
-        case "next":
-          triggerPlayNext();
-          break;
-        case "stop":
-          onExit();
-          break;
-      }
-    });
+    fullscreenRef.current = fullscreen;
+  }, [fullscreen]);
+
+  useEffect(() => {
+    miniModeRef.current = miniMode;
+  }, [miniMode]);
+
+  // Always restore native fullscreen / always-on-top / window size on unmount
+  // (covers Cast handoff, mpv handoff, OTP modal exit, and OS media stop).
+  useEffect(() => {
     return () => {
-      unlistenPromise.then((u) => u());
+      const win = getCurrentWindow();
+      if (miniModeRef.current) {
+        win.setAlwaysOnTop(false).catch(() => {});
+        const prev = savedWindowSizeRef.current;
+        if (prev) {
+          win
+            .setSize(
+              new LogicalSize(Math.max(960, prev.width), Math.max(640, prev.height)),
+            )
+            .catch(() => {});
+        }
+      }
+      if (fullscreenRef.current) {
+        win.setFullscreen(false).catch(() => {});
+      }
     };
-  }, [triggerPlayNext, onExit]);
+  }, []);
 
   const toggleMiniMode = useCallback(async () => {
     const win = getCurrentWindow();
@@ -910,6 +946,34 @@ export function VideoPlayer({
     }
     onExit();
   }, [miniMode, fullscreen, onExit]);
+
+  useEffect(() => {
+    const unlistenPromise = listen<string>("os-media-control", (ev) => {
+      const v = videoRef.current;
+      if (!v) return;
+      switch (ev.payload) {
+        case "play":
+          v.play().catch(() => {});
+          break;
+        case "pause":
+          v.pause();
+          break;
+        case "toggle":
+          if (v.paused) v.play().catch(() => {});
+          else v.pause();
+          break;
+        case "next":
+          triggerPlayNext();
+          break;
+        case "stop":
+          handleExit();
+          break;
+      }
+    });
+    return () => {
+      unlistenPromise.then((u) => u());
+    };
+  }, [triggerPlayNext, handleExit]);
 
   const toggleFullscreen = useCallback(async () => {
     const win = getCurrentWindow();
@@ -1229,160 +1293,156 @@ export function VideoPlayer({
     [popover, muted, volume, applyVolume],
   );
 
-  // Keyboard shortcuts — never pop up full controls on seek / volume / speed / subs
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey) return;
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement
-      ) {
-        return;
-      }
-
-      if (e.key >= "0" && e.key <= "9" && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        seekToPercent(Number(e.key) / 10);
-        return;
-      }
-
-      switch (e.key) {
-        case " ":
-        case "k":
-        case "K":
-          e.preventDefault();
-          togglePlay(true);
-          break;
-        case "ArrowLeft":
-          e.preventDefault();
-          seekBy(-10, true);
-          break;
-        case "ArrowRight":
-          e.preventDefault();
-          seekBy(10, true);
-          break;
-        case "j":
-        case "J":
-          e.preventDefault();
-          seekBy(-15, true);
-          break;
-        case "l":
-        case "L":
-          e.preventDefault();
-          seekBy(15, true);
-          break;
-        case ",":
-          e.preventDefault();
-          stepFrame(-1);
-          break;
-        case ".":
-          e.preventDefault();
-          stepFrame(1);
-          break;
-        case "ArrowUp":
-          e.preventDefault();
-          applyVolume((muted ? 0 : volume) + 0.05, false, true);
-          break;
-        case "ArrowDown":
-          e.preventDefault();
-          applyVolume(volume - 0.05, volume - 0.05 <= 0, true);
-          break;
-        case "m":
-        case "M":
-          e.preventDefault();
-          applyVolume(volume === 0 && muted ? 0.5 : volume, !muted, true);
-          break;
-        case "f":
-        case "F":
-          e.preventDefault();
-          toggleFullscreen();
-          break;
-        case "p":
-        case "P":
-          e.preventDefault();
-          toggleMiniMode();
-          break;
-        case "c":
-        case "C":
-          e.preventDefault();
-          if (activeSub >= 0) {
-            selectSubTrack(-1);
-            flashTextHud("Subtitles off");
-          } else if (subTracks.length > 0) {
-            const pick =
-              lastSubTrackRef.current < subTracks.length
-                ? lastSubTrackRef.current
-                : 0;
-            selectSubTrack(pick);
-            flashTextHud("Subtitles", subTracks[pick].name);
-          } else {
-            flashTextHud("No subtitles");
-          }
-          break;
-        case "[": {
-          e.preventDefault();
-          const idx = SPEEDS.indexOf(speed);
-          if (idx > 0) changeSpeed(SPEEDS[idx - 1]);
-          break;
-        }
-        case "]": {
-          e.preventDefault();
-          const idx = SPEEDS.indexOf(speed);
-          if (idx >= 0 && idx < SPEEDS.length - 1) changeSpeed(SPEEDS[idx + 1]);
-          break;
-        }
-        case "s":
-        case "S":
-          if (showSkipIntro) {
-            e.preventDefault();
-            handleSkipIntro();
-          }
-          break;
-        case "N":
-          if (e.shiftKey && target.nextEpisode) {
-            e.preventDefault();
-            triggerPlayNext();
-          }
-          break;
-        case "?":
-          e.preventDefault();
-          setPopover((p) => (p === "shortcuts" ? null : "shortcuts"));
-          bumpControls(4000);
-          break;
-        case "Escape":
-          if (popover) setPopover(null);
-          else if (fullscreen) toggleFullscreen();
-          else handleExit();
-          break;
-      }
+  const buildLiveTrackOverride = useCallback(() => {
+    const audio = audioTracks.find((a) => a.id === activeAudio);
+    const sub = activeSub >= 0 ? subTracks.find((s) => s.id === activeSub) : null;
+    return {
+      audioLang: audio ? audio.lang || audio.name : undefined,
+      subtitleLang: activeSub === -1 && !externalSubUrl ? "off" : sub ? sub.lang || sub.name : undefined,
     };
+  }, [audioTracks, activeAudio, subTracks, activeSub, externalSubUrl]);
+
+  // Keyboard shortcuts — single stable window listener backed by a ref to avoid listener churn
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    if (overlayOpen) return;
+    if (e.ctrlKey || e.metaKey) {
+      if (e.key.toLowerCase() === "t" && !isOffline) {
+        e.preventDefault();
+        videoRef.current?.pause();
+        onCastHandoff(target, currentTimeRef.current, buildLiveTrackOverride());
+      }
+      return;
+    }
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLTextAreaElement
+    ) {
+      return;
+    }
+
+    if (e.key >= "0" && e.key <= "9" && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      seekToPercent(Number(e.key) / 10);
+      return;
+    }
+
+    switch (e.key) {
+      case " ":
+      case "k":
+      case "K":
+        e.preventDefault();
+        togglePlay(true);
+        break;
+      case "ArrowLeft":
+        e.preventDefault();
+        seekBy(-10, true);
+        break;
+      case "ArrowRight":
+        e.preventDefault();
+        seekBy(10, true);
+        break;
+      case "j":
+      case "J":
+        e.preventDefault();
+        seekBy(-15, true);
+        break;
+      case "l":
+      case "L":
+        e.preventDefault();
+        seekBy(15, true);
+        break;
+      case ",":
+        e.preventDefault();
+        stepFrame(-1);
+        break;
+      case ".":
+        e.preventDefault();
+        stepFrame(1);
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        applyVolume((muted ? 0 : volume) + 0.05, false, true);
+        break;
+      case "ArrowDown":
+        e.preventDefault();
+        applyVolume(volume - 0.05, volume - 0.05 <= 0, true);
+        break;
+      case "m":
+      case "M":
+        e.preventDefault();
+        applyVolume(volume === 0 && muted ? 0.5 : volume, !muted, true);
+        break;
+      case "f":
+      case "F":
+        e.preventDefault();
+        toggleFullscreen();
+        break;
+      case "p":
+      case "P":
+        e.preventDefault();
+        toggleMiniMode();
+        break;
+      case "c":
+      case "C":
+        e.preventDefault();
+        if (activeSub >= 0) {
+          selectSubTrack(-1);
+          flashTextHud("Subtitles off");
+        } else if (subTracks.length > 0) {
+          const pick =
+            lastSubTrackRef.current < subTracks.length
+              ? lastSubTrackRef.current
+              : 0;
+          selectSubTrack(pick);
+          flashTextHud("Subtitles", subTracks[pick].name);
+        } else {
+          flashTextHud("No subtitles");
+        }
+        break;
+      case "[": {
+        e.preventDefault();
+        const idx = SPEEDS.indexOf(speed);
+        if (idx > 0) changeSpeed(SPEEDS[idx - 1]);
+        break;
+      }
+      case "]": {
+        e.preventDefault();
+        const idx = SPEEDS.indexOf(speed);
+        if (idx >= 0 && idx < SPEEDS.length - 1) changeSpeed(SPEEDS[idx + 1]);
+        break;
+      }
+      case "s":
+      case "S":
+        if (showSkipIntro) {
+          e.preventDefault();
+          handleSkipIntro();
+        }
+        break;
+      case "N":
+        if (e.shiftKey && target.nextEpisode) {
+          e.preventDefault();
+          triggerPlayNext();
+        }
+        break;
+      case "?":
+        e.preventDefault();
+        setPopover((p) => (p === "shortcuts" ? null : "shortcuts"));
+        bumpControls(4000);
+        break;
+      case "Escape":
+        if (popover) setPopover(null);
+        else if (fullscreen) toggleFullscreen();
+        else handleExit();
+        break;
+    }
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [
-    togglePlay,
-    seekBy,
-    seekToPercent,
-    stepFrame,
-    applyVolume,
-    volume,
-    muted,
-    toggleFullscreen,
-    toggleMiniMode,
-    activeSub,
-    subTracks,
-    selectSubTrack,
-    speed,
-    changeSpeed,
-    showSkipIntro,
-    handleSkipIntro,
-    target.nextEpisode,
-    triggerPlayNext,
-    flashTextHud,
-    bumpControls,
-    popover,
-    fullscreen,
-    handleExit,
-  ]);
+  }, []);
 
   const showTopBar = controlsVisible || !playing || Boolean(popover);
   const showBottomBar = controlsVisible || !playing || Boolean(popover) || scrubbing;
@@ -1503,14 +1563,19 @@ export function VideoPlayer({
               navigator.onLine &&
               rem <= 60 &&
               rem > 5 &&
-              !preResolvedRef.current
+              !preResolvedRef.current &&
+              !preResolvingRef.current
             ) {
+              preResolvingRef.current = true;
               api
                 .resolvePlayback(target.ott, target.nextEpisode.contentId)
                 .then((res) => {
                   preResolvedRef.current = res;
                 })
-                .catch(() => {});
+                .catch(() => {})
+                .finally(() => {
+                  preResolvingRef.current = false;
+                });
             }
             if (
               settings.autoNext &&
@@ -1878,6 +1943,34 @@ export function VideoPlayer({
                 title="Keyboard shortcuts (?)"
               >
                 <Keyboard className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {!miniMode && !isOffline && (
+              <button
+                type="button"
+                onClick={() => {
+                  videoRef.current?.pause();
+                  onCastHandoff(target, currentTimeRef.current, buildLiveTrackOverride());
+                }}
+                className={`btn-press h-8 px-3 rounded-lg border text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
+                  activeTv && tvReachable
+                    ? "bg-[#e5a93b]/18 hover:bg-[#e5a93b]/28 border-[#e5a93b]/45 text-[#f4f4f6]"
+                    : "bg-[#14141a]/90 hover:bg-[#1f1f28] border-white/[0.1] text-[#f4f4f6]"
+                }`}
+                title={
+                  activeTv
+                    ? `Hand off playback to ${activeTv.name}`
+                    : "Cast to Mirror TV on LAN"
+                }
+              >
+                <Cast
+                  className={`h-3.5 w-3.5 ${
+                    activeTv && tvReachable ? "text-[#e5a93b]" : ""
+                  }`}
+                />
+                <span className="max-w-[110px] truncate">
+                  {activeTv ? activeTv.name : "Cast"}
+                </span>
               </button>
             )}
             {mpvAvailable && !target.offlineDownloadId && !miniMode && (

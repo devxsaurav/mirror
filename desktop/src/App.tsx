@@ -1,8 +1,9 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { CheckCircle2, Download, ExternalLink, FolderOpen, Loader2, RotateCw, X } from "lucide-react";
-import { api, formatBytes } from "./api";
+import { api, buildCastPlayRequest, formatBytes } from "./api";
+import { CastMiniBar, isCastStatusActive, isCastStatusError } from "./components/CastMiniBar";
 import { DiscoverView } from "./components/DiscoverView";
 import { DownloadsView } from "./components/DownloadsView";
 import { OtpModal } from "./components/OtpModal";
@@ -11,6 +12,7 @@ import { SettingsView } from "./components/SettingsView";
 import { MpvLiveStatus, NavTab, Sidebar } from "./components/Sidebar";
 import { SplashScreen } from "./components/SplashScreen";
 import { TitleDetailView } from "./components/TitleDetailView";
+import { TvRemoteDrawer } from "./components/TvRemoteDrawer";
 import { WatchlistView } from "./components/WatchlistView";
 
 const VideoPlayer = lazy(() =>
@@ -20,6 +22,8 @@ import type {
   ActivePlaybackTarget,
   AppSettings,
   BootstrapInfo,
+  CastPlayRequest,
+  CastSnapshot,
   DepInstallProgress,
   DependencyStatus,
   DownloadRecord,
@@ -33,6 +37,40 @@ import type {
   WatchProgress,
   WatchlistItem,
 } from "./types";
+
+const EMPTY_CAST_SNAPSHOT: CastSnapshot = {
+  savedTvs: [],
+  activeTv: null,
+  discoveredTvs: [],
+  status: {
+    state: "idle",
+    ott: "",
+    titleId: "",
+    contentId: "",
+    title: "",
+    episodeLabel: "",
+    isSeries: false,
+    seasonId: "",
+    seasonNum: 0,
+    episodeNum: 0,
+    episodeTitle: "",
+    positionMs: 0,
+    durationMs: 0,
+    hasNext: false,
+    poster: "",
+    backdrop: "",
+    errorMessage: "",
+    maxHeight: 0,
+    audioTracks: [],
+    subtitleTracks: [],
+    activeSubtitleId: "",
+  },
+  reachable: false,
+  isScanning: false,
+  subnetScanProgress: null,
+  lastSubnetScanFound: null,
+  tokenSyncState: "idle",
+};
 
 const DEFAULT_SETTINGS: AppSettings = {
   playerEngine: "embedded",
@@ -172,13 +210,35 @@ export function App() {
     target: ActivePlaybackTarget;
     session: PlaybackSession | null;
   } | null>(null);
+  const [castSnapshot, setCastSnapshot] = useState<CastSnapshot>(EMPTY_CAST_SNAPSHOT);
+  const castSnapshotRef = useRef<CastSnapshot>(EMPTY_CAST_SNAPSHOT);
+  castSnapshotRef.current = castSnapshot;
+  const [castDrawerOpen, setCastDrawerOpen] = useState(false);
+  const [pendingCastPlay, setPendingCastPlay] = useState<CastPlayRequest | null>(null);
+  const [castDrawerError, setCastDrawerError] = useState<string | null>(null);
+  const [castingContentId, setCastingContentId] = useState<string | null>(null);
+  const [progressSyncVersion, setProgressSyncVersion] = useState(0);
+  const castFromPlayerRef = useRef(false);
+  const reopenDrawerAfterOtpRef = useRef(false);
+  const osMediaOwnedByTvRef = useRef(false);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => {
-      setToast((curr) => (curr === msg ? null : curr));
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
     }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   const applyZoom = useCallback(
@@ -420,14 +480,29 @@ export function App() {
       setUpdateProgress(ev.payload);
     });
 
+    api.castGetState().then(setCastSnapshot).catch(() => {});
+    const u6 = listen<CastSnapshot>("tv-cast-state", (ev) => {
+      setCastSnapshot(ev.payload);
+    });
+    const u7 = listen<string>("tv-cast-event", (ev) => {
+      showToast(ev.payload);
+    });
+    const u8 = listen<void>("tv-cast-progress-synced", () => {
+      setProgressSyncVersion((v) => v + 1);
+      api.getContinueWatching().then(setContinueWatching).catch(() => {});
+    });
+
     return () => {
       u1.then((f) => f());
       u2.then((f) => f());
       u3.then((f) => f());
       u4.then((f) => f());
       u5.then((f) => f());
+      u6.then((f) => f());
+      u7.then((f) => f());
+      u8.then((f) => f());
     };
-  }, []);
+  }, [showToast]);
 
   // Global keyboard shortcuts including Ctrl + / Ctrl - / Ctrl 0 zoom
   useEffect(() => {
@@ -450,7 +525,17 @@ export function App() {
         }
         if (!activePlayback && e.key.toLowerCase() === "k") {
           e.preventDefault();
+          setCastDrawerOpen(false);
           setSearchOpen((v) => !v);
+          return;
+        }
+        if (!activePlayback && e.key.toLowerCase() === "t") {
+          e.preventDefault();
+          setSearchOpen(false);
+          setPendingCastPlay(null);
+          setCastDrawerError(null);
+          castFromPlayerRef.current = false;
+          setCastDrawerOpen((v) => !v);
           return;
         }
         if (!activePlayback && e.key.toLowerCase() === "b") {
@@ -468,7 +553,7 @@ export function App() {
         }
       }
 
-      if (activePlayback) return;
+      if (activePlayback || castDrawerOpen || searchOpen || otpOpen) return;
 
       if (
         e.target instanceof HTMLInputElement ||
@@ -479,6 +564,7 @@ export function App() {
       }
       if (e.key === "/") {
         e.preventDefault();
+        setCastDrawerOpen(false);
         setSearchOpen(true);
       } else if (e.key === "1") {
         setDetailTarget(null);
@@ -510,7 +596,60 @@ export function App() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("wheel", onWheel);
     };
-  }, [activePlayback, detailTarget, zoom, applyZoom]);
+  }, [activePlayback, castDrawerOpen, searchOpen, otpOpen, detailTarget, zoom, applyZoom]);
+
+  // Mirror active TV playback to OS media controls (MPRIS / SMTC / Now Playing)
+  // whenever no local desktop player is active.
+  useEffect(() => {
+    if (activePlayback) {
+      osMediaOwnedByTvRef.current = false;
+      return;
+    }
+    const tv = castSnapshot.activeTv;
+    const status = castSnapshot.status;
+    if (tv && castSnapshot.reachable && isCastStatusActive(status.state)) {
+      osMediaOwnedByTvRef.current = true;
+      const artist = status.episodeLabel
+        ? `${status.episodeLabel} · ${tv.name}`
+        : `On ${tv.name}`;
+      api
+        .updateOsMedia(status.title || tv.name, artist, status.state === "playing")
+        .catch(() => {});
+    } else if (osMediaOwnedByTvRef.current) {
+      osMediaOwnedByTvRef.current = false;
+      api.clearOsMedia().catch(() => {});
+    }
+  }, [
+    activePlayback,
+    castSnapshot.activeTv,
+    castSnapshot.reachable,
+    castSnapshot.status.state,
+    castSnapshot.status.title,
+    castSnapshot.status.episodeLabel,
+  ]);
+
+  useEffect(() => {
+    if (activePlayback) return;
+    const unlistenPromise = listen<string>("os-media-control", (ev) => {
+      const snap = castSnapshotRef.current;
+      if (!snap.activeTv || !snap.reachable || !isCastStatusActive(snap.status.state)) {
+        return;
+      }
+      const action = ev.payload;
+      if (
+        action === "play" ||
+        action === "pause" ||
+        action === "toggle" ||
+        action === "next" ||
+        action === "stop"
+      ) {
+        api.castControl({ action }).catch(() => {});
+      }
+    });
+    return () => {
+      unlistenPromise.then((u) => u());
+    };
+  }, [activePlayback]);
 
   const findCompletedDownload = useCallback(
     (ottVal: Ott, contentId: string, offlineDownloadId?: string) => {
@@ -839,6 +978,7 @@ export function App() {
   }, []);
 
   const handleOpenSearch = useCallback(() => {
+    setCastDrawerOpen(false);
     setSearchOpen(true);
   }, []);
 
@@ -875,6 +1015,226 @@ export function App() {
     api.stopMpv().catch(() => {});
     setMpvStatus(null);
   }, []);
+
+  const dispatchCastPlayRequest = useCallback(
+    async (req: CastPlayRequest, fromPlayer = false) => {
+      const tv = castSnapshot.activeTv;
+      if (!tv) {
+        castFromPlayerRef.current = fromPlayer;
+        setPendingCastPlay(req);
+        setCastDrawerError(null);
+        setSearchOpen(false);
+        setCastDrawerOpen(true);
+        return;
+      }
+      setCastingContentId(req.contentId);
+      try {
+        await api.castPlay(req);
+        setPendingCastPlay(null);
+        setCastDrawerError(null);
+        showToast(`Playing on ${tv.name}`);
+        if (mpvStatus?.running) {
+          api.stopMpv().catch(() => {});
+          setMpvStatus(null);
+        }
+        if (fromPlayer) {
+          castFromPlayerRef.current = false;
+          setActivePlayback(null);
+          api.getContinueWatching().then(setContinueWatching).catch(() => {});
+        }
+      } catch (e) {
+        const msg = String(e) || `Could not reach ${tv.name}`;
+        castFromPlayerRef.current = fromPlayer;
+        setPendingCastPlay(req);
+        setCastDrawerError(msg);
+        setSearchOpen(false);
+        setCastDrawerOpen(true);
+        showToast(msg);
+      } finally {
+        setCastingContentId((curr) => (curr === req.contentId ? null : curr));
+      }
+    },
+    [castSnapshot.activeTv, mpvStatus?.running, showToast],
+  );
+
+  const handleCastTarget = useCallback(
+    (
+      target: ActivePlaybackTarget,
+      positionSecOverride?: number,
+      fromPlayer = false,
+      trackOverride?: { audioLang?: string; subtitleLang?: string },
+    ) => {
+      const req = buildCastPlayRequest(target, positionSecOverride, trackOverride);
+      dispatchCastPlayRequest(req, fromPlayer);
+    },
+    [dispatchCastPlayRequest],
+  );
+
+  const handleCastProgress = useCallback(
+    (item: WatchProgress) => {
+      handleCastTarget(
+        {
+          ott: item.ott,
+          titleId: item.titleId,
+          contentId: item.contentId,
+          seasonId: item.seasonId,
+          title: item.title,
+          epLabel: item.epLabel,
+          epTitle: item.epTitle,
+          poster: item.poster,
+          backdrop: item.backdrop,
+          startSec: item.positionSec,
+        },
+        item.positionSec,
+        false,
+      );
+    },
+    [handleCastTarget],
+  );
+
+  const handlePlayNow = useCallback(
+    async (o: Ott, id: string) => {
+      try {
+        const bundle = await api.getTitle(o, id);
+        const detail = bundle.detail;
+        const progress = bundle.progress;
+        const poster = detail.poster || "";
+        const backdrop = detail.backdrop || poster;
+
+        if (detail.type === "series") {
+          let latest: WatchProgress | null = null;
+          for (const p of Object.values(progress)) {
+            if (!latest || p.updatedAt > latest.updatedAt) {
+              latest = p;
+            }
+          }
+
+          let eps = detail.episodes?.items ?? [];
+          let targetSeasonId = detail.seasonId || detail.seasons[0]?.id || "";
+
+          if (latest?.seasonId && latest.seasonId !== targetSeasonId) {
+            const matchedSeason = detail.seasons.find((s) => s.id === latest!.seasonId);
+            if (matchedSeason) {
+              targetSeasonId = matchedSeason.id;
+              try {
+                const loaded = await api.getSeason(o, matchedSeason.id, 1);
+                if (loaded.items.length > 0) eps = loaded.items;
+              } catch {
+                // fall back to initial episodes
+              }
+            }
+          }
+
+          const seasonNum =
+            detail.seasons.find((s) => s.id === targetSeasonId)?.number ?? 1;
+          const epIdx = latest
+            ? eps.findIndex((ep) => ep.id === latest!.contentId)
+            : -1;
+          const matchedEp = epIdx >= 0 ? eps[epIdx] : eps[0];
+          const nextEp =
+            epIdx >= 0 ? eps[epIdx + 1] : eps.length > 1 ? eps[1] : undefined;
+
+          if (matchedEp) {
+            const prog = progress[matchedEp.id];
+            const ratio =
+              prog && prog.durationSec > 0 ? prog.positionSec / prog.durationSec : 0;
+            const startSec = prog && ratio < 0.95 ? prog.positionSec : 0;
+            await startPlayback(
+              {
+                ott: o,
+                titleId: id,
+                contentId: matchedEp.id,
+                seasonId: targetSeasonId,
+                title: detail.title,
+                epLabel: `S${seasonNum} · E${matchedEp.num}`,
+                epTitle: matchedEp.title,
+                poster,
+                backdrop,
+                startSec,
+                nextEpisode: nextEp
+                  ? {
+                      contentId: nextEp.id,
+                      seasonId: targetSeasonId,
+                      epLabel: `S${seasonNum} · E${nextEp.num}`,
+                      epTitle: nextEp.title,
+                    }
+                  : undefined,
+                trackPref: bundle.trackPref,
+                skipRange: bundle.skipRange,
+              },
+              false,
+            );
+            return;
+          }
+          // Series with no episodes loaded — fall back to details page
+          setDetailTarget({ ott: o, id });
+          return;
+        }
+
+        const prog = progress[id];
+        const ratio =
+          prog && prog.durationSec > 0 ? prog.positionSec / prog.durationSec : 0;
+        const startSec = prog && ratio < 0.95 ? prog.positionSec : 0;
+        await startPlayback(
+          {
+            ott: o,
+            titleId: id,
+            contentId: id,
+            seasonId: "",
+            title: detail.title,
+            epLabel: "",
+            epTitle: "",
+            poster,
+            backdrop,
+            startSec,
+            trackPref: bundle.trackPref,
+            skipRange: bundle.skipRange,
+          },
+          false,
+        );
+      } catch (e) {
+        showToast(`Could not start playback: ${e}`);
+        setDetailTarget({ ott: o, id });
+      }
+    },
+    [startPlayback, showToast],
+  );
+
+  const handleOpenTvRemote = useCallback(() => {
+    setSearchOpen(false);
+    setPendingCastPlay(null);
+    setCastDrawerError(null);
+    castFromPlayerRef.current = false;
+    setCastDrawerOpen(true);
+  }, []);
+
+  const handleMiniBarUnlockTv = useCallback(async () => {
+    const tv = castSnapshot.activeTv;
+    if (!tv) return;
+    if (castSnapshot.tokenSyncState === "needs_desktop_otp") {
+      setOtpOpen(true);
+      return;
+    }
+    try {
+      await api.castSyncToken();
+      const fresh = await api.castRefreshStatus();
+      if (fresh.status.state === "otp_required") {
+        setOtpOpen(true);
+      } else {
+        showToast(`Unlocked ${tv.name}`);
+      }
+    } catch {
+      setOtpOpen(true);
+    }
+  }, [castSnapshot.activeTv, castSnapshot.tokenSyncState, showToast]);
+
+  const showCastMiniBar =
+    Boolean(castSnapshot.activeTv) &&
+    !castDrawerOpen &&
+    !activePlayback &&
+    (isCastStatusActive(castSnapshot.status.state) ||
+      isCastStatusError(castSnapshot.status.state) ||
+      castSnapshot.tokenSyncState === "auto_syncing");
 
   const proxyBaseUrl = boot?.proxyBaseUrl ?? "";
   const activeDownloads = downloads.filter(
@@ -920,147 +1280,204 @@ export function App() {
         }
         mpvStatus={mpvStatus}
         onStopMpv={handleStopMpv}
+        activeTv={castSnapshot.activeTv}
+        tvReachable={castSnapshot.reachable}
+        tvPlaybackState={castSnapshot.status.state}
+        onOpenTvRemote={handleOpenTvRemote}
       />
 
-      <main className="flex-1 min-w-0 h-full overflow-hidden">
-        <div key={viewKey} className="h-full w-full animate-view">
-        {detailTarget ? (
-          <TitleDetailView
-            ott={detailTarget.ott}
-            titleId={detailTarget.id}
+      <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+        <div className="flex-1 min-h-0 w-full relative">
+          {nav === "discover" && (
+            <div
+              className={
+                detailTarget
+                  ? "hidden"
+                  : "h-full w-full animate-view"
+              }
+            >
+              <DiscoverView
+                ott={ott}
+                onChangeOtt={setOtt}
+                proxyBaseUrl={proxyBaseUrl}
+                smartRecommendations={settings.smartRecommendations}
+                personalizeRecommendations={settings.personalizeRecommendations}
+                continueWatching={continueWatching}
+                downloads={downloads}
+                isOffline={isOffline}
+                checkingOnline={checkingOnline}
+                activeTv={castSnapshot.activeTv}
+                tvReachable={castSnapshot.reachable}
+                onMarkOffline={handleMarkOffline}
+                onRetryOnline={handleRetryOnline}
+                onOpenDownloads={handleOpenDownloads}
+                onOpenSearch={handleOpenSearch}
+                onPlayOffline={(target) => startPlayback(target, false)}
+                onOpenTitle={handleOpenTitle}
+                onPlayNow={handlePlayNow}
+                onResumeProgress={(item) =>
+                  startPlayback({
+                    ott: item.ott,
+                    titleId: item.titleId,
+                    contentId: item.contentId,
+                    seasonId: item.seasonId,
+                    title: item.title,
+                    epLabel: item.epLabel,
+                    epTitle: item.epTitle,
+                    poster: item.poster,
+                    backdrop: item.backdrop,
+                    startSec: item.positionSec,
+                  })
+                }
+                onCastProgress={handleCastProgress}
+                onRemoveContinue={async (o, tid) => {
+                  await api.removeContinueWatching(o, tid).catch(() => {});
+                  setContinueWatching((prev) =>
+                    prev.filter((p) => !(p.ott === o && p.titleId === tid)),
+                  );
+                }}
+              />
+            </div>
+          )}
+
+          {detailTarget ? (
+            <div key={viewKey} className="h-full w-full animate-view">
+              <TitleDetailView
+                ott={detailTarget.ott}
+                titleId={detailTarget.id}
+                proxyBaseUrl={proxyBaseUrl}
+                settings={settings}
+                downloads={downloads}
+                mpvAvailable={boot?.mpvAvailable ?? false}
+                ffmpegAvailable={boot?.ffmpegAvailable ?? false}
+                activeTv={castSnapshot.activeTv}
+                tvReachable={castSnapshot.reachable}
+                activeCastStatus={castSnapshot.status}
+                castingContentId={castingContentId}
+                progressSyncVersion={progressSyncVersion}
+                onBack={() => setDetailTarget(null)}
+                onOpenTitle={handleOpenTitle}
+                onPlay={(target, forceMpv) => startPlayback(target, forceMpv)}
+                onCastToTv={(target) => handleCastTarget(target, undefined, false)}
+                onOpenTvRemote={handleOpenTvRemote}
+                onEnqueueDownload={handleEnqueueDownload}
+                onEnqueueDownloadBatch={handleEnqueueDownloadBatch}
+                onPauseDownload={handlePauseDownload}
+                onResumeDownload={handleResumeDownload}
+                onCancelDownload={handleCancelDownload}
+                onWatchlistChanged={() =>
+                  api.getWatchlist().then(setWatchlist).catch(() => {})
+                }
+                onProgressChanged={() =>
+                  api.getContinueWatching().then(setContinueWatching).catch(() => {})
+                }
+                onToast={showToast}
+              />
+            </div>
+          ) : nav === "search" ? (
+            <div key={viewKey} className="h-full w-full animate-view">
+              <SearchView
+                proxyBaseUrl={proxyBaseUrl}
+                onOpenTitle={(o, id) => setDetailTarget({ ott: o, id })}
+              />
+            </div>
+          ) : nav === "watchlist" ? (
+            <div key={viewKey} className="h-full w-full animate-view">
+              <WatchlistView
+                items={watchlist}
+                proxyBaseUrl={proxyBaseUrl}
+                onOpenTitle={(o, id) => setDetailTarget({ ott: o, id })}
+                onRemove={async (item) => {
+                  await api.toggleWatchlist(item).catch(() => {});
+                  setWatchlist((prev) =>
+                    prev.filter(
+                      (w) => !(w.ott === item.ott && w.titleId === item.titleId),
+                    ),
+                  );
+                }}
+                onGoDiscover={() => setNav("discover")}
+              />
+            </div>
+          ) : nav === "downloads" ? (
+            <div key={viewKey} className="h-full w-full animate-view">
+              <DownloadsView
+                downloads={downloads}
+                continueWatching={continueWatching}
+                proxyBaseUrl={proxyBaseUrl}
+                ffmpegAvailable={boot?.ffmpegAvailable ?? false}
+                canAutoInstallFfmpeg={boot?.dependencies.canAutoInstallFfmpeg ?? false}
+                depProgress={depProgress}
+                onInstallFfmpeg={handleInstallFfmpeg}
+                isOffline={isOffline}
+                checkingOnline={checkingOnline}
+                onRetryOnline={() => recheckConnectivity(false)}
+                onPlayOffline={(target) => startPlayback(target, false)}
+                onPause={handlePauseDownload}
+                onResume={handleResumeDownload}
+                onCancel={handleCancelDownload}
+                onDelete={async (id) => {
+                  await api.deleteDownload(id, true).catch(() => {});
+                  setDownloads((prev) => prev.filter((d) => d.id !== id));
+                }}
+              />
+            </div>
+          ) : nav === "settings" ? (
+            <div key={viewKey} className="h-full w-full animate-view">
+              <SettingsView
+                currentVersion={boot?.currentVersion ?? "0.2.0"}
+                settings={settings}
+                cacheStats={boot?.cacheStats ?? { fileCount: 0, totalBytes: 0 }}
+                tokenStatus={tokenStatus}
+                zoom={zoom}
+                mpvAvailable={boot?.mpvAvailable ?? false}
+                ffmpegAvailable={boot?.ffmpegAvailable ?? false}
+                embeddedCodecsReady={boot?.embeddedCodecsReady ?? true}
+                dependencies={boot?.dependencies ?? null}
+                depProgress={depProgress}
+                updateInfo={updateInfo}
+                checkingUpdate={checkingUpdate}
+                updateProgress={updateProgress}
+                installedUpdate={installedUpdate}
+                restartingForUpdate={restartingForUpdate}
+                updateError={updateError}
+                activeTv={castSnapshot.activeTv}
+                tvReachable={castSnapshot.reachable}
+                savedTvCount={castSnapshot.savedTvs.length}
+                onOpenTvRemote={handleOpenTvRemote}
+                onCheckUpdates={() => handleCheckUpdates(false)}
+                onDownloadUpdate={handleDownloadUpdate}
+                onRestartForUpdate={handleRestartForUpdate}
+                onOpenUpdate={handleOpenUpdate}
+                onRecheckDeps={handleRecheckDeps}
+                onInstallFfmpeg={handleInstallFfmpeg}
+                onInstallMpv={handleInstallMpv}
+                onChangeZoom={(z) => applyZoom(z, false)}
+                onOpenOtp={() => setOtpOpen(true)}
+                onUpdateSettings={handleUpdateSettings}
+                onClearCaches={handleClearCaches}
+                onToast={showToast}
+              />
+            </div>
+          ) : null}
+        </div>
+        {showCastMiniBar && castSnapshot.activeTv && (
+          <CastMiniBar
+            tv={castSnapshot.activeTv}
+            status={castSnapshot.status}
+            tokenSyncState={castSnapshot.tokenSyncState}
             proxyBaseUrl={proxyBaseUrl}
-            settings={settings}
-            downloads={downloads}
-            mpvAvailable={boot?.mpvAvailable ?? false}
-            ffmpegAvailable={boot?.ffmpegAvailable ?? false}
-            onBack={() => setDetailTarget(null)}
-            onOpenTitle={handleOpenTitle}
-            onPlay={(target, forceMpv) => startPlayback(target, forceMpv)}
-            onEnqueueDownload={handleEnqueueDownload}
-            onEnqueueDownloadBatch={handleEnqueueDownloadBatch}
-            onPauseDownload={handlePauseDownload}
-            onResumeDownload={handleResumeDownload}
-            onCancelDownload={handleCancelDownload}
-            onWatchlistChanged={() =>
-              api.getWatchlist().then(setWatchlist).catch(() => {})
-            }
-            onProgressChanged={() =>
-              api.getContinueWatching().then(setContinueWatching).catch(() => {})
-            }
-            onToast={showToast}
-          />
-        ) : nav === "discover" ? (
-          <DiscoverView
-            ott={ott}
-            onChangeOtt={setOtt}
-            proxyBaseUrl={proxyBaseUrl}
-            smartRecommendations={settings.smartRecommendations}
-            personalizeRecommendations={settings.personalizeRecommendations}
-            continueWatching={continueWatching}
-            downloads={downloads}
-            isOffline={isOffline}
-            checkingOnline={checkingOnline}
-            onMarkOffline={handleMarkOffline}
-            onRetryOnline={handleRetryOnline}
-            onOpenDownloads={handleOpenDownloads}
-            onOpenSearch={handleOpenSearch}
-            onPlayOffline={(target) => startPlayback(target, false)}
-            onOpenTitle={handleOpenTitle}
-            onResumeProgress={(item) =>
-              startPlayback({
-                ott: item.ott,
-                titleId: item.titleId,
-                contentId: item.contentId,
-                seasonId: item.seasonId,
-                title: item.title,
-                epLabel: item.epLabel,
-                epTitle: item.epTitle,
-                poster: item.poster,
-                backdrop: item.backdrop,
-                startSec: item.positionSec,
-              })
-            }
-            onRemoveContinue={async (o, tid) => {
-              await api.removeContinueWatching(o, tid).catch(() => {});
-              setContinueWatching((prev) =>
-                prev.filter((p) => !(p.ott === o && p.titleId === tid)),
-              );
+            onTogglePlayPause={() => {
+              api.castControl({ action: "toggle" }).catch((e) => {
+                showToast(String(e) || "Could not reach TV");
+              });
             }}
-          />
-        ) : nav === "search" ? (
-          <SearchView
-            proxyBaseUrl={proxyBaseUrl}
-            onOpenTitle={(o, id) => setDetailTarget({ ott: o, id })}
-          />
-        ) : nav === "watchlist" ? (
-          <WatchlistView
-            items={watchlist}
-            proxyBaseUrl={proxyBaseUrl}
-            onOpenTitle={(o, id) => setDetailTarget({ ott: o, id })}
-            onRemove={async (item) => {
-              await api.toggleWatchlist(item).catch(() => {});
-              setWatchlist((prev) =>
-                prev.filter(
-                  (w) => !(w.ott === item.ott && w.titleId === item.titleId),
-                ),
-              );
+            onOpenRemote={handleOpenTvRemote}
+            onUnlockTv={handleMiniBarUnlockTv}
+            onDismissError={() => {
+              api.castClearError().catch(() => {});
             }}
-            onGoDiscover={() => setNav("discover")}
-          />
-        ) : nav === "downloads" ? (
-          <DownloadsView
-            downloads={downloads}
-            continueWatching={continueWatching}
-            proxyBaseUrl={proxyBaseUrl}
-            ffmpegAvailable={boot?.ffmpegAvailable ?? false}
-            canAutoInstallFfmpeg={boot?.dependencies.canAutoInstallFfmpeg ?? false}
-            depProgress={depProgress}
-            onInstallFfmpeg={handleInstallFfmpeg}
-            isOffline={isOffline}
-            checkingOnline={checkingOnline}
-            onRetryOnline={() => recheckConnectivity(false)}
-            onPlayOffline={(target) => startPlayback(target, false)}
-            onPause={handlePauseDownload}
-            onResume={handleResumeDownload}
-            onCancel={handleCancelDownload}
-            onDelete={async (id) => {
-              await api.deleteDownload(id, true).catch(() => {});
-              setDownloads((prev) => prev.filter((d) => d.id !== id));
-            }}
-          />
-        ) : (
-          <SettingsView
-            currentVersion={boot?.currentVersion ?? "0.2.0"}
-            settings={settings}
-            cacheStats={boot?.cacheStats ?? { fileCount: 0, totalBytes: 0 }}
-            tokenStatus={tokenStatus}
-            zoom={zoom}
-            mpvAvailable={boot?.mpvAvailable ?? false}
-            ffmpegAvailable={boot?.ffmpegAvailable ?? false}
-            embeddedCodecsReady={boot?.embeddedCodecsReady ?? true}
-            dependencies={boot?.dependencies ?? null}
-            depProgress={depProgress}
-            updateInfo={updateInfo}
-            checkingUpdate={checkingUpdate}
-            updateProgress={updateProgress}
-            installedUpdate={installedUpdate}
-            restartingForUpdate={restartingForUpdate}
-            updateError={updateError}
-            onCheckUpdates={() => handleCheckUpdates(false)}
-            onDownloadUpdate={handleDownloadUpdate}
-            onRestartForUpdate={handleRestartForUpdate}
-            onOpenUpdate={handleOpenUpdate}
-            onRecheckDeps={handleRecheckDeps}
-            onInstallFfmpeg={handleInstallFfmpeg}
-            onInstallMpv={handleInstallMpv}
-            onChangeZoom={(z) => applyZoom(z, false)}
-            onOpenOtp={() => setOtpOpen(true)}
-            onUpdateSettings={handleUpdateSettings}
-            onClearCaches={handleClearCaches}
-            onToast={showToast}
           />
         )}
-        </div>
       </main>
 
       {activePlayback && (
@@ -1073,6 +1490,10 @@ export function App() {
               settings={settings}
               mpvAvailable={boot?.mpvAvailable ?? false}
               embeddedCodecsReady={boot?.embeddedCodecsReady ?? true}
+              activeTv={castSnapshot.activeTv}
+              tvReachable={castSnapshot.reachable}
+              overlayOpen={castDrawerOpen || otpOpen}
+              isOffline={isOffline}
               onUpdateSubtitleStyle={(patch) =>
                 handleUpdateSettings({
                   ...settings,
@@ -1089,6 +1510,7 @@ export function App() {
               onHandoffMpv={(t, pos) =>
                 startPlayback({ ...t, startSec: pos }, true)
               }
+              onCastHandoff={(t, pos, tracks) => handleCastTarget(t, pos, true, tracks)}
               onNeedOtp={() => {
                 const current = activePlayback.target;
                 setActivePlayback(null);
@@ -1111,18 +1533,68 @@ export function App() {
         onOpenTitle={(o, id) => setDetailTarget({ ott: o, id })}
       />
 
+      <TvRemoteDrawer
+        open={castDrawerOpen}
+        snapshot={castSnapshot}
+        proxyBaseUrl={proxyBaseUrl}
+        pendingPlay={pendingCastPlay}
+        initialError={castDrawerError}
+        onClearInitialError={() => setCastDrawerError(null)}
+        onNeedDesktopOtp={(queuedCast) => {
+          setCastDrawerOpen(false);
+          setPendingCastPlay(null);
+          if (queuedCast) {
+            reopenDrawerAfterOtpRef.current = false;
+            const fromPlayer = castFromPlayerRef.current;
+            setPendingAction(() => () => dispatchCastPlayRequest(queuedCast, fromPlayer));
+          } else {
+            reopenDrawerAfterOtpRef.current = true;
+          }
+          setOtpOpen(true);
+        }}
+        onPlaySent={(tvName) => {
+          setPendingCastPlay(null);
+          setCastDrawerError(null);
+          showToast(`Playing on ${tvName}`);
+          if (mpvStatus?.running) {
+            api.stopMpv().catch(() => {});
+            setMpvStatus(null);
+          }
+          if (castFromPlayerRef.current) {
+            castFromPlayerRef.current = false;
+            setActivePlayback(null);
+            api.getContinueWatching().then(setContinueWatching).catch(() => {});
+          }
+        }}
+        onToast={showToast}
+        onClose={() => {
+          setCastDrawerOpen(false);
+          setPendingCastPlay(null);
+          setCastDrawerError(null);
+          castFromPlayerRef.current = false;
+        }}
+      />
+
       <OtpModal
         open={otpOpen}
         onClose={() => {
           setOtpOpen(false);
           setPendingAction(null);
+          reopenDrawerAfterOtpRef.current = false;
+          castFromPlayerRef.current = false;
         }}
         onSuccess={(status) => {
+          setOtpOpen(false);
           setTokenStatus(status);
           showToast("Stream token updated");
           const retry = pendingAction;
           setPendingAction(null);
-          if (retry) retry();
+          if (retry) {
+            retry();
+          } else if (reopenDrawerAfterOtpRef.current) {
+            reopenDrawerAfterOtpRef.current = false;
+            setCastDrawerOpen(true);
+          }
         }}
       />
 
@@ -1130,7 +1602,11 @@ export function App() {
         !installedUpdate?.needsRestart &&
         !updateBannerDismissed &&
         !activePlayback && (
-          <div className="fixed bottom-5 right-5 z-40 w-[356px] rounded-xl bg-[#111115]/95 backdrop-blur-md border border-white/[0.11] shadow-2xl p-4 space-y-3">
+          <div
+            className={`fixed right-5 z-40 w-[356px] rounded-xl bg-[#111115]/95 backdrop-blur-md border border-white/[0.11] shadow-2xl p-4 space-y-3 ${
+              showCastMiniBar ? "bottom-20" : "bottom-5"
+            }`}
+          >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-[13.5px] font-semibold text-[#f4f4f6]">
@@ -1258,7 +1734,9 @@ export function App() {
         <div
           role="dialog"
           aria-label="Update ready to restart"
-          className="fixed bottom-5 right-5 z-40 w-[370px] rounded-xl bg-[#111115]/98 backdrop-blur-md border border-emerald-400/25 shadow-2xl p-4 space-y-3"
+          className={`fixed right-5 z-40 w-[370px] rounded-xl bg-[#111115]/98 backdrop-blur-md border border-emerald-400/25 shadow-2xl p-4 space-y-3 ${
+            showCastMiniBar ? "bottom-20" : "bottom-5"
+          }`}
         >
           <div className="flex items-start gap-2.5">
             <div className="h-8 w-8 rounded-lg bg-emerald-500/15 border border-emerald-400/20 flex items-center justify-center shrink-0 mt-0.5">
@@ -1302,7 +1780,11 @@ export function App() {
       )}
 
       {toast && (
-        <div className="animate-toast fixed bottom-6 left-1/2 z-50 px-3.5 py-2 rounded-lg surface-popover text-[12.5px] font-medium text-[#f4f4f6]">
+        <div
+          className={`animate-toast fixed left-1/2 z-[80] px-3.5 py-2 rounded-lg surface-popover text-[12.5px] font-medium text-[#f4f4f6] ${
+            showCastMiniBar ? "bottom-20" : "bottom-6"
+          }`}
+        >
           {toast}
         </div>
       )}

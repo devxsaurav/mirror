@@ -178,11 +178,11 @@ private fun TvRoot() {
         }
     }
 
-    // Listen for Phone -> TV cast commands when TvPlayerActivity is not already foreground!
+    // Listen for remote -> TV cast commands when TvPlayerActivity is not already foreground!
     LaunchedEffect(Unit) {
         app.castController.incomingPlay.collect { cmd ->
             if (app.castController.isPlayerForeground) return@collect
-            Toast.makeText(context, "Playing from Phone: ${cmd.title}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Playing from Remote: ${cmd.title}", Toast.LENGTH_SHORT).show()
             launchPlayer(cmd.toPlayRequest(), bypassTokenGate = false)
         }
     }

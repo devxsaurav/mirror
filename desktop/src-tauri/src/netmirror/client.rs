@@ -11,8 +11,8 @@ use super::wire::*;
 
 pub const DEFAULT_BASE_URL: &str = "https://tv.imgcdn.kim/newtv/";
 pub const STREAM_REFERER: &str = "https://net52.cc";
-const REQUESTED_WITH: &str = "NetmirrorNewTV v1.0";
-const API_USER_AGENT: &str =
+pub const REQUESTED_WITH: &str = "NetmirrorNewTV v1.0";
+pub const API_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0 /OS.GatuNewTV v1.0";
 
 #[derive(Debug, Error)]

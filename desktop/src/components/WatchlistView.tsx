@@ -67,14 +67,28 @@ export function WatchlistView({
           <div className="h-11 w-11 rounded-xl bg-[#111115] border border-white/[0.07] flex items-center justify-center">
             <Bookmark className="h-4.5 w-4.5 text-[#636370]" />
           </div>
-          <p className="text-[13.5px] text-[#8a8a98]">No saved titles yet.</p>
-          <button
-            type="button"
-            onClick={onGoDiscover}
-            className="btn-press h-9 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold cursor-pointer"
-          >
-            Browse catalog
-          </button>
+          <p className="text-[13.5px] text-[#8a8a98]">
+            {items.length > 0 && filter !== "all"
+              ? `No ${filter === "nf" ? "Netflix" : filter === "pv" ? "Prime Video" : "Hotstar"} titles in your watchlist.`
+              : "No saved titles yet."}
+          </p>
+          {items.length > 0 && filter !== "all" ? (
+            <button
+              type="button"
+              onClick={() => setFilter("all")}
+              className="btn-press h-9 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold cursor-pointer"
+            >
+              Show all
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onGoDiscover}
+              className="btn-press h-9 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold cursor-pointer"
+            >
+              Browse catalog
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">

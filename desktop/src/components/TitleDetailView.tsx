@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Bookmark,
+  Cast,
   Check,
   CheckCircle2,
   Circle,
@@ -19,14 +20,17 @@ import { api, formatTime, parseRuntimeSeconds, proxyImg } from "../api";
 import type {
   ActivePlaybackTarget,
   AppSettings,
+  CastPlaybackStatus,
   DownloadRecord,
   EnrichedMetadata,
   Episode,
   Ott,
+  SavedTvDevice,
   Season,
   TitleBundle,
   WatchProgress,
 } from "../types";
+import { isCastStatusActive } from "./CastMiniBar";
 import { MediaImage } from "./MediaImage";
 import { MoreLikeThisSection } from "./MoreLikeThisSection";
 import { OttBadge } from "./OttBadge";
@@ -83,9 +87,16 @@ interface TitleDetailViewProps {
   downloads: DownloadRecord[];
   mpvAvailable: boolean;
   ffmpegAvailable: boolean;
+  activeTv: SavedTvDevice | null;
+  tvReachable: boolean;
+  activeCastStatus: CastPlaybackStatus;
+  castingContentId: string | null;
+  progressSyncVersion: number;
   onBack: () => void;
   onOpenTitle: (ott: Ott, id: string) => void;
   onPlay: (target: ActivePlaybackTarget, forceMpv?: boolean) => void;
+  onCastToTv: (target: ActivePlaybackTarget) => void;
+  onOpenTvRemote: () => void;
   onEnqueueDownload: (req: DownloadItemReq) => void;
   onEnqueueDownloadBatch: (items: DownloadItemReq[], label: string) => void;
   onPauseDownload: (id: string) => void;
@@ -104,9 +115,16 @@ export function TitleDetailView({
   downloads,
   mpvAvailable,
   ffmpegAvailable,
+  activeTv,
+  tvReachable,
+  activeCastStatus,
+  castingContentId,
+  progressSyncVersion,
   onBack,
   onOpenTitle,
   onPlay,
+  onCastToTv,
+  onOpenTvRemote,
   onEnqueueDownload,
   onEnqueueDownloadBatch,
   onPauseDownload,
@@ -127,6 +145,7 @@ export function TitleDetailView({
   const [inWatchlist, setInWatchlist] = useState(false);
   const [meta, setMeta] = useState<EnrichedMetadata | null>(null);
   const [queueingBulk, setQueueingBulk] = useState<"season" | "show" | null>(null);
+  const seasonReqIdRef = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -203,17 +222,38 @@ export function TitleDetailView({
     };
   }, [ott, titleId, settings.tmdbApiKey]);
 
+  // Silently refresh watch progress when TV syncs progress updates while this view is open
+  useEffect(() => {
+    if (progressSyncVersion === 0) return;
+    let active = true;
+    api
+      .getTitle(ott, titleId)
+      .then((res) => {
+        if (active) setProgressMap(res.progress);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [progressSyncVersion, ott, titleId]);
+
   const handleSelectSeason = async (seasonId: string) => {
+    const reqId = ++seasonReqIdRef.current;
     setSelectedSeasonId(seasonId);
     setLoadingSeason(true);
     try {
       const page = await api.getSeason(ott, seasonId, 1);
+      if (seasonReqIdRef.current !== reqId) return;
       setEpisodes(page.items);
       setNextPage(page.nextPage);
     } catch (e) {
-      onToast(`Failed to load season: ${e}`);
+      if (seasonReqIdRef.current === reqId) {
+        onToast(`Failed to load season: ${e}`);
+      }
     } finally {
-      setLoadingSeason(false);
+      if (seasonReqIdRef.current === reqId) {
+        setLoadingSeason(false);
+      }
     }
   };
 
@@ -779,6 +819,58 @@ export function TitleDetailView({
                   );
                 })()}
 
+              {(() => {
+                const isPlayingThisOnTv =
+                  Boolean(activeTv && tvReachable) &&
+                  isCastStatusActive(activeCastStatus.state) &&
+                  activeCastStatus.ott === detail.ott &&
+                  (activeCastStatus.contentId === target.contentId ||
+                    activeCastStatus.titleId === detail.id);
+                const isCastingThis = castingContentId === target.contentId;
+                return (
+                  <button
+                    type="button"
+                    disabled={isCastingThis}
+                    onClick={() =>
+                      isPlayingThisOnTv ? onOpenTvRemote() : onCastToTv(target)
+                    }
+                    title={
+                      isPlayingThisOnTv && activeTv
+                        ? `Playing on ${activeTv.name} — open TV Remote`
+                        : activeTv
+                          ? `Cast to ${activeTv.name}`
+                          : "Cast to Mirror TV on your LAN"
+                    }
+                    className={`btn-press h-10 px-4 rounded-lg border text-[13px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-65 ${
+                      isPlayingThisOnTv
+                        ? "bg-[#e5a93b]/18 hover:bg-[#e5a93b]/25 border-[#e5a93b]/45 text-[#f4f4f6]"
+                        : activeTv && tvReachable
+                          ? "bg-[#e5a93b]/14 hover:bg-[#e5a93b]/22 border-[#e5a93b]/40 text-[#f4f4f6]"
+                          : "bg-[#121217]/90 hover:bg-[#1a1a22] border-white/[0.1] text-[#d4d4dc]"
+                    }`}
+                  >
+                    {isCastingThis ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#e5a93b]" />
+                    ) : (
+                      <Cast
+                        className={`h-3.5 w-3.5 ${
+                          activeTv && tvReachable ? "text-[#e5a93b]" : ""
+                        }`}
+                      />
+                    )}
+                    <span className="max-w-[190px] truncate">
+                      {isCastingThis
+                        ? "Sending to TV…"
+                        : isPlayingThisOnTv && activeTv
+                          ? `Playing on ${activeTv.name} · Remote`
+                          : activeTv
+                            ? `Play on ${activeTv.name}`
+                            : "Cast to TV"}
+                    </span>
+                  </button>
+                );
+              })()}
+
               {mpvAvailable && (
                 <button
                   type="button"
@@ -1065,6 +1157,42 @@ export function TitleDetailView({
                               </button>
                             );
                           })()}
+                        {(() => {
+                          const epPlayingOnTv =
+                            Boolean(activeTv && tvReachable) &&
+                            isCastStatusActive(activeCastStatus.state) &&
+                            activeCastStatus.contentId === ep.id;
+                          const epCasting = castingContentId === ep.id;
+                          return (
+                            <button
+                              type="button"
+                              disabled={epCasting}
+                              title={
+                                epPlayingOnTv && activeTv
+                                  ? `Playing on ${activeTv.name} — open TV Remote`
+                                  : activeTv
+                                    ? `Cast episode to ${activeTv.name}`
+                                    : "Cast episode to Mirror TV"
+                              }
+                              onClick={() =>
+                                epPlayingOnTv ? onOpenTvRemote() : onCastToTv(epTarget)
+                              }
+                              className={`btn-press h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer disabled:opacity-60 ${
+                                epPlayingOnTv
+                                  ? "bg-[#e5a93b]/18 border border-[#e5a93b]/40 text-[#e5a93b]"
+                                  : activeTv && tvReachable
+                                    ? "hover:bg-white/[0.08] text-[#e5a93b] hover:text-[#f3ca74]"
+                                    : "hover:bg-white/[0.08] text-[#8a8a98] hover:text-[#f4f4f6]"
+                              }`}
+                            >
+                              {epCasting ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Cast className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          );
+                        })()}
                         {mpvAvailable && (
                           <button
                             type="button"

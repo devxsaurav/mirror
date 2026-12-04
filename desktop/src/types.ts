@@ -383,3 +383,134 @@ export interface ActivePlaybackTarget {
   trackPref?: TrackPref | null;
   skipRange?: SkipRange | null;
 }
+
+export interface DiscoveredTv {
+  deviceId: string;
+  name: string;
+  host: string;
+  port: number;
+  protocolVersion: number;
+  isManual: boolean;
+}
+
+export interface SavedTvDevice {
+  deviceId: string;
+  name: string;
+  host: string;
+  port: number;
+  lastUsedAt: number;
+}
+
+export interface CastDeviceInfo {
+  deviceId: string;
+  deviceName: string;
+  appVersion: string;
+  protocolVersion: number;
+  requiresPairing: boolean;
+  paired: boolean;
+}
+
+export interface CastTrackItem {
+  id: string;
+  label: string;
+  lang: string;
+  selected: boolean;
+}
+
+export type CastPlaybackState =
+  | "idle"
+  | "buffering"
+  | "playing"
+  | "paused"
+  | "error"
+  | "otp_required";
+
+export interface CastPlaybackStatus {
+  state: CastPlaybackState | string;
+  ott: string;
+  titleId: string;
+  contentId: string;
+  title: string;
+  episodeLabel: string;
+  isSeries: boolean;
+  seasonId: string;
+  seasonNum: number;
+  episodeNum: number;
+  episodeTitle: string;
+  positionMs: number;
+  durationMs: number;
+  hasNext: boolean;
+  poster: string;
+  backdrop: string;
+  errorMessage: string;
+  maxHeight: number;
+  audioTracks: CastTrackItem[];
+  subtitleTracks: CastTrackItem[];
+  activeSubtitleId: string;
+}
+
+export type TvTokenSyncState = "idle" | "auto_syncing" | "needs_desktop_otp";
+
+export interface CastSnapshot {
+  savedTvs: SavedTvDevice[];
+  activeTv: SavedTvDevice | null;
+  discoveredTvs: DiscoveredTv[];
+  status: CastPlaybackStatus;
+  reachable: boolean;
+  isScanning: boolean;
+  subnetScanProgress: number | null;
+  lastSubnetScanFound: number | null;
+  tokenSyncState: TvTokenSyncState;
+}
+
+export interface CastPairingPayload {
+  hosts: string[];
+  port: number;
+  pin: string;
+  deviceId: string;
+  deviceName: string;
+}
+
+export interface CastProbeResponse {
+  info: CastDeviceInfo;
+  host: string;
+  port: number;
+  savedDevice: SavedTvDevice | null;
+}
+
+export interface CastPlayRequest {
+  ott: Ott;
+  titleId: string;
+  title: string;
+  isSeries: boolean;
+  poster: string;
+  backdrop: string;
+  contentId: string;
+  seasonId: string;
+  seasonNum: number;
+  episodeNum: number;
+  episodeTitle: string;
+  stillUrl: string;
+  positionMs: number;
+  audioLang?: string;
+  subtitleLang?: string;
+}
+
+export type CastControlAction =
+  | "play"
+  | "pause"
+  | "toggle"
+  | "seek"
+  | "seek_delta"
+  | "next"
+  | "stop"
+  | "set_audio"
+  | "set_subtitle"
+  | "set_quality";
+
+export interface CastControlRequest {
+  action: CastControlAction;
+  positionMs?: number;
+  deltaMs?: number;
+  value?: string;
+}
