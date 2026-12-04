@@ -15,6 +15,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Download
@@ -53,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -913,6 +917,7 @@ private fun MirrorRoot(
                         pendingCastPlay = null
                         showCastSheet = true
                     },
+                    onBrowseHome = { currentTab = MainTab.HOME },
                     contentPadding = innerPadding,
                 )
             }
@@ -1187,7 +1192,21 @@ private fun MirrorBottomBar(
         ) {
             MainTab.entries.forEach { tab ->
                 val selected = tab == current
-                val tint = if (selected) MirrorColors.TextPrimary else MirrorColors.TextTertiary
+                val labelColor by animateColorAsState(
+                    targetValue = if (selected) MirrorColors.TextPrimary else MirrorColors.TextTertiary,
+                    animationSpec = tween(160),
+                    label = "navLabelColor",
+                )
+                val iconColor by animateColorAsState(
+                    targetValue = if (selected) MirrorColors.Accent else MirrorColors.TextTertiary,
+                    animationSpec = tween(160),
+                    label = "navIconColor",
+                )
+                val pillColor by animateColorAsState(
+                    targetValue = if (selected) MirrorColors.AccentMuted else ComposeColor.Transparent,
+                    animationSpec = tween(160),
+                    label = "navPillColor",
+                )
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -1196,41 +1215,49 @@ private fun MirrorBottomBar(
                             indication = null,
                             onClick = { onSelect(tab) },
                         )
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Box(contentAlignment = Alignment.TopEnd) {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
-                            tint = if (selected) MirrorColors.Accent else MirrorColors.TextTertiary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        if (tab == MainTab.DOWNLOADS && activeDownloadCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .offset(x = 7.dp, y = (-3).dp)
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .background(MirrorColors.Accent),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (activeDownloadCount > 9) "9+" else "$activeDownloadCount",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        color = MirrorColors.Canvas,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 9.sp,
-                                    ),
-                                )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(pillColor)
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = iconColor,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            if (tab == MainTab.DOWNLOADS && activeDownloadCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = 7.dp, y = (-3).dp)
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(MirrorColors.Accent),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (activeDownloadCount > 9) "9+" else "$activeDownloadCount",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = MirrorColors.Canvas,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 9.sp,
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
                     Text(
                         text = tab.label,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            color = tint,
+                            color = labelColor,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         ),
                     )

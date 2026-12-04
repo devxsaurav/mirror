@@ -46,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,9 +67,11 @@ import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SearchItem
 import com.personal.mirror.data.api.UnifiedSearchResult
 import com.personal.mirror.ui.components.OttDotBadge
+import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
+import com.personal.mirror.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -88,17 +91,19 @@ fun SearchScreen(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var filterOtt by rememberSaveable { mutableStateOf<Ott?>(null) }
+    var retryNonce by remember { mutableIntStateOf(0) }
     var searching by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<UnifiedSearchResult?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, retryNonce) {
         val trimmed = query.trim()
         if (trimmed.length < 2) {
             result = null
             error = null
             searching = false
+            filterOtt = null
             return@LaunchedEffect
         }
         searching = true
@@ -107,6 +112,9 @@ fun SearchScreen(
         runCatching { api.unifiedSearch(trimmed) }
             .onSuccess { res ->
                 result = res
+                if (filterOtt != null && (res.countsByOtt[filterOtt] ?: 0) == 0) {
+                    filterOtt = null
+                }
                 if (res.items.isNotEmpty()) onRecordSearch(trimmed)
             }
             .onFailure {
@@ -314,8 +322,11 @@ fun SearchScreen(
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(MirrorColors.Surface1)
                                         .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(10.dp))
-                                        .clickable { query = item }
-                                        .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                                        .clickable {
+                                            query = item
+                                            focusManager.clearFocus()
+                                        }
+                                        .padding(start = 10.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
@@ -329,14 +340,20 @@ fun SearchScreen(
                                         text = item,
                                         style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.TextPrimary),
                                     )
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Remove $item",
-                                        tint = MirrorColors.TextTertiary,
+                                    Box(
                                         modifier = Modifier
-                                            .size(16.dp)
+                                            .size(28.dp)
+                                            .clip(CircleShape)
                                             .clickable { onDeleteSearch(item) },
-                                    )
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove $item",
+                                            tint = MirrorColors.TextTertiary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -349,12 +366,40 @@ fun SearchScreen(
                     title = "Search failed",
                     subtitle = error ?: "Check your connection and try again.",
                     actionLabel = "Retry",
-                    onAction = {
-                        val q = query
-                        query = ""
-                        query = q
-                    },
+                    onAction = { retryNonce++ },
                 )
+            }
+
+            searching && filteredItems.isEmpty() -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    contentPadding = PaddingValues(
+                        start = MirrorDimens.ScreenHorizontal,
+                        end = MirrorDimens.ScreenHorizontal,
+                        top = 6.dp,
+                        bottom = contentPadding.calculateBottomPadding() + 24.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    userScrollEnabled = false,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(6) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ShimmerBox(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 10f),
+                            )
+                            ShimmerBox(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.72f)
+                                    .height(13.dp),
+                                cornerRadius = 4.dp,
+                            )
+                        }
+                    }
+                }
             }
 
             !searching && result != null && filteredItems.isEmpty() -> {
@@ -365,6 +410,8 @@ fun SearchScreen(
                     } else {
                         "Try another spelling or a shorter keyword."
                     },
+                    actionLabel = if (filterOtt != null) "Show All Platforms" else null,
+                    onAction = if (filterOtt != null) ({ filterOtt = null }) else null,
                 )
             }
 
@@ -428,7 +475,7 @@ private fun FilterChipItem(
         }
         Text(
             text = "$label · $count",
-            style = MaterialTheme.typography.labelMedium.copy(
+            style = MaterialTheme.typography.labelMedium.merge(TabularNumberStyle).copy(
                 color = if (selected) MirrorColors.TextPrimary else MirrorColors.TextSecondary,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             ),

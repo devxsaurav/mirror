@@ -1,5 +1,8 @@
 package com.personal.mirror.ui.screens
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,6 +47,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -51,6 +56,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +64,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -407,6 +414,18 @@ fun DetailScreen(
         }
     }
 
+    val listState = rememberLazyListState()
+    val showStickyHeader by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 220
+        }
+    }
+    val stickyAlpha by animateFloatAsState(
+        targetValue = if (showStickyHeader && detail != null) 1f else 0f,
+        animationSpec = tween(180),
+        label = "detailStickyBar",
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -447,8 +466,9 @@ fun DetailScreen(
             else -> {
                 val d = detail!!
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 36.dp),
+                    contentPadding = PaddingValues(bottom = 28.dp),
                 ) {
                     // Backdrop header
                     item(key = "backdrop") {
@@ -781,17 +801,41 @@ fun DetailScreen(
 
                             // Synopsis
                             if (d.desc.isNotEmpty()) {
-                                Text(
-                                    text = d.desc,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        color = MirrorColors.TextPrimary.copy(alpha = 0.85f),
-                                    ),
-                                    maxLines = if (expandDesc) Int.MAX_VALUE else 3,
-                                    overflow = TextOverflow.Ellipsis,
+                                var descOverflows by remember(d.id, d.desc) { mutableStateOf(false) }
+                                Column(
                                     modifier = Modifier
                                         .padding(top = 4.dp)
-                                        .clickable { expandDesc = !expandDesc },
-                                )
+                                        .animateContentSize(tween(180))
+                                        .then(
+                                            if (descOverflows || expandDesc) {
+                                                Modifier.clickable { expandDesc = !expandDesc }
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = d.desc,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MirrorColors.TextPrimary.copy(alpha = 0.85f),
+                                        ),
+                                        maxLines = if (expandDesc) Int.MAX_VALUE else 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                        onTextLayout = { layout ->
+                                            if (!expandDesc) descOverflows = layout.hasVisualOverflow
+                                        },
+                                    )
+                                    if (descOverflows || expandDesc) {
+                                        Text(
+                                            text = if (expandDesc) "Show less" else "Read more",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = MirrorColors.Accent,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                        )
+                                    }
+                                }
                             }
 
                             // Audio languages
@@ -897,7 +941,13 @@ fun DetailScreen(
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(MirrorColors.Surface2)
                                                 .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(8.dp))
-                                                .clickable { seasonMenuOpen = true }
+                                                .then(
+                                                    if (d.seasons.size > 1) {
+                                                        Modifier.clickable { seasonMenuOpen = true }
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                )
                                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1063,8 +1113,7 @@ fun DetailScreen(
                         item(key = "more_like_this") {
                             Column(
                                 modifier = Modifier
-                                    .padding(top = 24.dp)
-                                    .navigationBarsPadding(),
+                                    .padding(top = 24.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
@@ -1091,53 +1140,101 @@ fun DetailScreen(
                             }
                         }
                     }
+
+                    item(key = "nav_bar_spacer") {
+                        Spacer(Modifier.navigationBarsPadding().height(8.dp))
+                    }
                 }
             }
         }
 
-        // Back & Cast buttons floating cleanly over backdrop
-        Row(
+        // Collapsible sticky top bar + floating Back & Cast buttons
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+                .align(Alignment.TopStart),
         ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xB80B0B0D))
-                    .border(0.75.dp, MirrorColors.Hairline, CircleShape),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
-                    tint = MirrorColors.TextPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
+            if (stickyAlpha > 0.01f) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(stickyAlpha)
+                        .background(MirrorColors.Canvas.copy(alpha = 0.94f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(start = 66.dp, end = 66.dp, top = 8.dp, bottom = 8.dp)
+                            .height(44.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = detail?.title.orEmpty(),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.75.dp, color = MirrorColors.Hairline)
+                }
             }
 
-            IconButton(
-                onClick = onOpenCast,
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(if (isTvConnected) MirrorColors.AccentMuted else Color(0xB80B0B0D))
-                    .border(
-                        0.75.dp,
-                        if (isTvConnected) MirrorColors.Accent else MirrorColors.Hairline,
-                        CircleShape,
-                    ),
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-                    contentDescription = "Mirror TV Remote",
-                    tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(if (showStickyHeader) Color.Transparent else Color(0xB80B0B0D))
+                        .then(
+                            if (showStickyHeader) Modifier
+                            else Modifier.border(0.75.dp, MirrorColors.Hairline, CircleShape),
+                        ),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MirrorColors.TextPrimary,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+
+                IconButton(
+                    onClick = onOpenCast,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                isTvConnected -> MirrorColors.AccentMuted
+                                showStickyHeader -> Color.Transparent
+                                else -> Color(0xB80B0B0D)
+                            },
+                        )
+                        .then(
+                            if (showStickyHeader && !isTvConnected) Modifier
+                            else Modifier.border(
+                                0.75.dp,
+                                if (isTvConnected) MirrorColors.Accent else MirrorColors.Hairline,
+                                CircleShape,
+                            ),
+                        ),
+                ) {
+                    Icon(
+                        imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                        contentDescription = "Mirror TV Remote",
+                        tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }

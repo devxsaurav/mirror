@@ -1,5 +1,7 @@
 package com.personal.mirror.ui.screens
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -208,6 +211,7 @@ fun HomeScreen(
                                     ContinueWatchingCard(
                                         entry = entry,
                                         onResume = { onResumeHistory(entry) },
+                                        onOpenDetails = { onOpenTitle(entry.ott, entry.titleId) },
                                         onLongPress = { actionTarget = entry },
                                         isDownloaded = offlineReady,
                                     )
@@ -442,11 +446,12 @@ private fun HeroCarousel(
 ) {
     val visibleSlides = remember(slides) { slides.take(6) }
     val pagerState = rememberPagerState(pageCount = { visibleSlides.size })
+    val heroHeight = (LocalConfiguration.current.screenHeightDp * 0.56f).dp.coerceIn(360.dp, 460.dp)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(450.dp),
+            .height(heroHeight),
     ) {
         HorizontalPager(
             state = pagerState,
@@ -578,10 +583,15 @@ private fun HeroCarousel(
             ) {
                 repeat(visibleSlides.size) { i ->
                     val selected = i == pagerState.currentPage
+                    val dotWidth by animateDpAsState(
+                        targetValue = if (selected) 18.dp else 6.dp,
+                        animationSpec = tween(180),
+                        label = "heroIndicatorWidth",
+                    )
                     Box(
                         modifier = Modifier
                             .height(3.dp)
-                            .width(if (selected) 18.dp else 6.dp)
+                            .width(dotWidth)
                             .clip(CircleShape)
                             .background(
                                 if (selected) MirrorColors.TextPrimary
@@ -631,10 +641,11 @@ private fun CatalogRowSection(
 
 @Composable
 private fun HeroShimmer() {
+    val heroHeight = (LocalConfiguration.current.screenHeightDp * 0.56f).dp.coerceIn(360.dp, 460.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(450.dp)
+            .height(heroHeight)
             .background(MirrorColors.Surface1),
     ) {
         ShimmerBox(
