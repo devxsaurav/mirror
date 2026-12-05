@@ -60,9 +60,8 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
         super.onCreate()
         instance = this
 
-        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        isLowRamTv = am?.isLowRamDevice == true || (am?.memoryClass ?: 256) <= 192
         streamingProfile = StreamingProfile.forTv(this)
+        isLowRamTv = streamingProfile == StreamingProfile.TvLowRam
 
         prefs = AppPrefs(this)
         httpClient = NetMirrorClient.defaultHttpClient()
