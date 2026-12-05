@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-05T12:34:18Z",
+  "clients": {
+    "desktop": {
+      "version": "0.3.3",
+      "tag": "v0.3.3",
+      "releaseName": "Mirror v0.3.3",
+      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.3.2...v0.3.3",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.3.3",
+      "publishedAt": "2026-12-05T12:34:11Z",
+      "assets": [
+        {
+          "name": "Mirror-0.3.3-1.x86_64.rpm",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror-0.3.3-1.x86_64.rpm",
+          "size": 8427274
+        },
+        {
+          "name": "Mirror_0.3.3_amd64.AppImage",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror_0.3.3_amd64.AppImage",
+          "size": 86493688
+        },
+        {
+          "name": "Mirror_0.3.3_amd64.deb",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror_0.3.3_amd64.deb",
+          "size": 8422408
+        },
+        {
+          "name": "Mirror_0.3.3_linux_x64.tar.gz",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror_0.3.3_linux_x64.tar.gz",
+          "size": 8105379
+        },
+        {
+          "name": "Mirror_0.3.3_x64-setup.exe",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror_0.3.3_x64-setup.exe",
+          "size": 35985958
+        },
+        {
+          "name": "Mirror_0.3.3_x64_en-US.msi",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror_0.3.3_x64_en-US.msi",
+          "size": 49131520
+        }
+      ]
+    },
+    "android": {
+      "version": "0.3.3",
+      "tag": "v0.3.3",
+      "releaseName": "Mirror v0.3.3",
+      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.3.2...v0.3.3",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.3.3",
+      "publishedAt": "2026-12-05T12:34:11Z",
+      "assets": [
+        {
+          "name": "Mirror-v0.3.3-android.apk",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror-v0.3.3-android.apk",
+          "size": 16653460
+        }
+      ]
+    },
+    "tv": {
+      "version": "0.3.3",
+      "tag": "v0.3.3",
+      "releaseName": "Mirror v0.3.3",
+      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.3.2...v0.3.3",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.3.3",
+      "publishedAt": "2026-12-05T12:34:11Z",
+      "assets": [
+        {
+          "name": "Mirror-v0.3.3-tv.apk",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror-v0.3.3-tv.apk",
+          "size": 2561682
+        }
+      ]
+    }
+  }
+}
