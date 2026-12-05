@@ -137,7 +137,7 @@ import java.io.File
 
 private val SettingsEaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 private val CardRadius = 14.dp
-private const val GITHUB_REPO_URL = "https://github.com/ksaurav24/mirror"
+private const val GITHUB_REPO_URL = "https://github.com/devxsaurav/mirror"
 
 private enum class ActivePicker {
     AUDIO_LANGUAGE,
@@ -1893,7 +1893,7 @@ private fun UpdatesAboutSettingsContent(
                                 }
                                 is UpdateState.Downloaded -> "Tap Install Update to upgrade this app"
                                 is UpdateState.Error -> updateState.message
-                                else -> "Checks releases on github.com/ksaurav24/mirror"
+                                else -> "Checks releases on github.com/devxsaurav/mirror"
                             }
                             Text(
                                 text = detailLine,
@@ -2120,7 +2120,7 @@ private fun UpdatesAboutSettingsContent(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Text(
-                            text = "ksaurav24/mirror",
+                            text = "devxsaurav/mirror",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Icon(

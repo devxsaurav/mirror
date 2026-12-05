@@ -88,7 +88,7 @@ class SettingsLogicTest {
             updateAvailable = true,
             releaseName = "v0.4.0",
             releaseNotes = "Redesigned settings",
-            releaseUrl = "https://github.com/ksaurav24/mirror/releases/tag/v0.4.0",
+            releaseUrl = "https://github.com/devxsaurav/mirror/releases/tag/v0.4.0",
             apkName = "Mirror-v0.4.0.apk",
             apkUrl = "https://example.com/app.apk",
             apkSize = 15_000_000L,

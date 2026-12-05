@@ -27,21 +27,21 @@ class AppUpdaterTest {
               "tag_name": "v1.2.0",
               "name": "Mirror v1.2.0",
               "body": "Bug fixes and improvements",
-              "html_url": "https://github.com/ksaurav24/mirror/releases/tag/v1.2.0",
+              "html_url": "https://github.com/devxsaurav/mirror/releases/tag/v1.2.0",
               "assets": [
                 {
                   "name": "Mirror_1.2.0_amd64.AppImage",
-                  "browser_download_url": "https://github.com/ksaurav24/mirror/releases/download/v1.2.0/Mirror.AppImage",
+                  "browser_download_url": "https://github.com/devxsaurav/mirror/releases/download/v1.2.0/Mirror.AppImage",
                   "size": 95000000
                 },
                 {
                   "name": "Mirror-v1.2.0-android-debug.apk",
-                  "browser_download_url": "https://github.com/ksaurav24/mirror/releases/download/v1.2.0/debug.apk",
+                  "browser_download_url": "https://github.com/devxsaurav/mirror/releases/download/v1.2.0/debug.apk",
                   "size": 14000000
                 },
                 {
                   "name": "Mirror-v1.2.0-android.apk",
-                  "browser_download_url": "https://github.com/ksaurav24/mirror/releases/download/v1.2.0/release.apk",
+                  "browser_download_url": "https://github.com/devxsaurav/mirror/releases/download/v1.2.0/release.apk",
                   "size": 12000000
                 }
               ]
@@ -53,7 +53,7 @@ class AppUpdaterTest {
         assertEquals("1.2.0", info.latestVersion)
         assertEquals("Mirror-v1.2.0-android.apk", info.apkName)
         assertEquals(
-            "https://github.com/ksaurav24/mirror/releases/download/v1.2.0/release.apk",
+            "https://github.com/devxsaurav/mirror/releases/download/v1.2.0/release.apk",
             info.apkUrl,
         )
         assertEquals(12000000L, info.apkSize)
@@ -95,12 +95,12 @@ class AppUpdaterTest {
               "assets": [
                 {
                   "name": "Mirror-v2.0.0-android-tv.apk",
-                  "browser_download_url": "https://github.com/ksaurav24/mirror/releases/download/v2.0.0/tv.apk",
+                  "browser_download_url": "https://github.com/devxsaurav/mirror/releases/download/v2.0.0/tv.apk",
                   "size": 8000000
                 },
                 {
                   "name": "Mirror-v2.0.0-android.apk",
-                  "browser_download_url": "https://github.com/ksaurav24/mirror/releases/download/v2.0.0/mobile.apk",
+                  "browser_download_url": "https://github.com/devxsaurav/mirror/releases/download/v2.0.0/mobile.apk",
                   "size": 14000000
                 }
               ]
@@ -109,11 +109,11 @@ class AppUpdaterTest {
 
         val mobile = AppUpdater.parseReleaseJson(json, currentVersion = "1.0.0", target = UpdateTarget.MOBILE)
         assertEquals("Mirror-v2.0.0-android.apk", mobile.apkName)
-        assertEquals("https://github.com/ksaurav24/mirror/releases/download/v2.0.0/mobile.apk", mobile.apkUrl)
+        assertEquals("https://github.com/devxsaurav/mirror/releases/download/v2.0.0/mobile.apk", mobile.apkUrl)
 
         val tv = AppUpdater.parseReleaseJson(json, currentVersion = "1.0.0", target = UpdateTarget.TV)
         assertEquals("Mirror-v2.0.0-android-tv.apk", tv.apkName)
-        assertEquals("https://github.com/ksaurav24/mirror/releases/download/v2.0.0/tv.apk", tv.apkUrl)
+        assertEquals("https://github.com/devxsaurav/mirror/releases/download/v2.0.0/tv.apk", tv.apkUrl)
     }
 
     @Test
@@ -125,12 +125,12 @@ class AppUpdaterTest {
               "assets": [
                 {
                   "name": "Mirror-v0.3.1-android.apk",
-                  "browser_download_url": "https://github.com/ksaurav24/mirror/releases/download/v0.3.1/Mirror-v0.3.1-android.apk",
+                  "browser_download_url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.1/Mirror-v0.3.1-android.apk",
                   "size": 16653460
                 },
                 {
                   "name": "Mirror-v0.3.1-tv.apk",
-                  "browser_download_url": "https://github.com/ksaurav24/mirror/releases/download/v0.3.1/Mirror-v0.3.1-tv.apk",
+                  "browser_download_url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.1/Mirror-v0.3.1-tv.apk",
                   "size": 2545298
                 }
               ]
