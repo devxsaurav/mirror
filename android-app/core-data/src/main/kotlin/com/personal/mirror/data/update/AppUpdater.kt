@@ -285,7 +285,7 @@ class AppUpdater(
     private fun updatesDir(): File = File(context.cacheDir, "updates")
 
     companion object {
-        const val DEFAULT_GITHUB_REPO = "ksaurav24/mirror"
+        const val DEFAULT_GITHUB_REPO = "devxsaurav/mirror"
 
         private data class SemVer(
             val major: Int,
