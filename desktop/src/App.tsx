@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { CheckCircle2, Download, ExternalLink, FolderOpen, Loader2, RotateCw, X } from "lucide-react";
+import pkg from "../package.json";
 import { api, buildCastPlayRequest, formatBytes } from "./api";
 import { CastMiniBar, isCastStatusActive, isCastStatusError } from "./components/CastMiniBar";
 import { DiscoverView } from "./components/DiscoverView";
@@ -1425,7 +1426,7 @@ export function App() {
           ) : nav === "settings" ? (
             <div key={viewKey} className="h-full w-full animate-view">
               <SettingsView
-                currentVersion={boot?.currentVersion ?? "0.3.2"}
+                currentVersion={boot?.currentVersion ?? pkg.version}
                 settings={settings}
                 cacheStats={boot?.cacheStats ?? { fileCount: 0, totalBytes: 0 }}
                 tokenStatus={tokenStatus}

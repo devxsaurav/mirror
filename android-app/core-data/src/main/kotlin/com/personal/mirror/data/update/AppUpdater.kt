@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -82,7 +83,31 @@ class AppUpdater(
 
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                val url = "https://api.github.com/repos/$githubRepo/releases/latest"
+                // Primary: static per-client manifest on the releases-meta branch (no GitHub API
+                // rate limit and unaffected by other clients' release cadence).
+                val manifestUrl =
+                    "https://raw.githubusercontent.com/$githubRepo/$UPDATE_MANIFEST_BRANCH/$UPDATE_MANIFEST_PATH"
+                val manifestReq = Request.Builder()
+                    .url(manifestUrl)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "Mirror-Android/$currentVersion")
+                    .build()
+
+                val fromManifest = runCatching {
+                    http.newCall(manifestReq).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val body = resp.body?.string().orEmpty()
+                        parseManifestJson(body, currentVersion, githubRepo, target)
+                    }
+                }.getOrNull()
+
+                if (fromManifest != null) {
+                    return@runCatching fromManifest
+                }
+
+                // Fallback: GitHub Releases list filtered to this client's tag namespace
+                // (android-v* / tv-v*) or legacy unified v* releases with a matching APK.
+                val url = "https://api.github.com/repos/$githubRepo/releases?per_page=30"
                 val req = Request.Builder()
                     .url(url)
                     .header("Accept", "application/vnd.github+json")
@@ -92,23 +117,13 @@ class AppUpdater(
 
                 http.newCall(req).execute().use { resp ->
                     if (resp.code == 404) {
-                        return@runCatching UpdateInfo(
-                            currentVersion = currentVersion,
-                            latestVersion = currentVersion,
-                            updateAvailable = false,
-                            releaseName = "v$currentVersion",
-                            releaseNotes = "",
-                            releaseUrl = "https://github.com/$githubRepo/releases",
-                            apkName = null,
-                            apkUrl = null,
-                            apkSize = null,
-                        )
+                        return@runCatching upToDateInfo(currentVersion, githubRepo)
                     }
                     if (!resp.isSuccessful) {
                         error("GitHub Releases returned HTTP ${resp.code}")
                     }
                     val body = resp.body?.string().orEmpty()
-                    parseReleaseJson(body, currentVersion, githubRepo, target)
+                    parseReleasesListJson(body, currentVersion, githubRepo, target)
                 }
             }
         }
@@ -286,6 +301,8 @@ class AppUpdater(
 
     companion object {
         const val DEFAULT_GITHUB_REPO = "devxsaurav/mirror"
+        const val UPDATE_MANIFEST_BRANCH = "releases-meta"
+        const val UPDATE_MANIFEST_PATH = "updates.json"
 
         private data class SemVer(
             val major: Int,
@@ -294,8 +311,36 @@ class AppUpdater(
             val pre: String?,
         )
 
+        fun versionFromTag(tag: String): String {
+            val trimmed = tag.trim()
+            val lower = trimmed.lowercase()
+            val withoutScope = when {
+                lower.startsWith("desktop-") -> trimmed.substring("desktop-".length)
+                lower.startsWith("android-") -> trimmed.substring("android-".length)
+                lower.startsWith("tv-") -> trimmed.substring("tv-".length)
+                else -> trimmed
+            }
+            return withoutScope.removePrefix("v").removePrefix("V")
+        }
+
+        fun tagMatchesTarget(tag: String, target: UpdateTarget): Boolean {
+            val lower = tag.trim().lowercase()
+            return when (target) {
+                UpdateTarget.MOBILE -> when {
+                    lower.startsWith("android-") -> parseSemVer(lower.removePrefix("android-")) != null
+                    lower.startsWith("desktop-") || lower.startsWith("tv-") -> false
+                    else -> parseSemVer(lower) != null
+                }
+                UpdateTarget.TV -> when {
+                    lower.startsWith("tv-") -> parseSemVer(lower.removePrefix("tv-")) != null
+                    lower.startsWith("desktop-") || lower.startsWith("android-") -> false
+                    else -> parseSemVer(lower) != null
+                }
+            }
+        }
+
         private fun parseSemVer(raw: String): SemVer? {
-            val cleaned = raw.trim().removePrefix("v").removePrefix("V")
+            val cleaned = versionFromTag(raw)
             if (cleaned.isEmpty()) return null
             val withoutBuild = cleaned.substringBefore('+')
             val core = withoutBuild.substringBefore('-')
@@ -348,20 +393,47 @@ class AppUpdater(
             return expectedBase.isNotEmpty() && expectedBase == archiveBase
         }
 
-        fun parseReleaseJson(
-            rawJson: String,
+        private fun upToDateInfo(
             currentVersion: String,
             githubRepo: String = DEFAULT_GITHUB_REPO,
-            target: UpdateTarget = UpdateTarget.MOBILE,
+        ): UpdateInfo = UpdateInfo(
+            currentVersion = currentVersion,
+            latestVersion = currentVersion,
+            updateAvailable = false,
+            releaseName = "v$currentVersion",
+            releaseNotes = "",
+            releaseUrl = "https://github.com/$githubRepo/releases",
+            apkName = null,
+            apkUrl = null,
+            apkSize = null,
+        )
+
+        private fun selectApkCandidate(
+            apkCandidates: List<Triple<String, String, Long>>,
+            target: UpdateTarget,
+        ): Triple<String, String, Long>? {
+            val platformCandidates = when (target) {
+                UpdateTarget.TV -> apkCandidates.filter { isTvApkName(it.first) }
+                UpdateTarget.MOBILE -> apkCandidates.filter { !isTvApkName(it.first) }
+            }
+            // Prefer release/universal APK over a debug APK if multiple APKs exist
+            return platformCandidates.firstOrNull { !it.first.contains("debug", ignoreCase = true) }
+                ?: platformCandidates.firstOrNull()
+        }
+
+        private fun parseReleaseObject(
+            obj: JSONObject,
+            currentVersion: String,
+            githubRepo: String,
+            target: UpdateTarget,
         ): UpdateInfo {
-            val obj = JSONObject(rawJson)
             val tag = obj.optString("tag_name", "").trim()
-            val latest = tag.removePrefix("v").removePrefix("V")
+            val latest = versionFromTag(tag)
             val name = obj.optString("name", "").trim().ifEmpty { "v$latest" }
             val body = obj.optString("body", "").trim()
             val htmlUrl = obj.optString("html_url", "")
                 .trim()
-                .ifEmpty { "https://github.com/$githubRepo/releases/latest" }
+                .ifEmpty { "https://github.com/$githubRepo/releases" }
 
             val assets = obj.optJSONArray("assets")
             val apkCandidates = buildList {
@@ -378,19 +450,12 @@ class AppUpdater(
                 }
             }
 
-            val platformCandidates = when (target) {
-                UpdateTarget.TV -> apkCandidates.filter { isTvApkName(it.first) }
-                UpdateTarget.MOBILE -> apkCandidates.filter { !isTvApkName(it.first) }
-            }
-
-            // Prefer release/universal APK over a debug APK if multiple APKs exist
-            val chosen = platformCandidates.firstOrNull { !it.first.contains("debug", ignoreCase = true) }
-                ?: platformCandidates.firstOrNull()
+            val chosen = selectApkCandidate(apkCandidates, target)
 
             return UpdateInfo(
                 currentVersion = currentVersion,
                 latestVersion = latest,
-                updateAvailable = isNewerVersion(latest, currentVersion),
+                updateAvailable = chosen != null && isNewerVersion(latest, currentVersion),
                 releaseName = name,
                 releaseNotes = body,
                 releaseUrl = htmlUrl,
@@ -398,6 +463,96 @@ class AppUpdater(
                 apkUrl = chosen?.second,
                 apkSize = chosen?.third,
             )
+        }
+
+        fun parseReleaseJson(
+            rawJson: String,
+            currentVersion: String,
+            githubRepo: String = DEFAULT_GITHUB_REPO,
+            target: UpdateTarget = UpdateTarget.MOBILE,
+        ): UpdateInfo = parseReleaseObject(JSONObject(rawJson), currentVersion, githubRepo, target)
+
+        fun parseManifestJson(
+            rawJson: String,
+            currentVersion: String,
+            githubRepo: String = DEFAULT_GITHUB_REPO,
+            target: UpdateTarget = UpdateTarget.MOBILE,
+        ): UpdateInfo? {
+            val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+            val clients = root.optJSONObject("clients") ?: return null
+            val clientKey = when (target) {
+                UpdateTarget.MOBILE -> "android"
+                UpdateTarget.TV -> "tv"
+            }
+            val entry = clients.optJSONObject(clientKey) ?: return null
+            val rawVersion = entry.optString("version", "").trim()
+                .ifEmpty { entry.optString("tag", "").trim() }
+            val latest = versionFromTag(rawVersion)
+            if (parseSemVer(latest) == null) return null
+
+            val name = entry.optString("releaseName", "").trim().ifEmpty { "v$latest" }
+            val notes = entry.optString("releaseNotes", "").trim()
+            val releaseUrl = entry.optString("releaseUrl", "")
+                .trim()
+                .ifEmpty { "https://github.com/$githubRepo/releases" }
+
+            val assets = entry.optJSONArray("assets")
+            val apkCandidates = buildList {
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val a = assets.optJSONObject(i) ?: continue
+                        val assetName = a.optString("name", "").trim()
+                        val downloadUrl = a.optString("url", "")
+                            .trim()
+                            .ifEmpty { a.optString("browser_download_url", "").trim() }
+                        val size = a.optLong("size", 0L)
+                        if (assetName.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
+                            add(Triple(assetName, downloadUrl, size))
+                        }
+                    }
+                }
+            }
+
+            val chosen = selectApkCandidate(apkCandidates, target)
+            return UpdateInfo(
+                currentVersion = currentVersion,
+                latestVersion = latest,
+                updateAvailable = chosen != null && isNewerVersion(latest, currentVersion),
+                releaseName = name,
+                releaseNotes = notes,
+                releaseUrl = releaseUrl,
+                apkName = chosen?.first,
+                apkUrl = chosen?.second,
+                apkSize = chosen?.third,
+            )
+        }
+
+        fun parseReleasesListJson(
+            rawJson: String,
+            currentVersion: String,
+            githubRepo: String = DEFAULT_GITHUB_REPO,
+            target: UpdateTarget = UpdateTarget.MOBILE,
+        ): UpdateInfo {
+            val array = JSONArray(rawJson)
+            var best: UpdateInfo? = null
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                if (obj.optBoolean("draft", false) || obj.optBoolean("prerelease", false)) {
+                    continue
+                }
+                val tag = obj.optString("tag_name", "").trim()
+                if (!tagMatchesTarget(tag, target)) {
+                    continue
+                }
+                val info = parseReleaseObject(obj, currentVersion, githubRepo, target)
+                if (info.apkUrl.isNullOrBlank()) {
+                    continue
+                }
+                if (best == null || isNewerVersion(info.latestVersion, best.latestVersion)) {
+                    best = info
+                }
+            }
+            return best ?: upToDateInfo(currentVersion, githubRepo)
         }
     }
 }

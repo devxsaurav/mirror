@@ -1,13 +1,16 @@
-name: Publish Release (Desktop & Android)
+name: Publish Release (Desktop, Android, TV)
 
 on:
   push:
     tags:
       - "v*.*.*"
+      - "desktop-v*.*.*"
+      - "android-v*.*.*"
+      - "tv-v*.*.*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag name (e.g. v0.3.0)"
+        description: "Release tag (e.g. v0.3.3, desktop-v0.3.4, android-v0.3.4, tv-v0.3.4)"
         required: true
         type: string
 
@@ -15,26 +18,113 @@ permissions:
   contents: write
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.parse.outputs.tag }}
+      version: ${{ steps.parse.outputs.version }}
+      scope: ${{ steps.parse.outputs.scope }}
+      clients: ${{ steps.parse.outputs.clients }}
+      build_desktop: ${{ steps.parse.outputs.build_desktop }}
+      build_android: ${{ steps.parse.outputs.build_android }}
+      build_tv: ${{ steps.parse.outputs.build_tv }}
+      make_latest: ${{ steps.parse.outputs.make_latest }}
+      release_name: ${{ steps.parse.outputs.release_name }}
+    steps:
+      - name: Parse release tag and target clients
+        id: parse
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          SEMVER_RE='[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?'
+
+          if [[ "$TAG" =~ ^v(${SEMVER_RE})$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+            SCOPE="all"
+            CLIENTS="desktop,android,tv"
+            BUILD_DESKTOP="true"
+            BUILD_ANDROID="true"
+            BUILD_TV="true"
+            MAKE_LATEST="true"
+            RELEASE_NAME="Mirror v${VERSION}"
+          elif [[ "$TAG" =~ ^desktop-v(${SEMVER_RE})$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+            SCOPE="desktop"
+            CLIENTS="desktop"
+            BUILD_DESKTOP="true"
+            BUILD_ANDROID="false"
+            BUILD_TV="false"
+            MAKE_LATEST="false"
+            RELEASE_NAME="Mirror Desktop v${VERSION}"
+          elif [[ "$TAG" =~ ^android-v(${SEMVER_RE})$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+            SCOPE="android"
+            CLIENTS="android"
+            BUILD_DESKTOP="false"
+            BUILD_ANDROID="true"
+            BUILD_TV="false"
+            MAKE_LATEST="false"
+            RELEASE_NAME="Mirror Android v${VERSION}"
+          elif [[ "$TAG" =~ ^tv-v(${SEMVER_RE})$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+            SCOPE="tv"
+            CLIENTS="tv"
+            BUILD_DESKTOP="false"
+            BUILD_ANDROID="false"
+            BUILD_TV="true"
+            MAKE_LATEST="false"
+            RELEASE_NAME="Mirror TV v${VERSION}"
+          else
+            echo "::error::Unsupported release tag '${TAG}'. Expected vX.Y.Z, desktop-vX.Y.Z, android-vX.Y.Z, or tv-vX.Y.Z."
+            exit 1
+          fi
+
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "scope=${SCOPE}"
+            echo "clients=${CLIENTS}"
+            echo "build_desktop=${BUILD_DESKTOP}"
+            echo "build_android=${BUILD_ANDROID}"
+            echo "build_tv=${BUILD_TV}"
+            echo "make_latest=${MAKE_LATEST}"
+            echo "release_name=${RELEASE_NAME}"
+          } >> "$GITHUB_OUTPUT"
+
   build-desktop-linux:
+    needs: [plan]
+    if: needs.plan.outputs.build_desktop == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
         with:
-          node-version: 22
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 10
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
 
       - name: Install Linux Tauri dependencies
         run: |
@@ -55,9 +145,9 @@ jobs:
           projectPath: desktop
 
       - name: Package compact Linux binary tarball for fast in-place updates
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          VERSION="${TAG#v}"
           mkdir -p src-tauri/target/release/bundle/tarball
           tar -czf "src-tauri/target/release/bundle/tarball/Mirror_${VERSION}_linux_x64.tar.gz" \
             -C src-tauri/target/release net-mirror-rust
@@ -74,25 +164,36 @@ jobs:
           if-no-files-found: ignore
 
   build-desktop-windows:
+    needs: [plan]
+    if: needs.plan.outputs.build_desktop == 'true'
     runs-on: windows-latest
     defaults:
       run:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
         with:
-          node-version: 22
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 10
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
 
       - name: Install frontend dependencies
         run: pnpm install --config.strict-dep-builds=false
@@ -121,13 +222,17 @@ jobs:
             desktop/src-tauri/target/release/bundle/msi/*.msi
           if-no-files-found: ignore
 
-  build-android:
+  build-android-mobile:
+    needs: [plan]
+    if: needs.plan.outputs.build_android == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: android-app
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4
@@ -138,67 +243,121 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Android unit tests
-        run: ./gradlew testDebugUnitTest
+      - name: Run Android Mobile & core unit tests
+        run: ./gradlew :core-data:testDebugUnitTest :core-player:testDebugUnitTest :core-cast:testDebugUnitTest :app:testDebugUnitTest
 
-      - name: Build Android Mobile & TV APKs
+      - name: Build Android Mobile APK
         env:
+          VERSION_NAME: ${{ needs.plan.outputs.version }}
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          VERSION_NAME="${TAG#v}"
+          OUT_NAME="Mirror-v${VERSION_NAME}-android.apk"
           mkdir -p release-out
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
-            ./gradlew :app:assembleRelease :app-tv:assembleRelease "-PmirrorVersionName=${VERSION_NAME}"
+            ./gradlew :app:assembleRelease "-PmirrorVersionName=${VERSION_NAME}"
             echo "$KEYSTORE_B64" | base64 --decode > release.keystore
             BUILD_TOOLS_DIR="$(dirname "$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)")"
-
-            sign_apk() {
-              local src_dir="$1"
-              local out_name="$2"
-              local unsigned_apk
-              unsigned_apk="$(find "$src_dir" -name '*.apk' | head -n 1)"
-              local aligned_apk="release-out/aligned-${out_name}"
-              local out_apk="release-out/${out_name}"
-              "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 "$unsigned_apk" "$aligned_apk"
-              "${BUILD_TOOLS_DIR}/apksigner" sign \
-                --ks release.keystore \
-                --ks-pass "pass:${KEYSTORE_PASS}" \
-                --ks-key-alias "${KEY_ALIAS}" \
-                --key-pass "pass:${KEY_PASS:-$KEYSTORE_PASS}" \
-                --out "$out_apk" \
-                "$aligned_apk"
-              "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "$out_apk"
-              rm -f "$aligned_apk" "${out_apk}.idsig"
-            }
-
-            # Keep Mobile ("-android.apk") lexicographically before TV ("-tv.apk") in GitHub's
-            # sorted release assets list so pre-v0.3.0 Mobile updaters (which pick the first
-            # non-debug .apk) install the Mobile APK, while v0.3.0+ TV updaters match "-tv".
-            sign_apk "app/build/outputs/apk/release" "Mirror-${TAG}-android.apk"
-            sign_apk "app-tv/build/outputs/apk/release" "Mirror-${TAG}-tv.apk"
-            rm -f release.keystore
+            UNSIGNED_APK="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+            ALIGNED_APK="release-out/aligned-${OUT_NAME}"
+            OUT_APK="release-out/${OUT_NAME}"
+            "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            "${BUILD_TOOLS_DIR}/apksigner" sign \
+              --ks release.keystore \
+              --ks-pass "pass:${KEYSTORE_PASS}" \
+              --ks-key-alias "${KEY_ALIAS}" \
+              --key-pass "pass:${KEY_PASS:-$KEYSTORE_PASS}" \
+              --out "$OUT_APK" \
+              "$ALIGNED_APK"
+            "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "$OUT_APK"
+            rm -f "$ALIGNED_APK" "${OUT_APK}.idsig" release.keystore
           else
-            ./gradlew :app:assembleDebug :app-tv:assembleDebug "-PmirrorVersionName=${VERSION_NAME}"
-            cp app/build/outputs/apk/debug/app-debug.apk "release-out/Mirror-${TAG}-android.apk"
-            cp app-tv/build/outputs/apk/debug/app-tv-debug.apk "release-out/Mirror-${TAG}-tv.apk"
+            ./gradlew :app:assembleDebug "-PmirrorVersionName=${VERSION_NAME}"
+            cp app/build/outputs/apk/debug/app-debug.apk "release-out/${OUT_NAME}"
           fi
 
-      - name: Upload Android APK asset
+      - name: Upload Android Mobile APK asset
         uses: actions/upload-artifact@v4
         with:
-          name: release-android
+          name: release-android-mobile
+          path: android-app/release-out/*.apk
+
+  build-android-tv:
+    needs: [plan]
+    if: needs.plan.outputs.build_tv == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android TV & core unit tests
+        run: ./gradlew :core-data:testDebugUnitTest :core-player:testDebugUnitTest :core-cast:testDebugUnitTest :app-tv:testDebugUnitTest
+
+      - name: Build Android TV APK
+        env:
+          VERSION_NAME: ${{ needs.plan.outputs.version }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          OUT_NAME="Mirror-v${VERSION_NAME}-tv.apk"
+          mkdir -p release-out
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+            ./gradlew :app-tv:assembleRelease "-PmirrorVersionName=${VERSION_NAME}"
+            echo "$KEYSTORE_B64" | base64 --decode > release.keystore
+            BUILD_TOOLS_DIR="$(dirname "$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)")"
+            UNSIGNED_APK="$(find app-tv/build/outputs/apk/release -name '*.apk' | head -n 1)"
+            ALIGNED_APK="release-out/aligned-${OUT_NAME}"
+            OUT_APK="release-out/${OUT_NAME}"
+            "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            "${BUILD_TOOLS_DIR}/apksigner" sign \
+              --ks release.keystore \
+              --ks-pass "pass:${KEYSTORE_PASS}" \
+              --ks-key-alias "${KEY_ALIAS}" \
+              --key-pass "pass:${KEY_PASS:-$KEYSTORE_PASS}" \
+              --out "$OUT_APK" \
+              "$ALIGNED_APK"
+            "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "$OUT_APK"
+            rm -f "$ALIGNED_APK" "${OUT_APK}.idsig" release.keystore
+          else
+            ./gradlew :app-tv:assembleDebug "-PmirrorVersionName=${VERSION_NAME}"
+            cp app-tv/build/outputs/apk/debug/app-tv-debug.apk "release-out/${OUT_NAME}"
+          fi
+
+      - name: Upload Android TV APK asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android-tv
           path: android-app/release-out/*.apk
 
   publish-release:
-    needs: [build-desktop-linux, build-desktop-windows, build-android]
+    needs: [plan, build-desktop-linux, build-desktop-windows, build-android-mobile, build-android-tv]
+    if: |
+      always() &&
+      needs.plan.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
     steps:
-      - name: Download all build artifacts
+      - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
@@ -212,18 +371,82 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           ls -lh
 
+      - name: Generate scoped release body
+        env:
+          BUILD_DESKTOP: ${{ needs.plan.outputs.build_desktop }}
+          BUILD_ANDROID: ${{ needs.plan.outputs.build_android }}
+          BUILD_TV: ${{ needs.plan.outputs.build_tv }}
+        run: |
+          {
+            echo "### Downloads"
+            if [ "$BUILD_DESKTOP" = "true" ]; then
+              echo "- **Linux:** \`.AppImage\`, \`.deb\`, \`.rpm\`, \`*_linux_x64.tar.gz\`"
+              echo "- **Windows:** \`*-setup.exe\` (NSIS installer with bundled \`ffmpeg\`) or \`.msi\`"
+            fi
+            if [ "$BUILD_ANDROID" = "true" ]; then
+              echo "- **Android (Mobile):** \`Mirror-v*-android.apk\`"
+            fi
+            if [ "$BUILD_TV" = "true" ]; then
+              echo "- **Android TV:** \`Mirror-v*-tv.apk\`"
+            fi
+            echo ""
+            echo "> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation."
+          } > release-body.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          name: "Mirror ${{ github.event.inputs.tag || github.ref_name }}"
+          tag_name: ${{ needs.plan.outputs.tag }}
+          name: ${{ needs.plan.outputs.release_name }}
+          make_latest: ${{ needs.plan.outputs.make_latest }}
           generate_release_notes: true
+          body_path: release-body.md
           files: release-files/*
-          body: |
-            ### Downloads
-            - **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`
-            - **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`
-            - **Android (Mobile):** `Mirror-*-android.apk`
-            - **Android TV:** `Mirror-*-tv.apk`
 
-            > **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.
+  update-manifest:
+    needs: [plan, publish-release]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-manifest
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Fetch published release metadata
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > release.json
+
+      - name: Update updates.json on releases-meta branch
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          CLIENTS: ${{ needs.plan.outputs.clients }}
+        run: |
+          set -euo pipefail
+          META_DIR="$(mktemp -d)"
+          git clone --depth 1 --branch releases-meta "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" "$META_DIR" 2>/dev/null || {
+            git init "$META_DIR"
+            git -C "$META_DIR" checkout --orphan releases-meta
+            git -C "$META_DIR" remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git"
+          }
+
+          python3 .github/scripts/update_manifest.py \
+            --manifest "$META_DIR/updates.json" \
+            --release-json release.json \
+            --clients "$CLIENTS" \
+            --version "$VERSION"
+
+          git -C "$META_DIR" config user.name "github-actions[bot]"
+          git -C "$META_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$META_DIR" add updates.json
+          if git -C "$META_DIR" diff --cached --quiet; then
+            echo "updates.json unchanged; nothing to push."
+          else
+            git -C "$META_DIR" commit -m "chore(release): update manifest for ${TAG}"
+            git -C "$META_DIR" push origin releases-meta
+          fi

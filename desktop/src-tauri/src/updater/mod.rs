@@ -8,6 +8,8 @@ use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
 pub const GITHUB_REPO: &str = "devxsaurav/mirror";
+pub const UPDATE_MANIFEST_BRANCH: &str = "releases-meta";
+pub const UPDATE_MANIFEST_PATH: &str = "updates.json";
 
 #[derive(Debug, Default)]
 pub struct PendingUpdateState {
@@ -74,6 +76,10 @@ struct GithubRelease {
     #[serde(default)]
     published_at: Option<String>,
     #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
     assets: Vec<GithubAsset>,
 }
 
@@ -81,6 +87,47 @@ struct GithubRelease {
 struct GithubAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateManifest {
+    #[serde(default)]
+    clients: UpdateManifestClients,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateManifestClients {
+    #[serde(default)]
+    desktop: Option<ManifestClientRelease>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestClientRelease {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    tag: String,
+    #[serde(default)]
+    release_name: Option<String>,
+    #[serde(default)]
+    release_notes: Option<String>,
+    #[serde(default)]
+    release_url: String,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    assets: Vec<ManifestAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ManifestAsset {
+    name: String,
+    url: String,
     #[serde(default)]
     size: u64,
 }
@@ -100,12 +147,40 @@ enum LinuxInstallKind {
     SystemPackage,
 }
 
+fn version_from_tag(tag: &str) -> String {
+    let trimmed = tag.trim();
+    let without_scope = ["desktop-", "android-", "tv-"]
+        .iter()
+        .find_map(|prefix| {
+            if trimmed.len() >= prefix.len()
+                && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+            {
+                Some(&trimmed[prefix.len()..])
+            } else {
+                None
+            }
+        })
+        .unwrap_or(trimmed);
+    without_scope.trim_start_matches(['v', 'V']).to_string()
+}
+
+fn is_desktop_release_tag(tag: &str) -> bool {
+    let lower = tag.trim().to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("desktop-") {
+        return parse_semver(rest).is_some();
+    }
+    if lower.starts_with("android-") || lower.starts_with("tv-") {
+        return false;
+    }
+    parse_semver(&lower).is_some()
+}
+
 fn parse_semver(raw: &str) -> Option<SemVer> {
-    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let trimmed = version_from_tag(raw);
     if trimmed.is_empty() {
         return None;
     }
-    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let without_build = trimmed.split('+').next().unwrap_or(&trimmed);
     let mut parts = without_build.splitn(2, '-');
     let core = parts.next()?;
     let pre = parts.next().filter(|s| !s.is_empty()).map(String::from);
@@ -264,19 +339,15 @@ fn parse_release_into_update_info(
     arch: &str,
     linux_kind: LinuxInstallKind,
 ) -> UpdateInfo {
-    let latest_version = release
-        .tag_name
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .to_string();
-    let update_available = is_newer_version(&latest_version, current_version);
+    let latest_version = version_from_tag(&release.tag_name);
     let selected = select_asset_for_platform(&release.assets, os, arch, linux_kind);
+    let update_available = selected.is_some() && is_newer_version(&latest_version, current_version);
     let release_name = release
         .name
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("v{latest_version}"));
     let release_url = if release.html_url.trim().is_empty() {
-        format!("https://github.com/{GITHUB_REPO}/releases/latest")
+        format!("https://github.com/{GITHUB_REPO}/releases")
     } else {
         release.html_url
     };
@@ -295,6 +366,103 @@ fn parse_release_into_update_info(
         asset_url: selected.as_ref().map(|a| a.browser_download_url.clone()),
         asset_size: selected.as_ref().map(|a| a.size),
         can_install_in_place,
+    }
+}
+
+fn up_to_date_info(current_version: &str) -> UpdateInfo {
+    UpdateInfo {
+        current_version: current_version.to_string(),
+        latest_version: current_version.to_string(),
+        update_available: false,
+        release_name: format!("v{current_version}"),
+        release_notes: String::new(),
+        release_url: format!("https://github.com/{GITHUB_REPO}/releases"),
+        published_at: String::new(),
+        asset_name: None,
+        asset_url: None,
+        asset_size: None,
+        can_install_in_place: false,
+    }
+}
+
+fn parse_manifest_into_update_info(
+    raw_json: &str,
+    current_version: &str,
+    os: &str,
+    arch: &str,
+    linux_kind: LinuxInstallKind,
+) -> Option<UpdateInfo> {
+    let manifest: UpdateManifest = serde_json::from_str(raw_json).ok()?;
+    let entry = manifest.clients.desktop?;
+    let raw_version = if !entry.version.trim().is_empty() {
+        entry.version
+    } else {
+        entry.tag
+    };
+    let latest_version = version_from_tag(&raw_version);
+    if parse_semver(&latest_version).is_none() {
+        return None;
+    }
+    let release = GithubRelease {
+        tag_name: latest_version,
+        name: entry.release_name,
+        body: entry.release_notes,
+        html_url: entry.release_url,
+        published_at: entry.published_at,
+        draft: false,
+        prerelease: false,
+        assets: entry
+            .assets
+            .into_iter()
+            .map(|a| GithubAsset {
+                name: a.name,
+                browser_download_url: a.url,
+                size: a.size,
+            })
+            .collect(),
+    };
+    Some(parse_release_into_update_info(
+        release,
+        current_version,
+        os,
+        arch,
+        linux_kind,
+    ))
+}
+
+fn select_best_desktop_release(
+    releases: Vec<GithubRelease>,
+    current_version: &str,
+    os: &str,
+    arch: &str,
+    linux_kind: LinuxInstallKind,
+) -> UpdateInfo {
+    let mut best: Option<(String, GithubRelease)> = None;
+    for release in releases {
+        if release.draft || release.prerelease {
+            continue;
+        }
+        if !is_desktop_release_tag(&release.tag_name) {
+            continue;
+        }
+        if select_asset_for_platform(&release.assets, os, arch, linux_kind).is_none() {
+            continue;
+        }
+        let ver = version_from_tag(&release.tag_name);
+        let replace = match &best {
+            None => true,
+            Some((best_ver, _)) => is_newer_version(&ver, best_ver),
+        };
+        if replace {
+            best = Some((ver, release));
+        }
+    }
+
+    match best {
+        Some((_, release)) => {
+            parse_release_into_update_info(release, current_version, os, arch, linux_kind)
+        }
+        None => up_to_date_info(current_version),
     }
 }
 
@@ -324,7 +492,36 @@ fn build_http_client(current_version: &str) -> Result<reqwest::Client, String> {
 
 pub async fn check_for_updates(current_version: &str) -> Result<UpdateInfo, String> {
     let client = build_http_client(current_version)?;
-    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+    let (linux_kind, _) = detect_linux_install_kind();
+
+    // Primary: static per-client manifest on the releases-meta branch (no GitHub API rate limit
+    // and unaffected by other clients' release cadence).
+    let manifest_url = format!(
+        "https://raw.githubusercontent.com/{GITHUB_REPO}/{UPDATE_MANIFEST_BRANCH}/{UPDATE_MANIFEST_PATH}"
+    );
+    if let Ok(resp) = client
+        .get(&manifest_url)
+        .header("Accept", "application/json")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(body) = resp.text().await {
+                if let Some(info) = parse_manifest_into_update_info(
+                    &body,
+                    current_version,
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                    linux_kind,
+                ) {
+                    return Ok(info);
+                }
+            }
+        }
+    }
+
+    // Fallback: GitHub Releases API filtered to desktop-v* or legacy v* releases with desktop assets.
+    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30");
     let resp = client
         .get(&url)
         .header("Accept", "application/vnd.github+json")
@@ -333,22 +530,8 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateInfo, Stri
         .await
         .map_err(|e| format!("Could not reach GitHub Releases: {e}"))?;
 
-    let (linux_kind, _) = detect_linux_install_kind();
-
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(UpdateInfo {
-            current_version: current_version.to_string(),
-            latest_version: current_version.to_string(),
-            update_available: false,
-            release_name: format!("v{current_version}"),
-            release_notes: String::new(),
-            release_url: format!("https://github.com/{GITHUB_REPO}/releases"),
-            published_at: String::new(),
-            asset_name: None,
-            asset_url: None,
-            asset_size: None,
-            can_install_in_place: false,
-        });
+        return Ok(up_to_date_info(current_version));
     }
 
     if !resp.status().is_success() {
@@ -358,13 +541,13 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateInfo, Stri
         ));
     }
 
-    let release: GithubRelease = resp
+    let releases: Vec<GithubRelease> = resp
         .json()
         .await
-        .map_err(|e| format!("Failed to parse GitHub Release metadata: {e}"))?;
+        .map_err(|e| format!("Failed to parse GitHub Releases metadata: {e}"))?;
 
-    Ok(parse_release_into_update_info(
-        release,
+    Ok(select_best_desktop_release(
+        releases,
         current_version,
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -1083,5 +1266,139 @@ mod tests {
         );
         assert!(sanitize_update_filename("").is_err());
         assert!(sanitize_update_filename("..").is_err());
+    }
+
+    #[test]
+    fn test_scoped_tag_parsing_and_filtering() {
+        assert_eq!(version_from_tag("desktop-v0.3.4"), "0.3.4");
+        assert_eq!(version_from_tag("v0.3.3"), "0.3.3");
+        assert_eq!(version_from_tag("tv-v0.4.0"), "0.4.0");
+        assert!(is_desktop_release_tag("desktop-v0.3.4"));
+        assert!(is_desktop_release_tag("v0.3.3"));
+        assert!(!is_desktop_release_tag("tv-v0.3.4"));
+        assert!(!is_desktop_release_tag("android-v0.3.4"));
+        assert!(!is_desktop_release_tag("update-manifest"));
+    }
+
+    #[test]
+    fn test_select_best_desktop_release_ignores_other_clients_and_assetless_tags() {
+        let releases = vec![
+            GithubRelease {
+                tag_name: "tv-v0.3.9".into(),
+                name: Some("Mirror TV v0.3.9".into()),
+                body: Some("TV hotfix".into()),
+                html_url: "https://github.com/devxsaurav/mirror/releases/tag/tv-v0.3.9".into(),
+                published_at: None,
+                draft: false,
+                prerelease: false,
+                assets: vec![GithubAsset {
+                    name: "Mirror-v0.3.9-tv.apk".into(),
+                    browser_download_url: "https://example.com/tv.apk".into(),
+                    size: 5_000_000,
+                }],
+            },
+            GithubRelease {
+                tag_name: "desktop-v0.3.5".into(),
+                name: Some("Mirror Desktop v0.3.5".into()),
+                body: Some("Draft".into()),
+                html_url: "https://github.com/devxsaurav/mirror/releases/tag/desktop-v0.3.5".into(),
+                published_at: None,
+                draft: true,
+                prerelease: false,
+                assets: vec![GithubAsset {
+                    name: "Mirror_0.3.5_linux_x64.tar.gz".into(),
+                    browser_download_url: "https://example.com/035.tar.gz".into(),
+                    size: 7_000_000,
+                }],
+            },
+            GithubRelease {
+                tag_name: "desktop-v0.3.4".into(),
+                name: Some("Mirror Desktop v0.3.4".into()),
+                body: Some("Desktop polish".into()),
+                html_url: "https://github.com/devxsaurav/mirror/releases/tag/desktop-v0.3.4".into(),
+                published_at: Some("2026-12-06T00:00:00Z".into()),
+                draft: false,
+                prerelease: false,
+                assets: vec![GithubAsset {
+                    name: "Mirror_0.3.4_linux_x64.tar.gz".into(),
+                    browser_download_url: "https://example.com/034.tar.gz".into(),
+                    size: 7_200_000,
+                }],
+            },
+            GithubRelease {
+                tag_name: "v0.3.3".into(),
+                name: Some("Mirror v0.3.3".into()),
+                body: Some("Unified bridge".into()),
+                html_url: "https://github.com/devxsaurav/mirror/releases/tag/v0.3.3".into(),
+                published_at: None,
+                draft: false,
+                prerelease: false,
+                assets: vec![GithubAsset {
+                    name: "Mirror_0.3.3_linux_x64.tar.gz".into(),
+                    browser_download_url: "https://example.com/033.tar.gz".into(),
+                    size: 7_100_000,
+                }],
+            },
+        ];
+
+        let info = select_best_desktop_release(
+            releases,
+            "0.3.3",
+            "linux",
+            "x86_64",
+            LinuxInstallKind::WritableBinary,
+        );
+        assert!(info.update_available);
+        assert_eq!(info.latest_version, "0.3.4");
+        assert_eq!(info.asset_name.as_deref(), Some("Mirror_0.3.4_linux_x64.tar.gz"));
+    }
+
+    #[test]
+    fn test_manifest_parsing_and_missing_asset_not_available() {
+        let json = r#"{
+            "schemaVersion": 1,
+            "clients": {
+                "desktop": {
+                    "version": "0.3.4",
+                    "tag": "desktop-v0.3.4",
+                    "releaseName": "Mirror Desktop v0.3.4",
+                    "releaseNotes": "Desktop fix",
+                    "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/desktop-v0.3.4",
+                    "publishedAt": "2026-12-06T00:00:00Z",
+                    "assets": [
+                        {
+                            "name": "Mirror_0.3.4_x64-setup.exe",
+                            "url": "https://example.com/setup.exe",
+                            "size": 35000000
+                        }
+                    ]
+                }
+            }
+        }"#;
+
+        // Windows sees the update
+        let win = parse_manifest_into_update_info(
+            json,
+            "0.3.3",
+            "windows",
+            "x86_64",
+            LinuxInstallKind::SystemPackage,
+        )
+        .unwrap();
+        assert!(win.update_available);
+        assert_eq!(win.latest_version, "0.3.4");
+        assert_eq!(win.asset_name.as_deref(), Some("Mirror_0.3.4_x64-setup.exe"));
+
+        // Linux has no asset in this manifest entry, so update_available must be false
+        let linux = parse_manifest_into_update_info(
+            json,
+            "0.3.3",
+            "linux",
+            "x86_64",
+            LinuxInstallKind::WritableBinary,
+        )
+        .unwrap();
+        assert!(!linux.update_available);
+        assert!(linux.asset_name.is_none());
     }
 }

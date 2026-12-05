@@ -139,21 +139,50 @@ cd android-app
 
 GitHub Actions workflows in [`.github/workflows/`](../.github/workflows/) automatically test, build, and publish releases:
 - [`desktop.yml`](../.github/workflows/desktop.yml) — Rust unit tests + Linux & Windows Tauri bundles on changes under `desktop/`
-- [`android.yml`](../.github/workflows/android.yml) — Gradle unit tests + debug APK on changes under `android-app/`
-- [`release.yml`](../.github/workflows/release.yml) — Builds Linux, Windows (with bundled `ffmpeg.exe`), and Android APK release assets, computes `SHA256SUMS.txt`, and publishes a GitHub Release automatically.
+- [`android.yml`](../.github/workflows/android.yml) — Gradle unit tests + debug APKs on changes under `android-app/`
+- [`release.yml`](../.github/workflows/release.yml) — Tag-routed release pipeline that builds only the targeted client(s), computes `SHA256SUMS.txt`, publishes the GitHub Release, and updates the per-client `updates.json` manifest on the `releases-meta` branch.
+
+### Independent Per-Client Releases
+
+Clients version and release independently using scoped Git tags (LAN casting negotiates its own `protocolVersion`, so app versions do not need to match across platforms):
+
+| Tag Pattern | Clients Built | GitHub "Latest" |
+| :--- | :--- | :--- |
+| `desktop-vX.Y.Z` | Desktop (Linux & Windows) | No (`make_latest: false`) |
+| `android-vX.Y.Z` | Android Mobile (`:app`) | No (`make_latest: false`) |
+| `tv-vX.Y.Z` | Android TV (`:app-tv`) | No (`make_latest: false`) |
+| `vX.Y.Z` | All 3 clients (unified release) | Yes (`make_latest: true`) |
+
+Both Desktop and Android/TV auto-updaters read `updates.json` from the `releases-meta` branch first (avoiding GitHub API rate limits and pagination) and fall back to filtering GitHub Releases by their own tag namespace.
 
 ### Publishing a New Release
 
-1. Bump versions in `desktop/package.json`, `desktop/src-tauri/Cargo.toml`, `desktop/src-tauri/tauri.conf.json`, `android-app/app/build.gradle.kts`, and `android-app/app-tv/build.gradle.kts` (`versionCode` and `versionName`), and update `CHANGELOG.md`.
-2. Commit and push a semver tag:
+1. Check which clients have unreleased commits (automatically accounts for shared `android-app/core-*` modules):
    ```bash
-   git tag v0.3.0
-   git push origin v0.3.0
+   ./scripts/release.sh status
    ```
-3. (Optional) To sign the Android release APK in CI, add these GitHub repository secrets:
+2. Update `CHANGELOG.md` if needed, then bump and tag only the client(s) you want to ship:
+   ```bash
+   # Preview first (optional)
+   ./scripts/release.sh tv patch --dry-run
+
+   # Bump only Android TV and create tag tv-vX.Y.Z
+   ./scripts/release.sh tv patch
+
+   # Or release Desktop / Android Mobile / all clients
+   ./scripts/release.sh desktop 0.3.4
+   ./scripts/release.sh android patch
+   ./scripts/release.sh all 0.3.3
+   ```
+3. Push the commit and tag (or pass `--push` to `scripts/release.sh`):
+   ```bash
+   git push origin HEAD
+   git push origin tv-v0.3.4
+   ```
+4. (Optional) To sign the Android release APKs in CI, add these GitHub repository secrets:
    - `ANDROID_KEYSTORE_BASE64` — Base64-encoded `.jks`/`.keystore` file
    - `ANDROID_KEYSTORE_PASSWORD`
    - `ANDROID_KEY_ALIAS`
    - `ANDROID_KEY_PASSWORD` (defaults to keystore password if omitted)
 
-   If signing secrets are not set, `release.yml` falls back to publishing the installable debug APK as `Mirror-<tag>-android.apk`.
+   If signing secrets are not set, `release.yml` falls back to publishing installable debug APKs as `Mirror-v<version>-android.apk` / `Mirror-v<version>-tv.apk`.
