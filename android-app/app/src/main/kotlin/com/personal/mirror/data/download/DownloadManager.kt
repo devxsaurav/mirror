@@ -339,15 +339,14 @@ class DownloadManager(
         }
     }
 
-    /** Called after user verifies OTP so any downloads paused for expired session resume automatically. */
+    /** Called after user verifies OTP so any downloads paused/failed for expired session resume automatically. */
     fun onTokenRefreshed() {
         scope.launch {
-            val expired = _downloads.value.filter {
-                it.status == DownloadStatus.PAUSED && it.errorMessage.contains("OTP", ignoreCase = true)
-            }
+            val expired = _downloads.value.filter { it.needsOtpVerification }
             if (expired.isEmpty()) return@launch
             expired.forEach { entry ->
                 manualPauseKeys.remove(entry.key)
+                cancelledKeys.remove(entry.key)
                 updateEntry(
                     entry.copy(
                         status = DownloadStatus.QUEUED,
@@ -853,7 +852,16 @@ class DownloadManager(
             updateEntry(
                 current.copy(
                     status = DownloadStatus.PAUSED,
-                    errorMessage = "Session expired · Tap to verify OTP",
+                    errorMessage = DownloadEntry.SESSION_EXPIRED_ERROR,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+        } catch (tokExp: TokenExpiredDownloadException) {
+            Log.w(TAG, "Unrecoverable stream token expiry for ${current.key}: ${tokExp.message}")
+            updateEntry(
+                current.copy(
+                    status = DownloadStatus.PAUSED,
+                    errorMessage = DownloadEntry.SESSION_EXPIRED_ERROR,
                     updatedAt = System.currentTimeMillis(),
                 ),
             )
@@ -898,6 +906,23 @@ class DownloadManager(
     )
 
     private suspend fun resolveAndParsePlaylists(
+        entry: DownloadEntry,
+        userAgent: String,
+    ): ResolvedPlaylists {
+        var attempt = 0
+        while (true) {
+            try {
+                return resolveAndParsePlaylistsOnce(entry, userAgent)
+            } catch (te: TokenExpiredDownloadException) {
+                if (attempt >= 1) throw te
+                attempt++
+                Log.i(TAG, "Retrying playlist resolve once after HTTP ${te.statusCode} for ${entry.key}")
+                kotlinx.coroutines.delay(350L)
+            }
+        }
+    }
+
+    private suspend fun resolveAndParsePlaylistsOnce(
         entry: DownloadEntry,
         userAgent: String,
     ): ResolvedPlaylists {

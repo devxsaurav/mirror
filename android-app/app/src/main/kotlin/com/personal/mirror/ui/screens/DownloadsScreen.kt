@@ -64,6 +64,7 @@ import com.personal.mirror.data.download.StorageStats
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.ui.components.OttDotBadge
+import com.personal.mirror.ui.components.SessionExpiredDownloadBanner
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.components.downloadStatusInlineSummary
 import com.personal.mirror.ui.theme.MirrorColors
@@ -228,6 +229,9 @@ fun DownloadsScreen(
                 )
             }
         } else {
+            val otpPausedCount = remember(queueItems) {
+                queueItems.count { it.needsOtpVerification }
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -244,6 +248,15 @@ fun DownloadsScreen(
                         stats = storageStats,
                         exportToGallery = downloadPrefs.exportToGallery,
                     )
+                }
+
+                if (otpPausedCount > 0) {
+                    item(key = "otp_expired_banner") {
+                        SessionExpiredDownloadBanner(
+                            pausedCount = otpPausedCount,
+                            onVerify = onVerifyOtp,
+                        )
+                    }
                 }
 
                 // Active / Queued / Paused downloads
@@ -421,7 +434,7 @@ private fun ActiveDownloadCard(
     } else {
         ""
     }
-    val needsOtp = entry.status == DownloadStatus.PAUSED && entry.errorMessage.contains("OTP", ignoreCase = true)
+    val needsOtp = entry.needsOtpVerification
 
     Column(
         modifier = Modifier
@@ -486,8 +499,9 @@ private fun ActiveDownloadCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val statusColor = when {
+                    needsOtp -> MirrorColors.Accent
                     entry.status == DownloadStatus.FAILED -> MirrorColors.Danger
-                    entry.status.isActive || needsOtp -> MirrorColors.Accent
+                    entry.status.isActive -> MirrorColors.Accent
                     else -> MirrorColors.TextSecondary
                 }
                 val statusText = buildString {
@@ -557,7 +571,7 @@ private fun ActiveDownloadCard(
         } else {
             LinearProgressIndicator(
                 progress = { progress.coerceIn(0f, 1f) },
-                color = if (entry.status == DownloadStatus.FAILED) MirrorColors.Danger else MirrorColors.Accent,
+                color = if (entry.status == DownloadStatus.FAILED && !needsOtp) MirrorColors.Danger else MirrorColors.Accent,
                 trackColor = MirrorColors.Surface3,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -878,7 +892,7 @@ private fun CompletedSeriesCard(
                         if (ep.isMp4) {
                             IconButton(
                                 onClick = { onOpenExternal(ep) },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
@@ -890,7 +904,7 @@ private fun CompletedSeriesCard(
                         }
                         IconButton(
                             onClick = { onManageEpisode(ep) },
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,

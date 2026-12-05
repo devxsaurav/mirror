@@ -233,6 +233,7 @@ class PlayerActivity : ComponentActivity() {
     private var isInPip by mutableStateOf(false)
 
     private var errorMessage by mutableStateOf<String?>(null)
+    private var isSessionExpiredError by mutableStateOf(false)
     private var hudBanner by mutableStateOf<String?>(null)
     private var isPlayingOffline by mutableStateOf(false)
     private var countdownSeconds by mutableIntStateOf(0)
@@ -252,6 +253,7 @@ class PlayerActivity : ComponentActivity() {
     private var appliedVideoPref = false
     private var liveVideoHeight by mutableIntStateOf(0)
     private var tokenRetryCount = 0
+    private var lastTokenRefreshAtMs = 0L
     private var pendingSeekMs = 0L
     private var endedReported = false
     private var hasPreparedCurrentStream = false
@@ -421,13 +423,18 @@ class PlayerActivity : ComponentActivity() {
         return if (idx >= 0 && idx + 1 < queue.size) queue[idx + 1] else null
     }
 
-    private fun loadCurrentStream(seekMs: Long) {
+    private fun loadCurrentStream(seekMs: Long, isRecovery: Boolean = false) {
         if (currentContentId.isEmpty()) {
             errorMessage = "Missing content ID"
             isBuffering = false
             return
         }
         errorMessage = null
+        isSessionExpiredError = false
+        if (!isRecovery) {
+            tokenRetryCount = 0
+            lastTokenRefreshAtMs = 0L
+        }
         isBuffering = true
         activeCues = emptyList()
         externalSubTracks = emptyList()
@@ -500,7 +507,6 @@ class PlayerActivity : ComponentActivity() {
         lifecycleScope.launch {
             runCatching { app.api.resolve(ott, currentContentId) }
                 .onSuccess { stream ->
-                    tokenRetryCount = 0
                     currentStreamReferer = stream.referer
                     val cfg = app.prefs.currentApiConfig()
                     val mediaSource = StreamingConfig.createMediaSource(
@@ -555,8 +561,11 @@ class PlayerActivity : ComponentActivity() {
                 .onFailure { err ->
                     isBuffering = false
                     if (err is NetMirrorException.NoToken) {
-                        openOtpPrompt()
+                        isSessionExpiredError = true
+                        errorMessage = "Your playback session expired. Verify once to continue watching."
+                        if (!isInPip) openOtpPrompt()
                     } else {
+                        isSessionExpiredError = false
                         errorMessage = err.message ?: "Unable to resolve stream"
                     }
                 }
@@ -641,6 +650,8 @@ class PlayerActivity : ComponentActivity() {
                     app.downloads.onTokenRefreshed()
                     app.cast.onMobileTokenUpdated()
                     showOtpSheet = false
+                    tokenRetryCount = 0
+                    isSessionExpiredError = false
                     loadCurrentStream(player.currentPosition.coerceAtLeast(pendingSeekMs))
                 }
                 .onFailure { err ->
@@ -1045,6 +1056,8 @@ class PlayerActivity : ComponentActivity() {
             isBuffering = playbackState == Player.STATE_BUFFERING
             if (playbackState == Player.STATE_READY) {
                 errorMessage = null
+                isSessionExpiredError = false
+                tokenRetryCount = 0
                 if (!hasPreparedCurrentStream) {
                     hasPreparedCurrentStream = true
                     persistProgressNow(force = true)
@@ -1085,19 +1098,30 @@ class PlayerActivity : ComponentActivity() {
                 cause = cause.cause
             }
 
-            if ((httpCode == 403 || httpCode == 410) && tokenRetryCount < 1) {
+            val now = System.currentTimeMillis()
+            if ((httpCode == 403 || httpCode == 410) && tokenRetryCount < 2 && (now - lastTokenRefreshAtMs) > 4_000L) {
                 tokenRetryCount++
+                lastTokenRefreshAtMs = now
                 val resumeAt = player.currentPosition.coerceAtLeast(positionMs)
                 hudBanner = "Refreshing stream…"
-                loadCurrentStream(resumeAt)
+                loadCurrentStream(resumeAt, isRecovery = true)
                 return
             }
 
             isBuffering = false
-            errorMessage = if (httpCode > 0) {
-                "Stream returned HTTP $httpCode"
+            if (httpCode == 403 || httpCode == 410) {
+                isSessionExpiredError = true
+                errorMessage = "Your playback session expired. Verify once to resume where you left off."
+                if (!isInPip && !showOtpSheet) {
+                    openOtpPrompt()
+                }
             } else {
-                error.message ?: "Playback error (${error.errorCodeName})"
+                isSessionExpiredError = false
+                errorMessage = if (httpCode > 0) {
+                    "Stream returned HTTP $httpCode"
+                } else {
+                    error.message ?: "Playback error (${error.errorCodeName})"
+                }
             }
         }
     }
@@ -1994,23 +2018,41 @@ class PlayerActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.padding(32.dp),
                     ) {
-                        Text("Playback Interrupted", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            if (isSessionExpiredError) "Session Expired" else "Playback Interrupted",
+                            style = MaterialTheme.typography.titleLarge,
+                        )
                         Text(errorMessage.orEmpty(), style = MaterialTheme.typography.bodyMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(onClick = { finish() }) {
                                 Text("Close", color = MirrorColors.TextPrimary)
                             }
-                            OutlinedButton(onClick = { openOtpPrompt() }) {
-                                Text("Refresh OTP", color = MirrorColors.Accent)
-                            }
-                            Button(
-                                onClick = { loadCurrentStream(positionMs) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MirrorColors.ActionPrimaryBg,
-                                    contentColor = MirrorColors.ActionPrimaryFg,
-                                ),
-                            ) {
-                                Text("Retry", color = MirrorColors.ActionPrimaryFg)
+                            if (isSessionExpiredError) {
+                                OutlinedButton(onClick = { loadCurrentStream(positionMs) }) {
+                                    Text("Retry", color = MirrorColors.TextPrimary)
+                                }
+                                Button(
+                                    onClick = { openOtpPrompt() },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MirrorColors.ActionPrimaryBg,
+                                        contentColor = MirrorColors.ActionPrimaryFg,
+                                    ),
+                                ) {
+                                    Text("Verify & Resume", color = MirrorColors.ActionPrimaryFg)
+                                }
+                            } else {
+                                OutlinedButton(onClick = { openOtpPrompt() }) {
+                                    Text("Verify Session", color = MirrorColors.Accent)
+                                }
+                                Button(
+                                    onClick = { loadCurrentStream(positionMs) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MirrorColors.ActionPrimaryBg,
+                                        contentColor = MirrorColors.ActionPrimaryFg,
+                                    ),
+                                ) {
+                                    Text("Retry", color = MirrorColors.ActionPrimaryFg)
+                                }
                             }
                         }
                     }
@@ -2028,7 +2070,7 @@ class PlayerActivity : ComponentActivity() {
                     onSubmit = { submitOtp(it) },
                     onDismiss = {
                         showOtpSheet = false
-                        if (!player.isPlaying) finish()
+                        if (!player.isPlaying && errorMessage == null) finish()
                     },
                 )
             }
@@ -2332,7 +2374,7 @@ class PlayerActivity : ComponentActivity() {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Tracks & Subtitles", style = MaterialTheme.typography.titleMedium)
-                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Close",
@@ -2610,7 +2652,7 @@ class PlayerActivity : ComponentActivity() {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Playback Speed", style = MaterialTheme.typography.titleMedium)
-                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Close",
@@ -2655,7 +2697,7 @@ class PlayerActivity : ComponentActivity() {
                     text = if (seasonNum > 0) "Season $seasonNum Episodes" else "Episodes",
                     style = MaterialTheme.typography.titleMedium,
                 )
-                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Close",

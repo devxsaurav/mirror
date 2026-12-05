@@ -101,8 +101,26 @@ fun DownloadStatusButton(
             .clickable(onClick = clickAction),
         contentAlignment = Alignment.Center,
     ) {
-        when (status) {
-            null -> {
+        when {
+            entry?.needsOtpVerification == true -> {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MirrorColors.AccentMuted)
+                        .border(0.75.dp, MirrorColors.Accent.copy(alpha = 0.7f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Key,
+                        contentDescription = "Verify session to resume",
+                        tint = MirrorColors.Accent,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+
+            status == null -> {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -120,7 +138,7 @@ fun DownloadStatusButton(
                 }
             }
 
-            DownloadStatus.QUEUED -> {
+            status == DownloadStatus.QUEUED -> {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -138,7 +156,7 @@ fun DownloadStatusButton(
                 }
             }
 
-            DownloadStatus.RESOLVING -> {
+            status == DownloadStatus.RESOLVING -> {
                 CircularProgressIndicator(
                     color = MirrorColors.Accent,
                     trackColor = MirrorColors.Surface3,
@@ -153,7 +171,7 @@ fun DownloadStatusButton(
                 )
             }
 
-            DownloadStatus.DOWNLOADING, DownloadStatus.MUXING -> {
+            status == DownloadStatus.DOWNLOADING || status == DownloadStatus.MUXING -> {
                 val frac = if (status == DownloadStatus.MUXING && metrics != null && metrics.muxProgressPercent > 0) {
                     0.95f + (metrics.muxProgressPercent / 100f) * 0.05f
                 } else {
@@ -174,7 +192,7 @@ fun DownloadStatusButton(
                 )
             }
 
-            DownloadStatus.PAUSED -> {
+            status == DownloadStatus.PAUSED -> {
                 val frac = entry.progressFraction.coerceIn(0f, 0.99f)
                 CircularProgressIndicator(
                     progress = { frac },
@@ -191,7 +209,7 @@ fun DownloadStatusButton(
                 )
             }
 
-            DownloadStatus.WAITING_WIFI, DownloadStatus.WAITING_NETWORK -> {
+            status == DownloadStatus.WAITING_WIFI || status == DownloadStatus.WAITING_NETWORK -> {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -209,7 +227,7 @@ fun DownloadStatusButton(
                 }
             }
 
-            DownloadStatus.FAILED -> {
+            status == DownloadStatus.FAILED -> {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -227,7 +245,7 @@ fun DownloadStatusButton(
                 }
             }
 
-            DownloadStatus.COMPLETED -> {
+            status == DownloadStatus.COMPLETED -> {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -285,35 +303,105 @@ fun DownloadedBadgePill(
 fun downloadStatusInlineSummary(
     entry: DownloadEntry,
     metrics: LiveDownloadMetrics?,
-): String = when (entry.status) {
-    DownloadStatus.QUEUED -> "Queued"
-    DownloadStatus.RESOLVING -> "Preparing…"
-    DownloadStatus.DOWNLOADING -> {
-        val pct = (entry.progressFraction * 100f).toInt().coerceIn(0, 99)
-        val spd = DownloadFormatters.formatSpeed(metrics?.bytesPerSecond ?: 0L)
-        if (spd.isNotEmpty()) "Downloading $pct% · $spd" else "Downloading $pct%"
+): String {
+    if (entry.needsOtpVerification) {
+        return DownloadEntry.SESSION_EXPIRED_ERROR
     }
-    DownloadStatus.MUXING -> {
-        val pct = metrics?.muxProgressPercent ?: 0
-        if (pct > 0) "Finalizing MP4 $pct%" else "Finalizing MP4…"
-    }
-    DownloadStatus.PAUSED -> {
-        val pct = (entry.progressFraction * 100f).toInt().coerceIn(0, 99)
-        if (entry.errorMessage.contains("OTP", ignoreCase = true)) {
-            "Session expired · Tap to verify OTP"
-        } else if (pct > 0) {
-            "Paused · $pct%"
-        } else {
-            "Paused"
+    return when (entry.status) {
+        DownloadStatus.QUEUED -> "Queued"
+        DownloadStatus.RESOLVING -> "Preparing…"
+        DownloadStatus.DOWNLOADING -> {
+            val pct = (entry.progressFraction * 100f).toInt().coerceIn(0, 99)
+            val spd = DownloadFormatters.formatSpeed(metrics?.bytesPerSecond ?: 0L)
+            if (spd.isNotEmpty()) "Downloading $pct% · $spd" else "Downloading $pct%"
+        }
+        DownloadStatus.MUXING -> {
+            val pct = metrics?.muxProgressPercent ?: 0
+            if (pct > 0) "Finalizing MP4 $pct%" else "Finalizing MP4…"
+        }
+        DownloadStatus.PAUSED -> {
+            val pct = (entry.progressFraction * 100f).toInt().coerceIn(0, 99)
+            if (pct > 0) "Paused · $pct%" else "Paused"
+        }
+        DownloadStatus.WAITING_WIFI -> "Waiting for Wi-Fi"
+        DownloadStatus.WAITING_NETWORK -> "Waiting for network"
+        DownloadStatus.FAILED -> entry.errorMessage.ifBlank { "Download failed" }
+        DownloadStatus.COMPLETED -> buildString {
+            append("Downloaded · ${entry.qualityLabel}")
+            if (entry.downloadedBytes > 0L) {
+                append(" · ${DownloadFormatters.formatBytes(entry.downloadedBytes)}")
+            }
         }
     }
-    DownloadStatus.WAITING_WIFI -> "Waiting for Wi-Fi"
-    DownloadStatus.WAITING_NETWORK -> "Waiting for network"
-    DownloadStatus.FAILED -> entry.errorMessage.ifBlank { "Download failed" }
-    DownloadStatus.COMPLETED -> buildString {
-        append("Downloaded · ${entry.qualityLabel}")
-        if (entry.downloadedBytes > 0L) {
-            append(" · ${DownloadFormatters.formatBytes(entry.downloadedBytes)}")
+}
+
+/**
+ * Compact actionable banner shown whenever one or more downloads paused for an expired playback session.
+ * Verifying once resumes all paused downloads automatically.
+ */
+@Composable
+fun SessionExpiredDownloadBanner(
+    pausedCount: Int,
+    onVerify: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MirrorColors.AccentMuted)
+            .border(0.75.dp, MirrorColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onVerify)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(MirrorColors.Accent.copy(alpha = 0.2f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Key,
+                contentDescription = null,
+                tint = MirrorColors.Accent,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = "Playback session expired",
+                style = MaterialTheme.typography.labelLarge.copy(
+                    color = MirrorColors.TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            )
+            Text(
+                text = if (pausedCount <= 1) {
+                    "Verify once to resume this download."
+                } else {
+                    "Verify once to resume $pausedCount paused downloads."
+                },
+                style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.TextSecondary),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(7.dp))
+                .background(MirrorColors.Accent)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+        ) {
+            Text(
+                text = "Verify",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    color = MirrorColors.Canvas,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            )
         }
     }
 }
@@ -709,8 +797,8 @@ fun DownloadItemActionSheet(
                 }
 
                 DownloadStatus.PAUSED, DownloadStatus.WAITING_WIFI, DownloadStatus.WAITING_NETWORK, DownloadStatus.FAILED -> {
-                    if (entry.errorMessage.contains("OTP", ignoreCase = true)) {
-                        SheetActionRow(Icons.Rounded.Key, "Verify OTP & Resume", MirrorColors.Accent) {
+                    if (entry.needsOtpVerification) {
+                        SheetActionRow(Icons.Rounded.Key, "Verify session & resume", MirrorColors.Accent) {
                             onDismiss()
                             onVerifyOtp()
                         }
