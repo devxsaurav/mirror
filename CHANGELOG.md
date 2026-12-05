@@ -2,6 +2,25 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, and Android TV) are documented in this file.
 
+## [v0.3.1] - 2026-12-05
+
+### Android TV Redesign, D-Pad Navigation & Player Overhaul
+- **D-Pad Focus & Navigation Hardening:** Fixed focus trapping, sidebar rail handoff, Detail overlay focus restoration, and overscan pivot scrolling (`TvPivotBringIntoViewSpec`) across Home, Search, Library, Remote, Detail, and Settings; added Robolectric Compose UI navigation test suite (`TvNavigationTest`).
+- **TV Search & Settings Polish:** Unified Search into a single scrolling grid with an on-screen horizontal QWERTY keyboard, smart aspect-ratio poster cards, and focus handoff to results; rebuilt TV Settings with per-row focusable items and safe focus recovery when controls unmount.
+- **TV Player Overhaul (`TvPlayerActivity`):** Added D-pad focusable seek scrubber, Audio/Subtitles/Quality/Speed side drawer, series Episodes quick-switcher drawer, physical remote Previous/Subtitle shortcuts, isolated subtitle HTTP fetching with progressive WebVTT loading, `#EXTINF` end-of-stream stall guard, and tuned TV RAM/buffer profiles (`StreamingConfig`).
+- **10-Foot WCAG Contrast & TalkBack:** Raised TV contrast tokens (`TextTertiary`, `InputBorder`, `DangerFocusedBg`), increased 10-foot typography legibility, paused hero auto-rotation when TalkBack or hero controls are active, and guaranteed non-empty TalkBack labels on poster cards.
+
+### Session-Expiry OTP Recovery (Desktop & Android Mobile)
+- **Strict Stream Token Validation:** Both Android (`NetMirrorClient`) and Desktop Rust (`netmirror::client`) now reject empty or `unknown*` stream `in=` tokens up front and route directly into OTP recovery.
+- **Seamless Download & Playback Recovery:**
+  - **Desktop Rust & UI:** Added mid-playback proxy segment URL refresh caching, session-expiry detection in `DownloadManager` (preserving staging files so resumed downloads pick up where they stopped), automatic resume of session-paused downloads upon OTP verification, a `Verify & Resume` banner in Downloads, and playback resume position preservation on OTP re-auth.
+  - **Android Mobile:** Added fast-fail detection for persistent `HTTP 403`/`410` refresh loops in `ParallelSegmentDownloader`, unified `needsOtpVerification` state across Downloads, Detail, and Player, automatic resume of session-paused downloads after OTP verification, and rate-limited mid-stream recovery in `PlayerActivity`.
+
+### Accessibility & UI Polish (Desktop & Android Mobile)
+- **WCAG 2.1 AA Contrast & Touch Targets:** Upgraded muted/tertiary text and danger colors across Desktop (`index.css` & views) and Android Mobile (`Theme.kt`), raised interactive icon hit targets on Android Mobile to `44dp`, added `aria-label`/`role="status"` semantics, `overscroll-behavior: contain` on modals/drawers, and hardened reduced-motion handling.
+
+---
+
 ## [v0.3.0] - 2026-12-04
 
 ### New: Mirror Android TV App (`android-app/app-tv/`)
