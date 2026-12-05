@@ -32,7 +32,7 @@ Pre-built binaries for **Linux**, **Windows**, and **Android** are published on 
 | **Linux** | `.AppImage`, `.deb`, `.rpm` |
 | **Windows** | `*-setup.exe` (NSIS installer with bundled `ffmpeg`), `.msi` |
 | **Android (Mobile)** | `Mirror-*-android.apk` (Android 7.0+ / API 24+) |
-| **Android TV** | `Mirror-*-android-tv.apk` (Android TV 7.0+ / API 24+, lean & R8-optimized, no downloads) |
+| **Android TV** | `Mirror-*-tv.apk` (Android TV 7.0+ / API 24+, lean & R8-optimized, no downloads) |
 
 ### Built-In Update Checker
 **Mirror Desktop**, **Mirror Android (Mobile)**, and **Mirror Android TV** check [GitHub Releases](https://github.com/ksaurav24/mirror/releases) for newer versions and let you download updates directly inside the app (and launch the installer / Android package installer). You can toggle **Auto-check for updates** off at any time in **Settings → Updates** and still trigger manual checks whenever you like.

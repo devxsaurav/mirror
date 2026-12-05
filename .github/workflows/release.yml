@@ -176,13 +176,16 @@ jobs:
               rm -f "$aligned_apk" "${out_apk}.idsig"
             }
 
+            # Keep Mobile ("-android.apk") lexicographically before TV ("-tv.apk") in GitHub's
+            # sorted release assets list so pre-v0.3.0 Mobile updaters (which pick the first
+            # non-debug .apk) install the Mobile APK, while v0.3.0+ TV updaters match "-tv".
             sign_apk "app/build/outputs/apk/release" "Mirror-${TAG}-android.apk"
-            sign_apk "app-tv/build/outputs/apk/release" "Mirror-${TAG}-android-tv.apk"
+            sign_apk "app-tv/build/outputs/apk/release" "Mirror-${TAG}-tv.apk"
             rm -f release.keystore
           else
             ./gradlew :app:assembleDebug :app-tv:assembleDebug "-PmirrorVersionName=${VERSION_NAME}"
             cp app/build/outputs/apk/debug/app-debug.apk "release-out/Mirror-${TAG}-android.apk"
-            cp app-tv/build/outputs/apk/debug/app-tv-debug.apk "release-out/Mirror-${TAG}-android-tv.apk"
+            cp app-tv/build/outputs/apk/debug/app-tv-debug.apk "release-out/Mirror-${TAG}-tv.apk"
           fi
 
       - name: Upload Android APK asset
@@ -221,6 +224,6 @@ jobs:
             - **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`
             - **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`
             - **Android (Mobile):** `Mirror-*-android.apk`
-            - **Android TV:** `Mirror-*-android-tv.apk`
+            - **Android TV:** `Mirror-*-tv.apk`
 
             > **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.
