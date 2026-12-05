@@ -57,3 +57,66 @@ internal fun formatPairedAgo(pairedAtMs: Long, nowMs: Long = System.currentTimeM
         else -> "Paired ${days}d ago · local Wi-Fi"
     }
 }
+
+/**
+ * Ensures every poster card has a non-empty TalkBack label even when upstream catalog items
+ * only provide poster artwork without a separate title string.
+ */
+internal fun accessiblePosterLabel(
+    title: String,
+    rowTitle: String = "",
+    index: Int = -1,
+    total: Int = 0,
+): String {
+    val cleanTitle = title.trim()
+    if (cleanTitle.isNotEmpty()) return cleanTitle
+    val cleanRow = rowTitle.trim()
+    return when {
+        cleanRow.isNotEmpty() && index >= 0 && total > 0 -> "$cleanRow, item ${index + 1} of $total"
+        cleanRow.isNotEmpty() -> "$cleanRow title"
+        index >= 0 && total > 0 -> "Title ${index + 1} of $total"
+        else -> "Open title"
+    }
+}
+
+/**
+ * Hero auto-rotation only runs when the hero is actually on screen, no hero/top-bar control
+ * holds focus, and TalkBack is not actively exploring the hero slide (WCAG 2.2.2).
+ */
+internal fun shouldAutoRotateHero(
+    slideCount: Int,
+    heroCtaFocused: Boolean,
+    topBarHasFocus: Boolean,
+    firstVisibleItemIndex: Int,
+    talkBackEnabled: Boolean,
+): Boolean =
+    slideCount > 1 &&
+        !heroCtaFocused &&
+        !topBarHasFocus &&
+        firstVisibleItemIndex == 0 &&
+        !talkBackEnabled
+
+/**
+ * Finds the previous episode in an episode queue for physical remote KEYCODE_MEDIA_PREVIOUS.
+ */
+internal fun previousEpisodeInList(
+    queue: List<EpisodeItem>,
+    currentContentId: String,
+    currentEpisodeNum: Int,
+): EpisodeItem? {
+    if (queue.isEmpty()) return null
+    val idxById = queue.indexOfFirst { it.id == currentContentId }
+    if (idxById > 0) return queue[idxById - 1]
+    val idxByNum = if (currentEpisodeNum > 0) queue.indexOfFirst { it.num == currentEpisodeNum } else -1
+    if (idxByNum > 0) return queue[idxByNum - 1]
+    return null
+}
+
+/**
+ * Double-back exit confirmation window on the Home navigation rail.
+ */
+internal fun isWithinDoubleBackWindow(
+    lastBackAtMs: Long,
+    nowMs: Long,
+    windowMs: Long = 2_500L,
+): Boolean = lastBackAtMs > 0L && (nowMs - lastBackAtMs) in 0L..windowMs

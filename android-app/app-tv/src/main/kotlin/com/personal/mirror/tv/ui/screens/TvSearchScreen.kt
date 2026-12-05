@@ -1,8 +1,12 @@
 package com.personal.mirror.tv.ui.screens
 
+import android.content.Context
 import android.view.KeyEvent
+import android.view.inputmethod.InputMethodManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,17 +21,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SpaceBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,20 +47,39 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.UnifiedSearchResult
@@ -64,28 +91,79 @@ import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
 import kotlinx.coroutines.delay
 
+private val QWERTY_ROW_1 = listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p")
+private val QWERTY_ROW_2 = listOf("a", "s", "d", "f", "g", "h", "j", "k", "l")
+private val QWERTY_ROW_3 = listOf("z", "x", "c", "v", "b", "n", "m")
+
+private val NUM_ROW_1 = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+private val NUM_ROW_2 = listOf("-", "'", ":", "&", "!", "?", ".", ",", "/")
+private val NUM_ROW_3 = listOf("(", ")", "+", "#", "@", "$", "%")
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvSearchScreen(
     api: NetMirrorClient,
     recentSearches: List<String>,
+    entryFocusRequester: FocusRequester,
+    railFocusRequester: FocusRequester? = null,
+    gridState: LazyGridState = rememberLazyGridState(),
     onRecordSearch: (String) -> Unit,
     onClearSearches: () -> Unit,
     onOpenTitle: (Ott, String) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    var textValue by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
     var filterOtt by rememberSaveable { mutableStateOf<Ott?>(null) }
+    var numberMode by rememberSaveable { mutableStateOf(false) }
     var result by remember { mutableStateOf<UnifiedSearchResult?>(null) }
     var searching by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var searchFieldFocused by remember { mutableStateOf(false) }
-    val focusManager = LocalFocusManager.current
-    val searchFocusRequester = remember { FocusRequester() }
+    var isEditingText by remember { mutableStateOf(false) }
+    var searchBarFocused by remember { mutableStateOf(false) }
+    var pendingFocusResults by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        runCatching { searchFocusRequester.requestFocus() }
+    val context = LocalContext.current
+    val view = LocalView.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val firstKeyFocus = remember { FocusRequester() }
+    val firstResultFocus = remember { FocusRequester() }
+
+    fun setQueryText(next: String) {
+        query = next
+        textValue = TextFieldValue(next, TextRange(next.length))
+    }
+
+    fun openSystemKeyboard() {
+        isEditingText = true
+        runCatching { entryFocusRequester.requestFocus() }
+    }
+
+    fun closeSystemKeyboard() {
+        isEditingText = false
+        keyboardController?.hide()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(view.windowToken, 0)
+    }
+
+    BackHandler(enabled = isEditingText) {
+        closeSystemKeyboard()
+    }
+
+    LaunchedEffect(isEditingText) {
+        if (isEditingText) {
+            runCatching { entryFocusRequester.requestFocus() }
+            withFrameNanos { }
+            keyboardController?.show()
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+        }
     }
 
     LaunchedEffect(query) {
+        if (textValue.text != query) {
+            textValue = TextFieldValue(query, TextRange(query.length))
+        }
         val clean = query.trim()
         if (clean.length < 2) {
             result = null
@@ -93,7 +171,7 @@ fun TvSearchScreen(
             searching = false
             return@LaunchedEffect
         }
-        delay(350L)
+        delay(320L)
         searching = true
         error = null
         runCatching { api.unifiedSearch(clean) }
@@ -112,171 +190,496 @@ fun TvSearchScreen(
         if (filterOtt == null) items else items.filter { it.ott == filterOtt }
     }
 
-    Column(
+    // Use portrait grid only when every visible result is genuinely portrait (e.g., Hotstar filter);
+    // otherwise use 16:9 landscape cards matching Netflix/Prime search artwork so posters never clip!
+    val usePortraitGrid = remember(filteredItems) {
+        filteredItems.isNotEmpty() && filteredItems.all { it.isPortrait }
+    }
+
+    // Transfer focus cleanly to results after clicking a Recent Search chip or submitting IME Search
+    LaunchedEffect(result, searching, pendingFocusResults) {
+        if (pendingFocusResults && !searching && (result != null || error != null)) {
+            pendingFocusResults = false
+            withFrameNanos { }
+            val focusedResult = filteredItems.isNotEmpty() && runCatching { firstResultFocus.requestFocus() }.isSuccess
+            if (!focusedResult) {
+                runCatching { entryFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    val leftToRail = remember(railFocusRequester) {
+        if (railFocusRequester != null) Modifier.focusProperties { left = railFocusRequester } else Modifier
+    }
+
+    val row1 = if (numberMode) NUM_ROW_1 else QWERTY_ROW_1
+    val row2 = if (numberMode) NUM_ROW_2 else QWERTY_ROW_2
+    val row3 = if (numberMode) NUM_ROW_3 else QWERTY_ROW_3
+
+    // Single unified LazyVerticalGrid so the QWERTY keyboard scrolls cleanly off-screen
+    // while browsing search results, giving 100% of the TV viewport to posters.
+    LazyVerticalGrid(
+        state = gridState,
+        columns = GridCells.Adaptive(minSize = if (usePortraitGrid) 144.dp else 228.dp),
         modifier = Modifier
             .fillMaxSize()
-            .background(TvColors.Canvas)
-            .padding(
-                start = TvDimens.OverscanHorizontal,
-                end = TvDimens.OverscanHorizontal,
-                top = TvDimens.OverscanVertical,
-            ),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .background(TvColors.Canvas),
+        contentPadding = PaddingValues(
+            start = TvDimens.OverscanHorizontal,
+            end = TvDimens.OverscanHorizontal,
+            top = TvDimens.OverscanVertical,
+            bottom = 44.dp,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(TvDimens.CardGap),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(text = "Search", style = MaterialTheme.typography.headlineMedium)
-
-        // Search input row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        // 1. Header + Search Bar
+        item(key = "header_bar", span = { GridItemSpan(maxLineSpan) }) {
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (searchFieldFocused) TvColors.Surface2 else TvColors.Surface1)
-                    .border(
-                        width = if (searchFieldFocused) TvDimens.FocusBorderWidth else 1.dp,
-                        color = if (searchFieldFocused) TvColors.FocusRing else TvColors.Hairline,
-                        shape = RoundedCornerShape(12.dp),
-                    )
-                    .padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = if (searchFieldFocused) TvColors.TextPrimary else TvColors.TextSecondary,
-                    modifier = Modifier.size(20.dp),
+                Text(
+                    text = "Search",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.semantics { heading() },
                 )
-                Box(modifier = Modifier.weight(1f)) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = "Search movies and shows across Netflix, Prime & Hotstar…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TvColors.TextTertiary,
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (searchBarFocused || isEditingText) TvColors.Surface2 else TvColors.Surface1)
+                        .border(
+                            width = if (searchBarFocused || isEditingText) TvDimens.FocusBorderWidth else 1.dp,
+                            color = when {
+                                isEditingText -> TvColors.Accent
+                                searchBarFocused -> TvColors.FocusRing
+                                else -> TvColors.InputBorder
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = when {
+                            isEditingText -> TvColors.Accent
+                            searchBarFocused -> TvColors.TextPrimary
+                            else -> TvColors.TextSecondary
+                        },
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = when {
+                                    isEditingText -> "Type a movie or show… (Back to close)"
+                                    searchBarFocused -> "Press ▼ for QWERTY keyboard, or OK to type…"
+                                    else -> "Search movies and shows across Netflix, Prime & Hotstar…"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TvColors.TextTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = textValue,
+                            onValueChange = {
+                                textValue = it
+                                query = it.text
+                            },
+                            readOnly = !isEditingText,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.titleMedium.copy(color = TvColors.TextPrimary),
+                            cursorBrush = SolidColor(if (isEditingText) TvColors.Accent else TvColors.Surface2),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = {
+                                closeSystemKeyboard()
+                                if (query.trim().length >= 2) {
+                                    onRecordSearch(query.trim())
+                                    pendingFocusResults = true
+                                }
+                            }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics {
+                                    contentDescription = if (query.isBlank()) {
+                                        "Search movies and shows"
+                                    } else {
+                                        "Search movies and shows, $query"
+                                    }
+                                }
+                                .focusRequester(entryFocusRequester)
+                                .then(
+                                    if (!isEditingText) {
+                                        leftToRail.focusProperties { down = firstKeyFocus }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .onFocusChanged { state ->
+                                    searchBarFocused = state.isFocused
+                                    if (!state.isFocused && isEditingText) {
+                                        closeSystemKeyboard()
+                                    }
+                                }
+                                .onPreviewKeyEvent { keyEvent ->
+                                    val code = keyEvent.nativeKeyEvent.keyCode
+                                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (code) {
+                                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                                            if (!isEditingText) {
+                                                openSystemKeyboard()
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                            if (isEditingText) closeSystemKeyboard()
+                                            if (runCatching { firstKeyFocus.requestFocus() }.isFailure) {
+                                                focusManager.moveFocus(FocusDirection.Down)
+                                            }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            if (!isEditingText || query.isEmpty() || textValue.selection.start == 0) {
+                                                if (isEditingText) closeSystemKeyboard()
+                                                focusManager.moveFocus(FocusDirection.Left)
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            if (!isEditingText || textValue.selection.end >= query.length) {
+                                                if (isEditingText) closeSystemKeyboard()
+                                                focusManager.moveFocus(FocusDirection.Right)
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        KeyEvent.KEYCODE_DEL -> {
+                                            if (!isEditingText && query.isNotEmpty()) {
+                                                setQueryText(query.dropLast(1))
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        else -> {
+                                            if (!isEditingText) {
+                                                val unicode = keyEvent.nativeKeyEvent.unicodeChar
+                                                if (unicode > 0 && !Character.isISOControl(unicode)) {
+                                                    setQueryText(query + unicode.toChar())
+                                                    openSystemKeyboard()
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                            }
+                                            false
+                                        }
+                                    }
+                                },
                         )
                     }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.titleMedium.copy(color = TvColors.TextPrimary),
-                        cursorBrush = SolidColor(TvColors.Accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            if (query.trim().length >= 2) onRecordSearch(query.trim())
-                        }),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(searchFocusRequester)
-                            .onFocusChanged { searchFieldFocused = it.isFocused }
-                            .onPreviewKeyEvent { keyEvent ->
-                                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                when (keyEvent.nativeKeyEvent.keyCode) {
-                                    KeyEvent.KEYCODE_DPAD_DOWN -> focusManager.moveFocus(FocusDirection.Down)
-                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                        if (query.isEmpty()) focusManager.moveFocus(FocusDirection.Left) else false
-                                    }
-                                    else -> false
-                                }
-                            },
-                    )
+                    if (searching) {
+                        CircularProgressIndicator(
+                            color = TvColors.Accent,
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    }
                 }
-                if (searching) {
-                    CircularProgressIndicator(
-                        color = TvColors.Accent,
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
-                    )
-                }
-            }
 
-            if (query.isNotEmpty()) {
-                TvFocusableSurface(
-                    onClick = { query = "" },
-                    modifier = Modifier.size(50.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    backgroundColor = TvColors.Surface1,
-                    focusedBackgroundColor = TvColors.ActionPrimaryBg,
-                    scaleOnFocus = 1.03f,
-                ) { focused ->
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
+                if (query.isNotEmpty()) {
+                    TvFocusableSurface(
+                        onClick = {
+                            closeSystemKeyboard()
+                            setQueryText("")
+                            runCatching { entryFocusRequester.requestFocus() }
+                        },
+                        modifier = Modifier.size(46.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        backgroundColor = TvColors.Surface1,
+                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        scaleOnFocus = 1.03f,
+                        role = Role.Button,
                         contentDescription = "Clear search",
-                        tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
+                    ) { focused ->
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
                 }
             }
         }
 
-        // OTT filter chips when results exist
-        if (result != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TvFilterChip(
-                    label = "All (${result!!.items.size})",
-                    selected = filterOtt == null,
-                    onClick = { filterOtt = null },
-                )
-                Ott.entries.forEach { ott ->
-                    val count = result!!.countsByOtt[ott] ?: 0
-                    if (count > 0) {
-                        TvFilterChip(
-                            label = "${ott.displayName} ($count)",
-                            selected = filterOtt == ott,
-                            dotColor = TvColors.ottDot(ott),
-                            onClick = { filterOtt = if (filterOtt == ott) null else ott },
+        // 2. Standard Horizontal QWERTY Keyboard (scrolls away automatically when browsing results below)
+        item(key = "qwerty_keyboard", span = { GridItemSpan(maxLineSpan) }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(TvColors.Surface1)
+                    .border(1.dp, TvColors.HairlineSubtle, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .focusGroup(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // Row 1: Q W E R T Y U I O P + Backspace
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    row1.forEachIndexed { idx, ch ->
+                        TvQwertyKey(
+                            label = ch.uppercase(),
+                            contentDescription = if (numberMode) "Key $ch" else "Letter ${ch.uppercase()}",
+                            onClick = { setQueryText(query + ch) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(if (idx == 0) Modifier.focusRequester(firstKeyFocus) else Modifier)
+                                .then(if (idx == 0) leftToRail else Modifier),
                         )
+                    }
+                    TvFocusableSurface(
+                        onClick = { if (query.isNotEmpty()) setQueryText(query.dropLast(1)) },
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .height(38.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        backgroundColor = TvColors.Surface2,
+                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        borderColor = TvColors.HairlineSubtle,
+                        focusedBorderColor = TvColors.FocusRing,
+                        scaleOnFocus = 1.04f,
+                        role = Role.Button,
+                        contentDescription = "Backspace",
+                    ) { focused ->
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Backspace,
+                            contentDescription = null,
+                            tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(18.dp),
+                        )
+                    }
+                }
+
+                // Row 2: A S D F G H J K L + Clear
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    row2.forEachIndexed { idx, ch ->
+                        TvQwertyKey(
+                            label = ch.uppercase(),
+                            contentDescription = if (numberMode) "Key $ch" else "Letter ${ch.uppercase()}",
+                            onClick = { setQueryText(query + ch) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(if (idx == 0) leftToRail else Modifier),
+                        )
+                    }
+                    TvFocusableSurface(
+                        onClick = { setQueryText("") },
+                        modifier = Modifier
+                            .weight(1.5f)
+                            .height(38.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        backgroundColor = TvColors.Surface2,
+                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        borderColor = TvColors.HairlineSubtle,
+                        focusedBorderColor = TvColors.FocusRing,
+                        scaleOnFocus = 1.04f,
+                        role = Role.Button,
+                        contentDescription = "Clear text",
+                    ) { focused ->
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                }
+
+                // Row 3: 123/ABC + Z X C V B N M + Space
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TvFocusableSurface(
+                        onClick = { numberMode = !numberMode },
+                        modifier = Modifier
+                            .weight(1.45f)
+                            .height(38.dp)
+                            .then(leftToRail),
+                        shape = RoundedCornerShape(8.dp),
+                        backgroundColor = TvColors.Surface2,
+                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        borderColor = TvColors.HairlineSubtle,
+                        focusedBorderColor = TvColors.FocusRing,
+                        scaleOnFocus = 1.04f,
+                        role = Role.Button,
+                        contentDescription = if (numberMode) "Switch to letters" else "Switch to numbers and symbols",
+                    ) { focused ->
+                        Text(
+                            text = if (numberMode) "ABC" else "123",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                    row3.forEach { ch ->
+                        TvQwertyKey(
+                            label = ch.uppercase(),
+                            contentDescription = if (numberMode) "Key $ch" else "Letter ${ch.uppercase()}",
+                            onClick = { setQueryText(query + ch) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    TvFocusableSurface(
+                        onClick = { if (query.isNotEmpty() && !query.endsWith(" ")) setQueryText("$query ") },
+                        modifier = Modifier
+                            .weight(2.6f)
+                            .height(38.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        backgroundColor = TvColors.Surface2,
+                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        borderColor = TvColors.HairlineSubtle,
+                        focusedBorderColor = TvColors.FocusRing,
+                        scaleOnFocus = 1.03f,
+                        role = Role.Button,
+                        contentDescription = "Space",
+                    ) { focused ->
+                        Row(
+                            modifier = Modifier.align(Alignment.Center),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SpaceBar,
+                                contentDescription = null,
+                                tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Space",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. OTT Filter Chips or Recent Searches
+        if (result != null) {
+            item(key = "ott_filters", span = { GridItemSpan(maxLineSpan) }) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TvFilterChip(
+                        label = "All (${result!!.items.size})",
+                        selected = filterOtt == null,
+                        onClick = { filterOtt = null },
+                        modifier = leftToRail,
+                    )
+                    Ott.entries.forEach { ott ->
+                        val count = result!!.countsByOtt[ott] ?: 0
+                        if (count > 0) {
+                            TvFilterChip(
+                                label = "${ott.displayName} ($count)",
+                                selected = filterOtt == ott,
+                                dotColor = TvColors.ottDot(ott),
+                                onClick = { filterOtt = if (filterOtt == ott) null else ott },
+                            )
+                        }
                     }
                 }
             }
         } else if (recentSearches.isNotEmpty()) {
-            // Recent searches strip
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(text = "Recent Searches", style = MaterialTheme.typography.titleMedium)
-                    TvFilterChip(
-                        label = "Clear History",
-                        selected = false,
-                        onClick = onClearSearches,
-                    )
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(recentSearches, key = { it }) { recent ->
-                        TvFocusableSurface(
-                            onClick = { query = recent },
-                            modifier = Modifier.height(38.dp),
-                            shape = RoundedCornerShape(9.dp),
-                            backgroundColor = TvColors.Surface1,
-                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
-                            scaleOnFocus = 1.02f,
-                        ) { focused ->
-                            Row(
+            item(key = "recent_searches", span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Recent Searches",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        TvFilterChip(
+                            label = "Clear History",
+                            selected = false,
+                            onClick = {
+                                onClearSearches()
+                                runCatching { entryFocusRequester.requestFocus() }
+                            },
+                        )
+                    }
+                    LazyRow(
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .focusRestorer()
+                            .focusGroup(),
+                    ) {
+                        items(recentSearches.size, key = { recentSearches[it] }) { idx ->
+                            val recent = recentSearches[idx]
+                            TvFocusableSurface(
+                                onClick = {
+                                    pendingFocusResults = true
+                                    setQueryText(recent)
+                                },
                                 modifier = Modifier
-                                    .fillMaxHeight()
-                                    .padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.History,
-                                    contentDescription = null,
-                                    tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = recent,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
-                                )
+                                    .height(38.dp)
+                                    .then(if (idx == 0) leftToRail else Modifier),
+                                shape = RoundedCornerShape(9.dp),
+                                backgroundColor = TvColors.Surface1,
+                                focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                                scaleOnFocus = 1.02f,
+                                role = Role.Button,
+                            ) { focused ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = recent,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                    )
+                                }
                             }
                         }
                     }
@@ -284,42 +687,81 @@ fun TvSearchScreen(
             }
         }
 
+        // 4. Search Results Grid (16:9 landscape for Netflix/Prime, portrait when Hotstar-only; never clipped!)
         when {
-            error != null -> TvStateMessage(title = "Search error", subtitle = error.orEmpty())
-            result != null && filteredItems.isEmpty() -> TvStateMessage(
-                title = "No results found",
-                subtitle = "Try a different keyword or switch platform filter.",
-            )
-            filteredItems.isNotEmpty() -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 148.dp),
-                    contentPadding = PaddingValues(bottom = 32.dp),
-                    horizontalArrangement = Arrangement.spacedBy(TvDimens.CardGap),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    items(
-                        items = filteredItems,
-                        key = { "${it.ott.code}_${it.id}" },
-                    ) { item ->
-                        TvPosterCard(
-                            imageUrl = item.poster,
-                            title = item.title,
-                            width = 144.dp,
-                            height = 204.dp,
-                            ott = item.ott,
-                            onClick = { onOpenTitle(item.ott, item.id) },
-                        )
-                    }
-                }
-            }
-            else -> {
-                Spacer(Modifier.height(24.dp))
+            error != null -> item(key = "state_error", span = { GridItemSpan(maxLineSpan) }) {
                 TvStateMessage(
-                    title = "Search across Netflix, Prime & Hotstar",
-                    subtitle = "Tip: You can also search on your phone in Mirror Mobile and tap \"Play on TV\" for faster typing.",
+                    title = "Search error",
+                    subtitle = error.orEmpty(),
+                    liveAnnounce = true,
                 )
             }
+            result != null && filteredItems.isEmpty() -> item(key = "state_empty", span = { GridItemSpan(maxLineSpan) }) {
+                TvStateMessage(
+                    title = "No results found",
+                    subtitle = "Try a different keyword or switch platform filter.",
+                    liveAnnounce = true,
+                )
+            }
+            filteredItems.isNotEmpty() -> {
+                itemsIndexed(
+                    items = filteredItems,
+                    key = { _, it -> "${it.ott.code}_${it.id}" },
+                ) { idx, item ->
+                    val cardWidth = if (usePortraitGrid) TvDimens.PortraitWidth else TvDimens.LandscapeWidth
+                    val cardHeight = if (usePortraitGrid) TvDimens.PortraitHeight else TvDimens.LandscapeHeight
+                    // Fit portrait artwork (e.g. Hotstar) cleanly inside landscape cards without cropping faces/titles
+                    val scaleMode = if (!usePortraitGrid && item.isPortrait) ContentScale.Fit else ContentScale.Crop
+                    TvPosterCard(
+                        imageUrl = item.poster,
+                        title = item.title,
+                        width = cardWidth,
+                        height = cardHeight,
+                        ott = item.ott,
+                        contentScale = scaleMode,
+                        modifier = if (idx == 0) Modifier.focusRequester(firstResultFocus) else Modifier,
+                        onClick = { onOpenTitle(item.ott, item.id) },
+                    )
+                }
+            }
+            else -> item(key = "state_prompt", span = { GridItemSpan(maxLineSpan) }) {
+                Column {
+                    Spacer(Modifier.height(6.dp))
+                    TvStateMessage(
+                        title = "Search across Netflix, Prime & Hotstar",
+                        subtitle = "Use the QWERTY keyboard above, or search on your phone in Mirror Mobile and tap \"Play on TV\".",
+                    )
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun TvQwertyKey(
+    label: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    TvFocusableSurface(
+        onClick = onClick,
+        modifier = modifier.height(38.dp),
+        shape = RoundedCornerShape(8.dp),
+        backgroundColor = TvColors.Surface2,
+        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+        borderColor = TvColors.HairlineSubtle,
+        focusedBorderColor = TvColors.FocusRing,
+        scaleOnFocus = 1.06f,
+        role = Role.Button,
+        contentDescription = contentDescription,
+    ) { focused ->
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+            modifier = Modifier.align(Alignment.Center),
+        )
     }
 }

@@ -2,6 +2,7 @@ package com.personal.mirror.tv.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,9 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,15 +42,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -64,6 +76,7 @@ import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.resolveSeriesPrimaryCta
 import com.personal.mirror.player.PlayRequest
 import com.personal.mirror.player.TrackLogic
+import com.personal.mirror.tv.accessiblePosterLabel
 import com.personal.mirror.tv.resolveQueueForSeriesCta
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvFilterChip
@@ -75,12 +88,16 @@ import com.personal.mirror.tv.ui.theme.TvDimens
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvDetailScreen(
     ott: Ott,
     titleId: String,
     api: NetMirrorClient,
     local: LocalRepository,
+    initialDetail: TitleDetail? = null,
+    onDetailLoaded: (TitleDetail) -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
     isBookmarked: Boolean,
     historyEntry: WatchHistoryEntry?,
     onBack: () -> Unit,
@@ -89,8 +106,8 @@ fun TvDetailScreen(
     onOpenRelated: (Ott, String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var detail by remember(ott, titleId) { mutableStateOf<TitleDetail?>(null) }
-    var loading by remember(ott, titleId) { mutableStateOf(true) }
+    var detail by remember(ott, titleId) { mutableStateOf(initialDetail) }
+    var loading by remember(ott, titleId) { mutableStateOf(initialDetail == null) }
     var error by remember(ott, titleId) { mutableStateOf<String?>(null) }
     var retryNonce by remember(ott, titleId) { mutableIntStateOf(0) }
 
@@ -101,6 +118,8 @@ fun TvDetailScreen(
     var seasonError by remember(ott, titleId) { mutableStateOf<String?>(null) }
     var epProgressMap by remember(ott, titleId) { mutableStateOf<Map<String, EpisodeProgressEntry>>(emptyMap()) }
     var seasonLoadJob by remember(ott, titleId) { mutableStateOf<Job?>(null) }
+    var pendingFocusEpisodeId by remember(ott, titleId) { mutableStateOf<String?>(null) }
+    val newEpisodeFocus = remember(ott, titleId) { FocusRequester() }
 
     fun loadSeason(d: TitleDetail, season: SeasonInfo) {
         seasonLoadJob?.cancel()
@@ -143,8 +162,12 @@ fun TvDetailScreen(
                 .onSuccess { page ->
                     if (selectedSeason?.id == season.id) {
                         val existing = episodes.map { it.id }.toSet()
-                        episodes = episodes + page.items.filterNot { it.id in existing }
+                        val appended = page.items.filterNot { it.id in existing }
+                        episodes = episodes + appended
                         nextPage = page.nextPage
+                        if (appended.isNotEmpty()) {
+                            pendingFocusEpisodeId = appended.first().id
+                        }
                     }
                 }
                 .onFailure { err ->
@@ -159,12 +182,24 @@ fun TvDetailScreen(
     }
 
     LaunchedEffect(ott, titleId, retryNonce) {
+        epProgressMap = local.getEpisodeProgressMap(ott, titleId)
+        val cached = detail
+        if (cached != null && retryNonce == 0) {
+            loading = false
+            if (cached.isSeries && cached.seasons.isNotEmpty() && selectedSeason == null) {
+                val prefSeasonId = historyEntry?.lastSeasonId?.takeIf { it.isNotBlank() }
+                    ?: cached.selectedSeasonId.takeIf { it.isNotBlank() }
+                val initial = cached.seasons.firstOrNull { it.id == prefSeasonId } ?: cached.seasons.first()
+                loadSeason(cached, initial)
+            }
+            return@LaunchedEffect
+        }
         loading = true
         error = null
-        epProgressMap = local.getEpisodeProgressMap(ott, titleId)
         runCatching { api.title(ott, titleId) }
             .onSuccess { d ->
                 detail = d
+                onDetailLoaded(d)
                 if (d.isSeries && d.seasons.isNotEmpty()) {
                     val prefSeasonId = historyEntry?.lastSeasonId?.takeIf { it.isNotBlank() }
                         ?: d.selectedSeasonId.takeIf { it.isNotBlank() }
@@ -174,6 +209,14 @@ fun TvDetailScreen(
             }
             .onFailure { error = it.message ?: "Unable to load title details" }
         loading = false
+    }
+
+    LaunchedEffect(pendingFocusEpisodeId, episodes.size) {
+        if (pendingFocusEpisodeId != null) {
+            withFrameNanos { }
+            runCatching { newEpisodeFocus.requestFocus() }
+            pendingFocusEpisodeId = null
+        }
     }
 
     LaunchedEffect(historyEntry?.updatedAt) {
@@ -230,9 +273,9 @@ fun TvDetailScreen(
     val d = detail ?: return
     val context = LocalContext.current
     val primaryFocus = remember(d.id) { FocusRequester() }
-    LaunchedEffect(d.id) {
-        runCatching { primaryFocus.requestFocus() }
-    }
+    val secondaryFocus = remember(d.id) { FocusRequester() }
+    var hasPlacedInitialFocus by remember(d.id) { mutableStateOf(false) }
+    var secondaryCurrentlyFocused by remember(d.id) { mutableStateOf(false) }
 
     fun playMovie() {
         val resumePos = if (historyEntry != null && !TrackLogic.isCompleted(historyEntry.positionMs, historyEntry.durationMs)) {
@@ -301,6 +344,19 @@ fun TvDetailScreen(
     }
 
     val primaryCtaEnabled = !d.isSeries || seriesCta != null || episodes.isNotEmpty()
+    LaunchedEffect(d.id, primaryCtaEnabled) {
+        if (!hasPlacedInitialFocus) {
+            hasPlacedInitialFocus = true
+            if (primaryCtaEnabled) {
+                runCatching { primaryFocus.requestFocus() }
+            } else {
+                runCatching { secondaryFocus.requestFocus() }
+            }
+        } else if (primaryCtaEnabled && secondaryCurrentlyFocused) {
+            // Only promote focus from Watchlist -> Play if the user hasn't navigated away manually
+            runCatching { primaryFocus.requestFocus() }
+        }
+    }
     val primaryCtaLabel = if (!d.isSeries) {
         if (historyEntry != null && historyEntry.positionMs > 15_000L && !TrackLogic.isCompleted(historyEntry.positionMs, historyEntry.durationMs)) {
             "Resume Movie"
@@ -316,6 +372,7 @@ fun TvDetailScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(TvColors.Canvas),
@@ -374,11 +431,17 @@ fun TvDetailScreen(
                         style = MaterialTheme.typography.headlineLarge,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
                     )
 
                     val meta = listOfNotNull(
                         d.year.takeIf { it.isNotBlank() },
                         d.runtime.takeIf { it.isNotBlank() },
+                        if (d.isSeries && d.seasons.isNotEmpty()) {
+                            if (d.seasons.size == 1) "1 Season" else "${d.seasons.size} Seasons"
+                        } else {
+                            null
+                        },
                         d.quality.takeIf { it.isNotBlank() },
                     ).joinToString("  ·  ")
                     Row(
@@ -410,12 +473,25 @@ fun TvDetailScreen(
                         }
                     }
 
+                    if (d.langs.isNotEmpty()) {
+                        val langSummary = remember(d.langs) {
+                            d.langs.map { it.label }.distinct().take(6).joinToString(" · ")
+                        }
+                        Text(
+                            text = "Audio: $langSummary",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TvColors.TextTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
                     if (d.desc.isNotBlank()) {
                         Text(
                             text = d.desc,
                             style = MaterialTheme.typography.bodyMedium,
                             color = TvColors.TextSecondary,
-                            maxLines = 3,
+                            maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -472,6 +548,9 @@ fun TvDetailScreen(
                             label = if (isBookmarked) "In Watchlist" else "Add to Watchlist",
                             icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                             onClick = { onToggleBookmark(d) },
+                            modifier = Modifier
+                                .focusRequester(secondaryFocus)
+                                .onFocusChanged { secondaryCurrentlyFocused = it.isFocused },
                         )
 
                         TvActionButton(
@@ -487,14 +566,22 @@ fun TvDetailScreen(
         // Series Seasons & Episodes
         if (d.isSeries && d.seasons.isNotEmpty()) {
             item(key = "seasons") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal),
+                        contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .focusRestorer()
+                            .focusGroup(),
                     ) {
                         items(d.seasons, key = { it.id }) { season ->
+                            val chipLabel = if (season.episodeCount > 0) {
+                                "${season.label} (${season.episodeCount})"
+                            } else {
+                                season.label
+                            }
                             TvFilterChip(
-                                label = season.label,
+                                label = chipLabel,
                                 selected = selectedSeason?.id == season.id,
                                 onClick = { loadSeason(d, season) },
                             )
@@ -517,12 +604,16 @@ fun TvDetailScreen(
                             subtitle = seasonError.orEmpty(),
                             actionLabel = "Retry",
                             onAction = { loadSeason(d, season) },
+                            liveAnnounce = true,
                         )
                     } else if (episodes.isNotEmpty()) {
                         val season = selectedSeason ?: d.seasons.first()
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal),
+                            contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(TvDimens.CardGap),
+                            modifier = Modifier
+                                .focusRestorer()
+                                .focusGroup(),
                         ) {
                             items(episodes, key = { it.id }) { ep ->
                                 val prog = epProgressMap[ep.id]
@@ -531,6 +622,11 @@ fun TvDetailScreen(
                                     progress = prog,
                                     fallbackImg = d.backdrop.ifBlank { d.poster },
                                     onClick = { playEpisode(ep, season) },
+                                    cardModifier = if (ep.id == pendingFocusEpisodeId) {
+                                        Modifier.focusRequester(newEpisodeFocus)
+                                    } else {
+                                        Modifier
+                                    },
                                 )
                             }
                             if (nextPage != null) {
@@ -540,21 +636,25 @@ fun TvDetailScreen(
                                         modifier = Modifier
                                             .width(160.dp)
                                             .height(142.dp),
-                                    ) {
+                                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                                        role = Role.Button,
+                                        contentDescription = if (loadingEpisodes) "Loading more episodes" else "Load more episodes",
+                                    ) { focused ->
                                         Box(
                                             modifier = Modifier.fillMaxSize(),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             if (loadingEpisodes) {
                                                 CircularProgressIndicator(
-                                                    color = TvColors.Accent,
+                                                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
                                                     modifier = Modifier.size(24.dp),
                                                 )
                                             } else {
                                                 Text(
                                                     text = "Load More\nEpisodes",
                                                     style = MaterialTheme.typography.labelLarge,
-                                                    color = TvColors.Accent,
+                                                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                                                    textAlign = TextAlign.Center,
                                                 )
                                             }
                                         }
@@ -570,20 +670,31 @@ fun TvDetailScreen(
         // More Like This
         if (d.suggest.isNotEmpty()) {
             item(key = "related") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "More Like This",
                         style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.padding(horizontal = TvDimens.OverscanHorizontal),
+                        modifier = Modifier
+                            .padding(horizontal = TvDimens.OverscanHorizontal)
+                            .semantics { heading() },
                     )
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal),
+                        contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(TvDimens.CardGap),
+                        modifier = Modifier
+                            .focusRestorer()
+                            .focusGroup(),
                     ) {
-                        itemsIndexed(d.suggest, key = { idx, item -> "rel_${idx}_${item.id}" }) { _, item ->
+                        itemsIndexed(d.suggest, key = { idx, item -> "rel_${idx}_${item.id}" }) { idx, item ->
                             TvPosterCard(
                                 imageUrl = item.poster,
                                 title = "",
+                                contentDescription = accessiblePosterLabel(
+                                    title = "",
+                                    rowTitle = "More Like This",
+                                    index = idx,
+                                    total = d.suggest.size,
+                                ),
                                 width = TvDimens.PortraitWidth,
                                 height = TvDimens.PortraitHeight,
                                 onClick = { onOpenRelated(item.ott, item.id) },
@@ -602,6 +713,7 @@ private fun TvEpisodeCard(
     progress: EpisodeProgressEntry?,
     fallbackImg: String,
     onClick: () -> Unit,
+    cardModifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val thumb = episode.still.ifBlank { fallbackImg }
@@ -611,6 +723,15 @@ private fun TvEpisodeCard(
     } else {
         0f
     }
+    val accessibleTitle = remember(episode.num, episode.title, episode.runtime, completed, ratio) {
+        buildString {
+            append("Episode ${episode.num}")
+            if (episode.title.isNotBlank()) append(": ${episode.title}")
+            if (episode.runtime.isNotBlank()) append(", ${episode.runtime}")
+            if (completed) append(", Watched")
+            else if (ratio > 0f) append(", ${(ratio * 100).toInt()} percent watched")
+        }
+    }
 
     Column(
         modifier = Modifier.width(248.dp),
@@ -618,9 +739,12 @@ private fun TvEpisodeCard(
     ) {
         TvFocusableSurface(
             onClick = onClick,
-            modifier = Modifier
+            modifier = cardModifier
                 .width(248.dp)
                 .height(140.dp),
+            doubleRingOnFocus = true,
+            role = Role.Button,
+            contentDescription = accessibleTitle,
         ) { focused ->
             AsyncImage(
                 model = remember(thumb) {
@@ -630,7 +754,7 @@ private fun TvEpisodeCard(
                         .scale(Scale.FILL)
                         .build()
                 },
-                contentDescription = episode.title,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -647,7 +771,7 @@ private fun TvEpisodeCard(
             if (completed) {
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "Watched",
+                    contentDescription = null,
                     tint = TvColors.Success,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -680,6 +804,7 @@ private fun TvEpisodeCard(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
+                        .clearAndSetSemantics {}
                         .clip(RoundedCornerShape(4.dp))
                         .background(Color(0xBB0B0B0D))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -708,6 +833,7 @@ private fun TvEpisodeCard(
             color = TvColors.TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics {},
         )
         if (episode.desc.isNotBlank()) {
             Text(
@@ -716,6 +842,7 @@ private fun TvEpisodeCard(
                 color = TvColors.TextTertiary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.clearAndSetSemantics {},
             )
         }
     }
