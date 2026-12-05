@@ -41,17 +41,27 @@ class StreamingConfigTest {
         assertEquals(StreamingProfile.TvLowRam, lowRam)
         assertEquals(0L, lowRam.mediaCacheBytes)
         assertFalse(lowRam.prioritizeTimeOverSizeThresholds)
-        assertTrue(lowRam.targetBufferBytes in 1..(16 * 1024 * 1024))
+        assertTrue(lowRam.targetBufferBytes in (16 * 1024 * 1024)..(32 * 1024 * 1024))
+        assertTrue(lowRam.minBufferMs >= 15_000)
         assertEquals(0, lowRam.backBufferMs)
 
         val smallHeap = StreamingProfile.resolveTvProfile(isLowRamDevice = false, memoryClassMb = 128)
         assertEquals(StreamingProfile.TvLowRam, smallHeap)
+
+        val lowTotalRam = StreamingProfile.resolveTvProfile(isLowRamDevice = false, memoryClassMb = 256, totalRamMb = 1_024L)
+        assertEquals(StreamingProfile.TvLowRam, lowTotalRam)
+
+        // 2 GB Android TV boxes frequently report memoryClass=192 MB and should NOT be throttled to TvLowRam.
+        val twoGbTv = StreamingProfile.resolveTvProfile(isLowRamDevice = false, memoryClassMb = 192, totalRamMb = 2_048L)
+        assertEquals(StreamingProfile.TvStandard, twoGbTv)
 
         val standardTv = StreamingProfile.resolveTvProfile(isLowRamDevice = false, memoryClassMb = 256)
         assertEquals(StreamingProfile.TvStandard, standardTv)
         assertEquals(0L, standardTv.mediaCacheBytes)
         assertFalse(standardTv.prioritizeTimeOverSizeThresholds)
         assertTrue(standardTv.targetBufferBytes > lowRam.targetBufferBytes)
+        assertTrue(standardTv.minBufferMs >= 25_000)
+        assertTrue(standardTv.maxBufferMs >= 60_000)
     }
 
     @Test

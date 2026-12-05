@@ -98,51 +98,63 @@ data class StreamingProfile(
 
         val TvStandard = StreamingProfile(
             name = "tv_standard",
-            minBufferMs = 12_000,
-            maxBufferMs = 32_000,
-            bufferForPlaybackMs = 1_500,
-            bufferForPlaybackAfterRebufferMs = 2_500,
+            minBufferMs = 25_000,
+            maxBufferMs = 60_000,
+            bufferForPlaybackMs = 2_000,
+            bufferForPlaybackAfterRebufferMs = 4_000,
             backBufferMs = 10_000,
-            targetBufferBytes = 24 * 1024 * 1024, // 24 MB hard cap
+            targetBufferBytes = 48 * 1024 * 1024, // 48 MB cap (10s back-buffer + 35-45s 1080p forward buffer)
             prioritizeTimeOverSizeThresholds = false,
             mediaCacheBytes = 0L, // Disabled on TV to preserve eMMC & flash
-            maxRequests = 16,
-            maxRequestsPerHost = 6,
-            maxIdleConnections = 4,
+            maxRequests = 24,
+            maxRequestsPerHost = 10,
+            maxIdleConnections = 8,
             minLoadableRetryCount = 5,
         )
 
         val TvLowRam = StreamingProfile(
             name = "tv_low_ram",
-            minBufferMs = 8_000,
-            maxBufferMs = 20_000,
-            bufferForPlaybackMs = 1_200,
-            bufferForPlaybackAfterRebufferMs = 2_000,
-            backBufferMs = 0, // Zero back-buffer RAM retention on 1 GB sticks
-            targetBufferBytes = 14 * 1024 * 1024, // 14 MB hard cap
+            minBufferMs = 18_000,
+            maxBufferMs = 36_000,
+            bufferForPlaybackMs = 2_000,
+            bufferForPlaybackAfterRebufferMs = 3_500,
+            backBufferMs = 0, // Zero back-buffer RAM retention on 1-1.5 GB sticks
+            targetBufferBytes = 24 * 1024 * 1024, // 24 MB cap dedicated 100% to forward buffer
             prioritizeTimeOverSizeThresholds = false,
             mediaCacheBytes = 0L,
-            maxRequests = 10,
-            maxRequestsPerHost = 4,
-            maxIdleConnections = 3,
-            minLoadableRetryCount = 4,
+            maxRequests = 16,
+            maxRequestsPerHost = 6,
+            maxIdleConnections = 5,
+            minLoadableRetryCount = 5,
         )
 
         fun forTv(context: Context): StreamingProfile {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val memInfo = ActivityManager.MemoryInfo()
+            val totalRamMb = if (am != null) {
+                runCatching {
+                    am.getMemoryInfo(memInfo)
+                    memInfo.totalMem / (1024L * 1024L)
+                }.getOrDefault(0L)
+            } else {
+                0L
+            }
             return resolveTvProfile(
                 isLowRamDevice = am?.isLowRamDevice == true,
                 memoryClassMb = am?.memoryClass ?: 256,
+                totalRamMb = totalRamMb,
             )
         }
 
         internal fun resolveTvProfile(
             isLowRamDevice: Boolean,
             memoryClassMb: Int,
-        ): StreamingProfile = if (isLowRamDevice || memoryClassMb <= 192) {
-            TvLowRam
-        } else {
-            TvStandard
+            totalRamMb: Long = 0L,
+        ): StreamingProfile = when {
+            isLowRamDevice -> TvLowRam
+            totalRamMb > 0L -> if (totalRamMb <= 1_536L) TvLowRam else TvStandard
+            memoryClassMb <= 128 -> TvLowRam
+            else -> TvStandard
         }
     }
 }
@@ -171,7 +183,7 @@ object StreamingConfig {
             .connectionPool(ConnectionPool(profile.maxIdleConnections, 5, TimeUnit.MINUTES))
             .dns(PreferIpv4Dns)
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
@@ -190,6 +202,7 @@ object StreamingConfig {
 
     fun createBandwidthMeter(context: Context): DefaultBandwidthMeter =
         DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(8_000_000L)
             .setResetOnNetworkTypeChange(true)
             .build()
 
@@ -216,10 +229,10 @@ object StreamingConfig {
         }
 
         val adaptiveFactory = AdaptiveTrackSelection.Factory(
-            /* minDurationForQualityIncreaseMs = */ 10_000,
-            /* maxDurationForQualityDecreaseMs = */ 15_000,
+            /* minDurationForQualityIncreaseMs = */ 8_000,
+            /* maxDurationForQualityDecreaseMs = */ 20_000,
             /* minDurationToRetainAfterDiscardMs = */ 20_000,
-            /* bandwidthFraction = */ 0.70f,
+            /* bandwidthFraction = */ 0.75f,
         )
         val trackSelector = DefaultTrackSelector(context, adaptiveFactory)
         val renderersFactory = AdaptiveCropSafeRenderersFactory(context)
