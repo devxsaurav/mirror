@@ -2,6 +2,18 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, and Android TV) are documented in this file.
 
+## [v0.3.2] - 2026-12-05
+
+### Android TV Back-Button Crash Fix
+- **Fixed `IllegalStateException: Place was called on a node which was placed already` Crash on Back Navigation:** Replaced hoisted `LazyListState`/`LazyGridState` instances in `TvMainActivity` with lightweight `TvScrollPosition(index, offset)` state restoration and scoped the content `focusRestorer` container per destination (`key(currentDest)`), preventing Compose `LazyLayoutPinnableItem` handle leaks across destination switches and Detail stack pushes/pops.
+- **Detail Screen Focus & Back Safety:** Keyed `TvDetailScreen` overlays by `(detailStack.size, ott, id)`, guarded `onBack` against empty-stack double-pop races, scoped the episodes `LazyRow` (`focusRestorer`) per season (`key(season.id)`), and added a Compose UI regression test in `TvNavigationTest`.
+
+### Auto-Updater & Packaging
+- **Android Mobile Updater Safeguard:** Ordered Mobile APK assets before TV assets (`Mirror-v*-android.apk` vs `Mirror-v*-tv.apk`) and verified downloaded APK package identity before launching installation.
+- **Repository Migration:** Updated repository and auto-updater endpoints to `devxsaurav/mirror` across Desktop, Android Mobile, and Android TV.
+
+---
+
 ## [v0.3.1] - 2026-12-05
 
 ### Android TV Redesign, D-Pad Navigation & Player Overhaul
