@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, USER_AGENT};
+use reqwest::Url;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
@@ -441,7 +442,7 @@ impl NetMirrorClient {
             )
             .await?;
 
-        if raw.status.0 == "otp" || !raw.video_link.0.contains("in=") {
+        if raw.status.0 == "otp" || !has_valid_stream_token(&raw.video_link.0) {
             return Err(NetMirrorError::NoToken);
         }
 
@@ -484,6 +485,30 @@ impl NetMirrorClient {
 impl Default for NetMirrorClient {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn has_valid_stream_token(link: &str) -> bool {
+    let trimmed = link.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let token = Url::parse(trimmed)
+        .ok()
+        .and_then(|u| {
+            u.query_pairs()
+                .find(|(k, _)| k == "in")
+                .map(|(_, v)| v.trim().to_string())
+        })
+        .or_else(|| {
+            trimmed.split_once("in=").map(|(_, rest)| {
+                rest.split(['&', '#']).next().unwrap_or("").trim().to_string()
+            })
+        });
+
+    match token {
+        Some(t) if !t.is_empty() => !t.to_ascii_lowercase().starts_with("unknown"),
+        _ => false,
     }
 }
 
@@ -589,5 +614,24 @@ mod tests {
         let tok = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa::bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb::1759038420::ni";
         assert_eq!(token_issued_at(tok), Some(1759038420));
         assert_eq!(token_issued_at("invalid"), None);
+    }
+
+    #[test]
+    fn test_has_valid_stream_token() {
+        assert!(has_valid_stream_token(
+            "https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8?in=abc::def::1790701931::ni::t"
+        ));
+        assert!(!has_valid_stream_token(
+            "https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8"
+        ));
+        assert!(!has_valid_stream_token(
+            "https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8?in="
+        ));
+        assert!(!has_valid_stream_token(
+            "https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8?in=unknown::ni"
+        ));
+        assert!(!has_valid_stream_token(
+            "https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8?in=UNKNOWN::ni"
+        ));
     }
 }

@@ -384,7 +384,11 @@ async fn get_otp_image(state: State<'_, AppState>) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn submit_otp(state: State<'_, AppState>, code: String) -> Result<TokenStatus, String> {
+async fn submit_otp(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<TokenStatus, String> {
     let tok = state
         .client
         .otp_login(&code)
@@ -392,6 +396,7 @@ async fn submit_otp(state: State<'_, AppState>, code: String) -> Result<TokenSta
         .map_err(|e| e.to_string())?;
     state.db.set_token(&tok).map_err(|e| e.to_string())?;
     state.cast.on_desktop_token_updated();
+    state.downloader.resume_session_paused(app).await;
     Ok(build_token_status(&state.db))
 }
 

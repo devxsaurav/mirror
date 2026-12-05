@@ -18,14 +18,14 @@ use serde::Deserialize;
 const STREAM_UA: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use url::Url;
 use uuid::Uuid;
 
 use crate::cache::ImageCache;
 use crate::db::AppDb;
-use crate::netmirror::{NetMirrorClient, Ott, STREAM_REFERER};
+use crate::netmirror::{NetMirrorClient, NetMirrorError, Ott, STREAM_REFERER};
 
 #[derive(Debug, Clone)]
 pub struct StreamSession {
@@ -41,6 +41,8 @@ pub struct ProxyState {
     pub db: Arc<AppDb>,
     pub images: Arc<ImageCache>,
     pub sessions: Arc<RwLock<HashMap<String, (StreamSession, u64)>>>,
+    pub refreshed_segments: Arc<RwLock<HashMap<String, (u64, HashMap<String, String>)>>>,
+    pub refresh_lock: Arc<Mutex<()>>,
     pub local_subs: Arc<RwLock<HashMap<String, (String, u64)>>>,
     seq: Arc<AtomicU64>,
     pub port: u16,
@@ -113,6 +115,8 @@ pub async fn start_proxy_server(
         db,
         images,
         sessions: Arc::new(RwLock::new(HashMap::new())),
+        refreshed_segments: Arc::new(RwLock::new(HashMap::new())),
+        refresh_lock: Arc::new(Mutex::new(())),
         local_subs: Arc::new(RwLock::new(HashMap::new())),
         seq: Arc::new(AtomicU64::new(1)),
         port,
@@ -182,9 +186,15 @@ async fn handle_master(
     let mut fetched = fetch_text(&state.client, &sess.master_url, &sess.referer).await;
     if fetched.is_err() {
         // Attempt silent re-resolve in case token expired right before load
-        if let Some(refreshed) = try_refresh_session(&state, &session_id, &sess).await {
-            sess = refreshed;
-            fetched = fetch_text(&state.client, &sess.master_url, &sess.referer).await;
+        match try_refresh_session(&state, &session_id, &sess).await {
+            Ok(refreshed) => {
+                sess = refreshed;
+                fetched = fetch_text(&state.client, &sess.master_url, &sess.referer).await;
+            }
+            Err(RefreshError::NoToken) => {
+                return (StatusCode::UNAUTHORIZED, "NO_TOKEN").into_response();
+            }
+            Err(RefreshError::Failed) => {}
         }
     }
 
@@ -232,33 +242,41 @@ async fn handle_manifest(
         }
         Err((StatusCode::FORBIDDEN | StatusCode::GONE | StatusCode::UNAUTHORIZED, _)) => {
             // Silent mid-playback token re-resolve!
-            if let Some(refreshed) = try_refresh_session(&state, &session_id, &sess).await {
-                if let Ok((master_text, master_final)) =
-                    fetch_text(&state.client, &refreshed.master_url, &refreshed.referer).await
-                {
-                    if let Some(matched_url) = find_matching_variant(&master_text, &master_final, &target) {
-                        if let Ok((text, final_url)) =
-                            fetch_text(&state.client, &matched_url, &refreshed.referer).await
+            match try_refresh_session(&state, &session_id, &sess).await {
+                Ok(refreshed) => {
+                    if let Ok((master_text, master_final)) =
+                        fetch_text(&state.client, &refreshed.master_url, &refreshed.referer).await
+                    {
+                        if let Some(matched_url) =
+                            find_matching_variant(&master_text, &master_final, &target)
                         {
-                            let rewritten = rewrite_m3u8(
-                                &text,
-                                &final_url,
-                                &state.base_url(),
-                                &session_id,
-                                false,
-                            );
-                            return (
-                                StatusCode::OK,
-                                [
-                                    (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
-                                    (header::CACHE_CONTROL, "no-store"),
-                                ],
-                                rewritten,
-                            )
-                                .into_response();
+                            if let Ok((text, final_url)) =
+                                fetch_text(&state.client, &matched_url, &refreshed.referer).await
+                            {
+                                let rewritten = rewrite_m3u8(
+                                    &text,
+                                    &final_url,
+                                    &state.base_url(),
+                                    &session_id,
+                                    false,
+                                );
+                                return (
+                                    StatusCode::OK,
+                                    [
+                                        (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
+                                        (header::CACHE_CONTROL, "no-store"),
+                                    ],
+                                    rewritten,
+                                )
+                                    .into_response();
+                            }
                         }
                     }
                 }
+                Err(RefreshError::NoToken) => {
+                    return (StatusCode::UNAUTHORIZED, "NO_TOKEN").into_response();
+                }
+                Err(RefreshError::Failed) => {}
             }
             (StatusCode::BAD_GATEWAY, "stream token expired and refresh failed").into_response()
         }
@@ -274,18 +292,30 @@ async fn handle_segment(
     let Some(target) = decode_u(&q.u) else {
         return (StatusCode::BAD_REQUEST, "invalid segment url").into_response();
     };
-    let referer = state
-        .sessions
-        .read()
-        .await
-        .get(&session_id)
+    let target_path = Url::parse(&target).ok().map(|u| u.path().to_string());
+    let sess_entry = state.sessions.read().await.get(&session_id).cloned();
+    let mut referer = sess_entry
+        .as_ref()
         .map(|(s, _)| s.referer.clone())
         .unwrap_or_else(|| STREAM_REFERER.to_string());
 
-    let resp = match state
+    // If a previous segment already refreshed URLs for this session, reuse the fresh URL immediately.
+    let mut active_url = if let Some(ref path) = target_path {
+        state
+            .refreshed_segments
+            .read()
+            .await
+            .get(&session_id)
+            .and_then(|(_, map)| map.get(path).cloned())
+            .unwrap_or_else(|| target.clone())
+    } else {
+        target.clone()
+    };
+
+    let mut resp = match state
         .client
         .stream_client()
-        .get(&target)
+        .get(&active_url)
         .header(REFERER, &referer)
         .header(USER_AGENT, STREAM_UA)
         .send()
@@ -295,7 +325,41 @@ async fn handle_segment(
         Err(e) => return (StatusCode::BAD_GATEWAY, format!("segment error: {e}")).into_response(),
     };
 
-    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut status =
+        StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+
+    // Silent mid-playback segment URL refresh when the signed CDN token expires (HTTP 403/410)
+    if matches!(
+        status,
+        StatusCode::FORBIDDEN | StatusCode::GONE | StatusCode::UNAUTHORIZED
+    ) {
+        if let (Some((sess, seq_before)), Some(ref path)) = (sess_entry, target_path.as_ref()) {
+            match try_refresh_segment_url(&state, &session_id, &sess, seq_before, path).await {
+                Ok(Some((fresh_url, fresh_referer))) => {
+                    active_url = fresh_url;
+                    referer = fresh_referer;
+                    if let Ok(retry_resp) = state
+                        .client
+                        .stream_client()
+                        .get(&active_url)
+                        .header(REFERER, &referer)
+                        .header(USER_AGENT, STREAM_UA)
+                        .send()
+                        .await
+                    {
+                        status = StatusCode::from_u16(retry_resp.status().as_u16())
+                            .unwrap_or(StatusCode::BAD_GATEWAY);
+                        resp = retry_resp;
+                    }
+                }
+                Err(RefreshError::NoToken) => {
+                    return (StatusCode::UNAUTHORIZED, "NO_TOKEN").into_response();
+                }
+                _ => {}
+            }
+        }
+    }
+
     if !status.is_success() {
         return (status, "upstream segment error").into_response();
     }
@@ -572,17 +636,30 @@ async fn fetch_text(
     Ok((text, final_url))
 }
 
+enum RefreshError {
+    NoToken,
+    Failed,
+}
+
 async fn try_refresh_session(
     state: &ProxyState,
     session_id: &str,
     old: &StreamSession,
-) -> Option<StreamSession> {
-    let token = state.db.get_token().ok().flatten()?;
+) -> Result<StreamSession, RefreshError> {
+    let token = state
+        .db
+        .get_token()
+        .ok()
+        .flatten()
+        .ok_or(RefreshError::NoToken)?;
     let resolved = state
         .client
         .resolve(old.ott, &old.content_id, &token)
         .await
-        .ok()?;
+        .map_err(|e| match e {
+            NetMirrorError::NoToken => RefreshError::NoToken,
+            _ => RefreshError::Failed,
+        })?;
     let updated = StreamSession {
         ott: old.ott,
         content_id: old.content_id.clone(),
@@ -595,7 +672,131 @@ async fn try_refresh_session(
         .write()
         .await
         .insert(session_id.to_string(), (updated.clone(), seq));
-    Some(updated)
+    Ok(updated)
+}
+
+async fn try_refresh_segment_url(
+    state: &ProxyState,
+    session_id: &str,
+    old: &StreamSession,
+    seq_before: u64,
+    target_path: &str,
+) -> Result<Option<(String, String)>, RefreshError> {
+    let _guard = state.refresh_lock.lock().await;
+
+    // Check if another concurrent segment already refreshed this session & populated the URL map.
+    if let Some((latest_sess, latest_seq)) = state.sessions.read().await.get(session_id).cloned() {
+        if latest_seq > seq_before {
+            if let Some((_, map)) = state.refreshed_segments.read().await.get(session_id) {
+                if let Some(fresh_url) = map.get(target_path) {
+                    return Ok(Some((fresh_url.clone(), latest_sess.referer)));
+                }
+            }
+        }
+    }
+
+    let refreshed = try_refresh_session(state, session_id, old).await?;
+    let Ok((master_text, master_final)) =
+        fetch_text(&state.client, &refreshed.master_url, &refreshed.referer).await
+    else {
+        return Ok(None);
+    };
+
+    let variant_urls = find_candidate_variants_for_segment(&master_text, &master_final, target_path);
+    let mut seg_map = HashMap::new();
+    for v_url in variant_urls {
+        if let Ok((v_text, v_final)) = fetch_text(&state.client, &v_url, &refreshed.referer).await {
+            let base = Url::parse(&v_final).ok();
+            for line in v_text.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let abs = resolve_rel(base.as_ref(), trimmed);
+                if let Ok(parsed) = Url::parse(&abs) {
+                    seg_map.insert(parsed.path().to_string(), abs);
+                }
+            }
+            if seg_map.contains_key(target_path) {
+                break;
+            }
+        }
+    }
+
+    let matched = seg_map.get(target_path).cloned();
+    let seq = state
+        .sessions
+        .read()
+        .await
+        .get(session_id)
+        .map(|(_, s)| *s)
+        .unwrap_or(seq_before + 1);
+    {
+        let mut cache = state.refreshed_segments.write().await;
+        if cache.len() >= 32 {
+            cache.clear();
+        }
+        cache
+            .entry(session_id.to_string())
+            .and_modify(|(s, existing)| {
+                *s = seq;
+                existing.extend(seg_map.clone());
+            })
+            .or_insert((seq, seg_map));
+    }
+
+    Ok(matched.map(|u| (u, refreshed.referer)))
+}
+
+fn find_candidate_variants_for_segment(
+    master_text: &str,
+    master_url: &str,
+    segment_path: &str,
+) -> Vec<String> {
+    let seg_dir = segment_path
+        .rsplit_once('/')
+        .map(|(dir, _)| dir)
+        .unwrap_or("");
+    let Ok(base) = Url::parse(master_url) else {
+        return Vec::new();
+    };
+    static URI_RE: OnceLock<Regex> = OnceLock::new();
+    let uri_re = URI_RE.get_or_init(|| Regex::new(r#"URI="([^"]+)""#).expect("valid regex"));
+
+    let mut exact_dir = Vec::new();
+    let mut others = Vec::new();
+    for line in master_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let candidate = if trimmed.starts_with('#') {
+            uri_re
+                .captures(trimmed)
+                .and_then(|c| c.get(1))
+                .and_then(|m| base.join(m.as_str()).ok())
+        } else {
+            base.join(trimmed).ok()
+        };
+        if let Some(resolved) = candidate {
+            let url_str = resolved.to_string();
+            if !url_str.contains(".m3u8") {
+                continue;
+            }
+            let var_dir = resolved
+                .path()
+                .rsplit_once('/')
+                .map(|(d, _)| d)
+                .unwrap_or("");
+            if !seg_dir.is_empty() && var_dir == seg_dir {
+                exact_dir.push(url_str);
+            } else {
+                others.push(url_str);
+            }
+        }
+    }
+    exact_dir.extend(others);
+    exact_dir
 }
 
 fn find_matching_variant(master_text: &str, master_url: &str, old_target: &str) -> Option<String> {
