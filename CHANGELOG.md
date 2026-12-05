@@ -2,6 +2,18 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, and Android TV) are documented in this file.
 
+## [v0.3.3] - 2026-12-05
+
+### Independent Per-Client Releases & Auto-Updater Upgrade (Bridge Release)
+- **Manifest-Aware Auto-Updaters (Desktop, Android Mobile & Android TV):** Updaters now read a per-client `updates.json` manifest on the `releases-meta` branch first (avoiding GitHub API rate limits and pagination) and fall back to filtering GitHub Releases by client tag namespace (`desktop-v*`, `android-v*`, `tv-v*`, or legacy `v*`). Releases without a matching downloadable platform asset no longer trigger false update prompts.
+- **Tag-Routed CI Releases & Helper Script:** Split `.github/workflows/release.yml` so future `desktop-v*`, `android-v*`, and `tv-v*` tags build, test, and publish only the targeted client and update its entry in `updates.json`. Added Rust and pnpm caching to desktop release jobs, removed the hardcoded Desktop UI version fallback in `App.tsx`, and added `scripts/release.sh` (`status` + per-client version bumps).
+
+### Desktop Playback Reliability
+- **Playback Stall Watchdog & Recovery Actions:** Improved desktop playback stall detection and recovery handling in `VideoPlayer.tsx` and `App.tsx`.
+- **Linux H.264 Codec Detection:** Hardened GStreamer MP4/H.264/AAC plugin detection in `desktop/src-tauri/src/deps/mod.rs`.
+
+---
+
 ## [v0.3.2] - 2026-12-05
 
 ### Android TV Back-Button Crash Fix
