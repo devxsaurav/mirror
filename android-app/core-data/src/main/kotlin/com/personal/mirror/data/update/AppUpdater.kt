@@ -2,6 +2,7 @@ package com.personal.mirror.data.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -117,7 +118,12 @@ class AppUpdater(
                 val existingApk = info.apkName?.let { name ->
                     val file = File(updatesDir(), sanitizeApkFileName(name))
                     if (file.exists() && file.length() > 0L && (info.apkSize == null || info.apkSize <= 0L || file.length() == info.apkSize)) {
-                        file
+                        if (isApkCompatibleWithApp(file)) {
+                            file
+                        } else {
+                            file.delete()
+                            null
+                        }
                     } else {
                         null
                     }
@@ -206,6 +212,10 @@ class AppUpdater(
                         partFile.copyTo(finalFile, overwrite = true)
                         partFile.delete()
                     }
+                    if (!isApkCompatibleWithApp(finalFile)) {
+                        finalFile.delete()
+                        error("Downloaded APK does not match this app package ($applicationId)")
+                    }
                     finalFile
                 }
             }.onFailure {
@@ -222,6 +232,10 @@ class AppUpdater(
 
     fun installApk(hostContext: Context, apkFile: File): InstallApkResult {
         if (!apkFile.exists()) return InstallApkResult.FAILED
+        if (!isApkCompatibleWithApp(apkFile)) {
+            apkFile.delete()
+            return InstallApkResult.FAILED
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !hostContext.packageManager.canRequestPackageInstalls()
         ) {
@@ -249,6 +263,23 @@ class AppUpdater(
             hostContext.startActivity(intent)
             InstallApkResult.LAUNCHED
         }.getOrDefault(InstallApkResult.FAILED)
+    }
+
+    private fun isApkCompatibleWithApp(apkFile: File): Boolean {
+        val archivePackageName = runCatching {
+            val pm = context.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0L),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            }
+            info?.packageName
+        }.getOrNull() ?: return true
+        return isPackageCompatible(archivePackageName, applicationId)
     }
 
     private fun updatesDir(): File = File(context.cacheDir, "updates")
@@ -303,6 +334,20 @@ class AppUpdater(
             }
         }
 
+        private val TV_APK_TOKEN = Regex("""(?:^|[-_.])tv(?=[-_.])""", RegexOption.IGNORE_CASE)
+
+        fun isTvApkName(name: String): Boolean = TV_APK_TOKEN.containsMatchIn(name)
+
+        /**
+         * Ensures an update APK targets the same app flavor (Mobile vs Android TV) while still
+         * allowing a `.debug` build to install the matching signed release package.
+         */
+        fun isPackageCompatible(archivePackageName: String, applicationId: String): Boolean {
+            val expectedBase = applicationId.trim().removeSuffix(".debug")
+            val archiveBase = archivePackageName.trim().removeSuffix(".debug")
+            return expectedBase.isNotEmpty() && expectedBase == archiveBase
+        }
+
         fun parseReleaseJson(
             rawJson: String,
             currentVersion: String,
@@ -334,8 +379,8 @@ class AppUpdater(
             }
 
             val platformCandidates = when (target) {
-                UpdateTarget.TV -> apkCandidates.filter { it.first.contains("-tv", ignoreCase = true) }
-                UpdateTarget.MOBILE -> apkCandidates.filter { !it.first.contains("-tv", ignoreCase = true) }
+                UpdateTarget.TV -> apkCandidates.filter { isTvApkName(it.first) }
+                UpdateTarget.MOBILE -> apkCandidates.filter { !isTvApkName(it.first) }
             }
 
             // Prefer release/universal APK over a debug APK if multiple APKs exist

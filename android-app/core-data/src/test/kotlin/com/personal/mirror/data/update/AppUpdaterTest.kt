@@ -115,4 +115,50 @@ class AppUpdaterTest {
         assertEquals("Mirror-v2.0.0-android-tv.apk", tv.apkName)
         assertEquals("https://github.com/ksaurav24/mirror/releases/download/v2.0.0/tv.apk", tv.apkUrl)
     }
+
+    @Test
+    fun parseReleaseJsonHandlesShortTvApkNamingAndMobileFirstOrdering() {
+        val json = """
+            {
+              "tag_name": "v0.3.1",
+              "name": "Mirror v0.3.1",
+              "assets": [
+                {
+                  "name": "Mirror-v0.3.1-android.apk",
+                  "browser_download_url": "https://github.com/ksaurav24/mirror/releases/download/v0.3.1/Mirror-v0.3.1-android.apk",
+                  "size": 16653460
+                },
+                {
+                  "name": "Mirror-v0.3.1-tv.apk",
+                  "browser_download_url": "https://github.com/ksaurav24/mirror/releases/download/v0.3.1/Mirror-v0.3.1-tv.apk",
+                  "size": 2545298
+                }
+              ]
+            }
+        """.trimIndent()
+
+        // Ensure mobile APK sorts lexicographically before TV APK so pre-v0.3.0 mobile updaters
+        // (which pick the first non-debug .apk in GitHub's sorted assets list) install Mobile.
+        assertTrue("Mirror-v0.3.1-android.apk" < "Mirror-v0.3.1-tv.apk")
+
+        val mobile = AppUpdater.parseReleaseJson(json, currentVersion = "0.3.0", target = UpdateTarget.MOBILE)
+        assertEquals("Mirror-v0.3.1-android.apk", mobile.apkName)
+
+        val tv = AppUpdater.parseReleaseJson(json, currentVersion = "0.3.0", target = UpdateTarget.TV)
+        assertEquals("Mirror-v0.3.1-tv.apk", tv.apkName)
+    }
+
+    @Test
+    fun isPackageCompatibleBlocksCrossTargetInstalls() {
+        assertTrue(AppUpdater.isPackageCompatible("com.personal.mirror", "com.personal.mirror"))
+        assertTrue(AppUpdater.isPackageCompatible("com.personal.mirror", "com.personal.mirror.debug"))
+        assertTrue(AppUpdater.isPackageCompatible("com.personal.mirror.tv", "com.personal.mirror.tv"))
+        assertTrue(AppUpdater.isPackageCompatible("com.personal.mirror.tv", "com.personal.mirror.tv.debug"))
+
+        // Mobile must never install the TV package, and TV must never install the Mobile package
+        assertFalse(AppUpdater.isPackageCompatible("com.personal.mirror.tv", "com.personal.mirror"))
+        assertFalse(AppUpdater.isPackageCompatible("com.personal.mirror.tv", "com.personal.mirror.debug"))
+        assertFalse(AppUpdater.isPackageCompatible("com.personal.mirror", "com.personal.mirror.tv"))
+        assertFalse(AppUpdater.isPackageCompatible("com.personal.mirror", "com.personal.mirror.tv.debug"))
+    }
 }
