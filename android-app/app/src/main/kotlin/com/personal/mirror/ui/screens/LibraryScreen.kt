@@ -342,19 +342,25 @@ private fun BookmarkCard(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(30.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
-                    .background(Color(0xB80B0B0D))
                     .clickable(onClick = onRemove),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.BookmarkRemove,
-                    contentDescription = "Remove bookmark",
-                    tint = MirrorColors.TextPrimary,
-                    modifier = Modifier.size(16.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xB80B0B0D)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BookmarkRemove,
+                        contentDescription = "Remove bookmark",
+                        tint = MirrorColors.TextPrimary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
         Spacer(Modifier.height(6.dp))

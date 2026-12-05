@@ -333,7 +333,7 @@ fun CastMiniBar(
                     if (onDismissError != null) {
                         IconButton(
                             onClick = onDismissError,
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
@@ -610,7 +610,7 @@ fun CastControlBottomSheet(
                             sheetErrorBanner = null
                             onClearInitialError()
                         },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,

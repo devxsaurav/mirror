@@ -253,19 +253,26 @@ fun ContinueWatchingCard(
                 }
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
-                        .background(Color(0xCC111116))
-                        .border(0.5.dp, Color(0x44F3F2EE), CircleShape)
                         .clickable(onClick = onOpenDetails),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Info,
-                        contentDescription = "Details for ${entry.title}",
-                        tint = MirrorColors.TextPrimary,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC111116))
+                            .border(0.5.dp, Color(0x44F3F2EE), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = "Details for ${entry.title}",
+                            tint = MirrorColors.TextPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
             Box(
@@ -679,7 +686,7 @@ fun UpdateBanner(
                     else -> {}
                 }
                 if (state !is UpdateState.Downloading) {
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Dismiss update banner",

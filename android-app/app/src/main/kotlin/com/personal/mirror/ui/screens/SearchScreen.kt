@@ -342,7 +342,7 @@ fun SearchScreen(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .size(28.dp)
+                                            .size(44.dp)
                                             .clip(CircleShape)
                                             .clickable { onDeleteSearch(item) },
                                         contentAlignment = Alignment.Center,
