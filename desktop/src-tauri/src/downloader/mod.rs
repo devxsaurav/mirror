@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,18 +13,34 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, RwLock, Semaphore};
 use url::Url;
 use uuid::Uuid;
 
 use crate::db::{AppDb, DownloadRecord};
-use crate::netmirror::{NetMirrorClient, Ott};
+use crate::netmirror::{NetMirrorClient, NetMirrorError, Ott};
 use crate::proxy::{ProxyState, StreamSession};
 
 const STREAM_UA: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
 const CONCURRENT_DOWNLOADS: usize = 2;
 const PARALLEL_SEGMENTS_PER_DOWNLOAD: usize = 8;
+const MAX_DOWNLOAD_TOKEN_REFRESHES: usize = 6;
+const MAX_CONSECUTIVE_REFRESH_FAILURES: usize = 2;
+pub const SESSION_EXPIRED_ERROR: &str = "Session expired · Verify to resume";
+
+pub fn needs_otp_verification(rec: &DownloadRecord) -> bool {
+    if rec.status != "paused" && rec.status != "failed" {
+        return false;
+    }
+    let e = rec.error.to_ascii_lowercase();
+    e.contains("session expired")
+        || e.contains("otp")
+        || e.contains("stream token expired")
+        || e.contains("no valid usertoken")
+        || e.contains("http 403")
+        || e.contains("http 410")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -222,6 +238,26 @@ impl DownloadManager {
         Ok(rec)
     }
 
+    /// Automatically resumes all downloads paused/failed due to an expired playback session
+    /// once the user completes OTP verification.
+    pub async fn resume_session_paused(self: &Arc<Self>, app: AppHandle) {
+        if find_ffmpeg().is_none() {
+            return;
+        }
+        let Ok(all) = self.db.list_downloads() else {
+            return;
+        };
+        for mut rec in all.into_iter().filter(needs_otp_verification) {
+            rec.status = "queued".into();
+            rec.error.clear();
+            rec.updated_at = Utc::now().timestamp();
+            if self.db.upsert_download(&rec).is_ok() {
+                let _ = app.emit("download-updated", &rec);
+                self.spawn_worker(app.clone(), rec, 3600.0).await;
+            }
+        }
+    }
+
     pub async fn cancel(&self, app: &AppHandle, id: &str) {
         if let Some(tx) = self.controls.lock().await.get(id) {
             let _ = tx.send(ControlSignal::Cancel);
@@ -315,8 +351,8 @@ impl DownloadManager {
                 Some(t) => t,
                 None => {
                     mgr.controls.lock().await.remove(&rec_task.id);
-                    rec_task.status = "failed".into();
-                    rec_task.error = "OTP login required before downloading.".into();
+                    rec_task.status = "paused".into();
+                    rec_task.error = SESSION_EXPIRED_ERROR.into();
                     rec_task.updated_at = Utc::now().timestamp();
                     let _ = mgr.db.upsert_download(&rec_task);
                     let _ = app.emit("download-updated", &rec_task);
@@ -326,6 +362,15 @@ impl DownloadManager {
 
             let resolved = match mgr.client.resolve(ott, &rec_task.content_id, &token).await {
                 Ok(r) => r,
+                Err(NetMirrorError::NoToken) => {
+                    mgr.controls.lock().await.remove(&rec_task.id);
+                    rec_task.status = "paused".into();
+                    rec_task.error = SESSION_EXPIRED_ERROR.into();
+                    rec_task.updated_at = Utc::now().timestamp();
+                    let _ = mgr.db.upsert_download(&rec_task);
+                    let _ = app.emit("download-updated", &rec_task);
+                    return;
+                }
                 Err(e) => {
                     mgr.controls.lock().await.remove(&rec_task.id);
                     rec_task.status = "failed".into();
@@ -374,6 +419,14 @@ impl DownloadManager {
                     let _ = mgr.db.upsert_download(&rec_task);
                     let _ = app.emit("download-updated", &rec_task);
                 }
+                DownloadOutcome::SessionExpired => {
+                    // Keep staging directory intact so verifying OTP resumes right where it stopped
+                    rec_task.status = "paused".into();
+                    rec_task.error = SESSION_EXPIRED_ERROR.into();
+                    rec_task.updated_at = Utc::now().timestamp();
+                    let _ = mgr.db.upsert_download(&rec_task);
+                    let _ = app.emit("download-updated", &rec_task);
+                }
                 DownloadOutcome::Cancelled => {
                     let stage = staging_dir_for(&rec_task.file_path, &rec_task.id);
                     let _ = tokio::fs::remove_dir_all(&stage).await;
@@ -399,8 +452,24 @@ impl DownloadManager {
 enum DownloadOutcome {
     Completed,
     Paused,
+    SessionExpired,
     Cancelled,
     Failed(String),
+}
+
+#[derive(Debug, Clone)]
+enum FetchErr {
+    TokenExpired(u16),
+    Other(String),
+}
+
+impl std::fmt::Display for FetchErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FetchErr::TokenExpired(code) => write!(f, "HTTP {code}"),
+            FetchErr::Other(s) => write!(f, "{s}"),
+        }
+    }
 }
 
 async fn wait_for_stop(rx: &mut tokio::sync::watch::Receiver<ControlSignal>) {
@@ -587,7 +656,7 @@ async fn fetch_playlist_text(
     client: &NetMirrorClient,
     url: &str,
     referer: &str,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), FetchErr> {
     let resp = client
         .http_client()
         .get(url)
@@ -595,18 +664,144 @@ async fn fetch_playlist_text(
         .header(USER_AGENT, STREAM_UA)
         .send()
         .await
-        .map_err(|e| format!("playlist request failed: {e}"))?;
+        .map_err(|e| FetchErr::Other(format!("playlist request failed: {e}")))?;
 
     let status = resp.status();
     let final_url = resp.url().to_string();
+    if status.as_u16() == 403 || status.as_u16() == 410 || status.as_u16() == 401 {
+        return Err(FetchErr::TokenExpired(status.as_u16()));
+    }
     if !status.is_success() {
-        return Err(format!("playlist HTTP {status}"));
+        return Err(FetchErr::Other(format!("playlist HTTP {status}")));
     }
     let text = resp
         .text()
         .await
-        .map_err(|e| format!("playlist read failed: {e}"))?;
+        .map_err(|e| FetchErr::Other(format!("playlist read failed: {e}")))?;
     Ok((text, final_url))
+}
+
+struct ResolvedSegmentPlan {
+    video_segs: Vec<String>,
+    audio_segs: Vec<String>,
+    referer: String,
+    needs_ffmpeg_fallback: bool,
+}
+
+async fn resolve_segment_plan(
+    mgr: &Arc<DownloadManager>,
+    ott: Ott,
+    content_id: &str,
+    audio_lang: &str,
+    initial_master: Option<(&str, &str)>,
+) -> Result<ResolvedSegmentPlan, DownloadOutcome> {
+    for attempt in 0..2 {
+        let (master_url, referer) = if attempt == 0 {
+            if let Some((u, r)) = initial_master {
+                (u.to_string(), r.to_string())
+            } else {
+                let token = mgr
+                    .db
+                    .get_token()
+                    .ok()
+                    .flatten()
+                    .ok_or(DownloadOutcome::SessionExpired)?;
+                let resolved = mgr
+                    .client
+                    .resolve(ott, content_id, &token)
+                    .await
+                    .map_err(|e| match e {
+                        NetMirrorError::NoToken => DownloadOutcome::SessionExpired,
+                        other => DownloadOutcome::Failed(format!("Stream resolve failed: {other}")),
+                    })?;
+                (resolved.url, resolved.referer)
+            }
+        } else {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let token = mgr
+                .db
+                .get_token()
+                .ok()
+                .flatten()
+                .ok_or(DownloadOutcome::SessionExpired)?;
+            let resolved = mgr
+                .client
+                .resolve(ott, content_id, &token)
+                .await
+                .map_err(|e| match e {
+                    NetMirrorError::NoToken => DownloadOutcome::SessionExpired,
+                    other => DownloadOutcome::Failed(format!("Stream resolve failed: {other}")),
+                })?;
+            (resolved.url, resolved.referer)
+        };
+
+        let (master_text, master_final) = match fetch_playlist_text(&mgr.client, &master_url, &referer).await {
+            Ok(v) => v,
+            Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
+            Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
+            Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
+        };
+
+        let Some(variants) = select_hls_variants(&master_text, &master_final, audio_lang) else {
+            return Ok(ResolvedSegmentPlan {
+                video_segs: Vec::new(),
+                audio_segs: Vec::new(),
+                referer,
+                needs_ffmpeg_fallback: true,
+            });
+        };
+
+        let (video_m3u8, video_final) = match fetch_playlist_text(&mgr.client, &variants.video_url, &referer).await {
+            Ok(v) => v,
+            Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
+            Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
+            Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
+        };
+
+        if video_m3u8.contains("#EXT-X-KEY:") || video_m3u8.contains("#EXT-X-MAP:") {
+            return Ok(ResolvedSegmentPlan {
+                video_segs: Vec::new(),
+                audio_segs: Vec::new(),
+                referer,
+                needs_ffmpeg_fallback: true,
+            });
+        }
+
+        let video_segs = parse_media_segments(&video_m3u8, &video_final);
+        if video_segs.is_empty() {
+            return Err(DownloadOutcome::Failed("No video segments found in stream".into()));
+        }
+
+        let audio_segs = if let Some(ref aurl) = variants.audio_url {
+            match fetch_playlist_text(&mgr.client, aurl, &referer).await {
+                Ok((atext, afinal)) => {
+                    if atext.contains("#EXT-X-KEY:") || atext.contains("#EXT-X-MAP:") {
+                        return Ok(ResolvedSegmentPlan {
+                            video_segs: Vec::new(),
+                            audio_segs: Vec::new(),
+                            referer,
+                            needs_ffmpeg_fallback: true,
+                        });
+                    }
+                    parse_media_segments(&atext, &afinal)
+                }
+                Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
+                Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
+                Err(FetchErr::Other(_)) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+
+        return Ok(ResolvedSegmentPlan {
+            video_segs,
+            audio_segs,
+            referer,
+            needs_ffmpeg_fallback: false,
+        });
+    }
+
+    Err(DownloadOutcome::SessionExpired)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -621,54 +816,41 @@ async fn run_parallel_hls_download(
     dur_hint: f64,
     ctrl_rx: &mut tokio::sync::watch::Receiver<ControlSignal>,
 ) -> DownloadOutcome {
-    let (master_text, master_final) = match fetch_playlist_text(&mgr.client, master_url, referer).await {
-        Ok(v) => v,
-        Err(e) => return DownloadOutcome::Failed(e),
+    let plan = match resolve_segment_plan(
+        mgr,
+        ott,
+        &rec_task.content_id,
+        &rec_task.audio_lang,
+        Some((master_url, referer)),
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(outcome) => return outcome,
     };
 
-    let Some(variants) = select_hls_variants(&master_text, &master_final, &rec_task.audio_lang) else {
-        return run_proxy_ffmpeg_fallback(mgr, app, ffmpeg, ott, master_url, referer, rec_task, dur_hint, ctrl_rx).await;
-    };
-
-    let (video_m3u8, video_final) = match fetch_playlist_text(&mgr.client, &variants.video_url, referer).await {
-        Ok(v) => v,
-        Err(e) => return DownloadOutcome::Failed(e),
-    };
-
-    // Fallback to FFmpeg proxy path if stream uses HLS AES encryption or fMP4 init map
-    if video_m3u8.contains("#EXT-X-KEY:") || video_m3u8.contains("#EXT-X-MAP:") {
-        return run_proxy_ffmpeg_fallback(mgr, app, ffmpeg, ott, master_url, referer, rec_task, dur_hint, ctrl_rx).await;
+    if plan.needs_ffmpeg_fallback {
+        return run_proxy_ffmpeg_fallback(
+            mgr, app, ffmpeg, ott, master_url, &plan.referer, rec_task, dur_hint, ctrl_rx,
+        )
+        .await;
     }
 
-    let video_segs = parse_media_segments(&video_m3u8, &video_final);
-    if video_segs.is_empty() {
-        return DownloadOutcome::Failed("No video segments found in stream".into());
-    }
-
-    let audio_segs = if let Some(ref aurl) = variants.audio_url {
-        match fetch_playlist_text(&mgr.client, aurl, referer).await {
-            Ok((atext, afinal)) => {
-                if atext.contains("#EXT-X-KEY:") || atext.contains("#EXT-X-MAP:") {
-                    return run_proxy_ffmpeg_fallback(mgr, app, ffmpeg, ott, master_url, referer, rec_task, dur_hint, ctrl_rx).await;
-                }
-                parse_media_segments(&atext, &afinal)
-            }
-            Err(_) => Vec::new(),
-        }
-    } else {
-        Vec::new()
-    };
+    let video_segs = plan.video_segs;
+    let audio_segs = plan.audio_segs;
+    let initial_referer = plan.referer;
 
     let stage_dir = staging_dir_for(&rec_task.file_path, &rec_task.id);
     if let Err(e) = tokio::fs::create_dir_all(&stage_dir).await {
         return DownloadOutcome::Failed(format!("failed to create staging folder: {e}"));
     }
 
-    // Build segment download jobs (video + optional audio)
+    // Build segment download jobs (video + optional audio) indexed so mid-download refreshes update URLs in-place
     struct SegJob {
-        url: String,
+        idx: usize,
         dest: PathBuf,
     }
+    let mut initial_urls = Vec::with_capacity(video_segs.len() + audio_segs.len());
     let mut jobs = Vec::with_capacity(video_segs.len() + audio_segs.len());
     let mut video_files = Vec::with_capacity(video_segs.len());
     let mut audio_files = Vec::with_capacity(audio_segs.len());
@@ -677,13 +859,17 @@ async fn run_parallel_hls_download(
         let name = format!("v_{idx:05}.ts");
         let dest = stage_dir.join(&name);
         video_files.push(name);
-        jobs.push(SegJob { url: u, dest });
+        let job_idx = initial_urls.len();
+        initial_urls.push(u);
+        jobs.push(SegJob { idx: job_idx, dest });
     }
     for (idx, u) in audio_segs.into_iter().enumerate() {
         let name = format!("a_{idx:05}.ts");
         let dest = stage_dir.join(&name);
         audio_files.push(name);
-        jobs.push(SegJob { url: u, dest });
+        let job_idx = initial_urls.len();
+        initial_urls.push(u);
+        jobs.push(SegJob { idx: job_idx, dest });
     }
 
     let total_segs = jobs.len().max(1);
@@ -715,16 +901,33 @@ async fn run_parallel_hls_download(
         let _ = app.emit("download-updated", &*rec_task);
     }
 
-    let ref_owned = referer.to_string();
+    let shared_urls = Arc::new(RwLock::new(initial_urls));
+    let shared_referer = Arc::new(RwLock::new(initial_referer));
+    let refresh_epoch = Arc::new(AtomicUsize::new(0));
+    let total_refreshes = Arc::new(AtomicUsize::new(0));
+    let consecutive_refresh_failures = Arc::new(AtomicUsize::new(0));
+    let refresh_lock = Arc::new(Mutex::new(()));
+    let session_expired_flag = Arc::new(AtomicBool::new(false));
     let rec_snapshot = Arc::new(Mutex::new(rec_task.clone()));
     let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let ctrl_for_stream = ctrl_rx.clone();
+    let content_id_owned = rec_task.content_id.clone();
+    let audio_lang_owned = rec_task.audio_lang.clone();
 
-    // Download segments concurrently (8 parallel HTTP/2 requests) with instant pause/cancel checks
+    // Download segments concurrently (8 parallel HTTP/2 requests) with deduplicated mid-download token refresh
     let mut work = stream::iter(pending_jobs)
         .map(|job| {
+            let mgr_c = Arc::clone(mgr);
             let client = mgr.client.stream_client().clone();
-            let referer = ref_owned.clone();
+            let urls_arc = Arc::clone(&shared_urls);
+            let ref_arc = Arc::clone(&shared_referer);
+            let epoch_arc = Arc::clone(&refresh_epoch);
+            let total_ref_arc = Arc::clone(&total_refreshes);
+            let consec_ref_arc = Arc::clone(&consecutive_refresh_failures);
+            let ref_lock = Arc::clone(&refresh_lock);
+            let expired_flag = Arc::clone(&session_expired_flag);
+            let content_id = content_id_owned.clone();
+            let audio_lang = audio_lang_owned.clone();
             let ctrl = ctrl_for_stream.clone();
             let completed = Arc::clone(&completed_segs);
             let bytes = Arc::clone(&bytes_total);
@@ -738,24 +941,39 @@ async fn run_parallel_hls_download(
                 if *ctrl.borrow() != ControlSignal::Run {
                     return;
                 }
-                if first_err.lock().await.is_some() {
+                if expired_flag.load(Ordering::Relaxed) || first_err.lock().await.is_some() {
                     return;
                 }
 
                 let mut last_err = String::new();
-                for attempt in 0..3 {
+                let mut io_attempts = 0usize;
+                while io_attempts < 3 {
                     if *ctrl.borrow() != ControlSignal::Run {
                         return;
                     }
-                    match fetch_segment_to_file(&client, &job.url, &referer, &job.dest).await {
+                    if expired_flag.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let epoch_before = epoch_arc.load(Ordering::Acquire);
+                    let seg_url = urls_arc
+                        .read()
+                        .await
+                        .get(job.idx)
+                        .cloned()
+                        .unwrap_or_default();
+                    let referer = ref_arc.read().await.clone();
+
+                    match fetch_segment_to_file(&client, &seg_url, &referer, &job.dest).await {
                         Ok(sz) => {
+                            consec_ref_arc.store(0, Ordering::Release);
                             let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
                             let total_b = bytes.fetch_add(sz, Ordering::Relaxed) + sz;
                             let mut guard = last_emit.lock().await;
                             if done == total_segs || guard.elapsed() >= Duration::from_millis(250) {
                                 *guard = Instant::now();
                                 drop(guard);
-                                let pct = ((done as f64 / total_segs as f64) * 95.0).clamp(1.0, 95.0);
+                                let pct =
+                                    ((done as f64 / total_segs as f64) * 95.0).clamp(1.0, 95.0);
                                 let mut r = rec_arc.lock().await;
                                 r.progress = pct;
                                 r.bytes_written = total_b;
@@ -765,10 +983,68 @@ async fn run_parallel_hls_download(
                             }
                             return;
                         }
-                        Err(e) => {
+                        Err(FetchErr::TokenExpired(_)) => {
+                            let mut refreshed = false;
+                            {
+                                let _guard = ref_lock.lock().await;
+                                if epoch_arc.load(Ordering::Acquire) != epoch_before {
+                                    refreshed = true;
+                                } else if total_ref_arc.load(Ordering::Relaxed)
+                                    < MAX_DOWNLOAD_TOKEN_REFRESHES
+                                    && consec_ref_arc.load(Ordering::Relaxed)
+                                        < MAX_CONSECUTIVE_REFRESH_FAILURES
+                                {
+                                    total_ref_arc.fetch_add(1, Ordering::Relaxed);
+                                    consec_ref_arc.fetch_add(1, Ordering::Relaxed);
+                                    match resolve_segment_plan(
+                                        &mgr_c,
+                                        ott,
+                                        &content_id,
+                                        &audio_lang,
+                                        None,
+                                    )
+                                    .await
+                                    {
+                                        Ok(fresh) if !fresh.needs_ffmpeg_fallback => {
+                                            let mut combined = Vec::with_capacity(
+                                                fresh.video_segs.len() + fresh.audio_segs.len(),
+                                            );
+                                            combined.extend(fresh.video_segs);
+                                            combined.extend(fresh.audio_segs);
+                                            if !combined.is_empty() {
+                                                *urls_arc.write().await = combined;
+                                            }
+                                            if !fresh.referer.is_empty() {
+                                                *ref_arc.write().await = fresh.referer;
+                                            }
+                                            epoch_arc.fetch_add(1, Ordering::Release);
+                                            refreshed = true;
+                                        }
+                                        Err(DownloadOutcome::SessionExpired) => {
+                                            expired_flag.store(true, Ordering::Release);
+                                            return;
+                                        }
+                                        _ => {
+                                            expired_flag.store(true, Ordering::Release);
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                            if !refreshed {
+                                expired_flag.store(true, Ordering::Release);
+                                return;
+                            }
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                        Err(FetchErr::Other(e)) => {
                             last_err = e;
-                            if attempt < 2 {
-                                tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
+                            io_attempts += 1;
+                            if io_attempts < 3 {
+                                tokio::time::sleep(Duration::from_millis(
+                                    250 * io_attempts as u64,
+                                ))
+                                .await;
                             }
                         }
                     }
@@ -806,6 +1082,10 @@ async fn run_parallel_hls_download(
         ControlSignal::Pause => return DownloadOutcome::Paused,
         ControlSignal::Cancel => return DownloadOutcome::Cancelled,
         ControlSignal::Run => {}
+    }
+
+    if session_expired_flag.load(Ordering::Acquire) {
+        return DownloadOutcome::SessionExpired;
     }
 
     if let Some(err) = first_error.lock().await.clone() {
@@ -920,27 +1200,34 @@ async fn fetch_segment_to_file(
     url: &str,
     referer: &str,
     dest: &Path,
-) -> Result<u64, String> {
+) -> Result<u64, FetchErr> {
     let resp = client
         .get(url)
         .header(REFERER, referer)
         .header(USER_AGENT, STREAM_UA)
         .send()
         .await
-        .map_err(|e| format!("http error: {e}"))?;
+        .map_err(|e| FetchErr::Other(format!("http error: {e}")))?;
 
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status()));
+    let status = resp.status();
+    if status.as_u16() == 403 || status.as_u16() == 410 || status.as_u16() == 401 {
+        return Err(FetchErr::TokenExpired(status.as_u16()));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("read error: {e}"))?;
+    if !status.is_success() {
+        return Err(FetchErr::Other(format!("HTTP {status}")));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| FetchErr::Other(format!("read error: {e}")))?;
     let len = bytes.len() as u64;
     let tmp = dest.with_extension("part");
     tokio::fs::write(&tmp, &bytes)
         .await
-        .map_err(|e| format!("disk write error: {e}"))?;
+        .map_err(|e| FetchErr::Other(format!("disk write error: {e}")))?;
     tokio::fs::rename(&tmp, dest)
         .await
-        .map_err(|e| format!("rename error: {e}"))?;
+        .map_err(|e| FetchErr::Other(format!("rename error: {e}")))?;
     Ok(len)
 }
 
