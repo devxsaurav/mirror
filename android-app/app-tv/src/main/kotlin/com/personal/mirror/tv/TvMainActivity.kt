@@ -433,18 +433,20 @@ private fun TvRoot() {
         withFrameNanos { }
         val entry = contentEntryFocusRequesters[currentDest]
         val ok = if (preferRestore) {
-            runCatching { contentGroupFocusRequester.requestFocus() }.isSuccess ||
-                runCatching { entry?.requestFocus() }.isSuccess
+            runCatching { contentGroupFocusRequester.requestFocus(FocusDirection.Enter) }.getOrDefault(false) ||
+                runCatching { entry?.requestFocus(FocusDirection.Enter) == true }.getOrDefault(false)
         } else {
-            runCatching { entry?.requestFocus() }.isSuccess ||
-                runCatching { contentGroupFocusRequester.requestFocus() }.isSuccess
+            runCatching { entry?.requestFocus(FocusDirection.Enter) == true }.getOrDefault(false) ||
+                runCatching { contentGroupFocusRequester.requestFocus(FocusDirection.Enter) }.getOrDefault(false)
         }
         if (!ok) {
             // If entryFocusRequester was scrolled off-screen inside a LazyColumn, scroll back to top and focus it.
             activeScrollToTop?.invoke()
             withFrameNanos { }
-            runCatching { entry?.requestFocus() }
-                .onFailure { runCatching { contentGroupFocusRequester.requestFocus() } }
+            val focusedEntry = runCatching { entry?.requestFocus(FocusDirection.Enter) == true }.getOrDefault(false)
+            if (!focusedEntry) {
+                runCatching { contentGroupFocusRequester.requestFocus(FocusDirection.Enter) }
+            }
         }
     }
 
@@ -495,7 +497,6 @@ private fun TvRoot() {
         }
     }
 
-    val activeEntryRequester = contentEntryFocusRequesters[currentDest] ?: FocusRequester.Default
     // IMPORTANT: Never write `canFocus = true` in an ancestor focusProperties block — that overrides
     // `canFocus = false` on descendant LazyColumn/LazyRow/focusGroup nodes and turns scroll containers
     // into focus black holes! Only block focus when the Detail overlay is open, and place it outside
@@ -538,12 +539,17 @@ private fun TvRoot() {
         ) {
             // Key the focusRestorer group per destination so switching tabs cleanly detaches
             // the previous tab's FocusRestorerNode and releases its pinned-child handles.
+            // Never pass a lazy item's entryFocusRequester as fallback: once item 0 scrolls
+            // off-screen (e.g. Prime Video series rows below the hero/movie rows), Compose's
+            // FocusRestorerNode.onEnter invokes fallback.requestFocus() outside runCatching and
+            // crashes with "FocusRequester is not initialized". Default fallback lets Compose
+            // focus the nearest visible child at the current scroll position cleanly.
             key(currentDest) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .focusRequester(contentGroupFocusRequester)
-                        .focusRestorer(fallback = activeEntryRequester)
+                        .focusRestorer()
                         .focusGroup(),
                 ) {
                     when (currentDest) {
@@ -994,7 +1000,7 @@ private fun TvNavigationRail(
                         if (requestedFocusDirection == FocusDirection.Left) {
                             val target = focusRequesters[current]
                             if (target != null) {
-                                target.requestFocus()
+                                runCatching { target.requestFocus() }
                             }
                         }
                     }

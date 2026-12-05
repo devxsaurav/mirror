@@ -12,6 +12,10 @@ All notable changes to **Mirror** (Desktop, Android Mobile, and Android TV) are 
 - **Playback Stall Watchdog & Recovery Actions:** Improved desktop playback stall detection and recovery handling in `VideoPlayer.tsx` and `App.tsx`.
 - **Linux H.264 Codec Detection:** Hardened GStreamer MP4/H.264/AAC plugin detection in `desktop/src-tauri/src/deps/mod.rs`.
 
+### Android TV Scrolled Focus & Prime Video Back Fix
+- **Fixed `IllegalStateException: FocusRequester is not initialized` on Scrolled Prime Video Rows:** Removed the off-screen lazy item `fallback = activeEntryRequester` from the content `.focusRestorer()` container in `TvMainActivity` so returning from Prime Video series detail screens or re-entering scrolled Home/Search/Settings content from the sidebar rail focuses the nearest visible row instead of crashing or jumping back to the top hero row.
+- **Defensive Focus & LazyRow Key Guards:** Checked the `Boolean` result of `requestFocus(FocusDirection.Enter)` in `focusActiveContent`, wrapped sidebar rail `onEnter` focus requests in `runCatching`, indexed season/episode `LazyRow` keys in `TvDetailScreen` against duplicate upstream IDs, and added a Robolectric Compose UI regression test in `TvNavigationTest`.
+
 ---
 
 ## [v0.3.2] - 2026-12-05

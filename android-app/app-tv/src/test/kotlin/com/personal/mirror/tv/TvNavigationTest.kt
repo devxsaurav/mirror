@@ -531,4 +531,37 @@ class TvNavigationTest {
         rule.waitForIdle()
         rule.onNodeWithContentDescription("Home").assertIsFocused()
     }
+
+    @Test
+    fun reenteringScrolledContentFromRailDoesNotCrashWhenEntryItemIsOffScreen() {
+        rule.waitForIdle()
+
+        // Enter Settings and scroll far down so item 0 ("Sign In" / "Refresh Session",
+        // which holds entryFocusRequester) is disposed off-screen.
+        rule.onNodeWithContentDescription("Settings").requestFocus()
+        rule.waitForIdle()
+        press(Key.DirectionCenter)
+        repeat(16) {
+            press(Key.DirectionDown)
+        }
+        assertTrue(
+            "Settings should still have focus near the bottom of the list, got ${focusedSummary()}",
+            focusedSummary().isNotEmpty(),
+        )
+
+        // Back moves focus into the Settings rail item while entryFocusRequester is uninitialized.
+        rule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Settings").assertIsFocused()
+
+        // Pressing Right enters contentGroupFocusRequester while item 0 is off-screen.
+        // With `.focusRestorer(fallback = activeEntryRequester)`, FocusRestorerNode.onEnter
+        // throws `IllegalStateException: FocusRequester is not initialized`.
+        press(Key.DirectionRight)
+        val afterRight = focusedSummary()
+        assertTrue(
+            "DPAD_RIGHT from rail into scrolled content must focus a visible item without crashing, got $afterRight",
+            afterRight.isNotEmpty() && afterRight.none { it == "Settings|Settings" },
+        )
+    }
 }

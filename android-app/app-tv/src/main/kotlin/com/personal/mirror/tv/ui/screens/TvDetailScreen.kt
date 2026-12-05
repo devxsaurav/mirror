@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -574,7 +573,7 @@ fun TvDetailScreen(
                             .focusRestorer()
                             .focusGroup(),
                     ) {
-                        items(d.seasons, key = { it.id }) { season ->
+                        itemsIndexed(d.seasons, key = { idx, season -> "season_${idx}_${season.id}" }) { _, season ->
                             val chipLabel = if (season.episodeCount > 0) {
                                 "${season.label} (${season.episodeCount})"
                             } else {
@@ -616,7 +615,7 @@ fun TvDetailScreen(
                                     .focusRestorer()
                                     .focusGroup(),
                             ) {
-                                items(episodes, key = { it.id }) { ep ->
+                                itemsIndexed(episodes, key = { idx, ep -> "ep_${idx}_${ep.id}" }) { _, ep ->
                                     val prog = epProgressMap[ep.id]
                                     TvEpisodeCard(
                                         episode = ep,
