@@ -29,7 +29,7 @@ Native Android multi-module Kotlin workspace producing both **Mirror Mobile** (`
   - Lossless MP4 transmuxing via `media3-transformer` exported directly to the public `Movies/Mirror` directory.
   - Automatic pause/resume across network changes, Wi-Fi-only constraints, and process restarts, plus mid-download token refresh and whole-season batch enqueueing.
 - **Full-Screen Settings Hub & In-App OTP:** Dedicated Settings hub with organized sub-pages on Mobile (and grouped D-pad Settings + QR/keypad OTP dialog on TV), plus configurable Base URL, `x-requested-with`, and `Referer` overrides.
-- **GitHub Releases Auto-Updater:** Checks [GitHub Releases](https://github.com/ksaurav24/mirror/releases) for new Mobile or TV APK builds, downloads them in-app with live progress, and launches Android's package installer. Automatic checks can be disabled anytime in **Settings → App Updates**.
+- **GitHub Releases Auto-Updater:** Checks [GitHub Releases](https://github.com/devxsaurav/mirror/releases) for new Mobile or TV APK builds, downloads them in-app with live progress, and launches Android's package installer. Automatic checks can be disabled anytime in **Settings → App Updates**.
 
 > **Third-Party API Notice:** This directory contains only the native Android APK client. All catalog and media APIs are third-party services outside our control; we are not responsible for their availability or content.
 

@@ -782,7 +782,7 @@ export function SettingsView({
                                     : "Open GitHub Releases to download"
                                 : updateInfo
                                   ? "Up to date with GitHub Releases"
-                                  : "Source: github.com/ksaurav24/mirror"}
+                                  : "Source: github.com/devxsaurav/mirror"}
                       </div>
                     </div>
                     {installedUpdate?.needsRestart ? (

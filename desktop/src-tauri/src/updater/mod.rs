@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
-pub const GITHUB_REPO: &str = "ksaurav24/mirror";
+pub const GITHUB_REPO: &str = "devxsaurav/mirror";
 
 #[derive(Debug, Default)]
 pub struct PendingUpdateState {
