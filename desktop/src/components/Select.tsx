@@ -196,7 +196,7 @@ export function Select({
                 <span className="truncate flex items-center gap-2 min-w-0">
                   <span className="truncate">{opt.label}</span>
                   {opt.hint && (
-                    <span className="font-mono-num text-[11px] text-[#6d6d7b] shrink-0">
+                    <span className="font-mono-num text-[11px] text-[#858593] shrink-0">
                       {opt.hint}
                     </span>
                   )}

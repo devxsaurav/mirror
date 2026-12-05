@@ -900,7 +900,7 @@ export function TitleDetailView({
             <aside className="rounded-xl bg-[#0e0e13]/92 border border-white/[0.08] p-4 space-y-2.5 text-[12.5px]">
               {detail.langs.length > 0 && (
                 <div>
-                  <span className="text-[#636370] block mb-0.5">Audio</span>
+                  <span className="text-[#858593] block mb-0.5">Audio</span>
                   <span className="text-[#d4d4dc]">
                     {detail.langs.map((l) => l.label).join(", ")}
                   </span>
@@ -908,7 +908,7 @@ export function TitleDetailView({
               )}
               {detail.moreDetails.slice(0, 4).map((d) => (
                 <div key={d.key}>
-                  <span className="text-[#636370] block mb-0.5">{d.key}</span>
+                  <span className="text-[#858593] block mb-0.5">{d.key}</span>
                   <span className="text-[#d4d4dc] line-clamp-2">{d.value}</span>
                 </div>
               ))}
@@ -926,7 +926,7 @@ export function TitleDetailView({
                 <h2 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
                   Episodes
                 </h2>
-                <span className="font-mono-num text-[12px] text-[#5c5c69]">
+                <span className="font-mono-num text-[12px] text-[#858593]">
                   {episodes.length}
                 </span>
               </div>
@@ -1069,7 +1069,7 @@ export function TitleDetailView({
 
                       <div className="flex items-center gap-1.5 shrink-0">
                         {ep.runtime && (
-                          <span className="font-mono-num text-[11.5px] text-[#636370] mr-2">
+                          <span className="font-mono-num text-[11.5px] text-[#858593] mr-2">
                             {ep.runtime}
                           </span>
                         )}
@@ -1077,7 +1077,7 @@ export function TitleDetailView({
                           type="button"
                           title={epProg?.completed ? "Mark as unwatched" : "Mark as watched"}
                           onClick={() => handleToggleEpisodeWatched(ep, idx)}
-                          className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.08] text-[#636370] hover:text-emerald-300 flex items-center justify-center cursor-pointer"
+                          className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.08] text-[#858593] hover:text-emerald-300 flex items-center justify-center cursor-pointer"
                         >
                           {epProg?.completed ? (
                             <CheckCircle2 className="h-4 w-4 text-emerald-400" />
@@ -1218,7 +1218,7 @@ export function TitleDetailView({
                   disabled={loadingSeason}
                   className="btn-press h-9 px-4 rounded-lg bg-[#111115] hover:bg-[#18181f] border border-white/[0.08] text-[13px] font-medium text-[#e4e4ec] cursor-pointer disabled:opacity-50"
                 >
-                  {loadingSeason ? "Loading..." : "Load more episodes"}
+                  {loadingSeason ? "Loading…" : "Load more episodes"}
                 </button>
               </div>
             )}
@@ -1241,7 +1241,7 @@ export function TitleDetailView({
                         alt={c.name}
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center text-[20px] font-display text-[#5c5c69]">
+                      <div className="w-full h-full flex items-center justify-center text-[20px] font-display text-[#858593]">
                         {c.name.slice(0, 1)}
                       </div>
                     )}
@@ -1250,7 +1250,7 @@ export function TitleDetailView({
                     {c.name}
                   </p>
                   {c.character && (
-                    <p className="text-[11px] text-[#636370] truncate">
+                    <p className="text-[11px] text-[#858593] truncate">
                       {c.character}
                     </p>
                   )}

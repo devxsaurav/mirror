@@ -1,6 +1,7 @@
 import {
   Download,
   HardDrive,
+  KeyRound,
   Loader2,
   Pause,
   Play,
@@ -36,6 +37,20 @@ interface DownloadsViewProps {
   onResume: (id: string) => void;
   onCancel: (id: string) => void;
   onDelete: (id: string) => void;
+  onOpenOtp: () => void;
+}
+
+function downloadNeedsOtp(d: DownloadRecord): boolean {
+  if (d.status !== "paused" && d.status !== "failed") return false;
+  const err = (d.error || "").toLowerCase();
+  return (
+    err.includes("session expired") ||
+    err.includes("otp") ||
+    err.includes("stream token expired") ||
+    err.includes("no valid usertoken") ||
+    err.includes("http 403") ||
+    err.includes("http 410")
+  );
 }
 
 function parseEpisodeSortKey(epLabel: string): [number, number] {
@@ -62,7 +77,9 @@ export function DownloadsView({
   onResume,
   onCancel,
   onDelete,
+  onOpenOtp,
 }: DownloadsViewProps) {
+  const otpPausedCount = downloads.filter(downloadNeedsOtp).length;
   const activeQueue = downloads.filter(
     (d) => d.status === "queued" || d.status === "downloading" || d.status === "paused",
   );
@@ -126,7 +143,7 @@ export function DownloadsView({
           <h1 className="font-display text-[22px] font-semibold text-[#f4f4f6]">
             Downloads
           </h1>
-          <span className="font-mono-num text-[12.5px] text-[#5c5c69]">
+          <span className="font-mono-num text-[12.5px] text-[#858593]">
             {playableDownloads.length} ready
             {totalBytes > 0 ? ` · ${formatBytes(totalBytes)}` : ""}
           </span>
@@ -182,7 +199,35 @@ export function DownloadsView({
             className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[12.5px] font-medium text-[#f4f4f6] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${checkingOnline ? "animate-spin" : ""}`} />
-            <span>{checkingOnline ? "Checking..." : "Retry connection"}</span>
+            <span>{checkingOnline ? "Checking…" : "Retry connection"}</span>
+          </button>
+        </div>
+      )}
+
+      {otpPausedCount > 0 && !isOffline && (
+        <div className="p-4 rounded-xl bg-amber-500/[0.08] border border-amber-500/25 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-9 w-9 rounded-lg bg-amber-500/15 border border-amber-500/25 flex items-center justify-center shrink-0">
+              <KeyRound className="h-4 w-4 text-amber-300" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[13.5px] font-medium text-[#f4f4f6]">
+                Playback session expired
+              </p>
+              <p className="text-[12px] text-[#9b9ba8]">
+                {otpPausedCount === 1
+                  ? "Verify once to resume your paused download automatically."
+                  : `Verify once to resume all ${otpPausedCount} paused downloads automatically.`}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenOtp}
+            className="btn-press h-8.5 px-3.5 rounded-lg bg-[#e5a93c] hover:bg-[#eab54f] text-[#08080a] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span>Verify &amp; Resume</span>
           </button>
         </div>
       )}
@@ -190,7 +235,7 @@ export function DownloadsView({
       {downloads.length === 0 ? (
         <div className="py-24 flex flex-col items-center gap-3 text-center">
           <div className="h-11 w-11 rounded-xl bg-[#111115] border border-white/[0.07] flex items-center justify-center">
-            <Download className="h-4.5 w-4.5 text-[#636370]" />
+            <Download className="h-4.5 w-4.5 text-[#858593]" />
           </div>
           <p className="text-[13.5px] text-[#8a8a98]">
             {isOffline
@@ -215,6 +260,7 @@ export function DownloadsView({
                 onResume={onResume}
                 onCancel={onCancel}
                 onDelete={onDelete}
+                onOpenOtp={onOpenOtp}
               />
             </section>
           )}
@@ -234,6 +280,7 @@ export function DownloadsView({
                 onResume={onResume}
                 onCancel={onCancel}
                 onDelete={onDelete}
+                onOpenOtp={onOpenOtp}
               />
             </section>
           )}
@@ -253,6 +300,7 @@ function DownloadList({
   onResume,
   onCancel,
   onDelete,
+  onOpenOtp,
 }: {
   items: DownloadRecord[];
   progressByKey: Map<string, WatchProgress>;
@@ -263,10 +311,12 @@ function DownloadList({
   onResume: (id: string) => void;
   onCancel: (id: string) => void;
   onDelete: (id: string) => void;
+  onOpenOtp: () => void;
 }) {
   return (
     <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.07] overflow-hidden">
       {items.map((d) => {
+        const needsOtp = downloadNeedsOtp(d);
         const active =
           d.status === "queued" || d.status === "downloading" || d.status === "paused";
         const isPaused = d.status === "paused";
@@ -337,14 +387,16 @@ function DownloadList({
                       style={{ width: `${Math.max(2, d.progress)}%` }}
                     />
                   </div>
-                  <p className="font-mono-num text-[11px] text-[#8a8a98]">
-                    {isPaused
-                      ? `Paused · ${d.progress.toFixed(0)}%${d.bytesWritten > 0 ? ` · ${formatBytes(d.bytesWritten)}` : ""}`
-                      : d.status === "queued"
-                        ? "Queued..."
-                        : d.progress >= 96
-                          ? `Remuxing MP4… · ${formatBytes(d.bytesWritten)}`
-                          : `${d.progress.toFixed(0)}% · ${formatBytes(d.bytesWritten)}`}
+                  <p className={`font-mono-num text-[11px] ${needsOtp ? "text-amber-300" : "text-[#8a8a98]"}`}>
+                    {needsOtp
+                      ? `Session expired · Verify to resume${d.progress > 0 ? ` (${d.progress.toFixed(0)}%)` : ""}`
+                      : isPaused
+                        ? `Paused · ${d.progress.toFixed(0)}%${d.bytesWritten > 0 ? ` · ${formatBytes(d.bytesWritten)}` : ""}`
+                        : d.status === "queued"
+                          ? "Queued…"
+                          : d.progress >= 96
+                            ? `Remuxing MP4… · ${formatBytes(d.bytesWritten)}`
+                            : `${d.progress.toFixed(0)}% · ${formatBytes(d.bytesWritten)}`}
                   </p>
                 </div>
               ) : missingFile ? (
@@ -355,9 +407,11 @@ function DownloadList({
                 <p className="text-[11.5px] font-mono-num text-[#7a7a88] truncate inline-flex items-center gap-1.5">
                   {d.status === "completed" ? (
                     <>
-                      <HardDrive className="h-3 w-3 text-[#636370] shrink-0" />
+                      <HardDrive className="h-3 w-3 text-[#858593] shrink-0" />
                       <span>Offline MP4 · {formatBytes(d.bytesWritten)}</span>
                     </>
+                  ) : needsOtp ? (
+                    <span className="text-amber-300">Session expired · Verify to resume</span>
                   ) : (
                     <span>{d.error || d.status}</span>
                   )}
@@ -379,23 +433,34 @@ function DownloadList({
 
               {active ? (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => (isPaused ? onResume(d.id) : onPause(d.id))}
-                    className="btn-press h-8.5 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[#f4f4f6] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {isPaused ? (
-                      <>
-                        <Play className="h-3.5 w-3.5 fill-current" />
-                        <span>Resume</span>
-                      </>
-                    ) : (
-                      <>
-                        <Pause className="h-3.5 w-3.5 fill-current" />
-                        <span>Pause</span>
-                      </>
-                    )}
-                  </button>
+                  {needsOtp ? (
+                    <button
+                      type="button"
+                      onClick={onOpenOtp}
+                      className="btn-press h-8.5 px-3 rounded-lg bg-[#e5a93c] hover:bg-[#eab54f] text-[#08080a] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>Verify</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => (isPaused ? onResume(d.id) : onPause(d.id))}
+                      className="btn-press h-8.5 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[#f4f4f6] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {isPaused ? (
+                        <>
+                          <Play className="h-3.5 w-3.5 fill-current" />
+                          <span>Resume</span>
+                        </>
+                      ) : (
+                        <>
+                          <Pause className="h-3.5 w-3.5 fill-current" />
+                          <span>Pause</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onCancel(d.id)}
@@ -407,16 +472,26 @@ function DownloadList({
                 </>
               ) : (
                 <>
-                  {retryable && (
-                    <button
-                      type="button"
-                      onClick={() => onResume(d.id)}
-                      className="btn-press h-8.5 px-3 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[#e4e4ec] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RotateCw className="h-3.5 w-3.5" />
-                      <span>Retry</span>
-                    </button>
-                  )}
+                  {retryable &&
+                    (needsOtp ? (
+                      <button
+                        type="button"
+                        onClick={onOpenOtp}
+                        className="btn-press h-8.5 px-3 rounded-lg bg-[#e5a93c] hover:bg-[#eab54f] text-[#08080a] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        <span>Verify</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onResume(d.id)}
+                        className="btn-press h-8.5 px-3 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[#e4e4ec] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RotateCw className="h-3.5 w-3.5" />
+                        <span>Retry</span>
+                      </button>
+                    ))}
                   <button
                     type="button"
                     onClick={() => onDelete(d.id)}

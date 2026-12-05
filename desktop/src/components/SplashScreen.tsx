@@ -54,7 +54,7 @@ export function SplashScreen({ ready, status }: SplashScreenProps) {
           <h1 className="font-display text-[23px] font-semibold tracking-[-0.03em] text-[#f3f2ee]">
             Mirror
           </h1>
-          <p className="text-[12px] text-[#6d6d7b] font-medium h-4">
+          <p className="text-[12px] text-[#858593] font-medium h-4">
             {status}
           </p>
         </div>

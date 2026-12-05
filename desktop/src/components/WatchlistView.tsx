@@ -32,7 +32,7 @@ export function WatchlistView({
           <h1 className="font-display text-[22px] font-semibold text-[#f4f4f6]">
             Watchlist
           </h1>
-          <span className="font-mono-num text-[12.5px] text-[#5c5c69]">
+          <span className="font-mono-num text-[12.5px] text-[#858593]">
             {filtered.length}
           </span>
         </div>
@@ -65,7 +65,7 @@ export function WatchlistView({
       {filtered.length === 0 ? (
         <div className="py-24 flex flex-col items-center gap-3 text-center">
           <div className="h-11 w-11 rounded-xl bg-[#111115] border border-white/[0.07] flex items-center justify-center">
-            <Bookmark className="h-4.5 w-4.5 text-[#636370]" />
+            <Bookmark className="h-4.5 w-4.5 text-[#858593]" />
           </div>
           <p className="text-[13.5px] text-[#8a8a98]">
             {items.length > 0 && filter !== "all"
@@ -123,7 +123,7 @@ export function WatchlistView({
                   <p className="text-[13px] font-medium text-[#f4f4f6] truncate">
                     {item.title}
                   </p>
-                  <p className="text-[11px] font-mono-num text-[#636370]">
+                  <p className="text-[11px] font-mono-num text-[#858593]">
                     {item.year || item.kind}
                   </p>
                 </div>

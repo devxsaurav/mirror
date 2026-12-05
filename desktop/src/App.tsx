@@ -938,7 +938,7 @@ export function App() {
   }, [applyDepsUpdate, showToast]);
 
   const handleInstallFfmpeg = useCallback(async () => {
-    setDepProgress({ tool: "ffmpeg", stage: "Preparing...", progress: 2 });
+    setDepProgress({ tool: "ffmpeg", stage: "Preparing…", progress: 2 });
     try {
       const deps = await api.installFfmpeg();
       applyDepsUpdate(deps);
@@ -951,7 +951,7 @@ export function App() {
   }, [applyDepsUpdate, showToast]);
 
   const handleInstallMpv = useCallback(async () => {
-    setDepProgress({ tool: "mpv", stage: "Starting winget...", progress: 10 });
+    setDepProgress({ tool: "mpv", stage: "Starting winget…", progress: 10 });
     try {
       const deps = await api.installMpv();
       applyDepsUpdate(deps);
@@ -1419,6 +1419,7 @@ export function App() {
                   await api.deleteDownload(id, true).catch(() => {});
                   setDownloads((prev) => prev.filter((d) => d.id !== id));
                 }}
+                onOpenOtp={() => setOtpOpen(true)}
               />
             </div>
           ) : nav === "settings" ? (
@@ -1511,10 +1512,14 @@ export function App() {
                 startPlayback({ ...t, startSec: pos }, true)
               }
               onCastHandoff={(t, pos, tracks) => handleCastTarget(t, pos, true, tracks)}
-              onNeedOtp={() => {
+              onNeedOtp={(resumeSec) => {
                 const current = activePlayback.target;
+                const nextTarget =
+                  resumeSec !== undefined && resumeSec > 0
+                    ? { ...current, startSec: resumeSec }
+                    : current;
                 setActivePlayback(null);
-                setPendingAction(() => () => startPlayback(current, false));
+                setPendingAction(() => () => startPlayback(nextTarget, false));
                 setOtpOpen(true);
               }}
               onProgressSaved={() =>
@@ -1603,7 +1608,7 @@ export function App() {
         !updateBannerDismissed &&
         !activePlayback && (
           <div
-            className={`fixed right-5 z-40 w-[356px] rounded-xl bg-[#111115]/95 backdrop-blur-md border border-white/[0.11] shadow-2xl p-4 space-y-3 ${
+            className={`fixed right-5 z-40 w-[356px] rounded-xl surface-popover p-4 space-y-3 ${
               showCastMiniBar ? "bottom-20" : "bottom-5"
             }`}
           >
@@ -1689,6 +1694,7 @@ export function App() {
                     onClick={() => handleOpenUpdate(true)}
                     className="btn-press h-8.5 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
                     title="Open folder"
+                    aria-label="Open update folder"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
                   </button>
@@ -1734,7 +1740,7 @@ export function App() {
         <div
           role="dialog"
           aria-label="Update ready to restart"
-          className={`fixed right-5 z-40 w-[370px] rounded-xl bg-[#111115]/98 backdrop-blur-md border border-emerald-400/25 shadow-2xl p-4 space-y-3 ${
+          className={`fixed right-5 z-40 w-[370px] rounded-xl surface-popover border-emerald-400/25 p-4 space-y-3 ${
             showCastMiniBar ? "bottom-20" : "bottom-5"
           }`}
         >
@@ -1781,6 +1787,9 @@ export function App() {
 
       {toast && (
         <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
           className={`animate-toast fixed left-1/2 z-[80] px-3.5 py-2 rounded-lg surface-popover text-[12.5px] font-medium text-[#f4f4f6] ${
             showCastMiniBar ? "bottom-20" : "bottom-6"
           }`}
