@@ -177,6 +177,7 @@ class ParallelSegmentDownloader(
         val currentReferer = AtomicReference(initialReferer)
         val refreshEpoch = AtomicInteger(0)
         val totalRefreshes = AtomicInteger(0)
+        val consecutiveRefreshFailures = AtomicInteger(0)
         val keyCache = ConcurrentHashMap<String, ByteArray>()
 
         fun emitProgressIfDue(force: Boolean = false) {
@@ -239,6 +240,7 @@ class ParallelSegmentDownloader(
                                         },
                                     )
                                     if (written <= 0L) throw IOException("Empty segment ${task.index}")
+                                    consecutiveRefreshFailures.set(0)
                                     completedCount.incrementAndGet()
                                     emitProgressIfDue(force = false)
                                     success = true
@@ -246,22 +248,34 @@ class ParallelSegmentDownloader(
                                     throw ce
                                 } catch (te: TokenExpiredDownloadException) {
                                     lastError = te
-                                    if (onRefreshUrls != null && totalRefreshes.get() < MAX_TOKEN_REFRESHES) {
+                                    if (onRefreshUrls != null) {
+                                        var refreshed = false
                                         refreshMutex.withLock {
-                                            if (refreshEpoch.get() == epochBefore) {
-                                                if (totalRefreshes.incrementAndGet() <= MAX_TOKEN_REFRESHES) {
-                                                    val (freshUrls, freshReferer) = onRefreshUrls()
-                                                    if (freshUrls.isNotEmpty()) {
-                                                        currentUrls.set(freshUrls)
-                                                    }
-                                                    if (freshReferer.isNotBlank()) {
-                                                        currentReferer.set(freshReferer)
-                                                    }
-                                                    refreshEpoch.incrementAndGet()
+                                            if (refreshEpoch.get() != epochBefore) {
+                                                // Another worker already refreshed URLs for this epoch; retry with fresh URL.
+                                                refreshed = true
+                                            } else if (
+                                                totalRefreshes.get() < MAX_TOKEN_REFRESHES &&
+                                                consecutiveRefreshFailures.get() < MAX_CONSECUTIVE_REFRESH_FAILURES
+                                            ) {
+                                                totalRefreshes.incrementAndGet()
+                                                consecutiveRefreshFailures.incrementAndGet()
+                                                keyCache.clear()
+                                                val (freshUrls, freshReferer) = onRefreshUrls()
+                                                if (freshUrls.isNotEmpty()) {
+                                                    currentUrls.set(freshUrls)
                                                 }
+                                                if (freshReferer.isNotBlank()) {
+                                                    currentReferer.set(freshReferer)
+                                                }
+                                                refreshEpoch.incrementAndGet()
+                                                refreshed = true
                                             }
                                         }
-                                        attempt++
+                                        if (!refreshed) {
+                                            throw te
+                                        }
+                                        delay(250L)
                                     } else {
                                         throw te
                                     }
@@ -382,6 +396,9 @@ class ParallelSegmentDownloader(
             .header("User-Agent", userAgent)
             .build()
         http.newCall(req).execute().use { resp ->
+            if (resp.code == 403 || resp.code == 410) {
+                throw TokenExpiredDownloadException(resp.code)
+            }
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} fetching AES key")
             val bytes = resp.body?.bytes() ?: throw IOException("Empty AES key")
             if (bytes.size != 16) throw IOException("Unexpected AES key length: ${bytes.size}")
@@ -392,7 +409,8 @@ class ParallelSegmentDownloader(
     companion object {
         private const val IO_BUFFER_BYTES = 64 * 1024
         private const val MAX_SEGMENT_ATTEMPTS = 4
-        private const val MAX_TOKEN_REFRESHES = 4
+        private const val MAX_TOKEN_REFRESHES = 6
+        private const val MAX_CONSECUTIVE_REFRESH_FAILURES = 2
         private const val PROGRESS_EMIT_INTERVAL_MS = 250L
 
         fun createDownloadHttpClient(): OkHttpClient {

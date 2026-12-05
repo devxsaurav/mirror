@@ -160,4 +160,65 @@ class ParallelSegmentDownloaderTest {
 
         assertArrayEquals(plaintext, outFile.readBytes())
     }
+
+    @Test
+    fun persistentHttp403FailsFastAfterConsecutiveRefreshFailures() = runTest {
+        val refreshCount = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(403)
+        }
+
+        val tasks = (0..2).map { i ->
+            SegmentDownloadTask(
+                index = i,
+                url = server.url("/seg$i.ts?in=stale").toString(),
+                targetFile = File(tempDir, "v_0000$i.ts"),
+            )
+        }
+
+        val result = runCatching {
+            ParallelSegmentDownloader().downloadSegments(
+                initialTasks = tasks,
+                initialReferer = "https://net52.cc",
+                userAgent = "TestAgent",
+                concurrency = 3,
+                onRefreshUrls = {
+                    val n = refreshCount.incrementAndGet()
+                    (0..2).map { i -> server.url("/seg$i.ts?in=try$n").toString() } to "https://net52.cc"
+                },
+                onProgress = {},
+            )
+        }
+
+        assertTrue(result.exceptionOrNull() is TokenExpiredDownloadException)
+        assertEquals(2, refreshCount.get())
+    }
+
+    @Test
+    fun needsOtpVerificationMatchesCurrentAndLegacyExpiredDownloadStates() {
+        val pausedOtp = DownloadEntry(
+            ott = com.personal.mirror.data.api.Ott.PV,
+            contentId = "ep4",
+            titleId = "show1",
+            title = "Gram Chikitsalay",
+            isSeries = true,
+            poster = "",
+            backdrop = "",
+            status = DownloadStatus.PAUSED,
+            errorMessage = DownloadEntry.SESSION_EXPIRED_ERROR,
+        )
+        val legacyFailed403 = pausedOtp.copy(
+            status = DownloadStatus.FAILED,
+            errorMessage = "Stream token expired (HTTP 403)",
+        )
+        val unrelatedFailure = pausedOtp.copy(
+            status = DownloadStatus.FAILED,
+            errorMessage = "HTTP 500 for segment 12",
+        )
+
+        assertTrue(pausedOtp.needsOtpVerification)
+        assertTrue(legacyFailed403.needsOtpVerification)
+        assertTrue(!unrelatedFailure.needsOtpVerification)
+    }
 }

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -95,6 +96,7 @@ import com.personal.mirror.ui.components.DownloadStatusButton
 import com.personal.mirror.ui.components.DownloadedBadgePill
 import com.personal.mirror.ui.components.OttDotBadge
 import com.personal.mirror.ui.components.PosterCard
+import com.personal.mirror.ui.components.SessionExpiredDownloadBanner
 import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.components.downloadStatusInlineSummary
@@ -679,12 +681,12 @@ fun DetailScreen(
                                             .size(48.dp)
                                             .clip(RoundedCornerShape(MirrorDimens.ControlRadius))
                                             .background(
-                                                if (movieDownload?.status == DownloadStatus.COMPLETED) MirrorColors.AccentMuted
+                                                if (movieDownload?.status == DownloadStatus.COMPLETED || movieDownload?.needsOtpVerification == true) MirrorColors.AccentMuted
                                                 else MirrorColors.Surface2,
                                             )
                                             .border(
                                                 0.75.dp,
-                                                if (movieDownload?.status == DownloadStatus.COMPLETED) MirrorColors.Accent.copy(alpha = 0.6f)
+                                                if (movieDownload?.status == DownloadStatus.COMPLETED || movieDownload?.needsOtpVerification == true) MirrorColors.Accent.copy(alpha = 0.6f)
                                                 else MirrorColors.Hairline,
                                                 RoundedCornerShape(MirrorDimens.ControlRadius),
                                             )
@@ -701,20 +703,26 @@ fun DetailScreen(
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        when (movieDownload?.status) {
-                                            null -> Icon(
+                                        when {
+                                            movieDownload?.needsOtpVerification == true -> Icon(
+                                                imageVector = Icons.Rounded.Key,
+                                                contentDescription = "Verify session to resume",
+                                                tint = MirrorColors.Accent,
+                                                modifier = Modifier.size(21.dp),
+                                            )
+                                            movieDownload == null -> Icon(
                                                 imageVector = Icons.Rounded.Download,
                                                 contentDescription = "Download movie",
                                                 tint = MirrorColors.TextPrimary,
                                                 modifier = Modifier.size(22.dp),
                                             )
-                                            DownloadStatus.COMPLETED -> Icon(
+                                            movieDownload.status == DownloadStatus.COMPLETED -> Icon(
                                                 imageVector = Icons.Rounded.DownloadDone,
                                                 contentDescription = "Downloaded",
                                                 tint = MirrorColors.Accent,
                                                 modifier = Modifier.size(22.dp),
                                             )
-                                            DownloadStatus.DOWNLOADING, DownloadStatus.RESOLVING, DownloadStatus.MUXING -> {
+                                            movieDownload.status == DownloadStatus.DOWNLOADING || movieDownload.status == DownloadStatus.RESOLVING || movieDownload.status == DownloadStatus.MUXING -> {
                                                 CircularProgressIndicator(
                                                     progress = { movieDownload.progressFraction.coerceIn(0.05f, 0.99f) },
                                                     color = MirrorColors.Accent,
@@ -729,7 +737,7 @@ fun DetailScreen(
                                                     modifier = Modifier.size(13.dp),
                                                 )
                                             }
-                                            DownloadStatus.FAILED -> Icon(
+                                            movieDownload.status == DownloadStatus.FAILED -> Icon(
                                                 imageVector = Icons.Rounded.Refresh,
                                                 contentDescription = "Retry download",
                                                 tint = MirrorColors.Danger,
@@ -877,9 +885,11 @@ fun DetailScreen(
                             }
                             val seasonCompletedCount = seasonDownloads.count { it.status == DownloadStatus.COMPLETED }
                             val seasonActiveCount = seasonDownloads.count { it.status.isPendingOrActive }
+                            val seasonOtpPaused = seasonDownloads.filter { it.needsOtpVerification }
                             val expectedEpCount = curSeason?.episodeCount?.takeIf { it > 0 } ?: episodes.size
                             val allSeasonDownloaded = expectedEpCount > 0 && seasonCompletedCount >= expectedEpCount && nextPage == null
 
+                            Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -986,6 +996,16 @@ fun DetailScreen(
                                         }
                                     }
                                 }
+                            }
+                            if (seasonOtpPaused.isNotEmpty()) {
+                                SessionExpiredDownloadBanner(
+                                    pausedCount = seasonOtpPaused.size,
+                                    onVerify = { onResumeDownload(seasonOtpPaused.first()) },
+                                    modifier = Modifier
+                                        .padding(horizontal = MirrorDimens.ScreenHorizontal)
+                                        .padding(bottom = 10.dp),
+                                )
+                            }
                             }
                         }
 
@@ -1250,14 +1270,19 @@ private fun MovieDownloadStatusStrip(
     onManage: () -> Unit,
 ) {
     val isActive = entry.status.isActive
+    val needsOtp = entry.needsOtpVerification
     val statusText = downloadStatusInlineSummary(entry, metrics)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(MirrorColors.Surface1)
-            .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(10.dp))
-            .clickable(onClick = onManage)
+            .background(if (needsOtp) MirrorColors.AccentMuted else MirrorColors.Surface1)
+            .border(
+                0.75.dp,
+                if (needsOtp) MirrorColors.Accent.copy(alpha = 0.55f) else MirrorColors.Hairline,
+                RoundedCornerShape(10.dp),
+            )
+            .clickable(onClick = if (needsOtp) onResume else onManage)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1271,6 +1296,7 @@ private fun MovieDownloadStatusStrip(
                     text = statusText,
                     style = MaterialTheme.typography.labelMedium.merge(TabularNumberStyle).copy(
                         color = when {
+                            needsOtp -> MirrorColors.Accent
                             entry.status == DownloadStatus.FAILED -> MirrorColors.Danger
                             entry.status == DownloadStatus.COMPLETED || isActive -> MirrorColors.Accent
                             else -> MirrorColors.TextPrimary
@@ -1290,8 +1316,18 @@ private fun MovieDownloadStatusStrip(
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 when {
+                    needsOtp -> {
+                        IconButton(onClick = onResume, modifier = Modifier.size(44.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Key,
+                                contentDescription = "Verify session to resume",
+                                tint = MirrorColors.Accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                     entry.status == DownloadStatus.COMPLETED && entry.isMp4 -> {
-                        IconButton(onClick = onOpenExternal, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onOpenExternal, modifier = Modifier.size(44.dp)) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                 contentDescription = "Open in external player",
@@ -1301,7 +1337,7 @@ private fun MovieDownloadStatusStrip(
                         }
                     }
                     entry.status.isPendingOrActive && entry.status != DownloadStatus.MUXING -> {
-                        IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onPause, modifier = Modifier.size(44.dp)) {
                             Icon(
                                 imageVector = Icons.Rounded.Pause,
                                 contentDescription = "Pause",
@@ -1311,7 +1347,7 @@ private fun MovieDownloadStatusStrip(
                         }
                     }
                     entry.status.isResumable -> {
-                        IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onResume, modifier = Modifier.size(44.dp)) {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
                                 contentDescription = "Resume",
@@ -1326,7 +1362,7 @@ private fun MovieDownloadStatusStrip(
         if (entry.status != DownloadStatus.COMPLETED) {
             LinearProgressIndicator(
                 progress = { entry.progressFraction.coerceIn(0f, 1f) },
-                color = if (entry.status == DownloadStatus.FAILED) MirrorColors.Danger else MirrorColors.Accent,
+                color = if (entry.status == DownloadStatus.FAILED && !needsOtp) MirrorColors.Danger else MirrorColors.Accent,
                 trackColor = MirrorColors.Surface3,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1439,6 +1475,7 @@ private fun EpisodeRowCard(
                 }
                 if (download != null) {
                     val dlColor = when {
+                        download.needsOtpVerification -> MirrorColors.Accent
                         download.status == DownloadStatus.FAILED -> MirrorColors.Danger
                         download.status == DownloadStatus.COMPLETED || download.status.isActive -> MirrorColors.Accent
                         else -> MirrorColors.TextSecondary
@@ -1448,12 +1485,17 @@ private fun EpisodeRowCard(
                         style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(color = dlColor),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = if (download.needsOtpVerification) {
+                            Modifier.clickable(onClick = onResumeDownload)
+                        } else {
+                            Modifier
+                        },
                     )
                 }
             }
 
             if (onCastClick != null) {
-                IconButton(onClick = onCastClick, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onCastClick, modifier = Modifier.size(44.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.CastConnected,
                         contentDescription = "Play episode on TV",

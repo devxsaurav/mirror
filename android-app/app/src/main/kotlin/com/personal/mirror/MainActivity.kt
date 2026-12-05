@@ -727,7 +727,7 @@ private fun MirrorRoot(
                     },
                     onPauseDownload = { entry -> app.downloads.pause(entry.ott, entry.contentId) },
                     onResumeDownload = { entry ->
-                        if (entry.errorMessage.contains("OTP", ignoreCase = true)) {
+                        if (entry.needsOtpVerification) {
                             requestOtp()
                         } else {
                             app.downloads.resume(entry.ott, entry.contentId)
@@ -880,7 +880,7 @@ private fun MirrorRoot(
                     onManageDownload = { manageDownloadTarget = it },
                     onPause = { app.downloads.pause(it.ott, it.contentId) },
                     onResume = { entry ->
-                        if (entry.errorMessage.contains("OTP", ignoreCase = true)) {
+                        if (entry.needsOtpVerification) {
                             requestOtp()
                         } else {
                             app.downloads.resume(entry.ott, entry.contentId)
@@ -889,7 +889,14 @@ private fun MirrorRoot(
                     onCancelOrDelete = { app.downloads.delete(it.ott, it.contentId) },
                     onDeleteSeries = { ott, titleId -> app.downloads.deleteSeriesDownloads(ott, titleId) },
                     onPauseAll = { app.downloads.pauseAll() },
-                    onResumeAll = { app.downloads.resumeAll() },
+                    onResumeAll = {
+                        val resumable = downloads.filter { it.status.isResumable }
+                        if (resumable.isNotEmpty() && resumable.all { it.needsOtpVerification }) {
+                            requestOtp()
+                        } else {
+                            app.downloads.resumeAll()
+                        }
+                    },
                     onToggleWifiOnly = { enabled ->
                         app.prefs.updateDownloadPrefs { it.copy(wifiOnly = enabled) }
                     },
@@ -1071,7 +1078,13 @@ private fun MirrorRoot(
                 detailStack.add(DetailRoute(latestTarget.ott, latestTarget.titleId))
             },
             onPause = { app.downloads.pause(latestTarget.ott, latestTarget.contentId) },
-            onResume = { app.downloads.resume(latestTarget.ott, latestTarget.contentId) },
+            onResume = {
+                if (latestTarget.needsOtpVerification) {
+                    requestOtp()
+                } else {
+                    app.downloads.resume(latestTarget.ott, latestTarget.contentId)
+                }
+            },
             onVerifyOtp = { requestOtp() },
             onDelete = { app.downloads.delete(latestTarget.ott, latestTarget.contentId) },
             onDismiss = { manageDownloadTarget = null },
