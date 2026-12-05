@@ -258,7 +258,7 @@ class NetMirrorClient(
         )
         val status = json.looseString("status")
         val link = json.looseString("video_link")
-        if (status == "otp" || !link.contains("in=")) {
+        if (status == "otp" || !hasValidStreamToken(link)) {
             throw NetMirrorException.NoToken()
         }
         val referer = json.looseString("referer").ifEmpty { configProvider().streamReferer }
@@ -362,6 +362,15 @@ class NetMirrorClient(
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
             .build()
+
+        internal fun hasValidStreamToken(link: String): Boolean {
+            if (link.isBlank()) return false
+            val token = link.toHttpUrlOrNull()?.queryParameter("in")?.trim()
+                ?: Regex("""[?&]in=([^&#]*)""").find(link)?.groupValues?.getOrNull(1)?.trim()
+                ?: return false
+            if (token.isEmpty()) return false
+            return !token.startsWith("unknown", ignoreCase = true)
+        }
 
         internal fun fillTemplate(tmpl: String, id: String): String {
             if (tmpl.isEmpty() || id.isEmpty()) return ""

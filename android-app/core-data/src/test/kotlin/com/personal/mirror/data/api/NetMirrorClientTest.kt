@@ -185,4 +185,17 @@ class NetMirrorClientTest {
         assertEquals("https://net52.cc", stream.referer)
         assertNotNull(stream)
     }
+
+    @Test
+    fun rejectsMissingEmptyOrUnknownStreamTokens() {
+        assertTrue(
+            NetMirrorClient.hasValidStreamToken(
+                "https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8?in=abc::def::1790701931::ni::t",
+            ),
+        )
+        assertFalse(NetMirrorClient.hasValidStreamToken("https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8"))
+        assertFalse(NetMirrorClient.hasValidStreamToken("https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8?in="))
+        assertFalse(NetMirrorClient.hasValidStreamToken("https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8?in=unknown::ni"))
+        assertFalse(NetMirrorClient.hasValidStreamToken("https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8?in=UNKNOWN::ni"))
+    }
 }

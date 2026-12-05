@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -190,6 +191,9 @@ class SubtitleFetcher(private val http: OkHttpClient) {
         track: ExternalSubtitleTrack,
         referer: String,
         userAgent: String,
+        batchSize: Int = 3,
+        batchDelayMs: Long = 35L,
+        onPartialCues: ((List<VttCue>) -> Unit)? = null,
     ): List<VttCue> = withContext(Dispatchers.IO) {
         val playlistBody = fetchText(track.playlistUrl, referer, userAgent)
         if (playlistBody == null) {
@@ -200,6 +204,7 @@ class SubtitleFetcher(private val http: OkHttpClient) {
         if (trimmed.startsWith("WEBVTT", ignoreCase = true)) {
             val parsed = WebVttParser.parseVtt(trimmed)
             Log.i("MirrorSub", "Parsed direct VTT: ${parsed.size} cues from ${track.playlistUrl}")
+            onPartialCues?.invoke(parsed)
             return@withContext parsed
         }
         val segments = WebVttParser.parseSegmentUrlsFromSubtitlePlaylist(playlistBody, track.playlistUrl)
@@ -208,18 +213,31 @@ class SubtitleFetcher(private val http: OkHttpClient) {
             return@withContext emptyList()
         }
         val allCues = mutableListOf<VttCue>()
-        // Fetch subtitle segments in small concurrent batches so subtitles load fast
-        // without saturating the network while video is buffering.
-        for (batch in segments.chunked(4)) {
+        val effectiveBatch = batchSize.coerceIn(1, 4)
+        // Fetch subtitle segments in small, paced concurrent batches so subtitles load progressively
+        // without saturating the CDN or starving HLS video/audio segment fetches.
+        segments.chunked(effectiveBatch).forEachIndexed { batchIdx, batch ->
             val batchResults = coroutineScope {
                 batch.map { segUrl ->
                     async { fetchText(segUrl, referer, userAgent) }
                 }.awaitAll()
             }
+            var added = false
             for (vttText in batchResults) {
                 if (vttText != null) {
-                    allCues.addAll(WebVttParser.parseVtt(vttText))
+                    val parsed = WebVttParser.parseVtt(vttText)
+                    if (parsed.isNotEmpty()) {
+                        allCues.addAll(parsed)
+                        added = true
+                    }
                 }
+            }
+            if (added && onPartialCues != null && (batchIdx == 0 || batchIdx % 4 == 0)) {
+                val snapshot = allCues.sortedBy { it.startMs }
+                onPartialCues(snapshot)
+            }
+            if (batchDelayMs > 0L && batchIdx >= 1) {
+                delay(batchDelayMs)
             }
         }
         allCues.sortBy { it.startMs }
