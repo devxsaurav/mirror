@@ -1491,6 +1491,7 @@ export function App() {
               settings={settings}
               mpvAvailable={boot?.mpvAvailable ?? false}
               embeddedCodecsReady={boot?.embeddedCodecsReady ?? true}
+              platform={boot?.dependencies.platform}
               activeTv={castSnapshot.activeTv}
               tvReachable={castSnapshot.reachable}
               overlayOpen={castDrawerOpen || otpOpen}
@@ -1504,6 +1505,11 @@ export function App() {
               onExit={() => {
                 setActivePlayback(null);
                 api.getContinueWatching().then(setContinueWatching).catch(() => {});
+              }}
+              onRetry={(t, pos) => startPlayback({ ...t, startSec: pos }, false)}
+              onOpenSettings={() => {
+                setDetailTarget(null);
+                setNav("settings");
               }}
               onPlayNext={(nextTarget, prefetched) =>
                 startPlayback(nextTarget, false, prefetched)

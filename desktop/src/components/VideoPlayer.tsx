@@ -18,8 +18,10 @@ import {
   Pause,
   PictureInPicture2,
   Play,
+  RefreshCw,
   RotateCcw,
   RotateCw,
+  Settings,
   SkipForward,
   SlidersHorizontal,
   Tv,
@@ -46,12 +48,15 @@ interface VideoPlayerProps {
   settings: AppSettings;
   mpvAvailable: boolean;
   embeddedCodecsReady: boolean;
+  platform?: string;
   activeTv: SavedTvDevice | null;
   tvReachable: boolean;
   overlayOpen?: boolean;
   isOffline?: boolean;
   onUpdateSubtitleStyle: (patch: Partial<SubtitleStyle>) => void;
   onExit: () => void;
+  onRetry: (target: ActivePlaybackTarget, currentTime: number) => Promise<void> | void;
+  onOpenSettings?: () => void;
   onPlayNext: (next: ActivePlaybackTarget, prefetched?: PlaybackSession) => void;
   onHandoffMpv: (target: ActivePlaybackTarget, currentTime: number) => void;
   onCastHandoff: (
@@ -196,12 +201,15 @@ export function VideoPlayer({
   settings,
   mpvAvailable,
   embeddedCodecsReady,
+  platform,
   activeTv,
   tvReachable,
   overlayOpen = false,
   isOffline = false,
   onUpdateSubtitleStyle,
   onExit,
+  onRetry,
+  onOpenSettings,
   onPlayNext,
   onHandoffMpv,
   onCastHandoff,
@@ -228,6 +236,20 @@ export function VideoPlayer({
   const seekCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bufferDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearStallTimer = useCallback(() => {
+    if (stallTimerRef.current) {
+      clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+  }, []);
+
+  const isLinux = platform === "linux";
+  const mpvSuffix = mpvAvailable ? " or open in mpv." : " or install mpv in Settings.";
+  const decodeErrorMessage = isLinux
+    ? `Embedded player could not decode this stream. Install GStreamer codecs (gst-plugins-good, gst-libav)${mpvSuffix}`
+    : `Embedded player could not decode this stream. Retry${mpvSuffix}`;
 
   const savedWindowSizeRef = useRef<{ width: number; height: number } | null>(null);
   const fullscreenRef = useRef(false);
@@ -268,6 +290,7 @@ export function VideoPlayer({
   const [popover, setPopover] = useState<PopoverKind>(null);
   const [dragOver, setDragOver] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
 
   // Persistent HUD layers (kept mounted to prevent WebKitGTK layer-tree mutations)
@@ -466,8 +489,9 @@ export function VideoPlayer({
       if (seekCommitTimerRef.current) clearTimeout(seekCommitTimerRef.current);
       if (bufferDelayTimerRef.current) clearTimeout(bufferDelayTimerRef.current);
       if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+      clearStallTimer();
     };
-  }, []);
+  }, [clearStallTimer]);
 
   // Attach HLS or offline stream with desktop high-performance tuning
   useEffect(() => {
@@ -494,8 +518,39 @@ export function VideoPlayer({
     video.volume = volume;
     video.muted = muted;
 
-    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    clearStallTimer();
     let onOfflineMeta: (() => void) | null = null;
+    let manifestParsed = false;
+    let fragLoaded = false;
+    let lastHlsError: string | null = null;
+    let fatalErrorShown = false;
+    let mediaRecoveryAttempts = 0;
+
+    const showFatalError = (msg: string) => {
+      fatalErrorShown = true;
+      clearStallTimer();
+      setStreamError(msg);
+      clearBuffering();
+    };
+
+    const armStallTimer = (timeoutMs: number) => {
+      clearStallTimer();
+      stallTimerRef.current = setTimeout(() => {
+        stallTimerRef.current = null;
+        if (fatalErrorShown || video.readyState >= 2) return;
+        if (hlsRef.current) {
+          hlsRef.current.stopLoad();
+        }
+        if (!manifestParsed || !fragLoaded) {
+          const detail = lastHlsError ? ` (${lastHlsError})` : "";
+          showFatalError(
+            `Stream timed out while loading${detail}. Check your connection, retry, verify your session,${mpvSuffix}`,
+          );
+        } else {
+          showFatalError(decodeErrorMessage);
+        }
+      }, timeoutMs);
+    };
 
     const mountSource = (hlsUrl: string) => {
       if (hlsRef.current) {
@@ -504,10 +559,9 @@ export function VideoPlayer({
       }
 
       if (!embeddedCodecsReady) {
-        setStreamError(
-          "Embedded player requires GStreamer MP4/AAC plugins (install gst-plugins-good and gst-libav), or play using native mpv.",
+        showFatalError(
+          `Embedded player requires GStreamer MP4/H.264/AAC plugins (install gst-plugins-good and gst-libav)${mpvSuffix}`,
         );
-        clearBuffering();
         return;
       }
 
@@ -538,7 +592,7 @@ export function VideoPlayer({
           enableWorker: true,
           lowLatencyMode: false,
           startFragPrefetch: false,
-          abrEwmaDefaultEstimate: 5_000_000,
+          abrEwmaDefaultEstimate: 1_500_000,
           // Larger forward + back buffer makes ±10s / ±30s seeks instant from RAM
           maxBufferLength: 45,
           maxMaxBufferLength: 90,
@@ -557,16 +611,13 @@ export function VideoPlayer({
         hls.attachMedia(video);
 
         // Stall watchdog: never spin forever if system codecs or CDN stall at load
-        stallTimer = setTimeout(() => {
-          if (video.readyState < 2) {
-            setStreamError(
-              "Stream stalled before playback started. Check GStreamer codecs (gst-plugins-good, gst-libav) or open in mpv.",
-            );
-            clearBuffering();
-          }
-        }, 12000);
+        armStallTimer(18_000);
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_ev, data) => {
+          manifestParsed = true;
+          if (video.readyState < 2 && !fatalErrorShown) {
+            armStallTimer(18_000);
+          }
           setLevels(
             data.levels.map((l, idx) => ({
               id: idx,
@@ -576,6 +627,10 @@ export function VideoPlayer({
           );
           setActiveLevel(-1);
           video.play().catch(() => {});
+        });
+
+        hls.on(Hls.Events.FRAG_LOADED, () => {
+          fragLoaded = true;
         });
 
         hls.on(Hls.Events.LEVEL_SWITCHED, (_ev, data) => {
@@ -652,16 +707,26 @@ export function VideoPlayer({
         });
 
         hls.on(Hls.Events.ERROR, async (_ev, data) => {
+          const respCode = data.response?.code ?? 0;
+          lastHlsError = respCode ? `${data.details}, HTTP ${respCode}` : data.details;
+
           if (!data.fatal) return;
           if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-            hls.recoverMediaError();
+            if (mediaRecoveryAttempts < 2) {
+              mediaRecoveryAttempts += 1;
+              hls.recoverMediaError();
+              return;
+            }
+            hls.stopLoad();
+            showFatalError(decodeErrorMessage);
             return;
           }
-          const respCode = data.response?.code ?? 0;
           const resumeAt = video.currentTime || currentTimeRef.current;
 
           // Proxy explicitly signalled NO_TOKEN (HTTP 401) -> jump straight to OTP verification
           if (respCode === 401) {
+            fatalErrorShown = true;
+            clearStallTimer();
             onNeedOtp(resumeAt);
             return;
           }
@@ -678,9 +743,14 @@ export function VideoPlayer({
               hls.loadSource(fresh.proxyMasterUrl);
               video.currentTime = resumeAt;
               video.play().catch(() => {});
+              if (video.readyState < 2 && !fatalErrorShown) {
+                armStallTimer(18_000);
+              }
               return;
             } catch (e) {
               if (String(e).includes("NO_TOKEN")) {
+                fatalErrorShown = true;
+                clearStallTimer();
                 onNeedOtp(resumeAt);
                 return;
               }
@@ -688,23 +758,26 @@ export function VideoPlayer({
           }
 
           if (respCode === 403 || respCode === 410) {
-            setStreamError(
+            showFatalError(
               "Your playback session expired. Verify once to resume where you left off.",
             );
-            clearBuffering();
             return;
           }
-          setStreamError(
-            `Playback interrupted (${data.details}). Verify your session or open in mpv.`,
+          showFatalError(
+            `Playback interrupted (${lastHlsError || data.details}). Retry, verify your session,${mpvSuffix}`,
           );
-          clearBuffering();
         });
       } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
         video.src = hlsUrl;
         if (target.startSec > 5) video.currentTime = target.startSec;
+        armStallTimer(18_000);
         video.play().catch(() => {});
       } else {
-        setStreamError("HLS playback is unsupported in this webview. Use native mpv.");
+        showFatalError(
+          mpvAvailable
+            ? "HLS playback is unsupported in this webview. Open in mpv."
+            : "HLS playback is unsupported in this webview. Install mpv in Settings.",
+        );
       }
     };
 
@@ -715,7 +788,7 @@ export function VideoPlayer({
     }
 
     return () => {
-      if (stallTimer) clearTimeout(stallTimer);
+      clearStallTimer();
       if (onOfflineMeta) {
         video.removeEventListener("loadedmetadata", onOfflineMeta);
       }
@@ -1523,6 +1596,7 @@ export function VideoPlayer({
         playsInline
         preload="auto"
         onLoadedData={() => {
+          clearStallTimer();
           setHasFirstFrame(true);
           clearBuffering();
         }}
@@ -1540,21 +1614,41 @@ export function VideoPlayer({
         }}
         onWaiting={() => showBufferingDebounced(260)}
         onPlaying={() => {
+          clearStallTimer();
           setHasFirstFrame(true);
           clearBuffering();
         }}
-        onCanPlay={() => clearBuffering()}
+        onCanPlay={() => {
+          clearStallTimer();
+          clearBuffering();
+        }}
         onSeeked={() => {
           clearBuffering();
           syncCustomSubtitles();
         }}
-        onError={() => {
+        onError={(e) => {
           if (target.offlineDownloadId) {
+            clearStallTimer();
             setStreamError(
               "Could not play the downloaded file. It may have been moved or deleted from disk.",
             );
             clearBuffering();
+            return;
           }
+          if (hlsRef.current) return;
+          clearStallTimer();
+          const code = e.currentTarget.error?.code;
+          if (
+            code === MediaError.MEDIA_ERR_DECODE ||
+            code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+          ) {
+            setStreamError(decodeErrorMessage);
+          } else {
+            setStreamError(
+              `Playback failed (media error${code ? ` ${code}` : ""}). Retry, verify your session,${mpvSuffix}`,
+            );
+          }
+          clearBuffering();
         }}
         onTimeUpdate={(e) => {
           if (scrubbingRef.current || seekCommitTimerRef.current) return;
@@ -1851,6 +1945,24 @@ export function VideoPlayer({
                 {!target.offlineDownloadId && (
                   <button
                     type="button"
+                    disabled={retrying}
+                    onClick={async () => {
+                      setRetrying(true);
+                      try {
+                        await onRetry(target, currentTimeRef.current);
+                      } finally {
+                        setRetrying(false);
+                      }
+                    }}
+                    className="btn-press h-9 px-4 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] disabled:opacity-60 text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${retrying ? "animate-spin" : ""}`} />
+                    <span>{retrying ? "Retrying…" : "Retry"}</span>
+                  </button>
+                )}
+                {!target.offlineDownloadId && (
+                  <button
+                    type="button"
                     onClick={() => onNeedOtp(currentTimeRef.current)}
                     className="btn-press h-9 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
@@ -1865,6 +1977,19 @@ export function VideoPlayer({
                     className="btn-press h-9 px-4 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[#f4f4f6] text-[13px] font-medium cursor-pointer"
                   >
                     Open in mpv
+                  </button>
+                )}
+                {!mpvAvailable && !target.offlineDownloadId && onOpenSettings && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await handleExit();
+                      onOpenSettings();
+                    }}
+                    className="btn-press h-9 px-4 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                    <span>Settings</span>
                   </button>
                 )}
               </div>

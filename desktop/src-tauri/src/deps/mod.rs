@@ -156,6 +156,15 @@ pub fn find_mpv() -> Option<PathBuf> {
     None
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn has_required_gst_plugins(dirs: &[PathBuf]) -> bool {
+    let has_plugin = |name: &str| dirs.iter().any(|d| d.join(name).is_file());
+    let has_mp4 = has_plugin("libgstisomp4.so");
+    let has_h264 = has_plugin("libgstlibav.so") || has_plugin("libgstopenh264.so");
+    let has_aac = has_plugin("libgstlibav.so") || has_plugin("libgstfaad.so");
+    has_mp4 && has_h264 && has_aac
+}
+
 #[cfg(target_os = "linux")]
 pub fn check_embedded_codecs_ready() -> bool {
     let mut dirs: Vec<PathBuf> = vec![
@@ -173,10 +182,7 @@ pub fn check_embedded_codecs_ready() -> bool {
             }
         }
     }
-    let has_plugin = |name: &str| dirs.iter().any(|d| d.join(name).is_file());
-    let has_mp4 = has_plugin("libgstisomp4.so");
-    let has_aac = has_plugin("libgstlibav.so") || has_plugin("libgstfaad.so");
-    has_mp4 && has_aac
+    has_required_gst_plugins(&dirs)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -420,5 +426,43 @@ mod tests {
         let status = inspect_dependencies();
         assert!(!status.platform.is_empty());
         assert!(!status.managed_bin_dir.is_empty());
+    }
+
+    #[test]
+    fn test_gst_plugins_require_mp4_h264_and_aac() {
+        let base = std::env::temp_dir().join(format!(
+            "mirror-gst-test-{}",
+            std::process::id()
+        ));
+        let make_dir = |name: &str, files: &[&str]| -> PathBuf {
+            let dir = base.join(name);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in files {
+                std::fs::write(dir.join(f), b"").unwrap();
+            }
+            dir
+        };
+
+        // MP4 + FAAD only (missing H.264 decoder) must NOT pass
+        let faad_only = make_dir("faad-only", &["libgstisomp4.so", "libgstfaad.so"]);
+        assert!(!has_required_gst_plugins(&[faad_only]));
+
+        // MP4 + libav covers H.264 + AAC
+        let libav = make_dir("libav", &["libgstisomp4.so", "libgstlibav.so"]);
+        assert!(has_required_gst_plugins(&[libav]));
+
+        // MP4 + openh264 + faad covers H.264 + AAC
+        let openh264 = make_dir(
+            "openh264",
+            &["libgstisomp4.so", "libgstopenh264.so", "libgstfaad.so"],
+        );
+        assert!(has_required_gst_plugins(&[openh264]));
+
+        // Missing MP4 demuxer fails even with libav
+        let no_mp4 = make_dir("no-mp4", &["libgstlibav.so"]);
+        assert!(!has_required_gst_plugins(&[no_mp4]));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
