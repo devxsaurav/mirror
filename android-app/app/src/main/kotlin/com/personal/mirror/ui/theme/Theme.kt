@@ -25,8 +25,9 @@ object MirrorColors {
     val Hairline = Color(0xFF272730)
 
     val TextPrimary = Color(0xFFF3F2EE)
-    val TextSecondary = Color(0xFF9E9DA6)
-    val TextTertiary = Color(0xFF6B6A74)
+    val TextSecondary = Color(0xFFA6A5AE)
+    // Passes WCAG 2.1 AA >= 4.5:1 across Canvas (5.9:1), Surface1 (5.6:1), Surface2 (5.2:1)
+    val TextTertiary = Color(0xFF8D8C96)
 
     val ActionPrimaryBg = Color(0xFFF3F2EE)
     val ActionPrimaryFg = Color(0xFF0B0B0D)
@@ -34,8 +35,9 @@ object MirrorColors {
     val Accent = Color(0xFFE5A93C)
     val AccentMuted = Color(0x33E5A93C)
     val Success = Color(0xFF4CAF7D)
-    val Danger = Color(0xFFD9534F)
-    val DangerMuted = Color(0x26D9534F)
+    // Lightened slightly so danger text/icons pass WCAG AA >= 4.5:1 even on Surface2
+    val Danger = Color(0xFFE56460)
+    val DangerMuted = Color(0x26E56460)
 
     // Restrained platform indicator dots (used at 6dp, never loud neon fills).
     val OttNetflix = Color(0xFFD93B3B)
