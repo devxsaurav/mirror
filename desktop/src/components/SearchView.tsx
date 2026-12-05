@@ -120,7 +120,7 @@ export function SearchView({
               Search
             </h1>
             {searched && !loading && (
-              <span className="font-mono-num text-[12.5px] text-[#5c5c69]">
+              <span className="font-mono-num text-[12.5px] text-[#858593]">
                 {results.length}
               </span>
             )}
@@ -145,10 +145,13 @@ export function SearchView({
 
         {/* Tactile recessed search bar with focus-within glow and inline clear */}
         <div className="input-shell group relative flex items-center h-11.5 rounded-xl px-3.5 gap-3">
-          <Search className="h-4 w-4 text-[#636370] group-focus-within:text-[#f3f2ee] transition-colors shrink-0" />
+          <Search className="h-4 w-4 text-[#858593] group-focus-within:text-[#f3f2ee] transition-colors shrink-0" />
           <input
             ref={inputRef}
-            type="text"
+            type="search"
+            name="search"
+            autoComplete="off"
+            aria-label="Search movies and series"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -161,7 +164,7 @@ export function SearchView({
               }
             }}
             placeholder="Search movies and series across Netflix, Prime Video, Hotstar…"
-            className="flex-1 min-w-0 bg-transparent text-[14px] text-[#f3f2ee] placeholder-[#5c5c69] outline-none"
+            className="flex-1 min-w-0 bg-transparent text-[14px] text-[#f3f2ee] placeholder-[#858593] outline-none"
           />
           {loading ? (
             <Loader2 className="h-4 w-4 text-[#e5a93c] animate-spin shrink-0" />
@@ -178,7 +181,7 @@ export function SearchView({
               <X className="h-3.5 w-3.5" />
             </button>
           ) : (
-            <kbd className="font-mono-num text-[10.5px] px-1.5 py-0.5 rounded bg-white/[0.05] text-[#5c5c69] shrink-0">
+            <kbd className="font-mono-num text-[10.5px] px-1.5 py-0.5 rounded bg-white/[0.05] text-[#858593] shrink-0">
               /
             </kbd>
           )}
@@ -203,7 +206,7 @@ export function SearchView({
                   }
                   setRecent([]);
                 }}
-                className="text-[11.5px] text-[#5c5c69] hover:text-[#9b9ba8] cursor-pointer transition-colors"
+                className="text-[11.5px] text-[#858593] hover:text-[#9b9ba8] cursor-pointer transition-colors"
               >
                 Clear
               </button>
@@ -222,14 +225,14 @@ export function SearchView({
                     }}
                     className="h-8 pl-2.5 pr-2 text-[12.5px] text-[#d4d4dc] hover:text-[#f3f2ee] inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Clock className="h-3 w-3 text-[#636370]" />
+                    <Clock className="h-3 w-3 text-[#858593]" />
                     <span>{term}</span>
                   </button>
                   <button
                     type="button"
                     aria-label={`Remove ${term}`}
                     onClick={() => setRecent(removeRecentSearch(term))}
-                    className="h-8 w-7 text-[#5c5c69] hover:text-[#f3f2ee] hover:bg-white/[0.06] flex items-center justify-center cursor-pointer transition-colors"
+                    className="h-8 w-7 text-[#858593] hover:text-[#f3f2ee] hover:bg-white/[0.06] flex items-center justify-center cursor-pointer transition-colors"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -238,7 +241,7 @@ export function SearchView({
             </div>
           </section>
         ) : (
-          <div className="py-24 flex flex-col items-center gap-2.5 text-center text-[#636370]">
+          <div className="py-24 flex flex-col items-center gap-2.5 text-center text-[#858593]">
             <Search className="h-5 w-5 text-[#454552]" />
             <p className="text-[13px]">Type a title to search across all platforms</p>
           </div>
@@ -432,11 +435,14 @@ export function SearchPalette({
           />
           <input
             ref={inputRef}
-            type="text"
+            type="search"
+            name="quick-search"
+            autoComplete="off"
+            aria-label="Search movies and series"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search movies & series…"
-            className="flex-1 min-w-0 bg-transparent text-[14.5px] text-[#f3f2ee] placeholder-[#5c5c69] outline-none"
+            className="flex-1 min-w-0 bg-transparent text-[14.5px] text-[#f3f2ee] placeholder-[#858593] outline-none"
           />
           {loading ? (
             <Loader2 className="h-4 w-4 text-[#e5a93c] animate-spin shrink-0" />
@@ -476,7 +482,7 @@ export function SearchPalette({
           {!query.trim() ? (
             recent.length > 0 ? (
               <div className="p-2 space-y-2">
-                <div className="px-1.5 text-[11px] font-medium text-[#6d6d7b]">
+                <div className="px-1.5 text-[11px] font-medium text-[#858593]">
                   Recent
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -490,14 +496,14 @@ export function SearchPalette({
                       }}
                       className="btn-press h-7.5 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[12px] text-[#d4d4dc] hover:text-[#f3f2ee] inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Clock className="h-3 w-3 text-[#636370]" />
+                      <Clock className="h-3 w-3 text-[#858593]" />
                       <span>{term}</span>
                     </button>
                   ))}
                 </div>
               </div>
             ) : (
-              <div className="py-10 text-center text-[12.5px] text-[#5c5c69]">
+              <div className="py-10 text-center text-[12.5px] text-[#858593]">
                 Start typing to jump straight to any title
               </div>
             )
@@ -511,7 +517,7 @@ export function SearchPalette({
               ))}
             </div>
           ) : results.length === 0 ? (
-            <div className="py-12 text-center text-[13px] text-[#6d6d7b]">
+            <div className="py-12 text-center text-[13px] text-[#858593]">
               No matches for "{query.trim()}"
             </div>
           ) : (
@@ -551,7 +557,7 @@ export function SearchPalette({
           )}
         </div>
 
-        <div className="px-4 py-2 bg-[#0b0b0f] border-t border-white/[0.06] flex items-center justify-between text-[11px] font-mono-num text-[#5c5c69]">
+        <div className="px-4 py-2 bg-[#0b0b0f] border-t border-white/[0.06] flex items-center justify-between text-[11px] font-mono-num text-[#858593]">
           <span>↑↓ navigate · ↵ open · Tab filter</span>
           <span>ESC {query ? "clear" : "close"}</span>
         </div>

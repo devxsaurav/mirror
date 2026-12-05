@@ -90,7 +90,8 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
           <button
             type="button"
             onClick={onClose}
-            className="h-7 w-7 rounded-md hover:bg-white/[0.07] text-[#636370] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+            aria-label="Close playback verification"
+            className="h-7 w-7 rounded-md hover:bg-white/[0.07] text-[#858593] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -107,7 +108,7 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
                 className="w-full max-h-[210px] object-contain"
               />
             ) : (
-              <span className="text-[12.5px] text-[#636370]">
+              <span className="text-[12.5px] text-[#858593]">
                 Image unavailable
               </span>
             )}
@@ -115,6 +116,7 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
               type="button"
               onClick={loadImage}
               title="Reload OTP image"
+              aria-label="Reload verification image"
               className="btn-press absolute top-2 right-2 h-7 w-7 rounded-md bg-[#08080a]/90 text-[#9b9ba8] hover:text-white flex items-center justify-center cursor-pointer"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -122,22 +124,29 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-[12px] text-[#8a8a98]">
+            <label htmlFor="otp-code-input" className="block text-[12px] text-[#9b9ba8]">
               Enter the 6-digit code shown above
             </label>
             <input
+              id="otp-code-input"
+              name="otp"
               type="text"
               inputMode="numeric"
+              autoComplete="one-time-code"
+              spellCheck={false}
               autoFocus
               value={code}
               onChange={(e) => setCode(e.target.value)}
-              placeholder="111111"
-              className="input-shell w-full h-10.5 px-3.5 rounded-lg font-mono-num text-[17px] tracking-[0.22em] text-center text-[#f4f4f6] outline-none"
+              placeholder="6-digit code"
+              className="input-shell w-full h-10.5 px-3.5 rounded-lg font-mono-num text-[17px] tracking-[0.22em] text-center text-[#f4f4f6] placeholder-[#858593] outline-none"
             />
           </div>
 
           {error && (
-            <p className="text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2">
+            <p
+              role="alert"
+              className="text-[12px] text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2"
+            >
               {error}
             </p>
           )}

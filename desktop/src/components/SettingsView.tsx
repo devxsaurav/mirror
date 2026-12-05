@@ -246,7 +246,7 @@ export function SettingsView({
               <span>Mirror v{currentVersion}</span>
             </span>
           </div>
-          <span className="font-mono-num text-[12px] text-[#5c5c69]">
+          <span className="font-mono-num text-[12px] text-[#858593]">
             Zoom {Math.round(zoom * 100)}%
           </span>
         </div>
@@ -270,7 +270,7 @@ export function SettingsView({
                         Missing GStreamer codecs for embedded player (install gst-plugins-good & gst-libav); auto-using mpv
                       </div>
                     ) : !mpvAvailable ? (
-                      <div className="text-[11.5px] text-[#5c5c69]">
+                      <div className="text-[11.5px] text-[#858593]">
                         Install mpv on PATH for external hardware decoding
                       </div>
                     ) : null}
@@ -321,7 +321,7 @@ export function SettingsView({
                     <div className="text-[13.5px] font-medium text-[#f4f4f6]">
                       Interface zoom
                     </div>
-                    <div className="text-[11.5px] text-[#5c5c69]">
+                    <div className="text-[11.5px] text-[#858593]">
                       Also adjustable anytime with Ctrl + / - / 0
                     </div>
                   </div>
@@ -379,7 +379,7 @@ export function SettingsView({
                         <div className="text-[13.5px] font-medium text-[#f4f4f6]">
                           Local semantic model
                         </div>
-                        <div className="font-mono-num text-[11.5px] text-[#5c5c69] truncate">
+                        <div className="font-mono-num text-[11.5px] text-[#858593] truncate">
                           {modelStatus?.ready
                             ? `${modelStatus.modelName} · ${formatBytes(modelStatus.sizeBytes)}`
                             : modelStatus?.downloading || downloadingModel
@@ -418,7 +418,7 @@ export function SettingsView({
                         <div className="text-[13.5px] font-medium text-[#f4f4f6]">
                           Taste history
                         </div>
-                        <div className="font-mono-num text-[11.5px] text-[#5c5c69] truncate">
+                        <div className="font-mono-num text-[11.5px] text-[#858593] truncate">
                           {tasteStats
                             ? `${tasteStats.ratedTitles} rated · ${tasteStats.dismissedTitles} hidden · ${tasteStats.completedWatches} watched`
                             : "Stored locally only"}
@@ -445,29 +445,37 @@ export function SettingsView({
               </h2>
               <div className="rounded-xl bg-[#111115] border border-white/[0.07] p-4 space-y-4">
                 <div className="space-y-1.5">
-                  <label className="block text-[13px] font-medium text-[#f4f4f6]">
+                  <label htmlFor="tmdb-api-key" className="block text-[13px] font-medium text-[#f4f4f6]">
                     TMDB API key or v4 read token
                   </label>
                   <input
+                    id="tmdb-api-key"
+                    name="tmdbApiKey"
                     type="password"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={tmdbInput}
                     onChange={(e) => setTmdbInput(e.target.value)}
                     placeholder="Optional — cast photos, taglines & trailers"
-                    className="input-shell w-full h-9.5 px-3 rounded-lg text-[13px] text-[#f4f4f6] placeholder-[#5c5c69] outline-none"
+                    className="input-shell w-full h-9.5 px-3 rounded-lg text-[13px] text-[#f4f4f6] placeholder-[#858593] outline-none"
                   />
                 </div>
 
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <label className="text-[13px] font-medium text-[#f4f4f6]">
+                    <label htmlFor="download-folder" className="text-[13px] font-medium text-[#f4f4f6]">
                       Offline download folder
                     </label>
-                    <span className="font-mono-num text-[11px] text-[#5c5c69]">
+                    <span className="font-mono-num text-[11px] text-[#858593]">
                       ffmpeg: {ffmpegAvailable ? "ready" : "not found"}
                     </span>
                   </div>
                   <input
+                    id="download-folder"
+                    name="downloadDir"
                     type="text"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={dlDirInput}
                     onChange={(e) => setDlDirInput(e.target.value)}
                     className="input-shell w-full h-9.5 px-3 rounded-lg text-[12.5px] font-mono-num text-[#f4f4f6] outline-none"
@@ -519,7 +527,7 @@ export function SettingsView({
                     <div className="text-[13.5px] font-medium text-[#f4f4f6]">
                       Preferred audio language
                     </div>
-                    <div className="text-[11.5px] text-[#5c5c69]">
+                    <div className="text-[11.5px] text-[#858593]">
                       Also forwarded when casting to Mirror TV
                     </div>
                   </div>
@@ -537,7 +545,7 @@ export function SettingsView({
                     <div className="text-[13.5px] font-medium text-[#f4f4f6]">
                       Preferred subtitle language
                     </div>
-                    <div className="text-[11.5px] text-[#5c5c69]">
+                    <div className="text-[11.5px] text-[#858593]">
                       Also forwarded when casting to Mirror TV
                     </div>
                   </div>
@@ -562,6 +570,8 @@ export function SettingsView({
                           key={c.hex}
                           type="button"
                           title={c.label}
+                          aria-label={`Subtitle color: ${c.label}`}
+                          aria-pressed={selected}
                           onClick={() => patchSubStyle({ color: c.hex })}
                           className={`h-5.5 w-5.5 rounded-full cursor-pointer ${
                             selected
@@ -582,6 +592,7 @@ export function SettingsView({
                   <div className="flex items-center gap-3">
                     <input
                       type="range"
+                      aria-label="Subtitle size"
                       min={16}
                       max={40}
                       step={2}
@@ -604,6 +615,7 @@ export function SettingsView({
                   <div className="flex items-center gap-3">
                     <input
                       type="range"
+                      aria-label="Subtitle background opacity"
                       min={0}
                       max={1}
                       step={0.05}
@@ -624,13 +636,14 @@ export function SettingsView({
                     <div className="text-[13.5px] font-medium text-[#f4f4f6]">
                       Subtitle bottom margin
                     </div>
-                    <div className="text-[11.5px] text-[#5c5c69]">
+                    <div className="text-[11.5px] text-[#858593]">
                       Distance from bottom edge (auto-lifts above controls)
                     </div>
                   </div>
                   <div className="flex items-center gap-3">
                     <input
                       type="range"
+                      aria-label="Subtitle bottom margin"
                       min={28}
                       max={180}
                       step={4}
@@ -659,7 +672,7 @@ export function SettingsView({
                     <div className="text-[13.5px] font-medium text-[#f4f4f6]">
                       Mirror TV LAN cast
                     </div>
-                    <div className="font-mono-num text-[11.5px] text-[#5c5c69] truncate">
+                    <div className="font-mono-num text-[11.5px] text-[#858593] truncate">
                       {activeTv
                         ? `${activeTv.name} · ${tvReachable ? "Connected" : "Offline"} (${activeTv.host}:${activeTv.port})`
                         : savedTvCount > 0
@@ -682,7 +695,7 @@ export function SettingsView({
                     <div className="text-[13.5px] font-medium text-[#f4f4f6]">
                       Playback OTP session
                     </div>
-                    <div className="font-mono-num text-[11.5px] text-[#5c5c69]">
+                    <div className="font-mono-num text-[11.5px] text-[#858593]">
                       {tokenStatus.hasToken
                         ? tokenStatus.ageHours !== null
                           ? `Active · ${Math.floor(tokenStatus.ageHours)}h old`
@@ -705,7 +718,7 @@ export function SettingsView({
                     <div className="text-[13.5px] font-medium text-[#f4f4f6]">
                       Artwork & catalog cache
                     </div>
-                    <div className="font-mono-num text-[11.5px] text-[#5c5c69]">
+                    <div className="font-mono-num text-[11.5px] text-[#858593]">
                       {cacheStats.fileCount} files · {formatBytes(cacheStats.totalBytes)}
                     </div>
                   </div>
@@ -754,7 +767,7 @@ export function SettingsView({
                             ? `Mirror v${updateInfo.latestVersion} is available`
                             : `Installed version v${currentVersion}`}
                       </div>
-                      <div className="font-mono-num text-[11.5px] text-[#5c5c69] truncate">
+                      <div className="font-mono-num text-[11.5px] text-[#858593] truncate">
                         {updateError
                           ? updateError
                           : installedUpdate
@@ -908,7 +921,7 @@ export function SettingsView({
                     <div className="text-[13px] font-medium text-[#f4f4f6]">
                       Embedded video codecs
                     </div>
-                    <div className="text-[11.5px] text-[#5c5c69] truncate">
+                    <div className="text-[11.5px] text-[#858593] truncate">
                       {embeddedCodecsReady
                         ? dependencies?.platform === "windows"
                           ? "WebView2 + Windows Media Foundation"
@@ -935,7 +948,7 @@ export function SettingsView({
                         ffmpeg (Offline downloads)
                       </div>
                       <div
-                        className="font-mono-num text-[11px] text-[#5c5c69] truncate"
+                        className="font-mono-num text-[11px] text-[#858593] truncate"
                         title={dependencies?.ffmpegPath ?? undefined}
                       >
                         {ffmpegAvailable
@@ -961,7 +974,7 @@ export function SettingsView({
                           <Download className="h-3.5 w-3.5" />
                         )}
                         <span>
-                          {depProgress?.tool === "ffmpeg" ? "Installing..." : "Install"}
+                          {depProgress?.tool === "ffmpeg" ? "Installing…" : "Install"}
                         </span>
                       </button>
                     ) : (
@@ -991,7 +1004,7 @@ export function SettingsView({
                       mpv (Optional external player)
                     </div>
                     <div
-                      className="font-mono-num text-[11px] text-[#5c5c69] truncate"
+                      className="font-mono-num text-[11px] text-[#858593] truncate"
                       title={dependencies?.mpvPath ?? undefined}
                     >
                       {mpvAvailable
@@ -1017,7 +1030,7 @@ export function SettingsView({
                         <Download className="h-3.5 w-3.5" />
                       )}
                       <span>
-                        {depProgress?.tool === "mpv" ? "Installing..." : "Install"}
+                        {depProgress?.tool === "mpv" ? "Installing…" : "Install"}
                       </span>
                     </button>
                   ) : (
@@ -1051,7 +1064,7 @@ export function SettingsView({
           </div>
         </section>
 
-        <p className="text-[11.5px] text-[#5c5c69]">
+        <p className="text-[11.5px] text-[#858593]">
           Mirror is an independent open-source client (UI frontend, Rust desktop app, and Android APK). All catalog and streaming APIs are third-party services outside our control.
         </p>
       </div>
@@ -1074,7 +1087,7 @@ function ToggleRow({
     <div className="px-4 py-3.5 flex items-center justify-between gap-4">
       <div>
         <div className="text-[13.5px] font-medium text-[#f4f4f6]">{label}</div>
-        {note && <div className="text-[11.5px] text-[#5c5c69]">{note}</div>}
+        {note && <div className="text-[11.5px] text-[#858593]">{note}</div>}
       </div>
       <button
         type="button"

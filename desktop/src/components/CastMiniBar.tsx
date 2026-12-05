@@ -144,7 +144,7 @@ export function CastMiniBar({
                 {subtitleText}
               </span>
               {active && status.durationMs > 0 && (
-                <span className="font-mono-num text-[11px] text-[#5c5c69] shrink-0 ml-1">
+                <span className="font-mono-num text-[11px] text-[#858593] shrink-0 ml-1">
                   {formatTime(displayPosMs / 1000)} / {formatTime(status.durationMs / 1000)}
                 </span>
               )}

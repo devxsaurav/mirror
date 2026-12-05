@@ -186,7 +186,7 @@ function coreAspectsFor(genres: string[]): AspectDef[] {
       { id: "story", label: "Story" },
       { id: "humor", label: "Humor" },
       { id: "dialogue", label: "Dialogue" },
-      { id: "emotion", label: "Heart & Vibe" },
+      { id: "emotion", label: "Heart & Tone" },
       { id: "pacing", label: "Pacing" },
       { id: "cast", label: "Cast" },
     ];
@@ -277,7 +277,7 @@ function buildPresets(anchorGenres: string[]): QuickPreset[] {
       },
       {
         id: "same-cast",
-        label: "Same cast & vibe",
+        label: "Same cast & tone",
         genres: anchorGenres,
         ratings: { cast: 2, humor: 1, pacing: 1 },
       },
@@ -644,7 +644,7 @@ function RefineMoreLikeThisSection({
           {/* Row 1: Quick presets + Genre lock */}
           <div className="px-4 py-3 space-y-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11.5px] text-[#6d6d7b] mr-1">Presets</span>
+              <span className="text-[11.5px] text-[#858593] mr-1">Presets</span>
               {presets.map((p) => {
                 const selected = activePreset === p.id;
                 return (
@@ -665,7 +665,7 @@ function RefineMoreLikeThisSection({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11.5px] text-[#6d6d7b] mr-1">Genres</span>
+              <span className="text-[11.5px] text-[#858593] mr-1">Genres</span>
               {genreChoices.map((g) => {
                 const active = selectedGenres.includes(g);
                 return (
@@ -751,9 +751,9 @@ function RefineMoreLikeThisSection({
                 {/* 4 compact filter dropdowns in symmetric 2×2 */}
                 <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div className="space-y-1">
-                    <span className="block text-[11px] text-[#6d6d7b]">Mood / Vibe</span>
+                    <span className="block text-[11px] text-[#858593]">Mood &amp; Tone</span>
                     <Select
-                      ariaLabel="Mood or vibe"
+                      ariaLabel="Mood and tone"
                       value={mood}
                       options={MOOD_OPTIONS}
                       onChange={setMood}
@@ -761,7 +761,7 @@ function RefineMoreLikeThisSection({
                     />
                   </div>
                   <div className="space-y-1">
-                    <span className="block text-[11px] text-[#6d6d7b]">Language</span>
+                    <span className="block text-[11px] text-[#858593]">Language</span>
                     <Select
                       ariaLabel="Language"
                       value={language}
@@ -771,7 +771,7 @@ function RefineMoreLikeThisSection({
                     />
                   </div>
                   <div className="space-y-1">
-                    <span className="block text-[11px] text-[#6d6d7b]">Country / Industry</span>
+                    <span className="block text-[11px] text-[#858593]">Country / Industry</span>
                     <Select
                       ariaLabel="Country or industry"
                       value={country}
@@ -781,7 +781,7 @@ function RefineMoreLikeThisSection({
                     />
                   </div>
                   <div className="space-y-1">
-                    <span className="block text-[11px] text-[#6d6d7b]">Era</span>
+                    <span className="block text-[11px] text-[#858593]">Era</span>
                     <Select
                       ariaLabel="Era"
                       value={era}
@@ -933,7 +933,7 @@ function RefineMoreLikeThisSection({
                       {item.title}
                     </p>
                     {item.year && (
-                      <span className="font-mono-num text-[11px] text-[#5c5c69] shrink-0">
+                      <span className="font-mono-num text-[11px] text-[#858593] shrink-0">
                         {item.year.slice(0, 4)}
                       </span>
                     )}

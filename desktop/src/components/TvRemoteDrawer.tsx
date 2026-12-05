@@ -590,7 +590,7 @@ function RemoteControllerView({
             >
               {stateLabel}
             </span>
-            <span className="font-mono-num text-[11px] text-[#5c5c69] truncate">
+            <span className="font-mono-num text-[11px] text-[#858593] truncate">
               {tv.host}
             </span>
           </div>
@@ -997,7 +997,7 @@ function ActivePlaybackDeck({
           <span className="text-[13px] font-medium text-[#f4f4f6] flex-1">
             Play Next Episode
           </span>
-          <ChevronRight className="h-4 w-4 text-[#636370] shrink-0" />
+          <ChevronRight className="h-4 w-4 text-[#858593] shrink-0" />
         </button>
       )}
 
@@ -1143,7 +1143,7 @@ function TrackPickerView({
       <div className="space-y-1.5">
         {tab === "audio" ? (
           status.audioTracks.length === 0 ? (
-            <p className="text-[12.5px] text-[#6d6d7b] py-3">
+            <p className="text-[12.5px] text-[#858593] py-3">
               No alternate audio tracks available.
             </p>
           ) : (
@@ -1158,7 +1158,7 @@ function TrackPickerView({
           )
         ) : tab === "subtitles" ? (
           status.subtitleTracks.length === 0 ? (
-            <p className="text-[12.5px] text-[#6d6d7b] py-3">
+            <p className="text-[12.5px] text-[#858593] py-3">
               No subtitles available for this title.
             </p>
           ) : (
@@ -1415,7 +1415,7 @@ function DevicePickerView({
                         title="Remove saved TV"
                         aria-label={`Remove ${displayName}`}
                         onClick={() => setConfirmForgetId(tv.deviceId)}
-                        className="btn-press h-7.5 w-7.5 rounded-lg hover:bg-rose-500/15 text-[#6d6d7b] hover:text-rose-300 flex items-center justify-center cursor-pointer shrink-0"
+                        className="btn-press h-7.5 w-7.5 rounded-lg hover:bg-rose-500/15 text-[#858593] hover:text-rose-300 flex items-center justify-center cursor-pointer shrink-0"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1549,7 +1549,7 @@ function DevicePickerView({
 
       {/* Balanced 2-button fallback row */}
       <div className="space-y-2 pt-1">
-        <div className="text-[11px] text-[#6d6d7b]">
+        <div className="text-[11px] text-[#858593]">
           Don&apos;t see your TV?
         </div>
         <div className="grid grid-cols-2 gap-2.5">
@@ -1930,7 +1930,7 @@ function ManualIpView({
               setError(null);
             }}
             placeholder="e.g. 192.168.1.42"
-            className="input-shell flex-1 min-w-0 h-10.5 px-3.5 rounded-xl font-mono-num text-[13.5px] text-[#f4f4f6] placeholder:text-[#5c5c69] outline-none"
+            className="input-shell flex-1 min-w-0 h-10.5 px-3.5 rounded-xl font-mono-num text-[13.5px] text-[#f4f4f6] placeholder:text-[#858593] outline-none"
           />
           <button
             type="button"
@@ -1941,7 +1941,7 @@ function ManualIpView({
             <span>Paste</span>
           </button>
         </div>
-        <p className="text-[11.5px] text-[#6d6d7b]">
+        <p className="text-[11.5px] text-[#858593]">
           You don&apos;t need to type <span className="font-mono-num text-[#8a8a98]">:8787</span> — we add it automatically.
         </p>
       </div>

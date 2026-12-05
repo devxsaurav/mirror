@@ -10,6 +10,7 @@ import {
   FastForward,
   Gauge,
   Keyboard,
+  KeyRound,
   Languages,
   Loader2,
   Maximize,
@@ -58,7 +59,7 @@ interface VideoPlayerProps {
     currentTime: number,
     trackOverride?: { audioLang?: string; subtitleLang?: string },
   ) => void;
-  onNeedOtp: () => void;
+  onNeedOtp: (resumeSec?: number) => void;
   onProgressSaved: () => void;
   onToast: (msg: string) => void;
 }
@@ -232,6 +233,7 @@ export function VideoPlayer({
   const fullscreenRef = useRef(false);
   const miniModeRef = useRef(false);
   const recoveredOnceRef = useRef(false);
+  const lastRecoveryAtRef = useRef(0);
   const preResolvedRef = useRef<PlaybackSession | null>(null);
   const preResolvingRef = useRef(false);
   const lastCueSigRef = useRef("");
@@ -473,6 +475,7 @@ export function VideoPlayer({
     if (!video) return;
 
     recoveredOnceRef.current = false;
+    lastRecoveryAtRef.current = 0;
     preResolvedRef.current = null;
     preResolvingRef.current = false;
     upNextDismissedRef.current = false;
@@ -654,12 +657,22 @@ export function VideoPlayer({
             hls.recoverMediaError();
             return;
           }
+          const respCode = data.response?.code ?? 0;
+          const resumeAt = video.currentTime || currentTimeRef.current;
+
+          // Proxy explicitly signalled NO_TOKEN (HTTP 401) -> jump straight to OTP verification
+          if (respCode === 401) {
+            onNeedOtp(resumeAt);
+            return;
+          }
+
+          const now = Date.now();
           if (
             data.type === Hls.ErrorTypes.NETWORK_ERROR &&
-            !recoveredOnceRef.current
+            (!recoveredOnceRef.current || now - lastRecoveryAtRef.current > 20_000)
           ) {
             recoveredOnceRef.current = true;
-            const resumeAt = video.currentTime || currentTimeRef.current;
+            lastRecoveryAtRef.current = now;
             try {
               const fresh = await api.resolvePlayback(target.ott, target.contentId);
               hls.loadSource(fresh.proxyMasterUrl);
@@ -668,13 +681,21 @@ export function VideoPlayer({
               return;
             } catch (e) {
               if (String(e).includes("NO_TOKEN")) {
-                onNeedOtp();
+                onNeedOtp(resumeAt);
                 return;
               }
             }
           }
+
+          if (respCode === 403 || respCode === 410) {
+            setStreamError(
+              "Your playback session expired. Verify once to resume where you left off.",
+            );
+            clearBuffering();
+            return;
+          }
           setStreamError(
-            `Playback error (${data.details}). Refresh your OTP token or switch to mpv.`,
+            `Playback interrupted (${data.details}). Verify your session or open in mpv.`,
           );
           clearBuffering();
         });
@@ -1819,7 +1840,7 @@ export function VideoPlayer({
           <div className="absolute inset-0 bg-black/80 flex items-center justify-center p-6 z-40">
             <div className="animate-modal max-w-md rounded-xl surface-popover p-6 space-y-4 text-center">
               <p className="text-[13.5px] text-rose-200">{streamError}</p>
-              <div className="flex items-center justify-center gap-2.5">
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
                 <button
                   type="button"
                   onClick={handleExit}
@@ -1827,11 +1848,21 @@ export function VideoPlayer({
                 >
                   Back
                 </button>
+                {!target.offlineDownloadId && (
+                  <button
+                    type="button"
+                    onClick={() => onNeedOtp(currentTimeRef.current)}
+                    className="btn-press h-9 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>Verify &amp; Resume</span>
+                  </button>
+                )}
                 {mpvAvailable && !target.offlineDownloadId && (
                   <button
                     type="button"
                     onClick={() => onHandoffMpv(target, currentTimeRef.current)}
-                    className="btn-press h-9 px-4 rounded-lg bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold cursor-pointer"
+                    className="btn-press h-9 px-4 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[#f4f4f6] text-[13px] font-medium cursor-pointer"
                   >
                     Open in mpv
                   </button>
@@ -1909,6 +1940,7 @@ export function VideoPlayer({
               onClick={handleExit}
               className="btn-press h-8.5 w-8.5 rounded-lg bg-[#14141a]/90 hover:bg-[#1f1f28] border border-white/[0.1] text-[#f4f4f6] flex items-center justify-center shrink-0 cursor-pointer"
               title="Exit player (Esc)"
+              aria-label="Exit player"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
@@ -2109,6 +2141,7 @@ export function VideoPlayer({
                     onClick={() => seekBy(10, false)}
                     className="btn-press h-8.5 w-8.5 rounded-lg hover:bg-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
                     title="Forward 10s (→)"
+                    aria-label="Forward 10 seconds"
                   >
                     <RotateCw className="h-4 w-4" />
                   </button>
@@ -2118,6 +2151,7 @@ export function VideoPlayer({
                       onClick={triggerPlayNext}
                       className="btn-press h-8.5 w-8.5 rounded-lg hover:bg-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
                       title={`Next: ${target.nextEpisode.epLabel} (Shift+N)`}
+                      aria-label={`Play next episode ${target.nextEpisode.epLabel}`}
                     >
                       <SkipForward className="h-4 w-4" />
                     </button>
@@ -2131,6 +2165,7 @@ export function VideoPlayer({
                       }
                       className="btn-press h-8.5 w-8.5 rounded-lg hover:bg-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
                       title="Mute (M)"
+                      aria-label={muted || volume === 0 ? "Unmute" : "Mute"}
                     >
                       {muted || volume === 0 ? (
                         <VolumeX className="h-4 w-4" />
@@ -2376,7 +2411,7 @@ export function VideoPlayer({
                             }`}
                           >
                             <span className="font-mono-num">{l.height}p</span>
-                            <span className="font-mono-num text-[11px] text-[#6d6d7b]">
+                            <span className="font-mono-num text-[11px] text-[#858593]">
                               {Math.round(l.bitrate / 1000)} kbps
                             </span>
                           </button>

@@ -11,7 +11,8 @@
   --hairline-strong: rgba(255, 255, 255, 0.14);
   --ink-primary: #f4f4f6;
   --ink-secondary: #9b9ba8;
-  --ink-muted: #5c5c69;
+  /* Passes WCAG 2.1 AA >= 4.5:1 across Canvas (5.36:1), Surface 1 (5.04:1), and Surface 2 (4.78:1) */
+  --ink-muted: #838391;
   --accent: #e5a93b;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
@@ -22,6 +23,19 @@
 
 * {
   box-sizing: border-box;
+}
+
+html {
+  color-scheme: dark;
+}
+
+html[data-dynamic-theme="light"] {
+  color-scheme: light;
+}
+
+::selection {
+  background: rgba(229, 169, 59, 0.28);
+  color: var(--ink-primary);
 }
 
 html,
@@ -211,6 +225,7 @@ body,
 
 .animate-palette {
   animation: paletteIn 150ms var(--ease-out) both;
+  overscroll-behavior: contain;
 }
 
 @keyframes heroImgIn {
@@ -272,6 +287,7 @@ body,
 
 .animate-modal {
   animation: modalIn 160ms var(--ease-out) both;
+  overscroll-behavior: contain;
 }
 
 @keyframes drawerIn {
@@ -287,6 +303,7 @@ body,
 
 .animate-drawer {
   animation: drawerIn 180ms var(--ease-out) both;
+  overscroll-behavior: contain;
 }
 
 @keyframes toastIn {
@@ -632,6 +649,7 @@ html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):no
   color: var(--ink-secondary) !important;
 }
 
+html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#858593\],
 html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#7a7a88\],
 html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#787886\],
 html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#6d6d7b\],
@@ -712,6 +730,8 @@ html[data-dynamic-theme] ::-webkit-scrollbar-thumb:hover {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

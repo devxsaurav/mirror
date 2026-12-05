@@ -229,11 +229,11 @@ export function DiscoverView({
           title={IS_MAC ? "Search titles (⌘K)" : "Search titles (Ctrl+K)"}
           className="input-shell btn-press group h-9 w-56 sm:w-68 px-3 rounded-lg flex items-center gap-2.5 text-left cursor-pointer"
         >
-          <Search className="h-3.5 w-3.5 text-[#6d6d7b] group-hover:text-[#d4d4dc] transition-colors duration-150 shrink-0" />
+          <Search className="h-3.5 w-3.5 text-[#858593] group-hover:text-[#d4d4dc] transition-colors duration-150 shrink-0" />
           <span className="flex-1 text-[12.5px] text-[#787886] group-hover:text-[#c8c8d2] transition-colors duration-150 truncate">
             Search movies & shows…
           </span>
-          <kbd className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] font-mono-num text-[10px] text-[#6d6d7b] shrink-0">
+          <kbd className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] font-mono-num text-[10px] text-[#858593] shrink-0">
             {IS_MAC ? "⌘K" : "Ctrl K"}
           </kbd>
         </button>
@@ -320,7 +320,7 @@ export function DiscoverView({
                 <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
                   Downloaded & ready to play
                 </h2>
-                <span className="font-mono-num text-[12px] text-[#5c5c69]">
+                <span className="font-mono-num text-[12px] text-[#858593]">
                   {playableDownloads.length}
                 </span>
               </div>
@@ -412,7 +412,7 @@ export function DiscoverView({
               <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
                 Continue watching
               </h2>
-              <span className="font-mono-num text-[12px] text-[#5c5c69]">
+              <span className="font-mono-num text-[12px] text-[#858593]">
                 {continueWatching.length}
               </span>
             </div>
@@ -831,7 +831,7 @@ const PersonalizedRail = memo(function PersonalizedRail({
                     {item.title}
                   </p>
                   {item.year && (
-                    <span className="font-mono-num text-[11px] text-[#5c5c69] shrink-0">
+                    <span className="font-mono-num text-[11px] text-[#858593] shrink-0">
                       {item.year.slice(0, 4)}
                     </span>
                   )}

@@ -121,17 +121,17 @@ export const Sidebar = memo(function Sidebar({
           type="button"
           onClick={onOpenSearch}
           title={IS_MAC ? "Quick search (⌘K)" : "Quick search (Ctrl+K)"}
-          className="input-shell btn-press group w-full h-9 rounded-lg text-[#6d6d7b] hover:text-[#d4d4dc] flex items-center overflow-hidden cursor-pointer"
+          className="input-shell btn-press group w-full h-9 rounded-lg text-[#858593] hover:text-[#d4d4dc] flex items-center overflow-hidden cursor-pointer"
         >
           <span className="w-10 h-full flex items-center justify-center shrink-0">
-            <Search className="h-3.5 w-3.5 text-[#6d6d7b] group-hover:text-[#e4e4ec] transition-colors duration-150" />
+            <Search className="h-3.5 w-3.5 text-[#858593] group-hover:text-[#e4e4ec] transition-colors duration-150" />
           </span>
           <span
             aria-hidden={collapsed}
             className={`${labelClass} flex-1 flex items-center justify-between pr-2.5 text-[12.5px]`}
           >
             <span>Search</span>
-            <kbd className="px-1 py-0.5 rounded bg-white/[0.04] font-mono-num text-[10px] text-[#5c5c69]">
+            <kbd className="px-1 py-0.5 rounded bg-white/[0.04] font-mono-num text-[10px] text-[#858593]">
               {IS_MAC ? "⌘K" : "Ctrl K"}
             </kbd>
           </span>
@@ -161,7 +161,7 @@ export const Sidebar = memo(function Sidebar({
               <span className="w-10 h-full flex items-center justify-center shrink-0 relative">
                 <Icon
                   className={`h-4 w-4 transition-colors duration-150 ${
-                    isActive ? "text-[#f4f4f6]" : "text-[#636370]"
+                    isActive ? "text-[#f4f4f6]" : "text-[#858593]"
                   }`}
                 />
                 {item.badge !== undefined && (
@@ -206,6 +206,7 @@ export const Sidebar = memo(function Sidebar({
                 type="button"
                 onClick={onStopMpv}
                 title="Stop mpv"
+                aria-label="Stop mpv playback"
                 className="h-5 w-5 rounded bg-white/[0.06] hover:bg-rose-500/20 text-[#9b9ba8] hover:text-rose-200 flex items-center justify-center cursor-pointer"
               >
                 <Square className="h-2.5 w-2.5 fill-current" />
@@ -214,7 +215,7 @@ export const Sidebar = memo(function Sidebar({
             <p className="text-[12px] font-medium text-[#f4f4f6] truncate">
               {mpvStatus.title}
             </p>
-            <p className="font-mono-num text-[11px] text-[#6d6d7b]">
+            <p className="font-mono-num text-[11px] text-[#858593]">
               {formatTime(mpvStatus.positionSec)}
               {mpvStatus.durationSec > 0 ? ` / ${formatTime(mpvStatus.durationSec)}` : ""}
             </p>
@@ -267,7 +268,7 @@ export const Sidebar = memo(function Sidebar({
                   ? "text-[#e5a93b]"
                   : activeTv
                     ? "text-rose-400"
-                    : "text-[#636370]"
+                    : "text-[#858593]"
               }`}
             />
             {activeTv && (
@@ -319,7 +320,7 @@ export const Sidebar = memo(function Sidebar({
                             : "Ready"}
               </span>
             ) : (
-              <kbd className="font-mono-num text-[10px] text-[#5c5c69] shrink-0">
+              <kbd className="font-mono-num text-[10px] text-[#858593] shrink-0">
                 {IS_MAC ? "⌘T" : "Ctrl T"}
               </kbd>
             )}
@@ -342,7 +343,7 @@ export const Sidebar = memo(function Sidebar({
           <span className="w-10 h-full flex items-center justify-center shrink-0 relative">
             <Settings
               className={`h-4 w-4 transition-colors duration-150 ${
-                active === "settings" ? "text-[#f4f4f6]" : "text-[#636370]"
+                active === "settings" ? "text-[#f4f4f6]" : "text-[#858593]"
               }`}
             />
             {updateBadge && (
@@ -374,7 +375,7 @@ export const Sidebar = memo(function Sidebar({
               ? `Expand sidebar (${IS_MAC ? "⌘B" : "Ctrl+B"})`
               : `Collapse sidebar (${IS_MAC ? "⌘B" : "Ctrl+B"})`
           }
-          className="btn-press w-full h-9 rounded-lg flex items-center overflow-hidden text-[12.5px] font-medium text-[#636370] hover:text-[#d4d4dc] hover:bg-white/[0.035] cursor-pointer"
+          className="btn-press w-full h-9 rounded-lg flex items-center overflow-hidden text-[12.5px] font-medium text-[#858593] hover:text-[#d4d4dc] hover:bg-white/[0.035] cursor-pointer"
         >
           <span className="w-10 h-full flex items-center justify-center shrink-0">
             {collapsed ? (
@@ -388,7 +389,7 @@ export const Sidebar = memo(function Sidebar({
             className={`${labelClass} flex-1 flex items-center justify-between pr-2.5`}
           >
             <span>Collapse</span>
-            <kbd className="font-mono-num text-[10px] text-[#5c5c69]">
+            <kbd className="font-mono-num text-[10px] text-[#858593]">
               {IS_MAC ? "⌘B" : "Ctrl B"}
             </kbd>
           </span>
