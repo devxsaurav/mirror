@@ -1,7 +1,9 @@
 package com.personal.mirror.tv.ui.screens
 
+import android.content.Context
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,14 +18,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -41,15 +46,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,6 +75,8 @@ import com.personal.mirror.data.local.BookmarkEntry
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.isContinueWatchingVisible
 import com.personal.mirror.player.TrackLogic
+import com.personal.mirror.tv.accessiblePosterLabel
+import com.personal.mirror.tv.shouldAutoRotateHero
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvContinueWatchingCard
 import com.personal.mirror.tv.ui.components.TvFocusableSurface
@@ -72,33 +85,46 @@ import com.personal.mirror.tv.ui.components.TvPosterCard
 import com.personal.mirror.tv.ui.components.TvStateMessage
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
+import com.personal.mirror.tv.ui.theme.TvTabularStyle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvHomeScreen(
     api: NetMirrorClient,
     selectedOtt: Ott,
     onSelectOtt: (Ott) -> Unit,
+    cachedFeed: HomeFeed? = null,
+    onFeedLoaded: (Ott, HomeFeed) -> Unit = { _, _ -> },
+    listState: LazyListState = rememberLazyListState(),
     continueWatching: List<WatchHistoryEntry>,
     bookmarks: List<BookmarkEntry>,
     hasToken: Boolean,
+    allowInitialAutoFocus: Boolean,
+    entryFocusRequester: FocusRequester,
     onOpenTitle: (Ott, String) -> Unit,
     onResumeHistory: (WatchHistoryEntry) -> Unit,
+    onOpenHistoryActions: (WatchHistoryEntry) -> Unit = {},
     onResolveNextEpisode: (WatchHistoryEntry) -> Unit,
     onToggleHeroBookmark: (HeroSlide) -> Unit,
     onOpenAuth: () -> Unit,
 ) {
-    var feed by remember(selectedOtt) { mutableStateOf<HomeFeed?>(null) }
-    var loading by remember(selectedOtt) { mutableStateOf(true) }
+    val context = LocalContext.current
+    val talkBackEnabled = remember(context) {
+        val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        am?.isTouchExplorationEnabled == true
+    }
+    var feed by remember(selectedOtt) { mutableStateOf(cachedFeed) }
+    var loading by remember(selectedOtt) { mutableStateOf(cachedFeed == null) }
     var error by remember(selectedOtt) { mutableStateOf<String?>(null) }
     var heroIndex by remember(selectedOtt) { mutableIntStateOf(0) }
     val resolvedKeys = remember { mutableSetOf<String>() }
     val scope = rememberCoroutineScope()
     var loadJob by remember { mutableStateOf<Job?>(null) }
-    val heroPrimaryFocus = remember { FocusRequester() }
     var hasAutoFocusedHero by remember { mutableStateOf(false) }
+    var topBarHasFocus by remember { mutableStateOf(false) }
 
     fun load(force: Boolean) {
         val targetOtt = selectedOtt
@@ -108,6 +134,7 @@ fun TvHomeScreen(
             error = null
             runCatching { api.home(targetOtt, forceRefresh = force) }
                 .onSuccess {
+                    onFeedLoaded(targetOtt, it)
                     if (selectedOtt == targetOtt) {
                         feed = it
                         heroIndex = 0
@@ -125,15 +152,21 @@ fun TvHomeScreen(
     }
 
     LaunchedEffect(selectedOtt) {
-        load(force = false)
+        if (cachedFeed != null && feed == null) {
+            feed = cachedFeed
+            loading = false
+        }
+        if (feed == null) {
+            load(force = false)
+        }
     }
 
     // Place initial D-pad focus directly on the Hero "Watch" CTA once catalog loads
-    // so the user lands in content rather than stranded on the sidebar.
+    // (unless the user is already interacting with the sidebar rail or top OTT switcher bar).
     LaunchedEffect(feed) {
-        if (!hasAutoFocusedHero && feed?.slider?.isNotEmpty() == true) {
+        if (!hasAutoFocusedHero && allowInitialAutoFocus && !topBarHasFocus && feed?.slider?.isNotEmpty() == true) {
             hasAutoFocusedHero = true
-            runCatching { heroPrimaryFocus.requestFocus() }
+            runCatching { entryFocusRequester.requestFocus() }
         }
     }
 
@@ -158,6 +191,7 @@ fun TvHomeScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(TvColors.Canvas),
@@ -166,88 +200,117 @@ fun TvHomeScreen(
     ) {
         val currentFeed = feed
 
-        // Full-bleed Cinema Hero Stage with a stable floating OTT switcher so switching platforms
-        // or transitioning loading -> loaded never unmounts the bar or drops D-pad focus.
+        // Full-bleed Cinema Hero Stage with ONE stable HomeTopOverlayBar slot outside the
+        // loading/loaded branch so switching Netflix <-> Prime <-> Hotstar NEVER unmounts
+        // the focused OTT switcher or drops D-pad focus.
         item(key = "hero_stage") {
             val visibleSlides = remember(currentFeed?.slider) { currentFeed?.slider.orEmpty().take(6) }
             val hasSlides = currentFeed != null && visibleSlides.isNotEmpty()
             var heroCtaFocused by remember { mutableStateOf(false) }
 
-            if (hasSlides) {
-                val safeIdx = heroIndex.coerceIn(0, visibleSlides.lastIndex)
-                val slide = visibleSlides[safeIdx]
-                val bookmarked = bookmarks.any { it.ott == slide.ott && it.titleId == slide.id }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (hasSlides || loading) 374.dp else 280.dp),
+            ) {
+                when {
+                    hasSlides -> {
+                        val safeIdx = heroIndex.coerceIn(0, visibleSlides.lastIndex)
+                        val slide = visibleSlides[safeIdx]
+                        val bookmarked = bookmarks.any { it.ott == slide.ott && it.titleId == slide.id }
 
-                // Pause hero auto-rotation while user has D-pad focus on hero CTAs, and reset timer on manual advance.
-                LaunchedEffect(selectedOtt, visibleSlides.size, heroIndex, heroCtaFocused) {
-                    if (visibleSlides.size > 1 && !heroCtaFocused) {
-                        delay(10_000L)
-                        heroIndex = (heroIndex + 1) % visibleSlides.size
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(368.dp),
-                ) {
-                    TvCinemaHeroBackdropAndSpotlight(
-                        slides = visibleSlides,
-                        activeIndex = safeIdx,
-                        isBookmarked = bookmarked,
-                        primaryFocusRequester = heroPrimaryFocus,
-                        onSpotlightFocusChanged = { heroCtaFocused = it },
-                        onNextSlide = { heroIndex = (safeIdx + 1) % visibleSlides.size },
-                        onOpen = { onOpenTitle(slide.ott, slide.id) },
-                        onToggleBookmark = { onToggleHeroBookmark(slide) },
-                    )
-                    HomeTopOverlayBar(
-                        selectedOtt = selectedOtt,
-                        onSelectOtt = onSelectOtt,
-                        hasToken = hasToken,
-                        onRefresh = { load(force = true) },
-                        onOpenAuth = onOpenAuth,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = TvDimens.OverscanHorizontal,
-                                vertical = TvDimens.OverscanVertical,
-                            ),
-                    )
-                }
-            } else {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HomeTopOverlayBar(
-                        selectedOtt = selectedOtt,
-                        onSelectOtt = onSelectOtt,
-                        hasToken = hasToken,
-                        onRefresh = { load(force = true) },
-                        onOpenAuth = onOpenAuth,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = TvDimens.OverscanHorizontal,
-                                vertical = TvDimens.OverscanVertical,
-                            ),
-                    )
-                    when {
-                        loading && currentFeed == null -> Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(280.dp),
-                            contentAlignment = Alignment.Center,
+                        LaunchedEffect(
+                            selectedOtt,
+                            visibleSlides.size,
+                            heroIndex,
+                            heroCtaFocused,
+                            topBarHasFocus,
+                            listState.firstVisibleItemIndex,
+                            talkBackEnabled,
                         ) {
-                            CircularProgressIndicator(color = TvColors.Accent, strokeWidth = 3.dp)
+                            if (
+                                shouldAutoRotateHero(
+                                    slideCount = visibleSlides.size,
+                                    heroCtaFocused = heroCtaFocused,
+                                    topBarHasFocus = topBarHasFocus,
+                                    firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                                    talkBackEnabled = talkBackEnabled,
+                                )
+                            ) {
+                                delay(10_000L)
+                                heroIndex = (heroIndex + 1) % visibleSlides.size
+                            }
                         }
-                        error != null && currentFeed == null -> TvStateMessage(
-                            title = "Couldn't load ${selectedOtt.displayName}",
-                            subtitle = error.orEmpty(),
-                            actionLabel = "Retry",
-                            onAction = { load(force = true) },
+
+                        TvCinemaHeroBackdropAndSpotlight(
+                            slides = visibleSlides,
+                            activeIndex = safeIdx,
+                            isBookmarked = bookmarked,
+                            primaryFocusRequester = entryFocusRequester,
+                            onSpotlightFocusChanged = { heroCtaFocused = it },
+                            onPrevSlide = {
+                                heroIndex = if (safeIdx == 0) visibleSlides.lastIndex else safeIdx - 1
+                            },
+                            onNextSlide = { heroIndex = (safeIdx + 1) % visibleSlides.size },
+                            onOpen = { onOpenTitle(slide.ott, slide.id) },
+                            onToggleBookmark = { onToggleHeroBookmark(slide) },
                         )
                     }
+
+                    loading && currentFeed == null -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = 64.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                        ) {
+                            CircularProgressIndicator(color = TvColors.Accent, strokeWidth = 3.dp)
+                            Text(
+                                text = "Loading ${selectedOtt.displayName}…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TvColors.TextSecondary,
+                            )
+                        }
+                    }
+
+                    error != null && currentFeed == null -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = 64.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            TvStateMessage(
+                                title = "Couldn't load ${selectedOtt.displayName}",
+                                subtitle = error.orEmpty(),
+                                actionLabel = "Retry",
+                                onAction = { load(force = true) },
+                                liveAnnounce = true,
+                            )
+                        }
+                    }
                 }
+
+                // Single, stable overlay bar: NEVER unmounted across OTT switches or loading states.
+                HomeTopOverlayBar(
+                    selectedOtt = selectedOtt,
+                    onSelectOtt = onSelectOtt,
+                    hasToken = hasToken,
+                    isLoading = loading,
+                    onRefresh = { load(force = true) },
+                    onOpenAuth = onOpenAuth,
+                    selectedOttFocusRequester = if (!hasSlides) entryFocusRequester else null,
+                    heroDownFocusRequester = if (hasSlides) entryFocusRequester else null,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .onFocusChanged { topBarHasFocus = it.hasFocus }
+                        .padding(
+                            horizontal = TvDimens.OverscanHorizontal,
+                            vertical = TvDimens.OverscanVertical,
+                        ),
+                )
             }
         }
 
@@ -256,22 +319,34 @@ fun TvHomeScreen(
         // Continue Watching Rail (cross-OTT)
         if (activeContinue.isNotEmpty()) {
             item(key = "continue_watching") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = TvDimens.OverscanHorizontal),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
                             text = "Continue Watching",
                             style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        Text(
+                            text = "${activeContinue.size} in progress · Hold OK for options",
+                            style = MaterialTheme.typography.labelSmall.merge(TvTabularStyle),
+                            color = TvColors.TextTertiary,
                         )
                     }
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal),
+                        contentPadding = PaddingValues(
+                            horizontal = TvDimens.OverscanHorizontal,
+                            vertical = 8.dp,
+                        ),
                         horizontalArrangement = Arrangement.spacedBy(TvDimens.CardGap),
+                        modifier = Modifier
+                            .focusRestorer()
+                            .focusGroup(),
                     ) {
                         items(
                             items = activeContinue,
@@ -280,6 +355,7 @@ fun TvHomeScreen(
                             TvContinueWatchingCard(
                                 entry = entry,
                                 onClick = { onResumeHistory(entry) },
+                                onLongClick = { onOpenHistoryActions(entry) },
                             )
                         }
                     }
@@ -293,23 +369,52 @@ fun TvHomeScreen(
             key = { idx, row -> "${selectedOtt.code}_row_${idx}_${row.title}" },
         ) { rowIdx, row ->
             if (row.items.isEmpty()) return@itemsIndexed
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = row.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(horizontal = TvDimens.OverscanHorizontal),
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = TvDimens.OverscanHorizontal),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = row.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { heading() },
+                    )
+                    Text(
+                        text = "${row.items.size} titles",
+                        style = MaterialTheme.typography.labelSmall.merge(TvTabularStyle),
+                        color = TvColors.TextTertiary,
+                    )
+                }
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal),
+                    contentPadding = PaddingValues(
+                        horizontal = TvDimens.OverscanHorizontal,
+                        vertical = 8.dp,
+                    ),
                     horizontalArrangement = Arrangement.spacedBy(TvDimens.CardGap),
+                    modifier = Modifier
+                        .focusRestorer()
+                        .focusGroup(),
                 ) {
                     itemsIndexed(
                         items = row.items,
                         key = { itemIdx, item -> "${selectedOtt.code}_${rowIdx}_${itemIdx}_${item.id}" },
-                    ) { _, item ->
+                    ) { itemIdx, item ->
                         TvPosterCard(
                             imageUrl = item.poster,
                             title = "",
+                            contentDescription = accessiblePosterLabel(
+                                title = "",
+                                rowTitle = row.title,
+                                index = itemIdx,
+                                total = row.items.size,
+                            ),
                             width = if (row.isPortrait) TvDimens.PortraitWidth else TvDimens.LandscapeWidth,
                             height = if (row.isPortrait) TvDimens.PortraitHeight else TvDimens.LandscapeHeight,
                             onClick = { onOpenTitle(item.ott, item.id) },
@@ -326,10 +431,19 @@ private fun HomeTopOverlayBar(
     selectedOtt: Ott,
     onSelectOtt: (Ott) -> Unit,
     hasToken: Boolean,
+    isLoading: Boolean,
     onRefresh: () -> Unit,
     onOpenAuth: () -> Unit,
+    selectedOttFocusRequester: FocusRequester? = null,
+    heroDownFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
+    val downToHero = if (heroDownFocusRequester != null) {
+        Modifier.focusProperties { down = heroDownFocusRequester }
+    } else {
+        Modifier
+    }
+
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -342,25 +456,40 @@ private fun HomeTopOverlayBar(
             TvOttSegmentedBar(
                 selectedOtt = selectedOtt,
                 onSelectOtt = onSelectOtt,
+                selectedFocusRequester = selectedOttFocusRequester,
             )
             TvFocusableSurface(
                 onClick = onRefresh,
-                modifier = Modifier.size(42.dp),
+                modifier = Modifier
+                    .size(42.dp)
+                    .then(downToHero),
                 shape = CircleShape,
                 backgroundColor = TvColors.GlassBg,
                 focusedBackgroundColor = TvColors.ActionPrimaryBg,
                 borderColor = TvColors.Hairline,
                 focusedBorderColor = TvColors.FocusRing,
                 scaleOnFocus = 1.05f,
+                role = Role.Button,
+                contentDescription = if (isLoading) "Refreshing catalog" else "Refresh catalog",
             ) { focused ->
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh catalog",
-                    tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(18.dp),
-                )
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(16.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(18.dp),
+                    )
+                }
             }
         }
 
@@ -368,13 +497,16 @@ private fun HomeTopOverlayBar(
         if (!hasToken) {
             TvFocusableSurface(
                 onClick = onOpenAuth,
-                modifier = Modifier.height(38.dp),
+                modifier = Modifier
+                    .height(38.dp)
+                    .then(downToHero),
                 shape = RoundedCornerShape(10.dp),
                 backgroundColor = TvColors.GlassBg,
                 focusedBackgroundColor = TvColors.ActionPrimaryBg,
                 borderColor = TvColors.Hairline,
                 focusedBorderColor = TvColors.FocusRing,
                 scaleOnFocus = 1.03f,
+                role = Role.Button,
             ) { focused ->
                 Row(
                     modifier = Modifier
@@ -407,6 +539,7 @@ private fun TvCinemaHeroBackdropAndSpotlight(
     isBookmarked: Boolean,
     primaryFocusRequester: FocusRequester,
     onSpotlightFocusChanged: (Boolean) -> Unit,
+    onPrevSlide: () -> Unit,
     onNextSlide: () -> Unit,
     onOpen: () -> Unit,
     onToggleBookmark: () -> Unit,
@@ -474,7 +607,7 @@ private fun TvCinemaHeroBackdropAndSpotlight(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .fillMaxWidth(0.60f)
+                .fillMaxWidth(0.62f)
                 .onFocusChanged { onSpotlightFocusChanged(it.hasFocus) }
                 .padding(
                     start = TvDimens.OverscanHorizontal,
@@ -500,6 +633,17 @@ private fun TvCinemaHeroBackdropAndSpotlight(
                         color = TvColors.TextPrimary,
                     ),
                 )
+                Text(
+                    text = "FEATURED",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        color = TvColors.Accent,
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(TvColors.AccentMuted)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
                 if (slide.rating.isNotBlank()) {
                     Text(
                         text = slide.rating,
@@ -522,7 +666,7 @@ private fun TvCinemaHeroBackdropAndSpotlight(
                             .size(480, 140)
                             .build()
                     },
-                    contentDescription = null,
+                    contentDescription = "Featured on ${slide.ott.displayName}",
                     contentScale = ContentScale.Fit,
                     alignment = Alignment.CenterStart,
                     modifier = Modifier
@@ -544,7 +688,7 @@ private fun TvCinemaHeroBackdropAndSpotlight(
             Spacer(Modifier.height(4.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 TvActionButton(
                     label = "Watch",
@@ -560,6 +704,27 @@ private fun TvCinemaHeroBackdropAndSpotlight(
                 )
                 if (slides.size > 1) {
                     TvFocusableSurface(
+                        onClick = onPrevSlide,
+                        modifier = Modifier.size(44.dp),
+                        shape = CircleShape,
+                        backgroundColor = Color(0x881C1C24),
+                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        borderColor = TvColors.Hairline,
+                        focusedBorderColor = TvColors.FocusRing,
+                        scaleOnFocus = 1.05f,
+                        role = Role.Button,
+                        contentDescription = "Previous featured title",
+                    ) { focused ->
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronLeft,
+                            contentDescription = null,
+                            tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(22.dp),
+                        )
+                    }
+                    TvFocusableSurface(
                         onClick = onNextSlide,
                         modifier = Modifier.size(44.dp),
                         shape = CircleShape,
@@ -568,10 +733,12 @@ private fun TvCinemaHeroBackdropAndSpotlight(
                         borderColor = TvColors.Hairline,
                         focusedBorderColor = TvColors.FocusRing,
                         scaleOnFocus = 1.05f,
+                        role = Role.Button,
+                        contentDescription = "Next featured title",
                     ) { focused ->
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "Next featured title",
+                            contentDescription = null,
                             tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -582,7 +749,7 @@ private fun TvCinemaHeroBackdropAndSpotlight(
             }
         }
 
-        // Subtle non-focusable slide progress dots bottom-right
+        // Subtle non-focusable slide progress dots + counter bottom-right
         if (slides.size > 1) {
             Row(
                 modifier = Modifier
@@ -591,6 +758,12 @@ private fun TvCinemaHeroBackdropAndSpotlight(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Text(
+                    text = "${activeIndex + 1} / ${slides.size}",
+                    style = MaterialTheme.typography.labelSmall.merge(TvTabularStyle),
+                    color = TvColors.TextTertiary,
+                )
+                Spacer(Modifier.width(4.dp))
                 slides.forEachIndexed { idx, _ ->
                     val selected = idx == activeIndex
                     Box(

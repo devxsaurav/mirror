@@ -1,15 +1,18 @@
 package com.personal.mirror.tv
 
 import android.os.Bundle
-import android.widget.Toast
+import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +27,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,34 +41,53 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.personal.mirror.cast.CastPairingUri
+import com.personal.mirror.data.api.HomeFeed
 import com.personal.mirror.data.api.Ott
+import com.personal.mirror.data.api.TitleDetail
 import com.personal.mirror.data.local.NextEpisodeResolution
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
@@ -72,7 +96,10 @@ import com.personal.mirror.player.PlayRequest
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.tv.player.TvPlayerActivity
 import com.personal.mirror.tv.ui.components.MirrorLogoMark
+import com.personal.mirror.tv.ui.components.TvHistoryActionDialog
 import com.personal.mirror.tv.ui.components.TvOtpDialog
+import com.personal.mirror.tv.ui.components.TvStatusBanner
+import com.personal.mirror.tv.ui.screens.LibraryTab
 import com.personal.mirror.tv.ui.screens.TvDetailScreen
 import com.personal.mirror.tv.ui.screens.TvHomeScreen
 import com.personal.mirror.tv.ui.screens.TvLibraryScreen
@@ -82,6 +109,8 @@ import com.personal.mirror.tv.ui.screens.TvSettingsScreen
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
 import com.personal.mirror.tv.ui.theme.TvMirrorTheme
+import com.personal.mirror.tv.ui.theme.TvPivotBringIntoViewSpec
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class TvNavDestination(val label: String, val icon: ImageVector) {
@@ -105,7 +134,7 @@ class TvMainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun TvRoot() {
     val app = TvMirrorApp.instance
@@ -115,6 +144,33 @@ private fun TvRoot() {
     var currentDest by rememberSaveable { mutableStateOf(TvNavDestination.HOME) }
     var selectedOtt by rememberSaveable { mutableStateOf(Ott.NF) }
     val detailStack = remember { mutableStateListOf<TvDetailRoute>() }
+
+    // Hoisted screen state so switching tabs or returning from Related titles preserves scroll & data
+    val homeFeeds = remember { mutableStateMapOf<Ott, HomeFeed>() }
+    val homeListStates = remember { Ott.entries.associateWith { LazyListState() } }
+    val searchGridState = remember { LazyGridState() }
+    val settingsListState = remember { LazyListState() }
+    var libraryTab by rememberSaveable { mutableStateOf(LibraryTab.WATCHLIST) }
+    var libraryFilterOtt by rememberSaveable { mutableStateOf<Ott?>(null) }
+    val detailCache = remember { mutableStateMapOf<String, TitleDetail>() }
+    val detailListStates = remember { mutableMapOf<String, LazyListState>() }
+
+    var bannerMessage by remember { mutableStateOf<String?>(null) }
+    var bannerNonce by remember { mutableIntStateOf(0) }
+    var historyActionEntry by remember { mutableStateOf<WatchHistoryEntry?>(null) }
+    var lastHomeBackAtMs by remember { mutableLongStateOf(0L) }
+
+    fun showBanner(msg: String) {
+        bannerMessage = msg
+        bannerNonce++
+    }
+
+    LaunchedEffect(bannerNonce) {
+        if (bannerMessage != null) {
+            delay(3_200L)
+            bannerMessage = null
+        }
+    }
 
     val bookmarks by app.local.bookmarks.collectAsState()
     val watchHistory by app.local.watchHistory.collectAsState()
@@ -182,14 +238,14 @@ private fun TvRoot() {
     LaunchedEffect(Unit) {
         app.castController.incomingPlay.collect { cmd ->
             if (app.castController.isPlayerForeground) return@collect
-            Toast.makeText(context, "Playing from Remote: ${cmd.title}", Toast.LENGTH_SHORT).show()
+            showBanner("Playing from Remote: ${cmd.title}")
             launchPlayer(cmd.toPlayRequest(), bypassTokenGate = false)
         }
     }
 
     LaunchedEffect(Unit) {
         app.castController.notifications.collect { msg ->
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            showBanner(msg)
         }
     }
 
@@ -356,11 +412,68 @@ private fun TvRoot() {
     val railFocusRequesters = remember {
         TvNavDestination.entries.associateWith { FocusRequester() }
     }
+    val contentEntryFocusRequesters = remember {
+        TvNavDestination.entries.associateWith { FocusRequester() }
+    }
+    val contentGroupFocusRequester = remember { FocusRequester() }
     var railHasFocus by remember { mutableStateOf(false) }
+    var contentFocusNonce by remember { mutableIntStateOf(0) }
+    var preferRestoreFocus by remember { mutableStateOf(false) }
+    var wasDetailOpen by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = detailStack.isNotEmpty() || !railHasFocus || currentDest != TvNavDestination.HOME) {
+    val topDetail = detailStack.lastOrNull()
+
+    suspend fun focusActiveContent(preferRestore: Boolean) {
+        withFrameNanos { }
+        val entry = contentEntryFocusRequesters[currentDest]
+        val ok = if (preferRestore) {
+            runCatching { contentGroupFocusRequester.requestFocus() }.isSuccess ||
+                runCatching { entry?.requestFocus() }.isSuccess
+        } else {
+            runCatching { entry?.requestFocus() }.isSuccess ||
+                runCatching { contentGroupFocusRequester.requestFocus() }.isSuccess
+        }
+        if (!ok) {
+            // If entryFocusRequester was scrolled off-screen inside a LazyColumn, scroll back to top and focus it.
+            when (currentDest) {
+                TvNavDestination.HOME -> homeListStates[selectedOtt]?.scrollToItem(0)
+                TvNavDestination.SEARCH -> searchGridState.scrollToItem(0)
+                TvNavDestination.SETTINGS -> settingsListState.scrollToItem(0)
+                else -> Unit
+            }
+            withFrameNanos { }
+            runCatching { entry?.requestFocus() }
+                .onFailure { runCatching { contentGroupFocusRequester.requestFocus() } }
+        }
+    }
+
+    // Selecting a destination in the sidebar hands focus cleanly into that screen's content.
+    // Keyed strictly on contentFocusNonce so BackHandler switching currentDest back to HOME
+    // leaves focus on the Home rail item instead of hijacking it into content.
+    LaunchedEffect(contentFocusNonce) {
+        if (contentFocusNonce > 0 && topDetail == null) {
+            focusActiveContent(preferRestore = preferRestoreFocus)
+        }
+    }
+
+    // Returning from a full-screen Detail overlay restores focus cleanly into the active screen.
+    LaunchedEffect(topDetail != null) {
+        val nowOpen = topDetail != null
+        if (wasDetailOpen && !nowOpen) {
+            focusActiveContent(preferRestore = true)
+        }
+        wasDetailOpen = nowOpen
+    }
+
+    BackHandler(enabled = true) {
         when {
-            detailStack.isNotEmpty() -> detailStack.removeAt(detailStack.lastIndex)
+            detailStack.isNotEmpty() -> {
+                val removed = detailStack.removeAt(detailStack.lastIndex)
+                val key = "${removed.ott.code}:${removed.id}"
+                if (detailStack.none { "${it.ott.code}:${it.id}" == key }) {
+                    detailListStates.remove(key)
+                }
+            }
             !railHasFocus -> {
                 // Pressing Back from content moves focus cleanly into the active sidebar item (standard TV UX)
                 runCatching { railFocusRequesters[currentDest]?.requestFocus() }
@@ -369,14 +482,50 @@ private fun TvRoot() {
                 currentDest = TvNavDestination.HOME
                 runCatching { railFocusRequesters[TvNavDestination.HOME]?.requestFocus() }
             }
+            else -> {
+                val now = SystemClock.elapsedRealtime()
+                if (isWithinDoubleBackWindow(lastHomeBackAtMs, now)) {
+                    (context as? ComponentActivity)?.finish()
+                } else {
+                    lastHomeBackAtMs = now
+                    showBanner("Press Back again to exit Mirror TV")
+                }
+            }
         }
     }
 
-    val topDetail = detailStack.lastOrNull()
+    val activeEntryRequester = contentEntryFocusRequesters[currentDest] ?: FocusRequester.Default
+    // IMPORTANT: Never write `canFocus = true` in an ancestor focusProperties block — that overrides
+    // `canFocus = false` on descendant LazyColumn/LazyRow/focusGroup nodes and turns scroll containers
+    // into focus black holes! Only block focus when the Detail overlay is open, and place it outside
+    // the inner focusRestorer group so saved focus state is preserved across Detail open/close.
+    val blockBackgroundFocus = if (topDetail != null) {
+        Modifier.focusProperties { canFocus = false }
+    } else {
+        Modifier
+    }
+
+    CompositionLocalProvider(LocalBringIntoViewSpec provides TvPivotBringIntoViewSpec) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(TvColors.Canvas),
+            .background(TvColors.Canvas)
+            .onPreviewKeyEvent { keyEvent ->
+                if (
+                    keyEvent.type == KeyEventType.KeyDown &&
+                    keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_SEARCH &&
+                    !showOtpDialog &&
+                    historyActionEntry == null
+                ) {
+                    detailStack.clear()
+                    currentDest = TvNavDestination.SEARCH
+                    preferRestoreFocus = false
+                    contentFocusNonce++
+                    true
+                } else {
+                    false
+                }
+            },
     ) {
         // Content layer sits to the right of the collapsed rail width so expanding the rail
         // overlays smoothly without ever reflowing or jittering movie rows.
@@ -384,34 +533,45 @@ private fun TvRoot() {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(start = TvDimens.RailCollapsedWidth)
-                .focusProperties { canFocus = topDetail == null },
+                .then(blockBackgroundFocus),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusRequester(contentGroupFocusRequester)
+                    .focusRestorer(fallback = activeEntryRequester)
+                    .focusGroup(),
+            ) {
             when (currentDest) {
                 TvNavDestination.HOME -> TvHomeScreen(
                     api = app.api,
                     selectedOtt = selectedOtt,
                     onSelectOtt = { selectedOtt = it },
+                    cachedFeed = homeFeeds[selectedOtt],
+                    onFeedLoaded = { ott, loaded -> homeFeeds[ott] = loaded },
+                    listState = homeListStates.getValue(selectedOtt),
                     continueWatching = watchHistory,
                     bookmarks = bookmarks,
                     hasToken = userToken.isNotBlank(),
+                    allowInitialAutoFocus = !railHasFocus && topDetail == null,
+                    entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.HOME),
                     onOpenTitle = { ott, id -> detailStack.add(TvDetailRoute(ott, id)) },
                     onResumeHistory = ::resumeHistory,
+                    onOpenHistoryActions = { historyActionEntry = it },
                     onResolveNextEpisode = ::resolveNextInBackground,
                     onToggleHeroBookmark = { slide ->
                         scope.launch {
-                            val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
-                            if (detail != null) {
-                                app.local.toggleBookmark(detail)
+                            if (app.local.isBookmarked(slide.ott, slide.id)) {
+                                app.local.removeBookmark(slide.ott, slide.id)
+                                showBanner("Removed from Watchlist")
                             } else {
-                                app.local.toggleBookmarkSimple(
-                                    ott = slide.ott,
-                                    titleId = slide.id,
-                                    title = "Saved Title",
-                                    isSeries = false,
-                                    poster = slide.img,
-                                    backdrop = slide.img,
-                                    rating = slide.rating,
-                                )
+                                val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
+                                if (detail != null) {
+                                    app.local.toggleBookmark(detail)
+                                    showBanner("Saved \"${detail.title}\" to Watchlist")
+                                } else {
+                                    showBanner("Couldn't load title details to save")
+                                }
                             }
                         }
                     },
@@ -421,6 +581,9 @@ private fun TvRoot() {
                 TvNavDestination.SEARCH -> TvSearchScreen(
                     api = app.api,
                     recentSearches = recentSearches,
+                    entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.SEARCH),
+                    railFocusRequester = railFocusRequesters.getValue(TvNavDestination.SEARCH),
+                    gridState = searchGridState,
                     onRecordSearch = { q -> scope.launch { app.local.recordSearch(q) } },
                     onClearSearches = { scope.launch { app.local.clearSearchHistory() } },
                     onOpenTitle = { ott, id -> detailStack.add(TvDetailRoute(ott, id)) },
@@ -429,13 +592,20 @@ private fun TvRoot() {
                 TvNavDestination.LIBRARY -> TvLibraryScreen(
                     bookmarks = bookmarks,
                     history = watchHistory,
+                    tab = libraryTab,
+                    onTabChange = { libraryTab = it },
+                    filterOtt = libraryFilterOtt,
+                    onFilterOttChange = { libraryFilterOtt = it },
+                    entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.LIBRARY),
                     onOpenTitle = { ott, id -> detailStack.add(TvDetailRoute(ott, id)) },
                     onResumeHistory = ::resumeHistory,
+                    onOpenHistoryActions = { historyActionEntry = it },
                     onClearHistory = { scope.launch { app.local.clearHistory() } },
                 )
 
                 TvNavDestination.REMOTE -> TvRemoteScreen(
                     castController = app.castController,
+                    entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.REMOTE),
                 )
 
                 TvNavDestination.SETTINGS -> TvSettingsScreen(
@@ -443,25 +613,43 @@ private fun TvRoot() {
                     castController = app.castController,
                     streamingProfile = app.streamingProfile,
                     updateState = updateState,
+                    listState = settingsListState,
+                    entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.SETTINGS),
+                    railFocusRequester = railFocusRequesters.getValue(TvNavDestination.SETTINGS),
                     onOpenOtp = { requestOtp() },
+                    onOpenRemote = {
+                        currentDest = TvNavDestination.REMOTE
+                        preferRestoreFocus = false
+                        contentFocusNonce++
+                    },
+                    onClearCaches = {
+                        app.api.clearCache()
+                        homeFeeds.clear()
+                        detailCache.clear()
+                        app.clearImageMemoryForPlayback()
+                        showBanner("Catalog & image cache cleared")
+                    },
+                    onResetApiConfig = {
+                        app.prefs.resetApiConfig()
+                        app.api.clearCache()
+                        homeFeeds.clear()
+                        detailCache.clear()
+                        showBanner("API endpoint reset to default")
+                    },
+                    onInspectEndpoint = { url -> showBanner("Endpoint: $url") },
                     onCheckUpdates = { scope.launch { app.updater.checkForUpdate(silent = false) } },
                     onDownloadUpdate = { info -> scope.launch { app.updater.downloadUpdate(info) } },
                     onInstallUpdate = { file ->
                         when (app.updater.installApk(context, file)) {
                             InstallApkResult.LAUNCHED -> Unit
-                            InstallApkResult.NEEDS_PERMISSION -> Toast.makeText(
-                                context,
+                            InstallApkResult.NEEDS_PERMISSION -> showBanner(
                                 "Allow Mirror TV to install unknown apps, then try again",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                            InstallApkResult.FAILED -> Toast.makeText(
-                                context,
-                                "Could not launch APK installer",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                            )
+                            InstallApkResult.FAILED -> showBanner("Could not launch APK installer")
                         }
                     },
                 )
+            }
             }
         }
 
@@ -488,30 +676,78 @@ private fun TvRoot() {
             pairedPhoneCount = pairedClients.size,
             needsOtp = userToken.isBlank(),
             focusRequesters = railFocusRequesters,
+            contentGroupFocusRequester = contentGroupFocusRequester,
             canFocus = topDetail == null,
             onFocusStateChanged = { railHasFocus = it },
-            onSelect = { currentDest = it },
+            onSelect = { dest ->
+                val sameDest = dest == currentDest
+                currentDest = dest
+                preferRestoreFocus = sameDest
+                contentFocusNonce++
+            },
             modifier = Modifier.align(Alignment.CenterStart),
         )
 
         if (topDetail != null) {
+            val routeKey = "${topDetail.ott.code}:${topDetail.id}"
             key(topDetail.ott, topDetail.id) {
                 val isBookmarked = bookmarks.any { it.ott == topDetail.ott && it.titleId == topDetail.id }
                 val hist = watchHistory.firstOrNull { it.ott == topDetail.ott && it.titleId == topDetail.id }
+                val detailListState = remember(routeKey) {
+                    detailListStates.getOrPut(routeKey) { LazyListState() }
+                }
                 TvDetailScreen(
                     ott = topDetail.ott,
                     titleId = topDetail.id,
                     api = app.api,
                     local = app.local,
+                    initialDetail = detailCache[routeKey],
+                    onDetailLoaded = { loaded -> detailCache[routeKey] = loaded },
+                    listState = detailListState,
                     isBookmarked = isBookmarked,
                     historyEntry = hist,
-                    onBack = { detailStack.removeAt(detailStack.lastIndex) },
+                    onBack = {
+                        detailStack.removeAt(detailStack.lastIndex)
+                        if (detailStack.none { "${it.ott.code}:${it.id}" == routeKey }) {
+                            detailListStates.remove(routeKey)
+                        }
+                    },
                     onToggleBookmark = { d -> scope.launch { app.local.toggleBookmark(d) } },
                     onPlay = { req -> launchPlayer(req) },
                     onOpenRelated = { ott, id -> detailStack.add(TvDetailRoute(ott, id)) },
                 )
             }
         }
+
+        bannerMessage?.let { msg ->
+            TvStatusBanner(
+                message = msg,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        start = TvDimens.OverscanHorizontal,
+                        end = TvDimens.OverscanHorizontal,
+                        bottom = TvDimens.OverscanVertical + 8.dp,
+                    ),
+            )
+        }
+    }
+    }
+
+    historyActionEntry?.let { entry ->
+        TvHistoryActionDialog(
+            entry = entry,
+            onResume = { resumeHistory(entry) },
+            onViewDetails = { detailStack.add(TvDetailRoute(entry.ott, entry.titleId)) },
+            onRemove = {
+                scope.launch {
+                    app.local.removeHistory(entry.ott, entry.titleId)
+                    showBanner("Removed \"${entry.title}\" from history")
+                    focusActiveContent(preferRestore = true)
+                }
+            },
+            onDismiss = { historyActionEntry = null },
+        )
     }
 
     if (showOtpDialog) {
@@ -580,6 +816,7 @@ private fun TvNavigationRail(
     pairedPhoneCount: Int,
     needsOtp: Boolean,
     focusRequesters: Map<TvNavDestination, FocusRequester>,
+    contentGroupFocusRequester: FocusRequester,
     canFocus: Boolean,
     onFocusStateChanged: (Boolean) -> Unit,
     onSelect: (TvNavDestination) -> Unit,
@@ -591,22 +828,25 @@ private fun TvNavigationRail(
         label = "railWidth",
     )
 
+    val blockRailFocus = if (!canFocus) {
+        Modifier.focusProperties { this.canFocus = false }
+    } else {
+        Modifier
+    }
+
     Column(
         modifier = modifier
             .width(railWidth)
             .fillMaxHeight()
             .background(if (expanded) TvColors.RailExpandedBg else TvColors.RailBg)
             .onFocusChanged { onFocusStateChanged(it.hasFocus) }
-            .focusProperties {
-                this.canFocus = canFocus
-                onEnter = {
-                    val target = focusRequesters[current]
-                    if (target != null) {
-                        target.requestFocus()
-                    }
-                }
-            }
-            .padding(vertical = 24.dp, horizontal = 12.dp),
+            .then(blockRailFocus)
+            .padding(
+                start = 16.dp,
+                end = 10.dp,
+                top = TvDimens.OverscanVertical,
+                bottom = TvDimens.OverscanVertical,
+            ),
         horizontalAlignment = if (expanded) Alignment.Start else Alignment.CenterHorizontally,
     ) {
         // Authentic Mirror Cinema Aperture Brand Mark (never a raw "M" box)
@@ -651,10 +891,22 @@ private fun TvNavigationRail(
         Spacer(Modifier.height(28.dp))
 
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusProperties {
+                    onEnter = {
+                        if (requestedFocusDirection == FocusDirection.Left) {
+                            val target = focusRequesters[current]
+                            if (target != null) {
+                                target.requestFocus()
+                            }
+                        }
+                    }
+                }
+                .focusGroup(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            TvNavDestination.entries.forEach { dest ->
+            TvNavDestination.entries.forEachIndexed { idx, dest ->
                 val selected = current == dest
                 val interactionSource = remember { MutableInteractionSource() }
                 val focused by interactionSource.collectIsFocusedAsState()
@@ -685,6 +937,33 @@ private fun TvNavigationRail(
                         .fillMaxWidth()
                         .height(48.dp)
                         .focusRequester(requester)
+                        .focusProperties {
+                            left = FocusRequester.Cancel
+                            right = contentGroupFocusRequester
+                            if (idx == 0) up = FocusRequester.Cancel
+                            if (idx == TvNavDestination.entries.lastIndex) down = FocusRequester.Cancel
+                        }
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (
+                                keyEvent.type == KeyEventType.KeyDown &&
+                                keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT &&
+                                !selected
+                            ) {
+                                // Pressing Right on a highlighted rail destination switches directly into it
+                                onSelect(dest)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = dest.label
+                            role = Role.Tab
+                            this.selected = selected
+                            if (subtitle != null) {
+                                stateDescription = subtitle
+                            }
+                        }
                         .clip(RoundedCornerShape(11.dp))
                         .background(
                             when {
@@ -696,6 +975,7 @@ private fun TvNavigationRail(
                         .clickable(
                             interactionSource = interactionSource,
                             indication = null,
+                            role = Role.Tab,
                             onClick = { onSelect(dest) },
                         )
                         .padding(horizontal = if (expanded) 12.dp else 0.dp),
@@ -719,7 +999,7 @@ private fun TvNavigationRail(
                     Box(contentAlignment = Alignment.TopEnd) {
                         Icon(
                             imageVector = dest.icon,
-                            contentDescription = dest.label,
+                            contentDescription = null,
                             tint = when {
                                 focused -> TvColors.ActionPrimaryFg
                                 selected -> TvColors.TextPrimary
@@ -741,7 +1021,11 @@ private fun TvNavigationRail(
                         Spacer(Modifier.width(11.dp))
                     } else {
                         Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clearAndSetSemantics {},
+                        ) {
                             Text(
                                 text = dest.label,
                                 style = MaterialTheme.typography.labelLarge.copy(

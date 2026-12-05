@@ -1,5 +1,6 @@
 package com.personal.mirror.tv.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -8,17 +9,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -35,11 +33,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +60,7 @@ import com.personal.mirror.tv.ui.theme.TvTabularStyle
 @Composable
 fun TvRemoteScreen(
     castController: TvCastController,
+    entryFocusRequester: FocusRequester,
 ) {
     val isRunning by castController.isRunning.collectAsState()
     val receiverEnabled by castController.receiverEnabled.collectAsState()
@@ -68,14 +71,23 @@ fun TvRemoteScreen(
     val pairedClients by castController.pairedClients.collectAsState()
 
     var showNamePicker by remember { mutableStateOf(false) }
-    val newPinFocus = remember { FocusRequester() }
-    val toggleReceiverFocus = remember { FocusRequester() }
+    val renameChipFocus = remember { FocusRequester() }
+    val firstPresetFocus = remember { FocusRequester() }
+
+    BackHandler(enabled = showNamePicker) {
+        showNamePicker = false
+        runCatching { renameChipFocus.requestFocus() }
+    }
+
+    LaunchedEffect(showNamePicker) {
+        if (showNamePicker) {
+            withFrameNanos { }
+            runCatching { firstPresetFocus.requestFocus() }
+        }
+    }
 
     LaunchedEffect(Unit) {
         castController.refreshLanAddresses()
-        runCatching {
-            if (isRunning) newPinFocus.requestFocus() else toggleReceiverFocus.requestFocus()
-        }
     }
 
     val primaryAddress = lanAddresses.firstOrNull()?.let { ip ->
@@ -116,7 +128,11 @@ fun TvRemoteScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text(text = "Connect Device", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    text = "Connect Device",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.semantics { heading() },
+                )
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -153,6 +169,7 @@ fun TvRemoteScreen(
                 label = if (showNamePicker) "Done" else "Rename TV",
                 selected = showNamePicker,
                 onClick = { showNamePicker = !showNamePicker },
+                modifier = Modifier.focusRequester(renameChipFocus),
             )
         }
 
@@ -179,14 +196,16 @@ fun TvRemoteScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    presets.forEach { preset ->
+                    presets.forEachIndexed { idx, preset ->
                         TvFilterChip(
                             label = preset,
                             selected = deviceName.equals(preset, ignoreCase = true),
                             onClick = {
                                 castController.renameDevice(preset)
                                 showNamePicker = false
+                                runCatching { renameChipFocus.requestFocus() }
                             },
+                            modifier = if (idx == 0) Modifier.focusRequester(firstPresetFocus) else Modifier,
                         )
                     }
                 }
@@ -212,12 +231,10 @@ fun TvRemoteScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "PAIRING PIN",
                             style = MaterialTheme.typography.labelSmall.copy(
@@ -225,17 +242,26 @@ fun TvRemoteScreen(
                                 letterSpacing = 1.1.sp,
                             ),
                             color = TvColors.TextTertiary,
+                            modifier = Modifier.semantics { heading() },
                         )
+                        val displayPin = if (isRunning && pin.length == 4) pin else "----"
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = if (isRunning && pin.length == 4) {
+                                        "Pairing PIN ${pin.toCharArray().joinToString(" ")}"
+                                    } else {
+                                        "Pairing PIN unavailable"
+                                    }
+                                },
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            val displayPin = if (isRunning && pin.length == 4) pin else "----"
                             displayPin.forEach { digit ->
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(68.dp)
+                                        .height(62.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(TvColors.Canvas)
                                         .border(
@@ -248,7 +274,7 @@ fun TvRemoteScreen(
                                     Text(
                                         text = digit.toString(),
                                         style = TvTabularStyle.copy(
-                                            fontSize = 32.sp,
+                                            fontSize = 30.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = if (isRunning) TvColors.TextPrimary else TvColors.TextMuted,
                                         ),
@@ -260,10 +286,10 @@ fun TvRemoteScreen(
 
                     HorizontalDivider(color = TvColors.HairlineSubtle)
 
-                    // Stacked 1-2-3 connection instructions
+                    // Stacked 1-2-3 connection instructions (sized to stay unclipped without non-focusable scrolling)
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = "HOW TO CONNECT",
@@ -272,6 +298,7 @@ fun TvRemoteScreen(
                                 letterSpacing = 1.1.sp,
                             ),
                             color = TvColors.TextTertiary,
+                            modifier = Modifier.semantics { heading() },
                         )
                         PairingStepRow(
                             number = "1",
@@ -298,14 +325,14 @@ fun TvRemoteScreen(
                         primary = isRunning,
                         enabled = isRunning,
                         onClick = { castController.regeneratePin() },
-                        modifier = Modifier.focusRequester(newPinFocus),
+                        modifier = if (isRunning) Modifier.focusRequester(entryFocusRequester) else Modifier,
                     )
                     TvActionButton(
                         label = if (receiverEnabled) "Pause Receiver" else "Enable Receiver",
                         icon = Icons.Rounded.PowerSettingsNew,
                         primary = !receiverEnabled,
                         onClick = { castController.setReceiverEnabled(!receiverEnabled) },
-                        modifier = Modifier.focusRequester(toggleReceiverFocus),
+                        modifier = if (!isRunning) Modifier.focusRequester(entryFocusRequester) else Modifier,
                     )
                 }
             }
@@ -337,6 +364,7 @@ fun TvRemoteScreen(
                         TvQrCodeBox(
                             payload = qrPayload,
                             size = 212.dp,
+                            contentDescription = "Pairing QR code for $deviceName, PIN $pin, address $primaryAddress",
                         )
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,

@@ -102,4 +102,43 @@ class TvUiLogicTest {
             ),
         )
     }
+
+    @Test
+    fun accessiblePosterLabelNeverReturnsBlank() {
+        assertEquals("Inception", accessiblePosterLabel(title = "Inception", rowTitle = "Top Picks", index = 0, total = 10))
+        assertEquals("Top Picks, item 3 of 10", accessiblePosterLabel(title = "", rowTitle = "Top Picks", index = 2, total = 10))
+        assertEquals("Title 1 of 5", accessiblePosterLabel(title = "", rowTitle = "", index = 0, total = 5))
+        assertEquals("Open title", accessiblePosterLabel(title = "", rowTitle = "", index = -1, total = 0))
+    }
+
+    @Test
+    fun heroAutoRotationRespectsFocusScrollAndTalkBack() {
+        assertTrue(shouldAutoRotateHero(slideCount = 4, heroCtaFocused = false, topBarHasFocus = false, firstVisibleItemIndex = 0, talkBackEnabled = false))
+        assertFalse(shouldAutoRotateHero(slideCount = 1, heroCtaFocused = false, topBarHasFocus = false, firstVisibleItemIndex = 0, talkBackEnabled = false))
+        assertFalse(shouldAutoRotateHero(slideCount = 4, heroCtaFocused = true, topBarHasFocus = false, firstVisibleItemIndex = 0, talkBackEnabled = false))
+        assertFalse(shouldAutoRotateHero(slideCount = 4, heroCtaFocused = false, topBarHasFocus = true, firstVisibleItemIndex = 0, talkBackEnabled = false))
+        assertFalse(shouldAutoRotateHero(slideCount = 4, heroCtaFocused = false, topBarHasFocus = false, firstVisibleItemIndex = 2, talkBackEnabled = false))
+        assertFalse(shouldAutoRotateHero(slideCount = 4, heroCtaFocused = false, topBarHasFocus = false, firstVisibleItemIndex = 0, talkBackEnabled = true))
+    }
+
+    @Test
+    fun previousEpisodeInListResolvesPriorItemSafely() {
+        val eps = listOf(
+            EpisodeItem("e1", 1, "Pilot", "", "42m", ""),
+            EpisodeItem("e2", 2, "Second", "", "44m", ""),
+            EpisodeItem("e3", 3, "Third", "", "45m", ""),
+        )
+        assertEquals(null, previousEpisodeInList(eps, "e1", 1))
+        assertEquals("e1", previousEpisodeInList(eps, "e2", 2)?.id)
+        assertEquals("e2", previousEpisodeInList(eps, "unknown", 3)?.id)
+        assertEquals(null, previousEpisodeInList(emptyList(), "e2", 2))
+    }
+
+    @Test
+    fun doubleBackExitWindowValidatesBounds() {
+        assertFalse(isWithinDoubleBackWindow(lastBackAtMs = 0L, nowMs = 1_000L))
+        assertTrue(isWithinDoubleBackWindow(lastBackAtMs = 10_000L, nowMs = 11_500L))
+        assertTrue(isWithinDoubleBackWindow(lastBackAtMs = 10_000L, nowMs = 12_500L))
+        assertFalse(isWithinDoubleBackWindow(lastBackAtMs = 10_000L, nowMs = 12_501L))
+    }
 }
