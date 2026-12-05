@@ -608,54 +608,56 @@ fun TvDetailScreen(
                         )
                     } else if (episodes.isNotEmpty()) {
                         val season = selectedSeason ?: d.seasons.first()
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(TvDimens.CardGap),
-                            modifier = Modifier
-                                .focusRestorer()
-                                .focusGroup(),
-                        ) {
-                            items(episodes, key = { it.id }) { ep ->
-                                val prog = epProgressMap[ep.id]
-                                TvEpisodeCard(
-                                    episode = ep,
-                                    progress = prog,
-                                    fallbackImg = d.backdrop.ifBlank { d.poster },
-                                    onClick = { playEpisode(ep, season) },
-                                    cardModifier = if (ep.id == pendingFocusEpisodeId) {
-                                        Modifier.focusRequester(newEpisodeFocus)
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                            }
-                            if (nextPage != null) {
-                                item(key = "load_more") {
-                                    TvFocusableSurface(
-                                        onClick = { loadMoreEpisodes(d, season, nextPage!!) },
-                                        modifier = Modifier
-                                            .width(160.dp)
-                                            .height(142.dp),
-                                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
-                                        role = Role.Button,
-                                        contentDescription = if (loadingEpisodes) "Loading more episodes" else "Load more episodes",
-                                    ) { focused ->
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            if (loadingEpisodes) {
-                                                CircularProgressIndicator(
-                                                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
-                                                    modifier = Modifier.size(24.dp),
-                                                )
-                                            } else {
-                                                Text(
-                                                    text = "Load More\nEpisodes",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
-                                                    textAlign = TextAlign.Center,
-                                                )
+                        androidx.compose.runtime.key(season.id) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(TvDimens.CardGap),
+                                modifier = Modifier
+                                    .focusRestorer()
+                                    .focusGroup(),
+                            ) {
+                                items(episodes, key = { it.id }) { ep ->
+                                    val prog = epProgressMap[ep.id]
+                                    TvEpisodeCard(
+                                        episode = ep,
+                                        progress = prog,
+                                        fallbackImg = d.backdrop.ifBlank { d.poster },
+                                        onClick = { playEpisode(ep, season) },
+                                        cardModifier = if (ep.id == pendingFocusEpisodeId) {
+                                            Modifier.focusRequester(newEpisodeFocus)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                }
+                                if (nextPage != null) {
+                                    item(key = "load_more") {
+                                        TvFocusableSurface(
+                                            onClick = { loadMoreEpisodes(d, season, nextPage!!) },
+                                            modifier = Modifier
+                                                .width(160.dp)
+                                                .height(142.dp),
+                                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                                            role = Role.Button,
+                                            contentDescription = if (loadingEpisodes) "Loading more episodes" else "Load more episodes",
+                                        ) { focused ->
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (loadingEpisodes) {
+                                                    CircularProgressIndicator(
+                                                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                                                        modifier = Modifier.size(24.dp),
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = "Load More\nEpisodes",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                                                        textAlign = TextAlign.Center,
+                                                    )
+                                                }
                                             }
                                         }
                                     }

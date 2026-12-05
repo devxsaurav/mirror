@@ -483,4 +483,52 @@ class TvNavigationTest {
         press(Key.DirectionLeft)
         rule.onNodeWithContentDescription("Settings").assertIsFocused()
     }
+
+    @Test
+    fun repeatedBackNavigationAndScrollingAcrossDestinationsDoesNotCrash() {
+        rule.waitForIdle()
+
+        // Repeat: enter Settings -> press Back to rail (focusRestorer pins focused LazyColumn item)
+        // -> press Back to Home (disposes Settings LazyColumn while hoisted LazyListState survives).
+        // On Compose 1.8.1 with reused LazyListState, this leaks duplicate PinnedItems and crashes
+        // with "IllegalStateException: Place was called on a node which was placed already" once
+        // the pinned item scrolls off-screen.
+        repeat(2) {
+            rule.onNodeWithContentDescription("Settings").requestFocus()
+            rule.waitForIdle()
+            press(Key.DirectionCenter)
+            assertTrue(
+                "Settings content should be focused, got ${focusedSummary()}",
+                focusedSummary().any { it.contains("Sign In") || it.contains("Refresh Session") },
+            )
+
+            // Back from Settings content -> Settings rail (triggers focusRestorer pin)
+            rule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            rule.waitForIdle()
+            rule.onNodeWithContentDescription("Settings").assertIsFocused()
+
+            // Back from Settings rail -> Home rail (unmounts Settings LazyColumn)
+            rule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            rule.waitForIdle()
+            rule.onNodeWithContentDescription("Home").assertIsFocused()
+        }
+
+        // Re-enter Settings and scroll far down so the previously pinned session row scrolls off-screen
+        rule.onNodeWithContentDescription("Settings").requestFocus()
+        rule.waitForIdle()
+        press(Key.DirectionCenter)
+        repeat(14) {
+            press(Key.DirectionDown)
+            assertTrue("Focus must stay alive while scrolling Settings", focusedSummary().isNotEmpty())
+        }
+
+        // Back from scrolled Settings -> Settings rail -> Home rail must remain crash-free
+        rule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Settings").assertIsFocused()
+
+        rule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Home").assertIsFocused()
+    }
 }

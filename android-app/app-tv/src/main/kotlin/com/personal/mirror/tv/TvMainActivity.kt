@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -123,6 +124,8 @@ private enum class TvNavDestination(val label: String, val icon: ImageVector) {
 
 private data class TvDetailRoute(val ott: Ott, val id: String)
 
+private data class TvScrollPosition(val index: Int = 0, val offset: Int = 0)
+
 class TvMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -145,15 +148,18 @@ private fun TvRoot() {
     var selectedOtt by rememberSaveable { mutableStateOf(Ott.NF) }
     val detailStack = remember { mutableStateListOf<TvDetailRoute>() }
 
-    // Hoisted screen state so switching tabs or returning from Related titles preserves scroll & data
+    // Hoist pure scroll offsets (never LazyListState/LazyGridState instances) so switching tabs
+    // or returning from Related titles preserves scroll & data without leaking pinned lazy items
+    // across disposed compositions.
     val homeFeeds = remember { mutableStateMapOf<Ott, HomeFeed>() }
-    val homeListStates = remember { Ott.entries.associateWith { LazyListState() } }
-    val searchGridState = remember { LazyGridState() }
-    val settingsListState = remember { LazyListState() }
+    val homeScrollPositions = remember { mutableStateMapOf<Ott, TvScrollPosition>() }
+    var searchScrollPosition by remember { mutableStateOf(TvScrollPosition()) }
+    var settingsScrollPosition by remember { mutableStateOf(TvScrollPosition()) }
     var libraryTab by rememberSaveable { mutableStateOf(LibraryTab.WATCHLIST) }
     var libraryFilterOtt by rememberSaveable { mutableStateOf<Ott?>(null) }
     val detailCache = remember { mutableStateMapOf<String, TitleDetail>() }
-    val detailListStates = remember { mutableMapOf<String, LazyListState>() }
+    val detailScrollPositions = remember { mutableMapOf<String, TvScrollPosition>() }
+    var activeScrollToTop by remember { mutableStateOf<(suspend () -> Unit)?>(null) }
 
     var bannerMessage by remember { mutableStateOf<String?>(null) }
     var bannerNonce by remember { mutableIntStateOf(0) }
@@ -435,12 +441,7 @@ private fun TvRoot() {
         }
         if (!ok) {
             // If entryFocusRequester was scrolled off-screen inside a LazyColumn, scroll back to top and focus it.
-            when (currentDest) {
-                TvNavDestination.HOME -> homeListStates[selectedOtt]?.scrollToItem(0)
-                TvNavDestination.SEARCH -> searchGridState.scrollToItem(0)
-                TvNavDestination.SETTINGS -> settingsListState.scrollToItem(0)
-                else -> Unit
-            }
+            activeScrollToTop?.invoke()
             withFrameNanos { }
             runCatching { entry?.requestFocus() }
                 .onFailure { runCatching { contentGroupFocusRequester.requestFocus() } }
@@ -471,7 +472,7 @@ private fun TvRoot() {
                 val removed = detailStack.removeAt(detailStack.lastIndex)
                 val key = "${removed.ott.code}:${removed.id}"
                 if (detailStack.none { "${it.ott.code}:${it.id}" == key }) {
-                    detailListStates.remove(key)
+                    detailScrollPositions.remove(key)
                 }
             }
             !railHasFocus -> {
@@ -535,121 +536,197 @@ private fun TvRoot() {
                 .padding(start = TvDimens.RailCollapsedWidth)
                 .then(blockBackgroundFocus),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .focusRequester(contentGroupFocusRequester)
-                    .focusRestorer(fallback = activeEntryRequester)
-                    .focusGroup(),
-            ) {
-            when (currentDest) {
-                TvNavDestination.HOME -> TvHomeScreen(
-                    api = app.api,
-                    selectedOtt = selectedOtt,
-                    onSelectOtt = { selectedOtt = it },
-                    cachedFeed = homeFeeds[selectedOtt],
-                    onFeedLoaded = { ott, loaded -> homeFeeds[ott] = loaded },
-                    listState = homeListStates.getValue(selectedOtt),
-                    continueWatching = watchHistory,
-                    bookmarks = bookmarks,
-                    hasToken = userToken.isNotBlank(),
-                    allowInitialAutoFocus = !railHasFocus && topDetail == null,
-                    entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.HOME),
-                    onOpenTitle = { ott, id -> detailStack.add(TvDetailRoute(ott, id)) },
-                    onResumeHistory = ::resumeHistory,
-                    onOpenHistoryActions = { historyActionEntry = it },
-                    onResolveNextEpisode = ::resolveNextInBackground,
-                    onToggleHeroBookmark = { slide ->
-                        scope.launch {
-                            if (app.local.isBookmarked(slide.ott, slide.id)) {
-                                app.local.removeBookmark(slide.ott, slide.id)
-                                showBanner("Removed from Watchlist")
-                            } else {
-                                val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
-                                if (detail != null) {
-                                    app.local.toggleBookmark(detail)
-                                    showBanner("Saved \"${detail.title}\" to Watchlist")
-                                } else {
-                                    showBanner("Couldn't load title details to save")
+            // Key the focusRestorer group per destination so switching tabs cleanly detaches
+            // the previous tab's FocusRestorerNode and releases its pinned-child handles.
+            key(currentDest) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusRequester(contentGroupFocusRequester)
+                        .focusRestorer(fallback = activeEntryRequester)
+                        .focusGroup(),
+                ) {
+                    when (currentDest) {
+                        TvNavDestination.HOME -> {
+                            val initialPos = homeScrollPositions[selectedOtt] ?: TvScrollPosition()
+                            val homeListState = remember {
+                                LazyListState(
+                                    firstVisibleItemIndex = initialPos.index,
+                                    firstVisibleItemScrollOffset = initialPos.offset,
+                                )
+                            }
+                            var lastSavedOtt by remember { mutableStateOf(selectedOtt) }
+                            LaunchedEffect(selectedOtt) {
+                                if (lastSavedOtt != selectedOtt) {
+                                    homeScrollPositions[lastSavedOtt] = TvScrollPosition(
+                                        homeListState.firstVisibleItemIndex,
+                                        homeListState.firstVisibleItemScrollOffset,
+                                    )
+                                    lastSavedOtt = selectedOtt
+                                    val target = homeScrollPositions[selectedOtt] ?: TvScrollPosition()
+                                    if (
+                                        homeListState.firstVisibleItemIndex != target.index ||
+                                        homeListState.firstVisibleItemScrollOffset != target.offset
+                                    ) {
+                                        homeListState.scrollToItem(target.index, target.offset)
+                                    }
                                 }
                             }
-                        }
-                    },
-                    onOpenAuth = { requestOtp() },
-                )
-
-                TvNavDestination.SEARCH -> TvSearchScreen(
-                    api = app.api,
-                    recentSearches = recentSearches,
-                    entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.SEARCH),
-                    railFocusRequester = railFocusRequesters.getValue(TvNavDestination.SEARCH),
-                    gridState = searchGridState,
-                    onRecordSearch = { q -> scope.launch { app.local.recordSearch(q) } },
-                    onClearSearches = { scope.launch { app.local.clearSearchHistory() } },
-                    onOpenTitle = { ott, id -> detailStack.add(TvDetailRoute(ott, id)) },
-                )
-
-                TvNavDestination.LIBRARY -> TvLibraryScreen(
-                    bookmarks = bookmarks,
-                    history = watchHistory,
-                    tab = libraryTab,
-                    onTabChange = { libraryTab = it },
-                    filterOtt = libraryFilterOtt,
-                    onFilterOttChange = { libraryFilterOtt = it },
-                    entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.LIBRARY),
-                    onOpenTitle = { ott, id -> detailStack.add(TvDetailRoute(ott, id)) },
-                    onResumeHistory = ::resumeHistory,
-                    onOpenHistoryActions = { historyActionEntry = it },
-                    onClearHistory = { scope.launch { app.local.clearHistory() } },
-                )
-
-                TvNavDestination.REMOTE -> TvRemoteScreen(
-                    castController = app.castController,
-                    entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.REMOTE),
-                )
-
-                TvNavDestination.SETTINGS -> TvSettingsScreen(
-                    prefs = app.prefs,
-                    castController = app.castController,
-                    streamingProfile = app.streamingProfile,
-                    updateState = updateState,
-                    listState = settingsListState,
-                    entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.SETTINGS),
-                    railFocusRequester = railFocusRequesters.getValue(TvNavDestination.SETTINGS),
-                    onOpenOtp = { requestOtp() },
-                    onOpenRemote = {
-                        currentDest = TvNavDestination.REMOTE
-                        preferRestoreFocus = false
-                        contentFocusNonce++
-                    },
-                    onClearCaches = {
-                        app.api.clearCache()
-                        homeFeeds.clear()
-                        detailCache.clear()
-                        app.clearImageMemoryForPlayback()
-                        showBanner("Catalog & image cache cleared")
-                    },
-                    onResetApiConfig = {
-                        app.prefs.resetApiConfig()
-                        app.api.clearCache()
-                        homeFeeds.clear()
-                        detailCache.clear()
-                        showBanner("API endpoint reset to default")
-                    },
-                    onInspectEndpoint = { url -> showBanner("Endpoint: $url") },
-                    onCheckUpdates = { scope.launch { app.updater.checkForUpdate(silent = false) } },
-                    onDownloadUpdate = { info -> scope.launch { app.updater.downloadUpdate(info) } },
-                    onInstallUpdate = { file ->
-                        when (app.updater.installApk(context, file)) {
-                            InstallApkResult.LAUNCHED -> Unit
-                            InstallApkResult.NEEDS_PERMISSION -> showBanner(
-                                "Allow Mirror TV to install unknown apps, then try again",
+                            DisposableEffect(homeListState) {
+                                activeScrollToTop = { homeListState.scrollToItem(0) }
+                                onDispose {
+                                    homeScrollPositions[lastSavedOtt] = TvScrollPosition(
+                                        homeListState.firstVisibleItemIndex,
+                                        homeListState.firstVisibleItemScrollOffset,
+                                    )
+                                    activeScrollToTop = null
+                                }
+                            }
+                            TvHomeScreen(
+                                api = app.api,
+                                selectedOtt = selectedOtt,
+                                onSelectOtt = { selectedOtt = it },
+                                cachedFeed = homeFeeds[selectedOtt],
+                                onFeedLoaded = { ott, loaded -> homeFeeds[ott] = loaded },
+                                listState = homeListState,
+                                continueWatching = watchHistory,
+                                bookmarks = bookmarks,
+                                hasToken = userToken.isNotBlank(),
+                                allowInitialAutoFocus = !railHasFocus && topDetail == null,
+                                entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.HOME),
+                                onOpenTitle = { ott, id -> detailStack.add(TvDetailRoute(ott, id)) },
+                                onResumeHistory = ::resumeHistory,
+                                onOpenHistoryActions = { historyActionEntry = it },
+                                onResolveNextEpisode = ::resolveNextInBackground,
+                                onToggleHeroBookmark = { slide ->
+                                    scope.launch {
+                                        if (app.local.isBookmarked(slide.ott, slide.id)) {
+                                            app.local.removeBookmark(slide.ott, slide.id)
+                                            showBanner("Removed from Watchlist")
+                                        } else {
+                                            val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
+                                            if (detail != null) {
+                                                app.local.toggleBookmark(detail)
+                                                showBanner("Saved \"${detail.title}\" to Watchlist")
+                                            } else {
+                                                showBanner("Couldn't load title details to save")
+                                            }
+                                        }
+                                    }
+                                },
+                                onOpenAuth = { requestOtp() },
                             )
-                            InstallApkResult.FAILED -> showBanner("Could not launch APK installer")
                         }
-                    },
-                )
-            }
+
+                        TvNavDestination.SEARCH -> {
+                            val searchGridState = remember {
+                                LazyGridState(
+                                    firstVisibleItemIndex = searchScrollPosition.index,
+                                    firstVisibleItemScrollOffset = searchScrollPosition.offset,
+                                )
+                            }
+                            DisposableEffect(searchGridState) {
+                                activeScrollToTop = { searchGridState.scrollToItem(0) }
+                                onDispose {
+                                    searchScrollPosition = TvScrollPosition(
+                                        searchGridState.firstVisibleItemIndex,
+                                        searchGridState.firstVisibleItemScrollOffset,
+                                    )
+                                    activeScrollToTop = null
+                                }
+                            }
+                            TvSearchScreen(
+                                api = app.api,
+                                recentSearches = recentSearches,
+                                entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.SEARCH),
+                                railFocusRequester = railFocusRequesters.getValue(TvNavDestination.SEARCH),
+                                gridState = searchGridState,
+                                onRecordSearch = { q -> scope.launch { app.local.recordSearch(q) } },
+                                onClearSearches = { scope.launch { app.local.clearSearchHistory() } },
+                                onOpenTitle = { ott, id -> detailStack.add(TvDetailRoute(ott, id)) },
+                            )
+                        }
+
+                        TvNavDestination.LIBRARY -> TvLibraryScreen(
+                            bookmarks = bookmarks,
+                            history = watchHistory,
+                            tab = libraryTab,
+                            onTabChange = { libraryTab = it },
+                            filterOtt = libraryFilterOtt,
+                            onFilterOttChange = { libraryFilterOtt = it },
+                            entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.LIBRARY),
+                            onOpenTitle = { ott, id -> detailStack.add(TvDetailRoute(ott, id)) },
+                            onResumeHistory = ::resumeHistory,
+                            onOpenHistoryActions = { historyActionEntry = it },
+                            onClearHistory = { scope.launch { app.local.clearHistory() } },
+                        )
+
+                        TvNavDestination.REMOTE -> TvRemoteScreen(
+                            castController = app.castController,
+                            entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.REMOTE),
+                        )
+
+                        TvNavDestination.SETTINGS -> {
+                            val settingsListState = remember {
+                                LazyListState(
+                                    firstVisibleItemIndex = settingsScrollPosition.index,
+                                    firstVisibleItemScrollOffset = settingsScrollPosition.offset,
+                                )
+                            }
+                            DisposableEffect(settingsListState) {
+                                activeScrollToTop = { settingsListState.scrollToItem(0) }
+                                onDispose {
+                                    settingsScrollPosition = TvScrollPosition(
+                                        settingsListState.firstVisibleItemIndex,
+                                        settingsListState.firstVisibleItemScrollOffset,
+                                    )
+                                    activeScrollToTop = null
+                                }
+                            }
+                            TvSettingsScreen(
+                                prefs = app.prefs,
+                                castController = app.castController,
+                                streamingProfile = app.streamingProfile,
+                                updateState = updateState,
+                                listState = settingsListState,
+                                entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.SETTINGS),
+                                railFocusRequester = railFocusRequesters.getValue(TvNavDestination.SETTINGS),
+                                onOpenOtp = { requestOtp() },
+                                onOpenRemote = {
+                                    currentDest = TvNavDestination.REMOTE
+                                    preferRestoreFocus = false
+                                    contentFocusNonce++
+                                },
+                                onClearCaches = {
+                                    app.api.clearCache()
+                                    homeFeeds.clear()
+                                    detailCache.clear()
+                                    app.clearImageMemoryForPlayback()
+                                    showBanner("Catalog & image cache cleared")
+                                },
+                                onResetApiConfig = {
+                                    app.prefs.resetApiConfig()
+                                    app.api.clearCache()
+                                    homeFeeds.clear()
+                                    detailCache.clear()
+                                    showBanner("API endpoint reset to default")
+                                },
+                                onInspectEndpoint = { url -> showBanner("Endpoint: $url") },
+                                onCheckUpdates = { scope.launch { app.updater.checkForUpdate(silent = false) } },
+                                onDownloadUpdate = { info -> scope.launch { app.updater.downloadUpdate(info) } },
+                                onInstallUpdate = { file ->
+                                    when (app.updater.installApk(context, file)) {
+                                        InstallApkResult.LAUNCHED -> Unit
+                                        InstallApkResult.NEEDS_PERMISSION -> showBanner(
+                                            "Allow Mirror TV to install unknown apps, then try again",
+                                        )
+                                        InstallApkResult.FAILED -> showBanner("Could not launch APK installer")
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -690,11 +767,27 @@ private fun TvRoot() {
 
         if (topDetail != null) {
             val routeKey = "${topDetail.ott.code}:${topDetail.id}"
-            key(topDetail.ott, topDetail.id) {
+            key(detailStack.size, topDetail.ott, topDetail.id) {
                 val isBookmarked = bookmarks.any { it.ott == topDetail.ott && it.titleId == topDetail.id }
                 val hist = watchHistory.firstOrNull { it.ott == topDetail.ott && it.titleId == topDetail.id }
+                val savedDetailPos = detailScrollPositions[routeKey] ?: TvScrollPosition()
                 val detailListState = remember(routeKey) {
-                    detailListStates.getOrPut(routeKey) { LazyListState() }
+                    LazyListState(
+                        firstVisibleItemIndex = savedDetailPos.index,
+                        firstVisibleItemScrollOffset = savedDetailPos.offset,
+                    )
+                }
+                DisposableEffect(routeKey, detailListState) {
+                    onDispose {
+                        if (detailStack.any { "${it.ott.code}:${it.id}" == routeKey }) {
+                            detailScrollPositions[routeKey] = TvScrollPosition(
+                                detailListState.firstVisibleItemIndex,
+                                detailListState.firstVisibleItemScrollOffset,
+                            )
+                        } else {
+                            detailScrollPositions.remove(routeKey)
+                        }
+                    }
                 }
                 TvDetailScreen(
                     ott = topDetail.ott,
@@ -707,9 +800,12 @@ private fun TvRoot() {
                     isBookmarked = isBookmarked,
                     historyEntry = hist,
                     onBack = {
-                        detailStack.removeAt(detailStack.lastIndex)
-                        if (detailStack.none { "${it.ott.code}:${it.id}" == routeKey }) {
-                            detailListStates.remove(routeKey)
+                        if (detailStack.isNotEmpty()) {
+                            val removed = detailStack.removeAt(detailStack.lastIndex)
+                            val removedKey = "${removed.ott.code}:${removed.id}"
+                            if (detailStack.none { "${it.ott.code}:${it.id}" == removedKey }) {
+                                detailScrollPositions.remove(removedKey)
+                            }
                         }
                     },
                     onToggleBookmark = { d -> scope.launch { app.local.toggleBookmark(d) } },
