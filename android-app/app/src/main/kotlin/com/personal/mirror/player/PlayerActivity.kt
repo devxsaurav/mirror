@@ -331,8 +331,8 @@ class PlayerActivity : ComponentActivity() {
         super.onNewIntent(intent)
         initialLoadJob?.cancel()
         streamLoadJob?.cancel()
-        setIntent(intent)
         persistProgressNow(force = true)
+        setIntent(intent)
         durationMs = 0L
         bufferedMs = 0L
         val intentTarget = parseIntent(intent)

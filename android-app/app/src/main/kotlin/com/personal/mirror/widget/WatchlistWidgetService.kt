@@ -41,8 +41,8 @@ private class WatchlistRemoteViewsFactory(
                 downloads = downloads,
                 maxItems = MAX_WIDGET_ITEMS,
             )
-            // Evict thumbnails for titles no longer present.
-            val activeKeys = rows.mapTo(HashSet()) { rowKey(it) }
+            // Evict thumbnails for titles or artwork URLs no longer present.
+            val activeKeys = rows.mapTo(HashSet()) { thumbCacheKey(it) }
             thumbCache.keys.retainAll(activeKeys)
         } finally {
             Binder.restoreCallingIdentity(identityToken)
@@ -87,7 +87,7 @@ private class WatchlistRemoteViewsFactory(
             if (row.isContinueWatching) R.drawable.ic_widget_play_amber else R.drawable.ic_widget_chevron,
         )
 
-        val key = rowKey(row)
+        val key = thumbCacheKey(row)
         val cached = thumbCache[key]?.takeIf { !it.isRecycled }
         val thumb = cached ?: runBlocking {
             WidgetArtworkLoader.loadRoundedBitmap(
@@ -125,6 +125,9 @@ private class WatchlistRemoteViewsFactory(
     override fun hasStableIds(): Boolean = true
 
     private fun rowKey(row: WatchlistWidgetRow): String = "${row.ott.code}:${row.titleId}"
+
+    private fun thumbCacheKey(row: WatchlistWidgetRow): String =
+        "${row.ott.code}:${row.titleId}:${row.localArtworkPath}:${row.artworkUrl}"
 
     companion object {
         private const val MAX_WIDGET_ITEMS = 15

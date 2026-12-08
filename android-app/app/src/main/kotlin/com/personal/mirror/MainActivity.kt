@@ -692,13 +692,9 @@ private fun MirrorRoot(
                 }
             }
             is WidgetAction.ResumeItem -> {
-                val entry = app.local.watchHistory.value
-                    .firstOrNull { it.ott == action.ott && it.titleId == action.titleId }
-                    ?: withContext(Dispatchers.IO) {
-                        runCatching { app.database.getAllWatchHistory() }
-                            .getOrDefault(emptyList())
-                            .firstOrNull { it.ott == action.ott && it.titleId == action.titleId }
-                    }
+                val entry = app.local.getWatchHistoryEntry(action.ott, action.titleId)
+                    ?: app.local.watchHistory.value
+                        .firstOrNull { it.ott == action.ott && it.titleId == action.titleId }
                 if (entry != null) {
                     resumeHistory(entry)
                 } else {
