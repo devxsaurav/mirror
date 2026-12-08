@@ -405,6 +405,13 @@ jobs:
 
   update-manifest:
     needs: [plan, publish-release]
+    # Explicit always() guard is required because GitHub Actions' default success()
+    # evaluates false whenever a transitive ancestor job (unused build-* jobs on
+    # per-client tags) was skipped.
+    if: |
+      always() &&
+      needs.plan.result == 'success' &&
+      needs.publish-release.result == 'success'
     runs-on: ubuntu-latest
     concurrency:
       group: release-manifest
