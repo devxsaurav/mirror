@@ -2,6 +2,7 @@ package com.personal.mirror.data.local
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.personal.mirror.data.api.Ott
@@ -65,7 +66,32 @@ data class EpisodeProgressEntry(
     val updatedAt: Long,
 )
 
-open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+interface LocalDataStore {
+    fun getAllBookmarks(): List<BookmarkEntry>
+    fun upsertBookmark(entry: BookmarkEntry)
+    fun deleteBookmark(ott: Ott, titleId: String)
+    fun getAllWatchHistory(): List<WatchHistoryEntry>
+    fun getWatchHistoryEntry(ott: Ott, titleId: String): WatchHistoryEntry?
+    fun upsertWatchHistory(entry: WatchHistoryEntry)
+    fun updateWatchHistoryNextEpisode(
+        ott: Ott,
+        titleId: String,
+        expectedLastContentId: String,
+        next: NextEpisodeRef?,
+        seriesFinished: Boolean,
+    )
+    fun deleteWatchHistory(ott: Ott, titleId: String)
+    fun clearWatchHistory()
+    fun upsertEpisodeProgress(entry: EpisodeProgressEntry)
+    fun getEpisodeProgress(ott: Ott, episodeId: String): EpisodeProgressEntry?
+    fun getEpisodeProgressMap(ott: Ott, titleId: String): Map<String, EpisodeProgressEntry>
+    fun getRecentSearches(limit: Int = 12): List<String>
+    fun addSearchQuery(query: String)
+    fun deleteSearchQuery(query: String)
+    fun clearSearchHistory()
+}
+
+open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION), LocalDataStore {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -168,7 +194,7 @@ open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME,
         onUpgradeExtraTables(db, oldVersion, newVersion)
     }
 
-    fun getAllBookmarks(): List<BookmarkEntry> = readableDatabase.rawQuery(
+    override fun getAllBookmarks(): List<BookmarkEntry> = readableDatabase.rawQuery(
         "SELECT ott, title_id, title, is_series, poster, backdrop, year, rating, added_at FROM bookmarks ORDER BY added_at DESC",
         null,
     ).use { c ->
@@ -191,7 +217,7 @@ open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME,
         }
     }
 
-    fun upsertBookmark(entry: BookmarkEntry) {
+    override fun upsertBookmark(entry: BookmarkEntry) {
         val cv = ContentValues().apply {
             put("ott", entry.ott.code)
             put("title_id", entry.titleId)
@@ -206,11 +232,35 @@ open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME,
         writableDatabase.insertWithOnConflict("bookmarks", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun deleteBookmark(ott: Ott, titleId: String) {
+    override fun deleteBookmark(ott: Ott, titleId: String) {
         writableDatabase.delete("bookmarks", "ott = ? AND title_id = ?", arrayOf(ott.code, titleId))
     }
 
-    fun getAllWatchHistory(): List<WatchHistoryEntry> = readableDatabase.rawQuery(
+    private fun readWatchHistoryEntry(c: Cursor): WatchHistoryEntry = WatchHistoryEntry(
+        ott = Ott.fromCode(c.getString(0)),
+        titleId = c.getString(1),
+        title = c.getString(2),
+        isSeries = c.getInt(3) == 1,
+        poster = c.getString(4),
+        backdrop = c.getString(5),
+        lastContentId = c.getString(6),
+        lastSeasonId = c.getString(7),
+        lastSeasonNum = c.getInt(8),
+        lastEpisodeNum = c.getInt(9),
+        lastEpisodeTitle = c.getString(10),
+        positionMs = c.getLong(11),
+        durationMs = c.getLong(12),
+        updatedAt = c.getLong(13),
+        nextContentId = c.getString(14),
+        nextSeasonId = c.getString(15),
+        nextSeasonNum = c.getInt(16),
+        nextEpisodeNum = c.getInt(17),
+        nextEpisodeTitle = c.getString(18),
+        nextStillUrl = c.getString(19),
+        seriesFinished = c.getInt(20) == 1,
+    )
+
+    override fun getAllWatchHistory(): List<WatchHistoryEntry> = readableDatabase.rawQuery(
         """
         SELECT ott, title_id, title, is_series, poster, backdrop,
                last_content_id, last_season_id, last_season_num, last_episode_num, last_episode_title,
@@ -224,36 +274,28 @@ open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME,
     ).use { c ->
         buildList {
             while (c.moveToNext()) {
-                add(
-                    WatchHistoryEntry(
-                        ott = Ott.fromCode(c.getString(0)),
-                        titleId = c.getString(1),
-                        title = c.getString(2),
-                        isSeries = c.getInt(3) == 1,
-                        poster = c.getString(4),
-                        backdrop = c.getString(5),
-                        lastContentId = c.getString(6),
-                        lastSeasonId = c.getString(7),
-                        lastSeasonNum = c.getInt(8),
-                        lastEpisodeNum = c.getInt(9),
-                        lastEpisodeTitle = c.getString(10),
-                        positionMs = c.getLong(11),
-                        durationMs = c.getLong(12),
-                        updatedAt = c.getLong(13),
-                        nextContentId = c.getString(14),
-                        nextSeasonId = c.getString(15),
-                        nextSeasonNum = c.getInt(16),
-                        nextEpisodeNum = c.getInt(17),
-                        nextEpisodeTitle = c.getString(18),
-                        nextStillUrl = c.getString(19),
-                        seriesFinished = c.getInt(20) == 1,
-                    ),
-                )
+                add(readWatchHistoryEntry(c))
             }
         }
     }
 
-    fun upsertWatchHistory(entry: WatchHistoryEntry) {
+    override fun getWatchHistoryEntry(ott: Ott, titleId: String): WatchHistoryEntry? = readableDatabase.rawQuery(
+        """
+        SELECT ott, title_id, title, is_series, poster, backdrop,
+               last_content_id, last_season_id, last_season_num, last_episode_num, last_episode_title,
+               position_ms, duration_ms, updated_at,
+               next_content_id, next_season_id, next_season_num, next_episode_num, next_episode_title,
+               next_still_url, series_finished
+        FROM watch_history
+        WHERE ott = ? AND title_id = ?
+        LIMIT 1
+        """.trimIndent(),
+        arrayOf(ott.code, titleId),
+    ).use { c ->
+        if (c.moveToFirst()) readWatchHistoryEntry(c) else null
+    }
+
+    override fun upsertWatchHistory(entry: WatchHistoryEntry) {
         val cv = ContentValues().apply {
             put("ott", entry.ott.code)
             put("title_id", entry.titleId)
@@ -280,7 +322,7 @@ open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME,
         writableDatabase.insertWithOnConflict("watch_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun updateWatchHistoryNextEpisode(
+    override fun updateWatchHistoryNextEpisode(
         ott: Ott,
         titleId: String,
         expectedLastContentId: String,
@@ -304,17 +346,31 @@ open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME,
         )
     }
 
-    fun deleteWatchHistory(ott: Ott, titleId: String) {
+    override fun deleteWatchHistory(ott: Ott, titleId: String) {
         writableDatabase.delete("watch_history", "ott = ? AND title_id = ?", arrayOf(ott.code, titleId))
         writableDatabase.delete("episode_progress", "ott = ? AND title_id = ?", arrayOf(ott.code, titleId))
     }
 
-    fun clearWatchHistory() {
+    override fun clearWatchHistory() {
         writableDatabase.delete("watch_history", null, null)
         writableDatabase.delete("episode_progress", null, null)
     }
 
-    fun upsertEpisodeProgress(entry: EpisodeProgressEntry) {
+    private fun readEpisodeProgressEntry(c: Cursor): EpisodeProgressEntry = EpisodeProgressEntry(
+        ott = Ott.fromCode(c.getString(0)),
+        titleId = c.getString(1),
+        episodeId = c.getString(2),
+        seasonId = c.getString(3),
+        seasonNum = c.getInt(4),
+        episodeNum = c.getInt(5),
+        episodeTitle = c.getString(6),
+        stillUrl = c.getString(7),
+        positionMs = c.getLong(8),
+        durationMs = c.getLong(9),
+        updatedAt = c.getLong(10),
+    )
+
+    override fun upsertEpisodeProgress(entry: EpisodeProgressEntry) {
         val cv = ContentValues().apply {
             put("ott", entry.ott.code)
             put("title_id", entry.titleId)
@@ -331,7 +387,21 @@ open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME,
         writableDatabase.insertWithOnConflict("episode_progress", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun getEpisodeProgressMap(ott: Ott, titleId: String): Map<String, EpisodeProgressEntry> =
+    override fun getEpisodeProgress(ott: Ott, episodeId: String): EpisodeProgressEntry? =
+        readableDatabase.rawQuery(
+            """
+            SELECT ott, title_id, episode_id, season_id, season_num, episode_num, episode_title,
+                   still_url, position_ms, duration_ms, updated_at
+            FROM episode_progress
+            WHERE ott = ? AND episode_id = ?
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(ott.code, episodeId),
+        ).use { c ->
+            if (c.moveToFirst()) readEpisodeProgressEntry(c) else null
+        }
+
+    override fun getEpisodeProgressMap(ott: Ott, titleId: String): Map<String, EpisodeProgressEntry> =
         readableDatabase.rawQuery(
             """
             SELECT ott, title_id, episode_id, season_id, season_num, episode_num, episode_title,
@@ -343,25 +413,13 @@ open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME,
         ).use { c ->
             buildMap {
                 while (c.moveToNext()) {
-                    val entry = EpisodeProgressEntry(
-                        ott = Ott.fromCode(c.getString(0)),
-                        titleId = c.getString(1),
-                        episodeId = c.getString(2),
-                        seasonId = c.getString(3),
-                        seasonNum = c.getInt(4),
-                        episodeNum = c.getInt(5),
-                        episodeTitle = c.getString(6),
-                        stillUrl = c.getString(7),
-                        positionMs = c.getLong(8),
-                        durationMs = c.getLong(9),
-                        updatedAt = c.getLong(10),
-                    )
+                    val entry = readEpisodeProgressEntry(c)
                     put(entry.episodeId, entry)
                 }
             }
         }
 
-    fun getRecentSearches(limit: Int = 12): List<String> = readableDatabase.rawQuery(
+    override fun getRecentSearches(limit: Int): List<String> = readableDatabase.rawQuery(
         "SELECT query FROM search_history ORDER BY updated_at DESC LIMIT ?",
         arrayOf(limit.toString()),
     ).use { c ->
@@ -372,7 +430,7 @@ open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME,
         }
     }
 
-    fun addSearchQuery(query: String) {
+    override fun addSearchQuery(query: String) {
         val clean = query.trim()
         if (clean.length < 2) return
         val cv = ContentValues().apply {
@@ -382,11 +440,11 @@ open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME,
         writableDatabase.insertWithOnConflict("search_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun deleteSearchQuery(query: String) {
+    override fun deleteSearchQuery(query: String) {
         writableDatabase.delete("search_history", "query = ?", arrayOf(query))
     }
 
-    fun clearSearchHistory() {
+    override fun clearSearchHistory() {
         writableDatabase.delete("search_history", null, null)
     }
 

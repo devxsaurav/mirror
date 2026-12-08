@@ -426,30 +426,39 @@ private fun MirrorRoot(
     }
 
     fun playDownloadedEntry(entry: DownloadEntry, queue: List<EpisodeItem>) {
-        val hist = watchHistory.firstOrNull { it.ott == entry.ott && it.titleId == entry.titleId }
-        val startPos = if (!entry.isSeries && hist != null && !TrackLogic.isCompleted(hist.positionMs, hist.durationMs)) {
-            hist.positionMs
-        } else {
-            0L
-        }
-        launchPlayer(
-            PlayRequest(
-                ott = entry.ott,
-                titleId = entry.titleId,
-                title = entry.title,
+        scope.launch {
+            val epProg = if (entry.isSeries) {
+                app.local.getEpisodeProgress(entry.ott, entry.contentId)
+            } else {
+                null
+            }
+            val hist = app.local.getWatchHistoryEntry(entry.ott, entry.titleId)
+                ?: watchHistory.firstOrNull { it.ott == entry.ott && it.titleId == entry.titleId }
+            val startPos = com.personal.mirror.data.local.PlaybackResumeResolver.resolveDownloadedStartPositionMs(
                 isSeries = entry.isSeries,
-                poster = entry.poster,
-                backdrop = entry.backdrop,
                 contentId = entry.contentId,
-                seasonId = entry.seasonId,
-                seasonNum = entry.seasonNum,
-                episodeNum = entry.episodeNum,
-                episodeTitle = entry.episodeTitle,
-                stillUrl = entry.localPosterPath.ifBlank { entry.stillUrl.ifBlank { entry.backdrop } },
-                startPositionMs = startPos,
-                queue = queue,
-            ),
-        )
+                watchHistory = hist,
+                episodeProgress = epProg,
+            )
+            launchPlayer(
+                PlayRequest(
+                    ott = entry.ott,
+                    titleId = entry.titleId,
+                    title = entry.title,
+                    isSeries = entry.isSeries,
+                    poster = entry.poster,
+                    backdrop = entry.backdrop,
+                    contentId = entry.contentId,
+                    seasonId = entry.seasonId,
+                    seasonNum = entry.seasonNum,
+                    episodeNum = entry.episodeNum,
+                    episodeTitle = entry.episodeTitle,
+                    stillUrl = entry.localPosterPath.ifBlank { entry.stillUrl.ifBlank { entry.backdrop } },
+                    startPositionMs = startPos,
+                    queue = queue,
+                ),
+            )
+        }
     }
 
     fun openExternal(entry: DownloadEntry) {

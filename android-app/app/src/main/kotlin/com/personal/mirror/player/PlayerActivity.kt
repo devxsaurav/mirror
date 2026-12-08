@@ -129,7 +129,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -148,6 +150,10 @@ import com.personal.mirror.data.api.EpisodeItem
 import com.personal.mirror.data.api.NetMirrorException
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.local.NextEpisodeRef
+import com.personal.mirror.data.local.PlaybackLaunchTarget
+import com.personal.mirror.data.local.PlaybackResumeResolver
+import com.personal.mirror.data.local.ResolvedPlaybackTarget
+import com.personal.mirror.data.local.SavedPlaybackState
 import com.personal.mirror.data.local.loadSeasonQueueContaining
 import com.personal.mirror.ui.components.CastControlBottomSheet
 import com.personal.mirror.ui.components.OtpBottomSheet
@@ -156,6 +162,7 @@ import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorTheme
 import com.personal.mirror.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -255,6 +262,13 @@ class PlayerActivity : ComponentActivity() {
     private var tokenRetryCount = 0
     private var lastTokenRefreshAtMs = 0L
     private var pendingSeekMs = 0L
+    private var awaitingInitialSeek = false
+    private var initialSeekRetried = false
+    private var initialSeekWaitTicks = 0
+    private var lastKnownContentId = ""
+    private var lastKnownPositionMs = 0L
+    private var initialLoadJob: Job? = null
+    private var streamLoadJob: Job? = null
     private var endedReported = false
     private var hasPreparedCurrentStream = false
     private var lastSavedContentId = ""
@@ -267,7 +281,9 @@ class PlayerActivity : ComponentActivity() {
         hideSystemBars()
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        parseIntent(intent)
+        val intentTarget = parseIntent(intent)
+        val savedState = restoreSavedState(savedInstanceState)
+        applyInitialPreviewState(intentTarget, savedState)
         playbackSpeed = app.prefs.currentTrackPrefs().playbackSpeed
 
         player = StreamingConfig.createExoPlayer(this, app.bandwidthMeter).apply {
@@ -276,8 +292,11 @@ class PlayerActivity : ComponentActivity() {
         }
 
         startProgressLoop()
-        ensureQueueLoaded()
-        loadCurrentStream(pendingSeekMs)
+        resolveAndStartInitialPlayback(
+            isRestoringInstance = savedInstanceState != null,
+            intentTarget = intentTarget,
+            savedState = savedState,
+        )
 
         setContent {
             MirrorTheme {
@@ -286,13 +305,43 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val savedPos = bestKnownPositionMs()
+        outState.putString(STATE_OTT, ott.code)
+        outState.putString(STATE_TITLE_ID, titleId)
+        outState.putString(STATE_TITLE, titleName)
+        outState.putBoolean(STATE_IS_SERIES, isSeries)
+        outState.putString(STATE_POSTER, poster)
+        outState.putString(STATE_BACKDROP, backdrop)
+        outState.putString(STATE_SEASON_ID, seasonId)
+        outState.putInt(STATE_SEASON_NUM, seasonNum)
+        outState.putString(STATE_CONTENT_ID, currentContentId)
+        outState.putInt(STATE_EPISODE_NUM, currentEpisodeNum)
+        outState.putString(STATE_EPISODE_TITLE, currentEpisodeTitle)
+        outState.putString(STATE_STILL_URL, currentStillUrl)
+        outState.putLong(STATE_POSITION_MS, savedPos)
+        outState.putLong(STATE_SAVED_AT_MS, System.currentTimeMillis())
+        if (queue.isNotEmpty()) {
+            outState.putString(STATE_QUEUE_JSON, encodeQueue(queue))
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        initialLoadJob?.cancel()
+        streamLoadJob?.cancel()
         setIntent(intent)
         persistProgressNow(force = true)
-        parseIntent(intent)
-        ensureQueueLoaded()
-        loadCurrentStream(pendingSeekMs)
+        durationMs = 0L
+        bufferedMs = 0L
+        val intentTarget = parseIntent(intent)
+        applyInitialPreviewState(intentTarget, savedState = null)
+        resolveAndStartInitialPlayback(
+            isRestoringInstance = false,
+            intentTarget = intentTarget,
+            savedState = null,
+        )
     }
 
     override fun onUserLeaveHint() {
@@ -331,6 +380,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         persistProgressNow(force = true)
+        initialLoadJob?.cancel()
+        streamLoadJob?.cancel()
         player.removeListener(playerListener)
         player.release()
         super.onDestroy()
@@ -344,22 +395,192 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun parseIntent(intent: Intent) {
+    private fun parseIntent(intent: Intent): PlaybackLaunchTarget {
         ott = Ott.fromCode(intent.getStringExtra(EXTRA_OTT))
         titleId = intent.getStringExtra(EXTRA_TITLE_ID).orEmpty()
         titleName = intent.getStringExtra(EXTRA_TITLE).orEmpty()
         isSeries = intent.getBooleanExtra(EXTRA_IS_SERIES, false)
         poster = intent.getStringExtra(EXTRA_POSTER).orEmpty()
         backdrop = intent.getStringExtra(EXTRA_BACKDROP).orEmpty()
-        seasonId = intent.getStringExtra(EXTRA_SEASON_ID).orEmpty()
-        seasonNum = intent.getIntExtra(EXTRA_SEASON_NUM, 0)
-
-        currentContentId = intent.getStringExtra(EXTRA_CONTENT_ID).orEmpty()
-        currentEpisodeNum = intent.getIntExtra(EXTRA_EPISODE_NUM, 0)
-        currentEpisodeTitle = intent.getStringExtra(EXTRA_EPISODE_TITLE).orEmpty()
-        currentStillUrl = intent.getStringExtra(EXTRA_STILL_URL).orEmpty()
-        pendingSeekMs = intent.getLongExtra(EXTRA_START_POS_MS, 0L)
         queue = decodeQueue(intent.getStringExtra(EXTRA_QUEUE_JSON))
+        return PlaybackLaunchTarget(
+            contentId = intent.getStringExtra(EXTRA_CONTENT_ID).orEmpty(),
+            seasonId = intent.getStringExtra(EXTRA_SEASON_ID).orEmpty(),
+            seasonNum = intent.getIntExtra(EXTRA_SEASON_NUM, 0),
+            episodeNum = intent.getIntExtra(EXTRA_EPISODE_NUM, 0),
+            episodeTitle = intent.getStringExtra(EXTRA_EPISODE_TITLE).orEmpty(),
+            stillUrl = intent.getStringExtra(EXTRA_STILL_URL).orEmpty(),
+            startPositionMs = intent.getLongExtra(EXTRA_START_POS_MS, 0L).coerceAtLeast(0L),
+            isSeries = isSeries,
+        )
+    }
+
+    private fun restoreSavedState(savedInstanceState: Bundle?): SavedPlaybackState? {
+        savedInstanceState ?: return null
+        val savedContentId = savedInstanceState.getString(STATE_CONTENT_ID).orEmpty()
+        if (savedContentId.isBlank()) return null
+
+        savedInstanceState.getString(STATE_OTT)?.takeIf { it.isNotBlank() }?.let { ott = Ott.fromCode(it) }
+        savedInstanceState.getString(STATE_TITLE_ID)?.takeIf { it.isNotBlank() }?.let { titleId = it }
+        savedInstanceState.getString(STATE_TITLE)?.takeIf { it.isNotBlank() }?.let { titleName = it }
+        if (savedInstanceState.containsKey(STATE_IS_SERIES)) {
+            isSeries = savedInstanceState.getBoolean(STATE_IS_SERIES, isSeries)
+        }
+        savedInstanceState.getString(STATE_POSTER)?.takeIf { it.isNotBlank() }?.let { poster = it }
+        savedInstanceState.getString(STATE_BACKDROP)?.takeIf { it.isNotBlank() }?.let { backdrop = it }
+        val savedQueue = decodeQueue(savedInstanceState.getString(STATE_QUEUE_JSON))
+        if (savedQueue.isNotEmpty()) {
+            queue = savedQueue
+        }
+
+        return SavedPlaybackState(
+            contentId = savedContentId,
+            seasonId = savedInstanceState.getString(STATE_SEASON_ID).orEmpty(),
+            seasonNum = savedInstanceState.getInt(STATE_SEASON_NUM, 0),
+            episodeNum = savedInstanceState.getInt(STATE_EPISODE_NUM, 0),
+            episodeTitle = savedInstanceState.getString(STATE_EPISODE_TITLE).orEmpty(),
+            stillUrl = savedInstanceState.getString(STATE_STILL_URL).orEmpty(),
+            positionMs = savedInstanceState.getLong(STATE_POSITION_MS, 0L).coerceAtLeast(0L),
+            savedAtMs = savedInstanceState.getLong(STATE_SAVED_AT_MS, 0L).coerceAtLeast(0L),
+        )
+    }
+
+    private fun applyInitialPreviewState(
+        intentTarget: PlaybackLaunchTarget,
+        savedState: SavedPlaybackState?,
+    ) {
+        val target = if (savedState != null) {
+            ResolvedPlaybackTarget(
+                contentId = savedState.contentId,
+                seasonId = savedState.seasonId,
+                seasonNum = savedState.seasonNum,
+                episodeNum = savedState.episodeNum,
+                episodeTitle = savedState.episodeTitle,
+                stillUrl = savedState.stillUrl.ifBlank { backdrop.ifBlank { poster } },
+                startPositionMs = savedState.positionMs.coerceAtLeast(0L),
+            )
+        } else {
+            ResolvedPlaybackTarget(
+                contentId = intentTarget.contentId,
+                seasonId = intentTarget.seasonId,
+                seasonNum = intentTarget.seasonNum,
+                episodeNum = intentTarget.episodeNum,
+                episodeTitle = intentTarget.episodeTitle,
+                stillUrl = intentTarget.stillUrl,
+                startPositionMs = intentTarget.startPositionMs.coerceAtLeast(0L),
+            )
+        }
+        applyResolvedTarget(target)
+    }
+
+    private fun applyResolvedTarget(target: ResolvedPlaybackTarget) {
+        seasonId = target.seasonId
+        seasonNum = target.seasonNum
+        currentContentId = target.contentId
+        currentEpisodeNum = target.episodeNum
+        currentEpisodeTitle = target.episodeTitle
+        currentStillUrl = target.stillUrl
+        pendingSeekMs = target.startPositionMs.coerceAtLeast(0L)
+        positionMs = pendingSeekMs
+        resetKnownPosition(target.contentId, pendingSeekMs)
+    }
+
+    private fun resolveAndStartInitialPlayback(
+        isRestoringInstance: Boolean,
+        intentTarget: PlaybackLaunchTarget,
+        savedState: SavedPlaybackState?,
+    ) {
+        initialLoadJob?.cancel()
+        initialLoadJob = lifecycleScope.launch {
+            val dbHistory = if (titleId.isNotEmpty()) {
+                app.local.getWatchHistoryEntry(ott, titleId)
+            } else {
+                null
+            }
+            val candidateContentId = savedState?.contentId?.ifBlank { null } ?: intentTarget.contentId
+            val dbEpisodeProgress = if (isSeries) {
+                val switchedEpisodeId = if (
+                    isRestoringInstance &&
+                    dbHistory != null &&
+                    dbHistory.isSeries &&
+                    dbHistory.lastContentId.isNotBlank() &&
+                    dbHistory.lastContentId != candidateContentId &&
+                    (savedState == null || dbHistory.updatedAt > savedState.savedAtMs) &&
+                    !TrackLogic.isCompleted(dbHistory.positionMs, dbHistory.durationMs)
+                ) {
+                    dbHistory.lastContentId
+                } else {
+                    candidateContentId
+                }
+                if (switchedEpisodeId.isNotEmpty()) app.local.getEpisodeProgress(ott, switchedEpisodeId) else null
+            } else {
+                null
+            }
+
+            val resolved = PlaybackResumeResolver.resolve(
+                isRestoringInstance = isRestoringInstance,
+                intentTarget = intentTarget,
+                savedState = savedState,
+                watchHistory = dbHistory,
+                episodeProgress = dbEpisodeProgress,
+                fallbackStillUrl = backdrop.ifBlank { poster },
+            )
+            applyResolvedTarget(resolved)
+            syncIntentExtras(resolved.startPositionMs)
+            ensureQueueLoaded()
+            loadCurrentStream(resolved.startPositionMs)
+        }
+    }
+
+    private fun syncIntentExtras(posMs: Long) {
+        intent?.apply {
+            putExtra(EXTRA_OTT, ott.code)
+            putExtra(EXTRA_TITLE_ID, titleId)
+            putExtra(EXTRA_TITLE, titleName)
+            putExtra(EXTRA_IS_SERIES, isSeries)
+            putExtra(EXTRA_POSTER, poster)
+            putExtra(EXTRA_BACKDROP, backdrop)
+            putExtra(EXTRA_CONTENT_ID, currentContentId)
+            putExtra(EXTRA_SEASON_ID, seasonId)
+            putExtra(EXTRA_SEASON_NUM, seasonNum)
+            putExtra(EXTRA_EPISODE_NUM, currentEpisodeNum)
+            putExtra(EXTRA_EPISODE_TITLE, currentEpisodeTitle)
+            putExtra(EXTRA_STILL_URL, currentStillUrl)
+            putExtra(EXTRA_START_POS_MS, posMs.coerceAtLeast(0L))
+        }
+    }
+
+    private fun resetKnownPosition(contentId: String, posMs: Long) {
+        lastKnownContentId = contentId
+        lastKnownPositionMs = posMs.coerceAtLeast(0L)
+    }
+
+    private fun recordKnownPosition(posMs: Long) {
+        if (currentContentId.isEmpty()) return
+        lastKnownContentId = currentContentId
+        lastKnownPositionMs = posMs.coerceAtLeast(0L)
+    }
+
+    private fun bestKnownPositionMs(): Long {
+        val dur = if (::player.isInitialized) {
+            player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
+        } else {
+            durationMs
+        }
+        val playerPos = if (::player.isInitialized && hasPreparedCurrentStream && !awaitingInitialSeek) {
+            player.currentPosition.coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val tracked = if (lastKnownContentId == currentContentId) lastKnownPositionMs else 0L
+        val candidate = when {
+            hasPreparedCurrentStream && !awaitingInitialSeek && playerPos > 0L -> playerPos
+            hasPreparedCurrentStream && !awaitingInitialSeek && ::player.isInitialized && player.playbackState != Player.STATE_IDLE && tracked <= 0L -> 0L
+            tracked > 0L -> tracked
+            pendingSeekMs > 0L -> pendingSeekMs
+            else -> positionMs.coerceAtLeast(0L)
+        }
+        return if (dur > 0L) candidate.coerceIn(0L, dur) else candidate.coerceAtLeast(0L)
     }
 
     private fun ensureQueueLoaded() {
@@ -424,6 +645,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun loadCurrentStream(seekMs: Long, isRecovery: Boolean = false) {
+        streamLoadJob?.cancel()
         if (currentContentId.isEmpty()) {
             errorMessage = "Missing content ID"
             isBuffering = false
@@ -453,6 +675,11 @@ class PlayerActivity : ComponentActivity() {
         tracksState = PlayerTracksState()
         isPlayingOffline = false
         pendingSeekMs = seekMs.coerceAtLeast(0L)
+        awaitingInitialSeek = pendingSeekMs > 5_000L
+        initialSeekRetried = false
+        initialSeekWaitTicks = 0
+        positionMs = pendingSeekMs
+        recordKnownPosition(pendingSeekMs)
 
         // Offline-first: if a verified local download exists, start instantaneously with zero network traffic.
         val offlineDownload = app.downloads.findCompleted(ott, currentContentId)
@@ -470,11 +697,12 @@ class PlayerActivity : ComponentActivity() {
                 .setMinVideoSize(0, 0)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .build()
-            player.setMediaSource(mediaSource)
-            player.prepare()
             if (pendingSeekMs > 0L) {
-                player.seekTo(pendingSeekMs)
+                player.setMediaSource(mediaSource, pendingSeekMs)
+            } else {
+                player.setMediaSource(mediaSource)
             }
+            player.prepare()
             player.playbackParameters = PlaybackParameters(playbackSpeed)
             player.playWhenReady = true
 
@@ -504,9 +732,11 @@ class PlayerActivity : ComponentActivity() {
             return
         }
 
-        lifecycleScope.launch {
-            runCatching { app.api.resolve(ott, currentContentId) }
+        val capturedContentId = currentContentId
+        streamLoadJob = lifecycleScope.launch {
+            runCatching { app.api.resolve(ott, capturedContentId) }
                 .onSuccess { stream ->
+                    if (capturedContentId != currentContentId) return@onSuccess
                     currentStreamReferer = stream.referer
                     val cfg = app.prefs.currentApiConfig()
                     val mediaSource = StreamingConfig.createMediaSource(
@@ -525,16 +755,16 @@ class PlayerActivity : ComponentActivity() {
                         .setMinVideoSize(0, 0)
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                         .build()
-                    player.setMediaSource(mediaSource)
-                    player.prepare()
                     if (pendingSeekMs > 0L) {
-                        player.seekTo(pendingSeekMs)
+                        player.setMediaSource(mediaSource, pendingSeekMs)
+                    } else {
+                        player.setMediaSource(mediaSource)
                     }
+                    player.prepare()
                     player.playbackParameters = PlaybackParameters(playbackSpeed)
                     player.playWhenReady = true
 
                     // Fetch external WebVTT subtitle tracks after giving the initial HLS video chunk a head start
-                    val capturedContentId = currentContentId
                     launch {
                         delay(500L)
                         if (capturedContentId != currentContentId) return@launch
@@ -559,6 +789,7 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
                 .onFailure { err ->
+                    if (capturedContentId != currentContentId) return@onFailure
                     isBuffering = false
                     if (err is NetMirrorException.NoToken) {
                         isSessionExpiredError = true
@@ -616,6 +847,10 @@ class PlayerActivity : ComponentActivity() {
         currentEpisodeNum = ep.num
         currentEpisodeTitle = ep.title
         currentStillUrl = ep.still
+        durationMs = 0L
+        bufferedMs = 0L
+        resetKnownPosition(ep.id, 0L)
+        syncIntentExtras(0L)
         ensureQueueLoaded()
         loadCurrentStream(0L)
     }
@@ -652,7 +887,7 @@ class PlayerActivity : ComponentActivity() {
                     showOtpSheet = false
                     tokenRetryCount = 0
                     isSessionExpiredError = false
-                    loadCurrentStream(player.currentPosition.coerceAtLeast(pendingSeekMs))
+                    loadCurrentStream(bestKnownPositionMs())
                 }
                 .onFailure { err ->
                     otpError = err.message ?: "Invalid OTP"
@@ -663,45 +898,85 @@ class PlayerActivity : ComponentActivity() {
 
     private fun startProgressLoop() {
         lifecycleScope.launch {
-            var ticks = 0
-            while (isActive) {
-                val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
-                val pos = player.currentPosition.coerceAtLeast(0L)
-                positionMs = pos
-                bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
-                durationMs = dur
-                isPlaying = player.isPlaying
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var ticks = 0
+                while (isActive) {
+                    val state = player.playbackState
+                    val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                    isPlaying = player.isPlaying
 
-                // Sync direct WebVTT subtitle cues every 150ms (zero seek drift, works after any seek)
-                val cues = loadedSubCues
-                activeCues = if (selectedSubTrack != null && cues.isNotEmpty()) {
-                    WebVttParser.activeCuesAt(cues, pos, subtitleOffsetMs)
-                } else {
-                    emptyList()
-                }
-
-                // Guard against NetMirror's understated #EXTINF duration causing 60s Media3 hang.
-                if (player.isPlaying && dur > 0L && pos >= dur) {
-                    player.playWhenReady = false
-                    handlePlaybackEnded()
-                }
-
-                // Auto-next episode countdown in final 10 seconds
-                val hasNext = nextEpisode() != null
-                if (hasNext && app.prefs.currentTrackPrefs().autoNext && dur > 30_000L && !countdownCancelled) {
-                    val remSec = ((dur - pos) / 1000L).toInt()
-                    if (remSec in 1..10 && player.isPlaying) {
-                        countdownSeconds = remSec
-                    } else if (remSec > 10) {
-                        countdownSeconds = 0
+                    if (state == Player.STATE_IDLE) {
+                        delay(150L)
+                        continue
                     }
-                }
 
-                ticks++
-                if (ticks % 13 == 0 && !isUserScrubbing && hasPreparedCurrentStream && dur > 0L) {
-                    persistProgressNow()
+                    val rawPos = player.currentPosition.coerceAtLeast(0L)
+                    if (awaitingInitialSeek && pendingSeekMs > 5_000L) {
+                        val shortVideo = dur in 1L..5_000L
+                        val seekSettled = rawPos >= 2_000L || shortVideo
+                        if (state == Player.STATE_READY && !seekSettled) {
+                            initialSeekWaitTicks++
+                        }
+                        if (seekSettled || (state == Player.STATE_READY && initialSeekRetried && initialSeekWaitTicks >= 20)) {
+                            awaitingInitialSeek = false
+                            if (state == Player.STATE_READY && !hasPreparedCurrentStream) {
+                                hasPreparedCurrentStream = true
+                                positionMs = rawPos
+                                recordKnownPosition(rawPos)
+                                if (dur > 0L) durationMs = dur
+                                persistProgressNow(force = true)
+                            }
+                        } else {
+                            if (dur > 0L) durationMs = dur
+                            delay(150L)
+                            continue
+                        }
+                    }
+
+                    if (!hasPreparedCurrentStream) {
+                        if (dur > 0L) durationMs = dur
+                        delay(150L)
+                        continue
+                    }
+
+                    positionMs = rawPos
+                    if (!isUserScrubbing) {
+                        recordKnownPosition(rawPos)
+                    }
+                    bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
+                    if (dur > 0L) durationMs = dur
+
+                    // Sync direct WebVTT subtitle cues every 150ms (zero seek drift, works after any seek)
+                    val cues = loadedSubCues
+                    activeCues = if (selectedSubTrack != null && cues.isNotEmpty()) {
+                        WebVttParser.activeCuesAt(cues, rawPos, subtitleOffsetMs)
+                    } else {
+                        emptyList()
+                    }
+
+                    // Guard against NetMirror's understated #EXTINF duration causing 60s Media3 hang.
+                    if (player.isPlaying && dur > 0L && rawPos >= dur) {
+                        player.playWhenReady = false
+                        handlePlaybackEnded()
+                    }
+
+                    // Auto-next episode countdown in final 10 seconds
+                    val hasNext = nextEpisode() != null
+                    if (hasNext && app.prefs.currentTrackPrefs().autoNext && dur > 30_000L && !countdownCancelled) {
+                        val remSec = ((dur - rawPos) / 1000L).toInt()
+                        if (remSec in 1..10 && player.isPlaying) {
+                            countdownSeconds = remSec
+                        } else if (remSec > 10) {
+                            countdownSeconds = 0
+                        }
+                    }
+
+                    ticks++
+                    if (ticks % 13 == 0 && !isUserScrubbing && hasPreparedCurrentStream && dur > 0L) {
+                        persistProgressNow()
+                    }
+                    delay(150L)
                 }
-                delay(150L)
             }
         }
     }
@@ -724,8 +999,11 @@ class PlayerActivity : ComponentActivity() {
     private fun seekToAndPersist(targetMs: Long) {
         val maxDur = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: durationMs
         val clamped = targetMs.coerceIn(0L, maxDur.takeIf { it > 0L } ?: Long.MAX_VALUE)
+        awaitingInitialSeek = false
+        pendingSeekMs = clamped
         player.seekTo(clamped)
         positionMs = clamped
+        recordKnownPosition(clamped)
         if (hasPreparedCurrentStream || maxDur > 0L) {
             persistProgressNow(overridePosMs = clamped, force = true)
         }
@@ -733,11 +1011,11 @@ class PlayerActivity : ComponentActivity() {
 
     private fun persistProgressNow(overridePosMs: Long? = null, force: Boolean = false) {
         if (titleId.isEmpty() || currentContentId.isEmpty()) return
-        // Avoid overwriting saved progress with 0ms if the user backs out before the stream finishes preparing.
-        if (overridePosMs == null && !hasPreparedCurrentStream) return
+        // Avoid overwriting saved progress with 0ms if the user backs out before the stream finishes preparing or seeking.
+        if (overridePosMs == null && (!hasPreparedCurrentStream || awaitingInitialSeek)) return
 
         val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: durationMs
-        val rawPos = overridePosMs ?: player.currentPosition
+        val rawPos = overridePosMs ?: bestKnownPositionMs()
         val pos = rawPos.coerceAtLeast(0L).let { p ->
             if (dur > 0L) p.coerceAtMost(dur) else p
         }
@@ -748,6 +1026,7 @@ class PlayerActivity : ComponentActivity() {
         }
         lastSavedContentId = currentContentId
         lastSavedPosMs = pos
+        syncIntentExtras(pos)
 
         val nextRef = nextEpisode()?.let { ep ->
             NextEpisodeRef(
@@ -998,7 +1277,7 @@ class PlayerActivity : ComponentActivity() {
         episodeNum = currentEpisodeNum,
         episodeTitle = currentEpisodeTitle,
         stillUrl = currentStillUrl.ifBlank { backdrop },
-        startPositionMs = player.currentPosition.coerceAtLeast(positionMs),
+        startPositionMs = bestKnownPositionMs(),
     )
 
     private fun handleInPlayerCastClick() {
@@ -1058,8 +1337,21 @@ class PlayerActivity : ComponentActivity() {
                 errorMessage = null
                 isSessionExpiredError = false
                 tokenRetryCount = 0
+                val currentPos = player.currentPosition.coerceAtLeast(0L)
+                val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
+                if (awaitingInitialSeek && pendingSeekMs > 5_000L && currentPos < 2_000L && (dur <= 0L || dur > 5_000L)) {
+                    if (!initialSeekRetried) {
+                        initialSeekRetried = true
+                        player.seekTo(pendingSeekMs)
+                    }
+                    return
+                }
+                awaitingInitialSeek = false
                 if (!hasPreparedCurrentStream) {
                     hasPreparedCurrentStream = true
+                    positionMs = currentPos
+                    recordKnownPosition(currentPos)
+                    if (dur > 0L) durationMs = dur
                     persistProgressNow(force = true)
                 }
             } else if (playbackState == Player.STATE_ENDED) {
@@ -1069,7 +1361,7 @@ class PlayerActivity : ComponentActivity() {
 
         override fun onIsPlayingChanged(playing: Boolean) {
             isPlaying = playing
-            if (!playing && hasPreparedCurrentStream && !isUserScrubbing) {
+            if (!playing && hasPreparedCurrentStream && !awaitingInitialSeek && !isUserScrubbing) {
                 persistProgressNow(force = true)
             }
         }
@@ -1102,7 +1394,7 @@ class PlayerActivity : ComponentActivity() {
             if ((httpCode == 403 || httpCode == 410) && tokenRetryCount < 2 && (now - lastTokenRefreshAtMs) > 4_000L) {
                 tokenRetryCount++
                 lastTokenRefreshAtMs = now
-                val resumeAt = player.currentPosition.coerceAtLeast(positionMs)
+                val resumeAt = bestKnownPositionMs()
                 hudBanner = "Refreshing stream…"
                 loadCurrentStream(resumeAt, isRecovery = true)
                 return
@@ -2028,7 +2320,7 @@ class PlayerActivity : ComponentActivity() {
                                 Text("Close", color = MirrorColors.TextPrimary)
                             }
                             if (isSessionExpiredError) {
-                                OutlinedButton(onClick = { loadCurrentStream(positionMs) }) {
+                                OutlinedButton(onClick = { loadCurrentStream(bestKnownPositionMs()) }) {
                                     Text("Retry", color = MirrorColors.TextPrimary)
                                 }
                                 Button(
@@ -2045,7 +2337,7 @@ class PlayerActivity : ComponentActivity() {
                                     Text("Verify Session", color = MirrorColors.Accent)
                                 }
                                 Button(
-                                    onClick = { loadCurrentStream(positionMs) },
+                                    onClick = { loadCurrentStream(bestKnownPositionMs()) },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MirrorColors.ActionPrimaryBg,
                                         contentColor = MirrorColors.ActionPrimaryFg,
@@ -2831,6 +3123,22 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_STILL_URL = "still_url"
         private const val EXTRA_START_POS_MS = "start_pos_ms"
         private const val EXTRA_QUEUE_JSON = "queue_json"
+
+        private const val STATE_OTT = "state_ott"
+        private const val STATE_TITLE_ID = "state_title_id"
+        private const val STATE_TITLE = "state_title"
+        private const val STATE_IS_SERIES = "state_is_series"
+        private const val STATE_POSTER = "state_poster"
+        private const val STATE_BACKDROP = "state_backdrop"
+        private const val STATE_SEASON_ID = "state_season_id"
+        private const val STATE_SEASON_NUM = "state_season_num"
+        private const val STATE_CONTENT_ID = "state_content_id"
+        private const val STATE_EPISODE_NUM = "state_episode_num"
+        private const val STATE_EPISODE_TITLE = "state_episode_title"
+        private const val STATE_STILL_URL = "state_still_url"
+        private const val STATE_POSITION_MS = "state_position_ms"
+        private const val STATE_SAVED_AT_MS = "state_saved_at_ms"
+        private const val STATE_QUEUE_JSON = "state_queue_json"
 
         fun createIntent(context: Context, req: PlayRequest): Intent =
             Intent(context, PlayerActivity::class.java).apply {

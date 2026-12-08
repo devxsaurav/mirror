@@ -116,6 +116,9 @@ import com.personal.mirror.data.api.NetMirrorException
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.local.NextEpisodeRef
 import com.personal.mirror.data.local.NextEpisodeResolution
+import com.personal.mirror.data.local.PlaybackLaunchTarget
+import com.personal.mirror.data.local.PlaybackResumeResolver
+import com.personal.mirror.data.local.SavedPlaybackState
 import com.personal.mirror.data.local.findNextEpisodeInList
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
 import com.personal.mirror.player.ExternalSubtitleTrack
@@ -210,6 +213,7 @@ class TvPlayerActivity : ComponentActivity() {
     private var nextQueue by mutableStateOf<List<EpisodeItem>>(emptyList())
     private var upNextCountdown by mutableIntStateOf(-1)
 
+    private var initialLoadJob: Job? = null
     private var loadJob: Job? = null
     private var hideOsdJob: Job? = null
     private var seekBadgeJob: Job? = null
@@ -223,6 +227,12 @@ class TvPlayerActivity : ComponentActivity() {
     private var hasAppliedInitialAudioPref = false
     private var hasAppliedInitialVideoPref = false
     private var hasPreparedCurrentStream = false
+    private var pendingSeekMs = 0L
+    private var awaitingInitialSeek = false
+    private var initialSeekRetried = false
+    private var initialSeekWaitTicks = 0
+    private var lastKnownContentId = ""
+    private var lastKnownPositionMs = 0L
     private var endedReported = false
     private var currentStreamReferer: String = ""
     private var sessionAudioLangOverride: String = ""
@@ -256,13 +266,24 @@ class TvPlayerActivity : ComponentActivity() {
         attachPlayerListener(player)
 
         val initialReq = parseIntent(intent)
-        if (initialReq == null) {
+        val savedSnapshot = restoreSavedState(savedInstanceState)
+        if (initialReq == null && savedSnapshot == null) {
             finish()
             return
         }
 
-        startPlayback(initialReq)
+        val baseReq = savedSnapshot?.first ?: initialReq!!
+        currentRequest = baseReq
+        positionMs = baseReq.startPositionMs
+        pendingSeekMs = baseReq.startPositionMs
+        resetKnownPosition(baseReq.contentId, baseReq.startPositionMs)
+
         startForegroundLoops()
+        resolveAndStartInitialPlayback(
+            isRestoringInstance = savedInstanceState != null,
+            intentReq = initialReq ?: baseReq,
+            savedSnapshot = savedSnapshot,
+        )
 
         setContent {
             TvMirrorTheme {
@@ -345,7 +366,7 @@ class TvPlayerActivity : ComponentActivity() {
                     onPlayNextNow = { playNextEpisode() },
                     onCancelUpNext = { cancelUpNext() },
                     onOpenOtp = { openInPlayerOtp() },
-                    onRetry = { currentRequest?.let { startPlayback(it.copy(startPositionMs = positionMs)) } },
+                    onRetry = { currentRequest?.let { startPlayback(it.copy(startPositionMs = bestKnownPositionMs())) } },
                     onExit = { finish() },
                 )
 
@@ -387,7 +408,7 @@ class TvPlayerActivity : ComponentActivity() {
                                         isOtpError = false
                                         errorMessage = null
                                         currentRequest?.let { req ->
-                                            startPlayback(req.copy(startPositionMs = positionMs))
+                                            startPlayback(req.copy(startPositionMs = bestKnownPositionMs()))
                                         }
                                     }
                                     .onFailure { err ->
@@ -431,6 +452,168 @@ class TvPlayerActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val req = currentRequest ?: return
+        val savedPos = bestKnownPositionMs()
+        outState.putString(STATE_OTT, req.ott.code)
+        outState.putString(STATE_TITLE_ID, req.titleId)
+        outState.putString(STATE_TITLE, req.title)
+        outState.putBoolean(STATE_IS_SERIES, req.isSeries)
+        outState.putString(STATE_POSTER, req.poster)
+        outState.putString(STATE_BACKDROP, req.backdrop)
+        outState.putString(STATE_CONTENT_ID, req.contentId)
+        outState.putString(STATE_SEASON_ID, req.seasonId)
+        outState.putInt(STATE_SEASON_NUM, req.seasonNum)
+        outState.putInt(STATE_EPISODE_NUM, req.episodeNum)
+        outState.putString(STATE_EPISODE_TITLE, req.episodeTitle)
+        outState.putString(STATE_STILL_URL, req.stillUrl)
+        outState.putLong(STATE_POSITION_MS, savedPos)
+        outState.putLong(STATE_SAVED_AT_MS, System.currentTimeMillis())
+        if (req.audioLangOverride.isNotBlank()) outState.putString(STATE_AUDIO_OVERRIDE, req.audioLangOverride)
+        if (req.subtitleLangOverride.isNotBlank()) outState.putString(STATE_SUB_OVERRIDE, req.subtitleLangOverride)
+        val queueToSave = nextQueue.ifEmpty { req.queue }
+        if (queueToSave.isNotEmpty()) {
+            outState.putString(STATE_QUEUE_JSON, encodeQueue(queueToSave))
+        }
+    }
+
+    private fun restoreSavedState(savedInstanceState: Bundle?): Pair<PlayRequest, SavedPlaybackState>? {
+        savedInstanceState ?: return null
+        val contentId = savedInstanceState.getString(STATE_CONTENT_ID)?.trim().orEmpty()
+        if (contentId.isBlank()) return null
+        val titleId = savedInstanceState.getString(STATE_TITLE_ID)?.trim().orEmpty().ifEmpty { contentId }
+        val posMs = savedInstanceState.getLong(STATE_POSITION_MS, 0L).coerceAtLeast(0L)
+        val savedAtMs = savedInstanceState.getLong(STATE_SAVED_AT_MS, 0L).coerceAtLeast(0L)
+        val queue = decodeQueue(savedInstanceState.getString(STATE_QUEUE_JSON))
+        val req = PlayRequest(
+            ott = Ott.fromCode(savedInstanceState.getString(STATE_OTT)),
+            titleId = titleId,
+            title = savedInstanceState.getString(STATE_TITLE).orEmpty(),
+            isSeries = savedInstanceState.getBoolean(STATE_IS_SERIES, false),
+            poster = savedInstanceState.getString(STATE_POSTER).orEmpty(),
+            backdrop = savedInstanceState.getString(STATE_BACKDROP).orEmpty(),
+            contentId = contentId,
+            seasonId = savedInstanceState.getString(STATE_SEASON_ID).orEmpty(),
+            seasonNum = savedInstanceState.getInt(STATE_SEASON_NUM, 0),
+            episodeNum = savedInstanceState.getInt(STATE_EPISODE_NUM, 0),
+            episodeTitle = savedInstanceState.getString(STATE_EPISODE_TITLE).orEmpty(),
+            stillUrl = savedInstanceState.getString(STATE_STILL_URL).orEmpty(),
+            startPositionMs = posMs,
+            queue = queue,
+            audioLangOverride = savedInstanceState.getString(STATE_AUDIO_OVERRIDE).orEmpty(),
+            subtitleLangOverride = savedInstanceState.getString(STATE_SUB_OVERRIDE).orEmpty(),
+        )
+        val savedState = SavedPlaybackState(
+            contentId = contentId,
+            seasonId = req.seasonId,
+            seasonNum = req.seasonNum,
+            episodeNum = req.episodeNum,
+            episodeTitle = req.episodeTitle,
+            stillUrl = req.stillUrl,
+            positionMs = posMs,
+            savedAtMs = savedAtMs,
+        )
+        return req to savedState
+    }
+
+    private fun resolveAndStartInitialPlayback(
+        isRestoringInstance: Boolean,
+        intentReq: PlayRequest,
+        savedSnapshot: Pair<PlayRequest, SavedPlaybackState>?,
+    ) {
+        initialLoadJob?.cancel()
+        initialLoadJob = lifecycleScope.launch {
+            val baseMeta = savedSnapshot?.first ?: intentReq
+            val savedState = savedSnapshot?.second
+            val intentTarget = PlaybackLaunchTarget(
+                contentId = intentReq.contentId,
+                seasonId = intentReq.seasonId,
+                seasonNum = intentReq.seasonNum,
+                episodeNum = intentReq.episodeNum,
+                episodeTitle = intentReq.episodeTitle,
+                stillUrl = intentReq.stillUrl,
+                startPositionMs = intentReq.startPositionMs,
+                isSeries = intentReq.isSeries,
+            )
+            val dbHistory = if (baseMeta.titleId.isNotEmpty()) {
+                app.local.getWatchHistoryEntry(baseMeta.ott, baseMeta.titleId)
+            } else {
+                null
+            }
+            val candidateContentId = savedState?.contentId?.ifBlank { null } ?: intentReq.contentId
+            val dbEpisodeProgress = if (baseMeta.isSeries) {
+                val switchedEpisodeId = if (
+                    isRestoringInstance &&
+                    dbHistory != null &&
+                    dbHistory.isSeries &&
+                    dbHistory.lastContentId.isNotBlank() &&
+                    dbHistory.lastContentId != candidateContentId &&
+                    (savedState == null || dbHistory.updatedAt > savedState.savedAtMs) &&
+                    !TrackLogic.isCompleted(dbHistory.positionMs, dbHistory.durationMs)
+                ) {
+                    dbHistory.lastContentId
+                } else {
+                    candidateContentId
+                }
+                if (switchedEpisodeId.isNotEmpty()) app.local.getEpisodeProgress(baseMeta.ott, switchedEpisodeId) else null
+            } else {
+                null
+            }
+
+            val resolved = PlaybackResumeResolver.resolve(
+                isRestoringInstance = isRestoringInstance,
+                intentTarget = intentTarget,
+                savedState = savedState,
+                watchHistory = dbHistory,
+                episodeProgress = dbEpisodeProgress,
+                fallbackStillUrl = baseMeta.backdrop.ifBlank { baseMeta.poster },
+            )
+            val resolvedReq = baseMeta.copy(
+                contentId = resolved.contentId,
+                seasonId = resolved.seasonId,
+                seasonNum = resolved.seasonNum,
+                episodeNum = resolved.episodeNum,
+                episodeTitle = resolved.episodeTitle,
+                stillUrl = resolved.stillUrl,
+                startPositionMs = resolved.startPositionMs,
+            )
+            startPlayback(resolvedReq)
+        }
+    }
+
+    private fun resetKnownPosition(contentId: String, posMs: Long) {
+        lastKnownContentId = contentId
+        lastKnownPositionMs = posMs.coerceAtLeast(0L)
+    }
+
+    private fun recordKnownPosition(posMs: Long) {
+        val contentId = currentRequest?.contentId.orEmpty()
+        if (contentId.isEmpty()) return
+        lastKnownContentId = contentId
+        lastKnownPositionMs = posMs.coerceAtLeast(0L)
+    }
+
+    private fun bestKnownPositionMs(): Long {
+        val player = exoPlayer
+        val dur = player?.duration?.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
+        val contentId = currentRequest?.contentId.orEmpty()
+        val playerPos = if (player != null && hasPreparedCurrentStream && !awaitingInitialSeek) {
+            player.currentPosition.coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val tracked = if (lastKnownContentId == contentId) lastKnownPositionMs else 0L
+        val candidate = when {
+            hasPreparedCurrentStream && !awaitingInitialSeek && playerPos > 0L -> playerPos
+            hasPreparedCurrentStream && !awaitingInitialSeek && player != null && player.playbackState != Player.STATE_IDLE && tracked <= 0L -> 0L
+            tracked > 0L -> tracked
+            pendingSeekMs > 0L -> pendingSeekMs
+            else -> positionMs.coerceAtLeast(0L)
+        }
+        return if (dur > 0L) candidate.coerceIn(0L, dur) else candidate.coerceAtLeast(0L)
+    }
+
     override fun onStart() {
         super.onStart()
         app.castController.isPlayerForeground = true
@@ -449,10 +632,15 @@ class TvPlayerActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        initialLoadJob?.cancel()
         setIntent(intent)
         val req = parseIntent(intent) ?: return
         saveProgressNow()
-        startPlayback(req)
+        resolveAndStartInitialPlayback(
+            isRestoringInstance = false,
+            intentReq = req,
+            savedSnapshot = null,
+        )
     }
 
     override fun onPause() {
@@ -503,8 +691,11 @@ class TvPlayerActivity : ComponentActivity() {
         val player = exoPlayer ?: return
         val req = currentRequest
         if (positionMs > 5_000L || req == null || !req.isSeries) {
+            awaitingInitialSeek = false
+            pendingSeekMs = 0L
             player.seekTo(0L)
             positionMs = 0L
+            recordKnownPosition(0L)
             showPlayerBanner("Restarted from beginning")
             return
         }
@@ -512,8 +703,11 @@ class TvPlayerActivity : ComponentActivity() {
         if (prev != null) {
             playEpisodeFromQueue(prev)
         } else {
+            awaitingInitialSeek = false
+            pendingSeekMs = 0L
             player.seekTo(0L)
             positionMs = 0L
+            recordKnownPosition(0L)
         }
     }
 
@@ -521,6 +715,7 @@ class TvPlayerActivity : ComponentActivity() {
         commitPendingSeek()
         saveProgressNow()
         app.castController.clearPlaybackStatus()
+        initialLoadJob?.cancel()
         loadJob?.cancel()
         subtitleLoadJob?.cancel()
         upNextJob?.cancel()
@@ -684,7 +879,7 @@ class TvPlayerActivity : ComponentActivity() {
                             isOtpError = false
                             errorMessage = null
                             currentRequest?.let { req ->
-                                startPlayback(req.copy(startPositionMs = positionMs))
+                                startPlayback(req.copy(startPositionMs = bestKnownPositionMs()))
                             }
                         }
                     }
@@ -694,28 +889,50 @@ class TvPlayerActivity : ComponentActivity() {
                     while (isActive) {
                         val player = exoPlayer
                         if (player != null) {
-                            val pos = player.currentPosition.coerceAtLeast(0L)
-                            val buf = player.bufferedPosition.coerceAtLeast(0L)
+                            val state = player.playbackState
                             val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMs
-                            if (pendingSeekTargetMs == null) {
-                                positionMs = pos
-                            }
-                            bufferedMs = buf
                             if (dur > 0L) durationMs = dur
-                            // Guard against NetMirror's understated #EXTINF duration causing a 60s Media3 stall at stream end.
-                            if (player.isPlaying && dur > 0L && pos >= dur) {
-                                player.playWhenReady = false
-                                handlePlaybackEnded()
-                            }
-                            if (activeSubCues.isNotEmpty()) {
-                                activeSubLines = com.personal.mirror.player.WebVttParser.activeCuesAt(activeSubCues, pos)
-                            } else if (activeSubLines.isNotEmpty()) {
-                                activeSubLines = emptyList()
+
+                            if (state != Player.STATE_IDLE) {
+                                val rawPos = player.currentPosition.coerceAtLeast(0L)
+                                if (awaitingInitialSeek && pendingSeekMs > 5_000L) {
+                                    val shortVideo = dur in 1L..5_000L
+                                    val seekSettled = rawPos >= 2_000L || shortVideo
+                                    if (state == Player.STATE_READY && !seekSettled) {
+                                        initialSeekWaitTicks++
+                                    }
+                                    if (seekSettled || (state == Player.STATE_READY && initialSeekRetried && initialSeekWaitTicks >= 12)) {
+                                        awaitingInitialSeek = false
+                                        if (state == Player.STATE_READY && !hasPreparedCurrentStream) {
+                                            hasPreparedCurrentStream = true
+                                            positionMs = rawPos
+                                            recordKnownPosition(rawPos)
+                                            saveProgressNow()
+                                        }
+                                    }
+                                } else if (hasPreparedCurrentStream) {
+                                    val buf = player.bufferedPosition.coerceAtLeast(0L)
+                                    if (pendingSeekTargetMs == null) {
+                                        positionMs = rawPos
+                                        recordKnownPosition(rawPos)
+                                    }
+                                    bufferedMs = buf
+                                    // Guard against NetMirror's understated #EXTINF duration causing a 60s Media3 stall at stream end.
+                                    if (player.isPlaying && dur > 0L && rawPos >= dur) {
+                                        player.playWhenReady = false
+                                        handlePlaybackEnded()
+                                    }
+                                    if (activeSubCues.isNotEmpty()) {
+                                        activeSubLines = com.personal.mirror.player.WebVttParser.activeCuesAt(activeSubCues, rawPos)
+                                    } else if (activeSubLines.isNotEmpty()) {
+                                        activeSubLines = emptyList()
+                                    }
+                                }
                             }
                             if (ticks % 4 == 0) {
                                 publishCastStatus()
                             }
-                            if (ticks > 0 && ticks % 40 == 0 && player.isPlaying) {
+                            if (ticks > 0 && ticks % 40 == 0 && player.isPlaying && hasPreparedCurrentStream && !awaitingInitialSeek) {
                                 saveProgressNow()
                             }
                         }
@@ -751,8 +968,11 @@ class TvPlayerActivity : ComponentActivity() {
                 val clamped = cmd.positionMs.coerceAtLeast(0L).let { pos ->
                     if (dur > 0L) pos.coerceAtMost(dur) else pos
                 }
+                awaitingInitialSeek = false
+                pendingSeekMs = clamped
                 player?.seekTo(clamped)
                 positionMs = clamped
+                recordKnownPosition(clamped)
                 showOsdTemporarily()
                 publishCastStatus()
             }
@@ -811,6 +1031,10 @@ class TvPlayerActivity : ComponentActivity() {
         hasAppliedInitialAudioPref = false
         hasAppliedInitialVideoPref = false
         hasPreparedCurrentStream = false
+        pendingSeekMs = req.startPositionMs.coerceAtLeast(0L)
+        awaitingInitialSeek = pendingSeekMs > 5_000L
+        initialSeekRetried = false
+        initialSeekWaitTicks = 0
         endedReported = false
         currentStreamReferer = ""
         sessionAudioLangOverride = req.audioLangOverride
@@ -829,8 +1053,9 @@ class TvPlayerActivity : ComponentActivity() {
         activeSubLines = emptyList()
         nextEpisode = null
         nextQueue = req.queue
-        positionMs = req.startPositionMs
-        bufferedMs = req.startPositionMs
+        positionMs = pendingSeekMs
+        bufferedMs = pendingSeekMs
+        resetKnownPosition(req.contentId, pendingSeekMs)
         durationMs = 0L
         showOsdTemporarily()
         updateKeepScreenOn()
@@ -873,9 +1098,10 @@ class TvPlayerActivity : ComponentActivity() {
                     mediaCache = null, // Disabled on TV to avoid eMMC wear
                     retryCount = app.streamingProfile.minLoadableRetryCount,
                 )
-                player.setMediaSource(source)
-                if (req.startPositionMs > 3_000L) {
-                    player.seekTo(req.startPositionMs)
+                if (pendingSeekMs > 0L) {
+                    player.setMediaSource(source, pendingSeekMs)
+                } else {
+                    player.setMediaSource(source)
                 }
                 player.prepare()
                 player.playbackParameters = PlaybackParameters(playbackSpeed)
@@ -967,10 +1193,26 @@ class TvPlayerActivity : ComponentActivity() {
                     isBuffering = state == Player.STATE_BUFFERING
                     if (state == Player.STATE_READY) {
                         isLoading = false
-                        hasPreparedCurrentStream = true
                         recoveryAttempts = 0
                         val d = player.duration
                         if (d > 0L && d != C.TIME_UNSET) durationMs = d
+                        val currentPos = player.currentPosition.coerceAtLeast(0L)
+                        if (awaitingInitialSeek && pendingSeekMs > 5_000L && currentPos < 2_000L && (durationMs <= 0L || durationMs > 5_000L)) {
+                            if (!initialSeekRetried) {
+                                initialSeekRetried = true
+                                player.seekTo(pendingSeekMs)
+                            }
+                            updateKeepScreenOn()
+                            publishCastStatus()
+                            return
+                        }
+                        awaitingInitialSeek = false
+                        if (!hasPreparedCurrentStream) {
+                            hasPreparedCurrentStream = true
+                            positionMs = currentPos
+                            recordKnownPosition(currentPos)
+                            saveProgressNow()
+                        }
                     }
                     if (state == Player.STATE_ENDED) {
                         handlePlaybackEnded()
@@ -1006,7 +1248,7 @@ class TvPlayerActivity : ComponentActivity() {
                     if (isHttpExpired && recoveryAttempts < 2 && (now - lastRecoveredAtMs) > 6_000L) {
                         recoveryAttempts++
                         lastRecoveredAtMs = now
-                        val resumeAt = player.currentPosition.coerceAtLeast(positionMs)
+                        val resumeAt = bestKnownPositionMs()
                         currentRequest?.let { req ->
                             startPlayback(req.copy(startPositionMs = resumeAt), isRecovery = true)
                         }
@@ -1254,8 +1496,11 @@ class TvPlayerActivity : ComponentActivity() {
     private fun playFromCurrentOrRestart() {
         val player = exoPlayer ?: return
         if (player.playbackState == Player.STATE_ENDED) {
+            awaitingInitialSeek = false
+            pendingSeekMs = 0L
             player.seekTo(0L)
             positionMs = 0L
+            recordKnownPosition(0L)
         }
         player.play()
         isPlaying = true
@@ -1279,8 +1524,11 @@ class TvPlayerActivity : ComponentActivity() {
         seekCommitJob = null
         val target = pendingSeekTargetMs ?: return
         pendingSeekTargetMs = null
+        awaitingInitialSeek = false
+        pendingSeekMs = target
         exoPlayer?.seekTo(target)
         positionMs = target
+        recordKnownPosition(target)
         publishCastStatus()
     }
 
@@ -1474,8 +1722,8 @@ class TvPlayerActivity : ComponentActivity() {
 
     private fun saveProgressNow() {
         val req = currentRequest ?: return
-        if (!hasPreparedCurrentStream) return
-        val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: positionMs
+        if (!hasPreparedCurrentStream || awaitingInitialSeek) return
+        val pos = bestKnownPositionMs()
         val dur = exoPlayer?.duration?.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMs
         if (pos <= 2_000L && dur <= 0L) return
         app.local.recordProgressAsync(
@@ -1515,6 +1763,63 @@ class TvPlayerActivity : ComponentActivity() {
         private const val EXTRA_AUDIO_OVERRIDE = "audio_override"
         private const val EXTRA_SUB_OVERRIDE = "sub_override"
 
+        private const val STATE_OTT = "state_ott"
+        private const val STATE_TITLE_ID = "state_title_id"
+        private const val STATE_TITLE = "state_title"
+        private const val STATE_IS_SERIES = "state_is_series"
+        private const val STATE_POSTER = "state_poster"
+        private const val STATE_BACKDROP = "state_backdrop"
+        private const val STATE_CONTENT_ID = "state_content_id"
+        private const val STATE_SEASON_ID = "state_season_id"
+        private const val STATE_SEASON_NUM = "state_season_num"
+        private const val STATE_EPISODE_NUM = "state_episode_num"
+        private const val STATE_EPISODE_TITLE = "state_episode_title"
+        private const val STATE_STILL_URL = "state_still_url"
+        private const val STATE_POSITION_MS = "state_position_ms"
+        private const val STATE_SAVED_AT_MS = "state_saved_at_ms"
+        private const val STATE_QUEUE_JSON = "state_queue_json"
+        private const val STATE_AUDIO_OVERRIDE = "state_audio_override"
+        private const val STATE_SUB_OVERRIDE = "state_sub_override"
+
+        private fun encodeQueue(items: List<EpisodeItem>): String {
+            val arr = JSONArray()
+            items.forEach { ep ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", ep.id)
+                        put("num", ep.num)
+                        put("title", ep.title)
+                        put("desc", ep.desc)
+                        put("runtime", ep.runtime)
+                        put("still", ep.still)
+                    },
+                )
+            }
+            return arr.toString()
+        }
+
+        private fun decodeQueue(raw: String?): List<EpisodeItem> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        add(
+                            EpisodeItem(
+                                id = o.optString("id"),
+                                num = o.optInt("num"),
+                                title = o.optString("title"),
+                                desc = o.optString("desc"),
+                                runtime = o.optString("runtime"),
+                                still = o.optString("still"),
+                            ),
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+
         fun createIntent(context: Context, req: PlayRequest): Intent =
             Intent(context, TvPlayerActivity::class.java).apply {
                 putExtra(EXTRA_OTT, req.ott.code)
@@ -1533,20 +1838,7 @@ class TvPlayerActivity : ComponentActivity() {
                 if (req.audioLangOverride.isNotBlank()) putExtra(EXTRA_AUDIO_OVERRIDE, req.audioLangOverride)
                 if (req.subtitleLangOverride.isNotBlank()) putExtra(EXTRA_SUB_OVERRIDE, req.subtitleLangOverride)
                 if (req.queue.isNotEmpty()) {
-                    val arr = JSONArray()
-                    req.queue.forEach { ep ->
-                        arr.put(
-                            JSONObject().apply {
-                                put("id", ep.id)
-                                put("num", ep.num)
-                                put("title", ep.title)
-                                put("desc", ep.desc)
-                                put("runtime", ep.runtime)
-                                put("still", ep.still)
-                            },
-                        )
-                    }
-                    putExtra(EXTRA_QUEUE_JSON, arr.toString())
+                    putExtra(EXTRA_QUEUE_JSON, encodeQueue(req.queue))
                 }
             }
 
@@ -1556,26 +1848,7 @@ class TvPlayerActivity : ComponentActivity() {
             val titleId = intent.getStringExtra(EXTRA_TITLE_ID)?.trim().orEmpty().ifEmpty { contentId }
             if (contentId.isBlank()) return null
 
-            val queue = intent.getStringExtra(EXTRA_QUEUE_JSON)?.let { raw ->
-                runCatching {
-                    val arr = JSONArray(raw)
-                    buildList {
-                        for (i in 0 until arr.length()) {
-                            val o = arr.optJSONObject(i) ?: continue
-                            add(
-                                EpisodeItem(
-                                    id = o.optString("id"),
-                                    num = o.optInt("num"),
-                                    title = o.optString("title"),
-                                    desc = o.optString("desc"),
-                                    runtime = o.optString("runtime"),
-                                    still = o.optString("still"),
-                                ),
-                            )
-                        }
-                    }
-                }.getOrDefault(emptyList())
-            }.orEmpty()
+            val queue = decodeQueue(intent.getStringExtra(EXTRA_QUEUE_JSON))
 
             return PlayRequest(
                 ott = Ott.fromCode(intent.getStringExtra(EXTRA_OTT)),

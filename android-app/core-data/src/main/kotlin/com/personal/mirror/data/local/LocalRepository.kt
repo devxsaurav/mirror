@@ -2,6 +2,7 @@ package com.personal.mirror.data.local
 
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.TitleDetail
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -25,9 +26,38 @@ internal fun mergeWatchHistory(
     return (listOf(updated) + filtered).sortedByDescending { it.updatedAt }
 }
 
-class LocalRepository(private val db: MirrorDatabase) {
+/**
+ * Pure merge helper for initial SQLite hydration: combines DB rows with any early in-memory
+ * optimistic updates, keeping the entry with the higher [WatchHistoryEntry.updatedAt] per
+ * `(ott, titleId)` so async hydration can never clobber newer playback progress.
+ */
+internal fun mergeHydratedWatchHistory(
+    current: List<WatchHistoryEntry>,
+    fromDb: List<WatchHistoryEntry>,
+): List<WatchHistoryEntry> {
+    val byKey = LinkedHashMap<Pair<Ott, String>, WatchHistoryEntry>(fromDb.size + current.size)
+    for (entry in fromDb) {
+        byKey[entry.ott to entry.titleId] = entry
+    }
+    for (entry in current) {
+        val key = entry.ott to entry.titleId
+        val existing = byKey[key]
+        if (existing == null || entry.updatedAt >= existing.updatedAt) {
+            byKey[key] = entry
+        }
+    }
+    return byKey.values.sortedByDescending { it.updatedAt }
+}
+
+class LocalRepository internal constructor(
+    private val db: LocalDataStore,
+    private val dbDispatcher: CoroutineDispatcher,
+) {
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val dbDispatcher = Dispatchers.IO.limitedParallelism(1)
+    constructor(db: MirrorDatabase) : this(
+        db = db as LocalDataStore,
+        dbDispatcher = Dispatchers.IO.limitedParallelism(1),
+    )
 
     /**
      * Application-lived, FIFO-serialized writer scope so progress saves triggered during
@@ -47,9 +77,12 @@ class LocalRepository(private val db: MirrorDatabase) {
     init {
         // Hydrate off the main thread so Application.onCreate() has zero blocking SQLite I/O.
         writeScope.launch {
-            _bookmarks.value = db.getAllBookmarks()
-            _watchHistory.value = db.getAllWatchHistory()
-            _recentSearches.value = db.getRecentSearches()
+            val dbBookmarks = db.getAllBookmarks()
+            val dbHistory = db.getAllWatchHistory()
+            val dbSearches = db.getRecentSearches()
+            _bookmarks.value = dbBookmarks
+            _watchHistory.update { current -> mergeHydratedWatchHistory(current, dbHistory) }
+            _recentSearches.value = dbSearches
         }
     }
 
@@ -355,6 +388,16 @@ class LocalRepository(private val db: MirrorDatabase) {
         // Barrier on dbDispatcher to guarantee SQLite write has flushed when caller awaits.
         withContext(dbDispatcher) { Unit }
     }
+
+    suspend fun getWatchHistoryEntry(ott: Ott, titleId: String): WatchHistoryEntry? =
+        withContext(dbDispatcher) {
+            db.getWatchHistoryEntry(ott, titleId)
+        }
+
+    suspend fun getEpisodeProgress(ott: Ott, episodeId: String): EpisodeProgressEntry? =
+        withContext(dbDispatcher) {
+            db.getEpisodeProgress(ott, episodeId)
+        }
 
     suspend fun getEpisodeProgressMap(ott: Ott, titleId: String): Map<String, EpisodeProgressEntry> =
         withContext(dbDispatcher) {
