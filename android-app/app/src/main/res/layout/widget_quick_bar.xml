@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_qb_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_card_bg"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="10dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="10dp"
+    android:paddingBottom="8dp">
+
+    <!-- Dark pill search bar -> Search tab -->
+    <LinearLayout
+        android:id="@+id/widget_qb_search"
+        android:layout_width="0dp"
+        android:layout_height="40dp"
+        android:layout_weight="1"
+        android:background="@drawable/widget_pill_bg"
+        android:contentDescription="@string/widget_qb_cd_search"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp">
+
+        <ImageView
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_widget_search" />
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/widget_qb_search_hint"
+            android:textColor="@color/widget_text_secondary"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- Resume Last shortcut -->
+    <FrameLayout
+        android:id="@+id/widget_qb_resume"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/widget_icon_btn_bg"
+        android:contentDescription="@string/widget_qb_cd_resume">
+
+        <ImageView
+            android:id="@+id/widget_qb_resume_icon"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_widget_play_amber" />
+    </FrameLayout>
+
+    <!-- Downloads shortcut with subtle offline count badge -->
+    <FrameLayout
+        android:id="@+id/widget_qb_downloads"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginStart="6dp"
+        android:background="@drawable/widget_icon_btn_bg"
+        android:contentDescription="@string/widget_qb_cd_downloads">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_widget_download" />
+
+        <TextView
+            android:id="@+id/widget_qb_downloads_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="15dp"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="3dp"
+            android:layout_marginEnd="3dp"
+            android:background="@drawable/widget_count_badge_bg"
+            android:gravity="center"
+            android:minWidth="15dp"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:text="2"
+            android:textColor="@color/widget_action_fg"
+            android:textSize="9sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- Library / Watchlist shortcut -->
+    <FrameLayout
+        android:id="@+id/widget_qb_library"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginStart="6dp"
+        android:background="@drawable/widget_icon_btn_bg"
+        android:contentDescription="@string/widget_qb_cd_library">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_widget_library" />
+    </FrameLayout>
+</LinearLayout>

@@ -81,6 +81,7 @@ import com.personal.mirror.data.download.EnqueueDownloadSpec
 import com.personal.mirror.data.download.PublicMediaStorage
 import com.personal.mirror.data.local.NextEpisodeResolution
 import com.personal.mirror.data.local.WatchHistoryEntry
+import com.personal.mirror.data.local.isContinueWatchingVisible
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
 import com.personal.mirror.data.update.InstallApkResult
 import com.personal.mirror.data.update.UpdateState
@@ -102,9 +103,13 @@ import com.personal.mirror.ui.screens.SettingsRoute
 import com.personal.mirror.ui.screens.SettingsScreen
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorTheme
+import com.personal.mirror.widget.WidgetAction
+import com.personal.mirror.widget.WidgetDataFormatter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
@@ -134,6 +139,8 @@ class MainActivity : ComponentActivity() {
     private var openDownloadsNonce by mutableIntStateOf(0)
     private var pendingDeepLinkPair by mutableStateOf<CastPairingPayload?>(null)
     private var deepLinkPairNonce by mutableIntStateOf(0)
+    private var pendingWidgetAction by mutableStateOf<WidgetAction?>(null)
+    private var widgetActionNonce by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -149,6 +156,9 @@ class MainActivity : ComponentActivity() {
                     pendingDeepLinkPair = pendingDeepLinkPair,
                     deepLinkPairNonce = deepLinkPairNonce,
                     onConsumeDeepLinkPair = { pendingDeepLinkPair = null },
+                    pendingWidgetAction = pendingWidgetAction,
+                    widgetActionNonce = widgetActionNonce,
+                    onConsumeWidgetAction = { pendingWidgetAction = null },
                 )
             }
         }
@@ -170,6 +180,37 @@ class MainActivity : ComponentActivity() {
             pendingDeepLinkPair = parsed
             deepLinkPairNonce++
         }
+        val widgetAction = WidgetDataFormatter.parseWidgetAction(
+            openTab = intent.getStringExtra(EXTRA_OPEN_TAB),
+            detailOtt = intent.getStringExtra(EXTRA_OPEN_DETAIL_OTT),
+            detailTitleId = intent.getStringExtra(EXTRA_OPEN_DETAIL_TITLE_ID),
+            resumeOtt = intent.getStringExtra(EXTRA_RESUME_OTT),
+            resumeTitleId = intent.getStringExtra(EXTRA_RESUME_TITLE_ID),
+            resumeLatest = intent.getBooleanExtra(EXTRA_RESUME_LATEST, false),
+        )
+        if (widgetAction != null) {
+            pendingWidgetAction = widgetAction
+            widgetActionNonce++
+            clearWidgetExtras(intent)
+        }
+    }
+
+    private fun clearWidgetExtras(intent: Intent) {
+        intent.removeExtra(EXTRA_OPEN_TAB)
+        intent.removeExtra(EXTRA_OPEN_DETAIL_OTT)
+        intent.removeExtra(EXTRA_OPEN_DETAIL_TITLE_ID)
+        intent.removeExtra(EXTRA_RESUME_OTT)
+        intent.removeExtra(EXTRA_RESUME_TITLE_ID)
+        intent.removeExtra(EXTRA_RESUME_LATEST)
+    }
+
+    companion object {
+        const val EXTRA_OPEN_TAB = "com.personal.mirror.extra.OPEN_TAB"
+        const val EXTRA_OPEN_DETAIL_OTT = "com.personal.mirror.extra.OPEN_DETAIL_OTT"
+        const val EXTRA_OPEN_DETAIL_TITLE_ID = "com.personal.mirror.extra.OPEN_DETAIL_TITLE_ID"
+        const val EXTRA_RESUME_OTT = "com.personal.mirror.extra.RESUME_OTT"
+        const val EXTRA_RESUME_TITLE_ID = "com.personal.mirror.extra.RESUME_TITLE_ID"
+        const val EXTRA_RESUME_LATEST = "com.personal.mirror.extra.RESUME_LATEST"
     }
 }
 
@@ -179,6 +220,9 @@ private fun MirrorRoot(
     pendingDeepLinkPair: CastPairingPayload?,
     deepLinkPairNonce: Int,
     onConsumeDeepLinkPair: () -> Unit,
+    pendingWidgetAction: WidgetAction?,
+    widgetActionNonce: Int,
+    onConsumeWidgetAction: () -> Unit,
 ) {
     val app = MirrorApp.instance
     val context = LocalContext.current
@@ -621,6 +665,62 @@ private fun MirrorRoot(
                 }
                 NextEpisodeResolution.Unknown -> {
                     detailStack.add(DetailRoute(entry.ott, entry.titleId))
+                }
+            }
+        }
+    }
+
+    // Handle Home Screen Widget deep-links & 1-tap Resume actions
+    LaunchedEffect(widgetActionNonce) {
+        val action = pendingWidgetAction ?: return@LaunchedEffect
+        onConsumeWidgetAction()
+        settingsInitialRoute = null
+        when (action) {
+            is WidgetAction.OpenTab -> {
+                detailStack.clear()
+                currentTab = when (action.tabKey) {
+                    WidgetDataFormatter.TAB_SEARCH -> MainTab.SEARCH
+                    WidgetDataFormatter.TAB_DOWNLOADS -> MainTab.DOWNLOADS
+                    WidgetDataFormatter.TAB_LIBRARY -> MainTab.LIBRARY
+                    else -> MainTab.HOME
+                }
+            }
+            is WidgetAction.OpenDetail -> {
+                val target = DetailRoute(action.ott, action.titleId)
+                if (detailStack.lastOrNull() != target) {
+                    detailStack.add(target)
+                }
+            }
+            is WidgetAction.ResumeItem -> {
+                val entry = app.local.watchHistory.value
+                    .firstOrNull { it.ott == action.ott && it.titleId == action.titleId }
+                    ?: withContext(Dispatchers.IO) {
+                        runCatching { app.database.getAllWatchHistory() }
+                            .getOrDefault(emptyList())
+                            .firstOrNull { it.ott == action.ott && it.titleId == action.titleId }
+                    }
+                if (entry != null) {
+                    resumeHistory(entry)
+                } else {
+                    val target = DetailRoute(action.ott, action.titleId)
+                    if (detailStack.lastOrNull() != target) {
+                        detailStack.add(target)
+                    }
+                }
+            }
+            WidgetAction.ResumeLatest -> {
+                val latest = app.local.watchHistory.value
+                    .firstOrNull { isContinueWatchingVisible(it) }
+                    ?: withContext(Dispatchers.IO) {
+                        runCatching { app.database.getAllWatchHistory() }
+                            .getOrDefault(emptyList())
+                            .firstOrNull { isContinueWatchingVisible(it) }
+                    }
+                if (latest != null) {
+                    resumeHistory(latest)
+                } else {
+                    detailStack.clear()
+                    currentTab = MainTab.HOME
                 }
             }
         }

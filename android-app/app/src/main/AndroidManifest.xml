@@ -58,6 +58,47 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <receiver
+            android:name=".widget.ContinueWatchingWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_continue_watching_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_continue_watching_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.QuickBarWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_quick_bar_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_quick_bar_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.WatchlistWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_watchlist_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_watchlist_info" />
+        </receiver>
+
+        <service
+            android:name=".widget.WatchlistWidgetService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

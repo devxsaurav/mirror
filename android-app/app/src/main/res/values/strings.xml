@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_continue_watching_label">Continue Watching</string>
+    <string name="widget_continue_watching_description">Resume your latest movie or next episode in one tap.</string>
+
+    <string name="widget_quick_bar_label">Mirror Quick Bar</string>
+    <string name="widget_quick_bar_description">Search Mirror and jump straight to Resume, Downloads, or Library.</string>
+
+    <string name="widget_watchlist_label">Up Next &amp; Watchlist</string>
+    <string name="widget_watchlist_description">Scrollable queue of your active watches and bookmarked titles.</string>
+
+    <string name="widget_cw_empty_title">Nothing in progress</string>
+    <string name="widget_cw_empty_subtitle">Tap to browse Mirror</string>
+    <string name="widget_cw_offline">Offline</string>
+    <string name="widget_cw_resume">Resume</string>
+
+    <string name="widget_qb_search_hint">Search Mirror…</string>
+    <string name="widget_qb_cd_search">Search Mirror</string>
+    <string name="widget_qb_cd_resume">Resume last watched</string>
+    <string name="widget_qb_cd_home">Open Mirror home</string>
+    <string name="widget_qb_cd_downloads">Open Downloads</string>
+    <string name="widget_qb_cd_library">Open Library</string>
+
+    <string name="widget_wl_header">Mirror · Up Next</string>
+    <string name="widget_wl_cd_refresh">Refresh watchlist widget</string>
+    <string name="widget_wl_empty_title">Your queue is clear</string>
+    <string name="widget_wl_empty_subtitle">Watch or bookmark titles in Mirror</string>
+</resources>

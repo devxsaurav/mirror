@@ -19,6 +19,17 @@ import com.personal.mirror.data.update.AppUpdater
 import com.personal.mirror.data.update.UpdateTarget
 import com.personal.mirror.player.PreferIpv4Dns
 import com.personal.mirror.player.StreamingConfig
+import com.personal.mirror.widget.MirrorWidgetUpdater
+import com.personal.mirror.widget.WidgetDataFormatter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -27,6 +38,8 @@ class MirrorApp : Application(), ImageLoaderFactory {
     lateinit var prefs: MobileAppPrefs
         private set
     lateinit var api: NetMirrorClient
+        private set
+    lateinit var database: MobileMirrorDatabase
         private set
     lateinit var local: LocalRepository
         private set
@@ -45,6 +58,7 @@ class MirrorApp : Application(), ImageLoaderFactory {
     val mediaCache: SimpleCache? by lazy {
         runCatching { StreamingConfig.createMediaCache(this) }.getOrNull()
     }
+    private val widgetSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun onCreate() {
         super.onCreate()
@@ -58,7 +72,7 @@ class MirrorApp : Application(), ImageLoaderFactory {
             tokenProvider = { prefs.currentToken() },
             http = httpClient,
         )
-        val database = MobileMirrorDatabase(this)
+        database = MobileMirrorDatabase(this)
         local = LocalRepository(database)
         downloads = DownloadManager(
             context = this,
@@ -79,6 +93,27 @@ class MirrorApp : Application(), ImageLoaderFactory {
             prefs = prefs,
             local = local,
         )
+
+        observeWidgetStateChanges()
+    }
+
+    @kotlin.OptIn(FlowPreview::class)
+    private fun observeWidgetStateChanges() {
+        widgetSyncScope.launch {
+            combine(
+                local.watchHistory,
+                local.bookmarks,
+                downloads.downloads,
+            ) { history, bookmarks, downloadList ->
+                WidgetDataFormatter.snapshotSignature(history, bookmarks, downloadList)
+            }
+                .distinctUntilChanged()
+                .drop(1)
+                .debounce(1_500L)
+                .collect {
+                    MirrorWidgetUpdater.requestRefresh(this@MirrorApp)
+                }
+        }
     }
 
     override fun newImageLoader(): ImageLoader {

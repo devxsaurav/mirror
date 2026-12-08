@@ -1,4 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="obsidian_canvas">#0B0B0D</color>
+
+    <!-- Warm Obsidian Cinema widget palette -->
+    <color name="widget_canvas">#0B0B0D</color>
+    <color name="widget_surface_1">#131317</color>
+    <color name="widget_surface_2">#1B1B21</color>
+    <color name="widget_surface_3">#25252D</color>
+    <color name="widget_hairline">#272730</color>
+    <color name="widget_text_primary">#F3F2EE</color>
+    <color name="widget_text_secondary">#A6A5AE</color>
+    <color name="widget_text_tertiary">#8D8C96</color>
+    <color name="widget_accent">#E5A93C</color>
+    <color name="widget_accent_muted">#33E5A93C</color>
+    <color name="widget_action_fg">#0B0B0D</color>
+    <color name="widget_progress_track">#44FFFFFF</color>
+    <color name="widget_ott_nf">#D93B3B</color>
+    <color name="widget_ott_pv">#3A9BD5</color>
+    <color name="widget_ott_hs">#4F82E2</color>
 </resources>
