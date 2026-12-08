@@ -2,6 +2,20 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, and Android TV) are documented in this file.
 
+## [android-v0.3.4 / tv-v0.3.4] - 2026-12-08
+
+### Android Mobile — Home Screen Widgets
+- **Continue Watching Widget (`4×2`, resizable):** Displays your latest in-progress movie/episode or **Up Next** episode in Mirror's Warm Obsidian Cinema style with downsampled rounded artwork, OTT indicator dot, offline badge, remaining time, warm amber progress bar, 1-tap **Resume / Play Next**, and tap-to-open Title Details.
+- **Quick Bar Widget (`4×1`, resizable):** Compact dark Search pill plus quick shortcuts for **Resume Last**, **Downloads** (with completed offline count badge), and **Library**.
+- **Up Next & Watchlist Widget (`4×3`, resizable):** Scrollable `RemoteViewsService` queue combining active Continue Watching items and deduplicated Bookmarks with manual refresh and per-row resume/detail routing.
+- **Auto-Sync & Deep-Link Routing:** `MirrorApp` observes watch history, bookmarks, and downloads with a debounced signature check and does zero work when no widgets are placed; `MainActivity` handles widget deep links and FIFO-serialized resume lookups.
+
+### Android Mobile & Android TV — Playback Timestamp Persistence & Recovery
+- **Survives Background Process Death:** Added `onSaveInstanceState` + SQLite reconciliation (`PlaybackResumeResolver`) in `PlayerActivity` and `TvPlayerActivity` so reopening the app after hours in the background resumes at the exact episode and timestamp where playback stopped instead of reverting to the stale launch `Intent` and overwriting SQLite on `STATE_READY`.
+- **Reliable Seek, Hydration & Error Recovery:** Switched stream startup to `setMediaSource(source, pendingSeekMs)` before `prepare()`, guarded `STATE_READY` against premature `0ms` writes, scoped `PlayerActivity`'s progress loop to `Lifecycle.State.STARTED`, preserved `bestKnownPositionMs()` across expired-stream retries/OTP recovery, fixed `LocalRepository` async hydration merging, and added saved-timestamp resume for offline downloaded series episodes.
+
+---
+
 ## [v0.3.3] - 2026-12-05
 
 ### Independent Per-Client Releases & Auto-Updater Upgrade (Bridge Release)

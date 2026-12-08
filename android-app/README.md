@@ -19,7 +19,8 @@ Native Android multi-module Kotlin workspace producing both **Mirror Mobile** (`
   - Pair your phone or Mirror Desktop with Android TV via QR code (`mirror://pair` deep link + zero-permission Google Code Scanner), mDNS/UDP discovery, `/24` Wi-Fi subnet scan, or manual IP + 4-digit PIN.
   - Cast directly from Home, Title Details, or mid-playback; control playback, seek, next episode, audio, subtitles, and streaming quality from the redesigned mobile TV controller & mini-remote bar.
   - Automatic session token (OTP), API config, and live watch progress sync between paired devices and Android TV.
-- **Local SQLite Persistence (`MirrorDatabase`):** Cross-OTT Continue Watching rail with exact resume timestamps, Bookmarks (My List), Watch History, per-episode progress tracking, and persistent track & quality preferences.
+- **Local SQLite Persistence (`MirrorDatabase`):** Cross-OTT Continue Watching rail with exact resume timestamps (preserved across background process death and stream-expiry recovery), Bookmarks (My List), Watch History, per-episode progress tracking, and persistent track & quality preferences.
+- **Home Screen Widgets (Mobile Only):** Resizable **Continue Watching (`4×2`)**, **Quick Bar (`4×1`)**, and scrollable **Up Next & Watchlist (`4×3`)** widgets styled in Warm Obsidian Cinema with 1-tap Resume, offline badges, and automatic refresh.
 - **Native Media3 / ExoPlayer Playback:**
   - Plays disguised MPEG-TS HLS segments directly via OkHttp with `Referer: https://net52.cc`.
   - **Mobile:** Landscape fullscreen player with swipe brightness & volume gestures, double-tap `±10s` seek, pinch/button zoom (`Fit` / `Fill` / `Zoom`), screen lock, playback speed (`0.75x–2x`), Picture-in-Picture, cleaned audio/subtitle/quality picker, 10-second auto-next episode countdown, `#EXTINF` end-of-stream guard, and silent HTTP `403`/`410` stream token recovery.

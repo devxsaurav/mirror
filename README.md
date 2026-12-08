@@ -76,6 +76,7 @@ mirror/
 | TV Remote & Zero-Cloud LAN Cast | Yes (Controller: mDNS/UDP/subnet, PIN/link, `Ctrl+T`, Mini-Bar, Handoff) | Yes (Controller: QR/deep-link/PIN, mDNS/UDP/subnet, Mini-Remote, Handoff) | Yes (Receiver: `:8787` HTTP + `:8788` UDP, QR/PIN pairing) |
 | External native player engine | Optional `mpv` IPC (Unix socket / Named Pipe) | — | — |
 | Picture-in-Picture / Mini-Player | Always-on-top Mini-Player (`P`) | System Picture-in-Picture | — |
+| Home screen widgets | — | Continue Watching, Quick Bar & Up Next/Watchlist widgets | — |
 | Offline downloads (MP4) | Background queue via `ffmpeg` remux | Parallel segment downloader + lossless Media3 MP4 export to `Movies/Mirror` | Intentionally omitted (keeps TV APK & storage lean) |
 | Up Next auto-play countdown | Yes | Yes (10s countdown) | Yes |
 | OS media controls | Linux MPRIS + Windows SMTC | Android Media3 / system controls | Android TV D-pad & media keys |
