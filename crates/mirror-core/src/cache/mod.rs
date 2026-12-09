@@ -123,6 +123,16 @@ impl ImageCache {
         url: &str,
         bypass_cache: bool,
     ) -> Result<(Bytes, String), String> {
+        self.get_or_fetch_with_referer(url, bypass_cache, STREAM_REFERER)
+            .await
+    }
+
+    pub async fn get_or_fetch_with_referer(
+        &self,
+        url: &str,
+        bypass_cache: bool,
+        referer: &str,
+    ) -> Result<(Bytes, String), String> {
         let hex_key = Self::hash_key(url);
 
         // 1. Hot in-memory cache hit (concurrent read lock, zero disk I/O)
@@ -155,10 +165,15 @@ impl ImageCache {
         }
 
         // 3. Upstream fetch
+        let effective_referer = if referer.trim().is_empty() {
+            STREAM_REFERER
+        } else {
+            referer
+        };
         let resp = self
             .http
             .get(url)
-            .header(REFERER, STREAM_REFERER)
+            .header(REFERER, effective_referer)
             .header(
                 USER_AGENT,
                 "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0",

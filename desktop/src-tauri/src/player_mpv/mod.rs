@@ -189,8 +189,11 @@ impl MpvManager {
                     backdrop: req_clone.backdrop.clone(),
                     position_sec: pos,
                     duration_sec: dur,
+                    position_ms: (pos * 1000.0).round() as i64,
+                    duration_ms: (dur * 1000.0).round() as i64,
                     completed: false,
                     updated_at: 0,
+                    ..Default::default()
                 });
             };
 

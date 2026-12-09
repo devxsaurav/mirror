@@ -188,6 +188,13 @@ impl DesktopCastManager {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn current_cast_api_config(&self) -> CastApiConfig {
+        self.db
+            .get_settings()
+            .map(|s| CastApiConfig::from_api_config(&s.api_config))
+            .unwrap_or_else(|_| CastApiConfig::desktop_default())
+    }
+
     fn reload_saved_tvs_locked(&self, g: &mut CastInner) {
         let saved_records = self.db.list_paired_tvs().unwrap_or_default();
         g.saved_tvs = saved_records.iter().map(SavedTvDevice::from).collect();
@@ -985,7 +992,7 @@ impl DesktopCastManager {
         let saved_bg = saved.clone();
         tokio::spawn(async move {
             if let Ok(Some(tok)) = mgr.db.get_token() {
-                let cfg = CastApiConfig::desktop_default();
+                let cfg = mgr.current_cast_api_config();
                 if mgr
                     .client
                     .sync_token(
@@ -1064,7 +1071,7 @@ impl DesktopCastManager {
                     let existing_bg = existing.clone();
                     tokio::spawn(async move {
                         if let Ok(Some(tok)) = mgr.db.get_token() {
-                            let cfg = CastApiConfig::desktop_default();
+                            let cfg = mgr.current_cast_api_config();
                             if mgr
                                 .client
                                 .sync_token(
@@ -1162,7 +1169,7 @@ impl DesktopCastManager {
             audio_lang,
             subtitle_lang,
             user_token,
-            api_config: Some(CastApiConfig::desktop_default()),
+            api_config: Some(self.current_cast_api_config()),
         };
 
         match self
@@ -1318,7 +1325,7 @@ impl DesktopCastManager {
         }
         self.emit_snapshot();
 
-        let cfg = CastApiConfig::desktop_default();
+        let cfg = self.current_cast_api_config();
         match self
             .client
             .sync_token(&tv.host, tv.port, &tv.pair_token, &tok, Some(&cfg))
@@ -1381,7 +1388,7 @@ impl DesktopCastManager {
 
         let mgr = Arc::clone(self);
         let handle = tokio::spawn(async move {
-            let cfg = CastApiConfig::desktop_default();
+            let cfg = mgr.current_cast_api_config();
             match mgr
                 .client
                 .sync_token(&tv.host, tv.port, &tv.pair_token, &tok, Some(&cfg))
@@ -1614,7 +1621,7 @@ impl DesktopCastManager {
                 let tv_c = tv.clone();
                 let tok_c = current_token;
                 let handle = tokio::spawn(async move {
-                    let cfg = CastApiConfig::desktop_default();
+                    let cfg = mgr.current_cast_api_config();
                     let res = mgr
                         .client
                         .sync_token(&tv_c.host, tv_c.port, &tv_c.pair_token, &tok_c, Some(&cfg))
@@ -1675,7 +1682,7 @@ impl DesktopCastManager {
             let tv_c = tv.clone();
             let tok_c = current_token;
             let handle = tokio::spawn(async move {
-                let cfg = CastApiConfig::desktop_default();
+                let cfg = mgr.current_cast_api_config();
                 let res = mgr
                     .client
                     .sync_token(&tv_c.host, tv_c.port, &tv_c.pair_token, &tok_c, Some(&cfg))
@@ -1798,8 +1805,17 @@ impl DesktopCastManager {
                 backdrop: backdrop_url.clone(),
                 position_sec: pos_sec,
                 duration_sec: dur_sec,
+                position_ms: item.position_ms.max(0),
+                duration_ms: item.duration_ms.max(0),
                 completed,
                 updated_at: updated_at_sec,
+                next_content_id: item.next_content_id.clone(),
+                next_season_id: item.next_season_id.clone(),
+                next_season_num: item.next_season_num,
+                next_episode_num: item.next_episode_num,
+                next_episode_title: item.next_episode_title.clone(),
+                next_still_url: item.next_still_url.clone(),
+                series_finished: item.series_finished,
             };
             if let Ok(true) = self.db.merge_remote_progress(&wp) {
                 any_changed = true;
@@ -1837,8 +1853,11 @@ impl DesktopCastManager {
                     },
                     position_sec: 0.0,
                     duration_sec: 0.0,
+                    position_ms: 0,
+                    duration_ms: 0,
                     completed: false,
                     updated_at: updated_at_sec.saturating_add(1),
+                    ..Default::default()
                 };
                 if let Ok(true) = self.db.merge_remote_progress(&next_wp) {
                     any_changed = true;
@@ -1905,8 +1924,11 @@ impl DesktopCastManager {
             },
             position_sec: pos_sec,
             duration_sec: dur_sec,
-            completed: dur_sec > 60.0 && (pos_sec / dur_sec) >= 0.92,
+            position_ms: status.position_ms.max(0),
+            duration_ms: status.duration_ms.max(0),
+            completed: crate::tracks::is_completed_ms(status.position_ms, status.duration_ms),
             updated_at: Utc::now().timestamp(),
+            ..Default::default()
         };
         if let Err(e) = self.db.upsert_progress(&wp) {
             warn!("Failed to mirror TV progress: {e}");

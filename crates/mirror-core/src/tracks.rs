@@ -1,0 +1,282 @@
+//! Track language normalization, label cleaning, quality tier normalization,
+//! and watch completion threshold logic (ported from Android `TrackLogic.kt`).
+
+use std::sync::OnceLock;
+
+use regex::Regex;
+
+fn numbering_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^\s*(\d+\.|\[\d+\])\s*").expect("valid numbering regex"))
+}
+
+/// Normalizes messy upstream language tags like `"en-us.[CC]"`, `"hi-in"`, `"eng"`, `"hin"`
+/// into a canonical ISO-639-1 base code so preferences transfer cleanly across Netflix, Prime,
+/// and Hotstar.
+pub fn normalize_lang_code(raw: Option<&str>) -> String {
+    let Some(raw) = raw else {
+        return String::new();
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let first = lower
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .split('-')
+        .next()
+        .unwrap_or("")
+        .split('_')
+        .next()
+        .unwrap_or("");
+
+    match first {
+        "eng" => "en".to_string(),
+        "hin" => "hi".to_string(),
+        "tam" => "ta".to_string(),
+        "tel" => "te".to_string(),
+        "kan" => "kn".to_string(),
+        "mal" => "ml".to_string(),
+        "ben" => "bn".to_string(),
+        "mar" => "mr".to_string(),
+        "guj" => "gu".to_string(),
+        "pan" => "pa".to_string(),
+        "urd" => "ur".to_string(),
+        "kor" => "ko".to_string(),
+        "jpn" => "ja".to_string(),
+        "spa" => "es".to_string(),
+        "fra" | "fre" => "fr".to_string(),
+        "deu" | "ger" => "de".to_string(),
+        "ita" => "it".to_string(),
+        "por" => "pt".to_string(),
+        "rus" => "ru".to_string(),
+        "ara" => "ar".to_string(),
+        "zho" | "chi" => "zh".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Human-readable display name for common ISO-639-1 codes.
+pub fn language_display_name(code: &str) -> Option<&'static str> {
+    match code {
+        "en" => Some("English"),
+        "hi" => Some("Hindi"),
+        "ta" => Some("Tamil"),
+        "te" => Some("Telugu"),
+        "kn" => Some("Kannada"),
+        "ml" => Some("Malayalam"),
+        "bn" => Some("Bengali"),
+        "mr" => Some("Marathi"),
+        "gu" => Some("Gujarati"),
+        "pa" => Some("Punjabi"),
+        "ur" => Some("Urdu"),
+        "ko" => Some("Korean"),
+        "ja" => Some("Japanese"),
+        "es" => Some("Spanish"),
+        "fr" => Some("French"),
+        "de" => Some("German"),
+        "it" => Some("Italian"),
+        "pt" => Some("Portuguese"),
+        "ru" => Some("Russian"),
+        "ar" => Some("Arabic"),
+        "zh" => Some("Chinese"),
+        _ => None,
+    }
+}
+
+/// Strips NetMirror's numeric prefixes (`"1. Hindi"`, `"[2] English"`) for clean labels.
+pub fn clean_track_label(label: Option<&str>, lang: Option<&str>) -> String {
+    if let Some(raw_label) = label {
+        let cleaned = numbering_regex().replace(raw_label, "").trim().to_string();
+        if !cleaned.is_empty() {
+            return cleaned;
+        }
+    }
+    let Some(raw_lang) = lang.map(str::trim).filter(|s| !s.is_empty() && *s != "und") else {
+        return "Unknown".to_string();
+    };
+    let base = normalize_lang_code(Some(raw_lang));
+    if let Some(display) = language_display_name(&base) {
+        display.to_string()
+    } else {
+        raw_lang.to_string()
+    }
+}
+
+/// Matches a track's language code or display label against a user's preferred language
+/// (supporting ISO-639-2 -> ISO-639-1 normalization, regional subtags, and label substrings).
+pub fn matches_language(
+    track_lang: Option<&str>,
+    track_label: Option<&str>,
+    preferred: &str,
+) -> bool {
+    let pref_trimmed = preferred.trim();
+    if pref_trimmed.is_empty() {
+        return false;
+    }
+    let pref_norm = normalize_lang_code(Some(pref_trimmed));
+    let track_norm = normalize_lang_code(track_lang);
+    if !pref_norm.is_empty() && !track_norm.is_empty() && pref_norm == track_norm {
+        return true;
+    }
+    let pref_lower = pref_trimmed.to_ascii_lowercase();
+    if let Some(lang) = track_lang {
+        if lang.trim().to_ascii_lowercase() == pref_lower {
+            return true;
+        }
+    }
+    if let Some(label) = track_label {
+        let cleaned_lower = clean_track_label(Some(label), None).to_ascii_lowercase();
+        if cleaned_lower.contains(&pref_lower) || label.to_ascii_lowercase().contains(&pref_lower) {
+            return true;
+        }
+        if let Some(display) = language_display_name(&pref_norm) {
+            if cleaned_lower.contains(&display.to_ascii_lowercase()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Formats milliseconds into `h:mm:ss` or `mm:ss`.
+pub fn format_time_ms(ms: i64) -> String {
+    let total_sec = ms.max(0) / 1000;
+    let hours = total_sec / 3600;
+    let mins = (total_sec % 3600) / 60;
+    let secs = total_sec % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins:02}:{secs:02}")
+    }
+}
+
+/// Progress fraction in `0.0..=1.0`.
+pub fn progress_fraction_ms(position_ms: i64, duration_ms: i64) -> f64 {
+    if duration_ms <= 0 {
+        return 0.0;
+    }
+    ((position_ms as f64) / (duration_ms as f64)).clamp(0.0, 1.0)
+}
+
+/// Consider a title watched/completed once past 94% or within the final 30s of a video > 3 minutes.
+pub fn is_completed_ms(position_ms: i64, duration_ms: i64) -> bool {
+    if duration_ms <= 0 {
+        return false;
+    }
+    let frac = (position_ms as f64) / (duration_ms as f64);
+    frac >= 0.94 || (duration_ms > 180_000 && (duration_ms - position_ms) <= 30_000)
+}
+
+/// Normalizes letterboxed cinema aspect ratios (e.g. `1920x816 -> 1080`) and portrait streams
+/// (`720x1280 -> 720`) into standard quality tiers.
+pub fn effective_quality_height(width: u32, height: u32) -> u32 {
+    if width > 0 && height > 0 {
+        let long_edge = width.max(height);
+        let short_edge = width.min(height);
+        return if long_edge >= 3800 || short_edge >= 2160 {
+            2160
+        } else if long_edge >= 2500 || short_edge >= 1440 {
+            1440
+        } else if long_edge >= 1880 || short_edge >= 1000 {
+            1080
+        } else if long_edge >= 1240 || short_edge >= 700 {
+            720
+        } else if long_edge >= 820 || short_edge >= 460 {
+            480
+        } else if long_edge >= 600 || short_edge >= 340 {
+            360
+        } else {
+            short_edge
+        };
+    }
+    if height > 0 {
+        return height;
+    }
+    if width > 0 {
+        return if width >= 3800 {
+            2160
+        } else if width >= 2500 {
+            1440
+        } else if width >= 1880 {
+            1080
+        } else if width >= 1240 {
+            720
+        } else if width >= 820 {
+            480
+        } else if width >= 600 {
+            360
+        } else {
+            0
+        };
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_normalize_lang_code_iso_639_2_and_subtags() {
+        assert_eq!(normalize_lang_code(Some("eng")), "en");
+        assert_eq!(normalize_lang_code(Some("en-US.[CC]")), "en");
+        assert_eq!(normalize_lang_code(Some("hi_IN")), "hi");
+        assert_eq!(normalize_lang_code(Some("hin")), "hi");
+        assert_eq!(normalize_lang_code(Some("tam")), "ta");
+        assert_eq!(normalize_lang_code(Some("tel")), "te");
+        assert_eq!(normalize_lang_code(Some("fra")), "fr");
+        assert_eq!(normalize_lang_code(Some("fre")), "fr");
+        assert_eq!(normalize_lang_code(Some("deu")), "de");
+        assert_eq!(normalize_lang_code(Some("ger")), "de");
+        assert_eq!(normalize_lang_code(None), "");
+        assert_eq!(normalize_lang_code(Some("   ")), "");
+    }
+
+    #[test]
+    fn test_clean_track_label_strips_numeric_prefixes() {
+        assert_eq!(clean_track_label(Some("1. Hindi"), Some("hin")), "Hindi");
+        assert_eq!(
+            clean_track_label(Some("[2] English [CC]"), Some("eng")),
+            "English [CC]"
+        );
+        assert_eq!(clean_track_label(Some("  "), Some("tam")), "Tamil");
+        assert_eq!(clean_track_label(None, Some("und")), "Unknown");
+        assert_eq!(clean_track_label(None, None), "Unknown");
+    }
+
+    #[test]
+    fn test_matches_language_handles_iso2_iso1_and_labels() {
+        assert!(matches_language(Some("hin"), Some("2. Hindi"), "hi"));
+        assert!(matches_language(
+            Some("en-US.[CC]"),
+            Some("1. English"),
+            "eng"
+        ));
+        assert!(matches_language(None, Some("[3] Tamil"), "ta"));
+        assert!(matches_language(Some("fre"), Some("French"), "fr"));
+        assert!(!matches_language(Some("eng"), Some("English"), "hi"));
+        assert!(!matches_language(Some("eng"), Some("English"), "   "));
+    }
+
+    #[test]
+    fn test_is_completed_ms_thresholds() {
+        assert!(!is_completed_ms(939_000, 1_000_000));
+        assert!(is_completed_ms(940_000, 1_000_000));
+        assert!(is_completed_ms(170_000, 200_000)); // final 30s of >3m video
+        assert!(!is_completed_ms(120_000, 150_000)); // <= 3m video uses 94% rule
+        assert!(!is_completed_ms(10_000, 0));
+    }
+
+    #[test]
+    fn test_effective_quality_height() {
+        assert_eq!(effective_quality_height(1920, 816), 1080);
+        assert_eq!(effective_quality_height(1280, 544), 720);
+        assert_eq!(effective_quality_height(720, 1280), 720);
+        assert_eq!(effective_quality_height(3840, 1600), 2160);
+    }
+}

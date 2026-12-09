@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::db::SavedTvRecord;
-use crate::netmirror::{API_USER_AGENT, DEFAULT_BASE_URL, REQUESTED_WITH, STREAM_REFERER};
+use crate::netmirror::{
+    ApiConfig, API_USER_AGENT, DEFAULT_BASE_URL, REQUESTED_WITH, STREAM_REFERER,
+};
 
 pub const SERVICE_TYPE_MDNS: &str = "_mirror-tv._tcp.local.";
 pub const PROTOCOL_VERSION: i32 = 1;
@@ -108,6 +110,16 @@ impl CastApiConfig {
             requested_with: REQUESTED_WITH.to_string(),
             user_agent: API_USER_AGENT.to_string(),
             stream_referer: STREAM_REFERER.to_string(),
+        }
+    }
+
+    pub fn from_api_config(cfg: &ApiConfig) -> Self {
+        let norm = cfg.normalized();
+        Self {
+            base_url: norm.base_url,
+            requested_with: norm.requested_with,
+            user_agent: norm.user_agent,
+            stream_referer: norm.stream_referer,
         }
     }
 }

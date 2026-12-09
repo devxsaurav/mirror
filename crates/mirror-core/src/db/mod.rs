@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -6,6 +6,10 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::netmirror::ApiConfig;
+use crate::resume::NextEpisodeRef;
+use crate::tracks::is_completed_ms;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -15,7 +19,7 @@ pub enum DbError {
     Lock,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchProgress {
     pub ott: String,
@@ -27,10 +31,58 @@ pub struct WatchProgress {
     pub ep_title: String,
     pub poster: String,
     pub backdrop: String,
+    #[serde(default)]
     pub position_sec: f64,
+    #[serde(default)]
     pub duration_sec: f64,
+    #[serde(default)]
+    pub position_ms: i64,
+    #[serde(default)]
+    pub duration_ms: i64,
+    #[serde(default)]
     pub completed: bool,
+    #[serde(default)]
     pub updated_at: i64,
+    #[serde(default)]
+    pub next_content_id: String,
+    #[serde(default)]
+    pub next_season_id: String,
+    #[serde(default)]
+    pub next_season_num: i32,
+    #[serde(default)]
+    pub next_episode_num: i32,
+    #[serde(default)]
+    pub next_episode_title: String,
+    #[serde(default)]
+    pub next_still_url: String,
+    #[serde(default)]
+    pub series_finished: bool,
+}
+
+impl WatchProgress {
+    /// Returns the effective position in milliseconds (prefers `position_ms` when set,
+    /// otherwise converts legacy `position_sec`).
+    pub fn resolved_position_ms(&self) -> i64 {
+        if self.position_ms > 0 {
+            self.position_ms
+        } else if self.position_sec.is_finite() && self.position_sec > 0.0 {
+            (self.position_sec * 1000.0).round() as i64
+        } else {
+            0
+        }
+    }
+
+    /// Returns the effective duration in milliseconds (prefers `duration_ms` when set,
+    /// otherwise converts legacy `duration_sec`).
+    pub fn resolved_duration_ms(&self) -> i64 {
+        if self.duration_ms > 0 {
+            self.duration_ms
+        } else if self.duration_sec.is_finite() && self.duration_sec > 0.0 {
+            (self.duration_sec * 1000.0).round() as i64
+        } else {
+            0
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +150,8 @@ pub struct AppSettings {
     pub personalize_recommendations: bool,
     #[serde(default = "default_true")]
     pub auto_update: bool,
+    #[serde(default)]
+    pub api_config: ApiConfig,
 }
 
 impl Default for AppSettings {
@@ -115,6 +169,7 @@ impl Default for AppSettings {
             smart_recommendations: false,
             personalize_recommendations: true,
             auto_update: true,
+            api_config: ApiConfig::default(),
         }
     }
 }
@@ -248,8 +303,17 @@ impl AppDb {
                 backdrop TEXT NOT NULL DEFAULT '',
                 position_sec REAL NOT NULL DEFAULT 0,
                 duration_sec REAL NOT NULL DEFAULT 0,
+                position_ms INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
                 completed INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL,
+                next_content_id TEXT NOT NULL DEFAULT '',
+                next_season_id TEXT NOT NULL DEFAULT '',
+                next_season_num INTEGER NOT NULL DEFAULT 0,
+                next_episode_num INTEGER NOT NULL DEFAULT 0,
+                next_episode_title TEXT NOT NULL DEFAULT '',
+                next_still_url TEXT NOT NULL DEFAULT '',
+                series_finished INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (ott, content_id)
             );
             CREATE INDEX IF NOT EXISTS idx_progress_updated ON watch_progress(updated_at DESC);
@@ -350,6 +414,76 @@ impl AppDb {
             );
             ",
         )?;
+        Self::migrate_watch_progress(&conn)?;
+        Ok(())
+    }
+
+    /// In-place migration for legacy databases whose `watch_progress` table only stored
+    /// `position_sec` / `duration_sec`: adds millisecond + Up Next columns and backfills
+    /// existing progress values losslessly.
+    fn migrate_watch_progress(conn: &Connection) -> Result<(), DbError> {
+        let mut stmt = conn.prepare("PRAGMA table_info(watch_progress)")?;
+        let existing_cols: HashSet<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .flatten()
+            .collect();
+        drop(stmt);
+
+        let migrations = [
+            (
+                "position_ms",
+                "ALTER TABLE watch_progress ADD COLUMN position_ms INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "duration_ms",
+                "ALTER TABLE watch_progress ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "next_content_id",
+                "ALTER TABLE watch_progress ADD COLUMN next_content_id TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "next_season_id",
+                "ALTER TABLE watch_progress ADD COLUMN next_season_id TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "next_season_num",
+                "ALTER TABLE watch_progress ADD COLUMN next_season_num INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "next_episode_num",
+                "ALTER TABLE watch_progress ADD COLUMN next_episode_num INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "next_episode_title",
+                "ALTER TABLE watch_progress ADD COLUMN next_episode_title TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "next_still_url",
+                "ALTER TABLE watch_progress ADD COLUMN next_still_url TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "series_finished",
+                "ALTER TABLE watch_progress ADD COLUMN series_finished INTEGER NOT NULL DEFAULT 0",
+            ),
+        ];
+
+        for (col, ddl) in migrations {
+            if !existing_cols.contains(col) {
+                conn.execute(ddl, [])?;
+            }
+        }
+
+        // Losslessly backfill ms columns from legacy seconds columns where ms has not been set yet.
+        conn.execute(
+            "UPDATE watch_progress
+             SET position_ms = CAST(ROUND(MAX(position_sec, 0.0) * 1000.0) AS INTEGER),
+                 duration_ms = CAST(ROUND(MAX(duration_sec, 0.0) * 1000.0) AS INTEGER)
+             WHERE position_ms = 0 AND duration_ms = 0
+               AND (position_sec > 0 OR duration_sec > 0)",
+            [],
+        )?;
+
         Ok(())
     }
 
@@ -388,6 +522,7 @@ impl AppDb {
         } else {
             AppSettings::default()
         };
+        settings.api_config = settings.api_config.normalized();
         if settings.download_dir.trim().is_empty() && !self.default_download_dir.is_empty() {
             settings.download_dir = self.default_download_dir.clone();
         }
@@ -395,20 +530,28 @@ impl AppDb {
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), DbError> {
-        let json = serde_json::to_string(settings).unwrap_or_default();
+        let mut normalized = settings.clone();
+        normalized.api_config = normalized.api_config.normalized();
+        let json = serde_json::to_string(&normalized).unwrap_or_default();
         self.set_kv("settings", &json)
     }
 
     pub fn upsert_progress(&self, item: &WatchProgress) -> Result<(), DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
         let now = Utc::now().timestamp();
-        let completed = item.completed
-            || (item.duration_sec > 60.0 && item.position_sec / item.duration_sec >= 0.92);
+        let pos_ms = item.resolved_position_ms().max(0);
+        let dur_ms = item.resolved_duration_ms().max(0);
+        let pos_sec = (pos_ms as f64) / 1000.0;
+        let dur_sec = (dur_ms as f64) / 1000.0;
+        let completed = item.completed || is_completed_ms(pos_ms, dur_ms);
         conn.execute(
             "INSERT INTO watch_progress (
                 ott, content_id, title_id, season_id, title, ep_label, ep_title,
-                poster, backdrop, position_sec, duration_sec, completed, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                poster, backdrop, position_sec, duration_sec, position_ms, duration_ms,
+                completed, updated_at,
+                next_content_id, next_season_id, next_season_num, next_episode_num,
+                next_episode_title, next_still_url, series_finished
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
              ON CONFLICT(ott, content_id) DO UPDATE SET
                 title_id = excluded.title_id,
                 season_id = excluded.season_id,
@@ -419,8 +562,17 @@ impl AppDb {
                 backdrop = CASE WHEN excluded.backdrop != '' THEN excluded.backdrop ELSE watch_progress.backdrop END,
                 position_sec = excluded.position_sec,
                 duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE watch_progress.duration_sec END,
+                position_ms = excluded.position_ms,
+                duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE watch_progress.duration_ms END,
                 completed = excluded.completed,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                next_content_id = CASE WHEN excluded.next_content_id != '' THEN excluded.next_content_id ELSE watch_progress.next_content_id END,
+                next_season_id = CASE WHEN excluded.next_season_id != '' THEN excluded.next_season_id ELSE watch_progress.next_season_id END,
+                next_season_num = CASE WHEN excluded.next_season_num > 0 THEN excluded.next_season_num ELSE watch_progress.next_season_num END,
+                next_episode_num = CASE WHEN excluded.next_episode_num > 0 THEN excluded.next_episode_num ELSE watch_progress.next_episode_num END,
+                next_episode_title = CASE WHEN excluded.next_episode_title != '' THEN excluded.next_episode_title ELSE watch_progress.next_episode_title END,
+                next_still_url = CASE WHEN excluded.next_still_url != '' THEN excluded.next_still_url ELSE watch_progress.next_still_url END,
+                series_finished = CASE WHEN excluded.series_finished != 0 THEN 1 ELSE watch_progress.series_finished END",
             params![
                 item.ott,
                 item.content_id,
@@ -431,34 +583,105 @@ impl AppDb {
                 item.ep_title,
                 item.poster,
                 item.backdrop,
-                item.position_sec,
-                item.duration_sec,
+                pos_sec,
+                dur_sec,
+                pos_ms,
+                dur_ms,
                 i32::from(completed),
                 now,
+                item.next_content_id,
+                item.next_season_id,
+                item.next_season_num,
+                item.next_episode_num,
+                item.next_episode_title,
+                item.next_still_url,
+                i32::from(item.series_finished),
             ],
         )?;
         Ok(())
     }
 
-    /// Returns the most recent unfinished item per (ott, title_id).
+    /// Persists a resolved next-episode reference onto an existing watch progress row.
+    pub fn save_next_episode(
+        &self,
+        ott: &str,
+        content_id: &str,
+        next: &NextEpisodeRef,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute(
+            "UPDATE watch_progress
+             SET next_content_id = ?3,
+                 next_season_id = ?4,
+                 next_season_num = ?5,
+                 next_episode_num = ?6,
+                 next_episode_title = ?7,
+                 next_still_url = ?8,
+                 series_finished = 0
+             WHERE ott = ?1 AND content_id = ?2",
+            params![
+                ott,
+                content_id,
+                next.content_id,
+                next.season_id,
+                next.season_num,
+                next.episode_num,
+                next.episode_title,
+                next.still_url,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Marks the given episode/title row as having finished the series (no further episodes).
+    pub fn mark_series_finished(&self, ott: &str, content_id: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        conn.execute(
+            "UPDATE watch_progress
+             SET next_content_id = '',
+                 next_season_id = '',
+                 next_season_num = 0,
+                 next_episode_num = 0,
+                 next_episode_title = '',
+                 next_still_url = '',
+                 series_finished = 1,
+                 completed = 1
+             WHERE ott = ?1 AND content_id = ?2",
+            params![ott, content_id],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the most recent unfinished item (or completed episode with a persisted Up Next
+    /// target) per `(ott, title_id)`.
     pub fn continue_watching(&self, limit: usize) -> Result<Vec<WatchProgress>, DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
         let mut stmt = conn.prepare(
             "SELECT ott, content_id, title_id, season_id, title, ep_label, ep_title,
-                    poster, backdrop, position_sec, duration_sec, completed, updated_at
+                    poster, backdrop, position_sec, duration_sec, position_ms, duration_ms,
+                    completed, updated_at,
+                    next_content_id, next_season_id, next_season_num, next_episode_num,
+                    next_episode_title, next_still_url, series_finished
              FROM watch_progress
              ORDER BY updated_at DESC
              LIMIT 120",
         )?;
         let rows = stmt.query_map([], row_to_progress)?;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut out = Vec::new();
         for row in rows.flatten() {
             let key = (row.ott.clone(), row.title_id.clone());
-            let is_up_next_queued =
-                row.position_sec == 0.0 && row.duration_sec == 0.0 && !row.ep_label.is_empty();
-            if seen.insert(key) && !row.completed && (row.position_sec >= 5.0 || is_up_next_queued)
-            {
+            if !seen.insert(key) {
+                continue;
+            }
+            let pos_ms = row.resolved_position_ms();
+            let dur_ms = row.resolved_duration_ms();
+            let is_up_next_queued = pos_ms == 0 && dur_ms == 0 && !row.ep_label.is_empty();
+            let has_persisted_next =
+                row.completed && !row.series_finished && !row.next_content_id.trim().is_empty();
+            let visible =
+                (!row.completed && (pos_ms >= 5_000 || is_up_next_queued)) || has_persisted_next;
+            if visible {
                 out.push(row);
                 if out.len() >= limit {
                     break;
@@ -485,7 +708,10 @@ impl AppDb {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
         let mut stmt = conn.prepare(
             "SELECT ott, content_id, title_id, season_id, title, ep_label, ep_title,
-                    poster, backdrop, position_sec, duration_sec, completed, updated_at
+                    poster, backdrop, position_sec, duration_sec, position_ms, duration_ms,
+                    completed, updated_at,
+                    next_content_id, next_season_id, next_season_num, next_episode_num,
+                    next_episode_title, next_still_url, series_finished
              FROM watch_progress
              WHERE ott = ?1 AND title_id = ?2
              ORDER BY updated_at DESC",
@@ -760,7 +986,10 @@ impl AppDb {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
         let mut stmt = conn.prepare(
             "SELECT ott, content_id, title_id, season_id, title, ep_label, ep_title,
-                    poster, backdrop, position_sec, duration_sec, completed, updated_at
+                    poster, backdrop, position_sec, duration_sec, position_ms, duration_ms,
+                    completed, updated_at,
+                    next_content_id, next_season_id, next_season_num, next_episode_num,
+                    next_episode_title, next_still_url, series_finished
              FROM watch_progress
              ORDER BY updated_at DESC
              LIMIT ?1",
@@ -1059,13 +1288,19 @@ impl AppDb {
                 return Ok(false);
             }
         }
-        let completed = item.completed
-            || (item.duration_sec > 60.0 && item.position_sec / item.duration_sec >= 0.92);
+        let pos_ms = item.resolved_position_ms().max(0);
+        let dur_ms = item.resolved_duration_ms().max(0);
+        let pos_sec = (pos_ms as f64) / 1000.0;
+        let dur_sec = (dur_ms as f64) / 1000.0;
+        let completed = item.completed || is_completed_ms(pos_ms, dur_ms);
         conn.execute(
             "INSERT INTO watch_progress (
                 ott, content_id, title_id, season_id, title, ep_label, ep_title,
-                poster, backdrop, position_sec, duration_sec, completed, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                poster, backdrop, position_sec, duration_sec, position_ms, duration_ms,
+                completed, updated_at,
+                next_content_id, next_season_id, next_season_num, next_episode_num,
+                next_episode_title, next_still_url, series_finished
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
              ON CONFLICT(ott, content_id) DO UPDATE SET
                 title_id = excluded.title_id,
                 season_id = CASE WHEN excluded.season_id != '' THEN excluded.season_id ELSE watch_progress.season_id END,
@@ -1076,8 +1311,17 @@ impl AppDb {
                 backdrop = CASE WHEN excluded.backdrop != '' THEN excluded.backdrop ELSE watch_progress.backdrop END,
                 position_sec = excluded.position_sec,
                 duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE watch_progress.duration_sec END,
+                position_ms = excluded.position_ms,
+                duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE watch_progress.duration_ms END,
                 completed = excluded.completed,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                next_content_id = CASE WHEN excluded.next_content_id != '' THEN excluded.next_content_id ELSE watch_progress.next_content_id END,
+                next_season_id = CASE WHEN excluded.next_season_id != '' THEN excluded.next_season_id ELSE watch_progress.next_season_id END,
+                next_season_num = CASE WHEN excluded.next_season_num > 0 THEN excluded.next_season_num ELSE watch_progress.next_season_num END,
+                next_episode_num = CASE WHEN excluded.next_episode_num > 0 THEN excluded.next_episode_num ELSE watch_progress.next_episode_num END,
+                next_episode_title = CASE WHEN excluded.next_episode_title != '' THEN excluded.next_episode_title ELSE watch_progress.next_episode_title END,
+                next_still_url = CASE WHEN excluded.next_still_url != '' THEN excluded.next_still_url ELSE watch_progress.next_still_url END,
+                series_finished = CASE WHEN excluded.series_finished != 0 THEN 1 ELSE watch_progress.series_finished END",
             params![
                 item.ott,
                 item.content_id,
@@ -1088,10 +1332,19 @@ impl AppDb {
                 item.ep_title,
                 item.poster,
                 item.backdrop,
-                item.position_sec,
-                item.duration_sec,
+                pos_sec,
+                dur_sec,
+                pos_ms,
+                dur_ms,
                 i32::from(completed),
                 incoming_ts,
+                item.next_content_id,
+                item.next_season_id,
+                item.next_season_num,
+                item.next_episode_num,
+                item.next_episode_title,
+                item.next_still_url,
+                i32::from(item.series_finished),
             ],
         )?;
         Ok(true)
@@ -1226,6 +1479,28 @@ impl AppDb {
 }
 
 fn row_to_progress(r: &rusqlite::Row<'_>) -> rusqlite::Result<WatchProgress> {
+    let raw_pos_sec: f64 = r.get(9)?;
+    let raw_dur_sec: f64 = r.get(10)?;
+    let raw_pos_ms: i64 = r.get(11)?;
+    let raw_dur_ms: i64 = r.get(12)?;
+
+    let position_ms = if raw_pos_ms > 0 {
+        raw_pos_ms
+    } else if raw_pos_sec.is_finite() && raw_pos_sec > 0.0 {
+        (raw_pos_sec * 1000.0).round() as i64
+    } else {
+        0
+    };
+    let duration_ms = if raw_dur_ms > 0 {
+        raw_dur_ms
+    } else if raw_dur_sec.is_finite() && raw_dur_sec > 0.0 {
+        (raw_dur_sec * 1000.0).round() as i64
+    } else {
+        0
+    };
+    let position_sec = (position_ms as f64) / 1000.0;
+    let duration_sec = (duration_ms as f64) / 1000.0;
+
     Ok(WatchProgress {
         ott: r.get(0)?,
         content_id: r.get(1)?,
@@ -1236,10 +1511,19 @@ fn row_to_progress(r: &rusqlite::Row<'_>) -> rusqlite::Result<WatchProgress> {
         ep_title: r.get(6)?,
         poster: r.get(7)?,
         backdrop: r.get(8)?,
-        position_sec: r.get(9)?,
-        duration_sec: r.get(10)?,
-        completed: r.get::<_, i32>(11)? != 0,
-        updated_at: r.get(12)?,
+        position_sec,
+        duration_sec,
+        position_ms,
+        duration_ms,
+        completed: r.get::<_, i32>(13)? != 0,
+        updated_at: r.get(14)?,
+        next_content_id: r.get(15)?,
+        next_season_id: r.get(16)?,
+        next_season_num: r.get(17)?,
+        next_episode_num: r.get(18)?,
+        next_episode_title: r.get(19)?,
+        next_still_url: r.get(20)?,
+        series_finished: r.get::<_, i32>(21)? != 0,
     })
 }
 
@@ -1290,12 +1574,15 @@ mod tests {
             duration_sec: 3000.0,
             completed: false,
             updated_at: 0,
+            ..Default::default()
         })
         .unwrap();
 
         let cw = db.continue_watching(10).unwrap();
         assert_eq!(cw.len(), 1);
         assert_eq!(cw[0].content_id, "ep1");
+        assert_eq!(cw[0].position_ms, 420_000);
+        assert_eq!(cw[0].duration_ms, 3_000_000);
 
         // Mark 95% complete -> drops from continue watching
         db.upsert_progress(&WatchProgress {
@@ -1312,11 +1599,35 @@ mod tests {
             duration_sec: 3000.0,
             completed: false,
             updated_at: 0,
+            ..Default::default()
         })
         .unwrap();
 
         let cw2 = db.continue_watching(10).unwrap();
         assert!(cw2.is_empty());
+
+        // Persisting Up Next keeps a finished episode visible in Continue Watching
+        db.save_next_episode(
+            "nf",
+            "ep1",
+            &NextEpisodeRef {
+                content_id: "ep2".into(),
+                season_id: "s1".into(),
+                season_num: 1,
+                episode_num: 2,
+                episode_title: "Lies".into(),
+                still_url: "still2.jpg".into(),
+            },
+        )
+        .unwrap();
+        let cw3 = db.continue_watching(10).unwrap();
+        assert_eq!(cw3.len(), 1);
+        assert_eq!(cw3[0].next_content_id, "ep2");
+        assert_eq!(cw3[0].next_episode_num, 2);
+
+        // Marking the series finished removes it again
+        db.mark_series_finished("nf", "ep1").unwrap();
+        assert!(db.continue_watching(10).unwrap().is_empty());
     }
 
     #[test]
@@ -1458,6 +1769,7 @@ mod tests {
             duration_sec: 7200.0,
             completed: false,
             updated_at: 2_000_000,
+            ..Default::default()
         };
         assert!(db.merge_remote_progress(&remote_new).unwrap());
 
@@ -1470,8 +1782,112 @@ mod tests {
 
         let map = db.title_progress("nf", "m1").unwrap();
         assert_eq!(map["m1"].position_sec, 120.0);
+        assert_eq!(map["m1"].position_ms, 120_000);
 
         db.delete_paired_tv("tv-1").unwrap();
         assert!(db.list_paired_tvs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_legacy_watch_progress_migration_to_milliseconds_lossless() {
+        let dir = std::env::temp_dir().join(format!(
+            "mirror_core_migration_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("legacy.db");
+
+        // Create a pre-migration database with only position_sec / duration_sec
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                CREATE TABLE watch_progress (
+                    ott TEXT NOT NULL,
+                    content_id TEXT NOT NULL,
+                    title_id TEXT NOT NULL,
+                    season_id TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL,
+                    ep_label TEXT NOT NULL DEFAULT '',
+                    ep_title TEXT NOT NULL DEFAULT '',
+                    poster TEXT NOT NULL DEFAULT '',
+                    backdrop TEXT NOT NULL DEFAULT '',
+                    position_sec REAL NOT NULL DEFAULT 0,
+                    duration_sec REAL NOT NULL DEFAULT 0,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (ott, content_id)
+                );
+                INSERT INTO watch_progress (
+                    ott, content_id, title_id, season_id, title, ep_label, ep_title,
+                    poster, backdrop, position_sec, duration_sec, completed, updated_at
+                ) VALUES (
+                    'nf', 'ep1', 'show1', 's1', 'Dark', 'S1 E1', 'Secrets',
+                    'p.jpg', 'b.jpg', 123.456, 3600.5, 0, 1700000000
+                );
+                ",
+            )
+            .unwrap();
+        }
+
+        // Opening via AppDb must upgrade the table in-place without losing any data
+        let db = AppDb::open(&db_path).unwrap();
+        let map = db.title_progress("nf", "show1").unwrap();
+        let row = map.get("ep1").expect("legacy row preserved");
+        assert_eq!(row.position_ms, 123_456);
+        assert_eq!(row.duration_ms, 3_600_500);
+        assert!((row.position_sec - 123.456).abs() < 0.001);
+        assert!((row.duration_sec - 3600.5).abs() < 0.001);
+        assert!(!row.completed);
+
+        // Re-opening is idempotent and does not clobber newer ms values
+        db.upsert_progress(&WatchProgress {
+            position_ms: 500_250,
+            duration_ms: 3_600_500,
+            position_sec: 0.0,
+            duration_sec: 0.0,
+            ..row.clone()
+        })
+        .unwrap();
+        drop(db);
+
+        let db2 = AppDb::open(&db_path).unwrap();
+        let row2 = db2
+            .title_progress("nf", "show1")
+            .unwrap()
+            .remove("ep1")
+            .unwrap();
+        assert_eq!(row2.position_ms, 500_250);
+        assert_eq!(row2.duration_ms, 3_600_500);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_api_config_settings_roundtrip_and_defaults() {
+        let db = AppDb::open_in_memory().unwrap();
+        let default_settings = db.get_settings().unwrap();
+        assert_eq!(
+            default_settings.api_config.base_url,
+            crate::netmirror::DEFAULT_BASE_URL
+        );
+
+        let mut custom = default_settings;
+        custom.api_config = ApiConfig {
+            base_url: "https://custom.mirror.local/api".into(),
+            requested_with: "CustomClient v2".into(),
+            user_agent: "MirrorTest/2.0".into(),
+            stream_referer: "https://ref.local".into(),
+        };
+        db.save_settings(&custom).unwrap();
+
+        let reloaded = db.get_settings().unwrap();
+        assert_eq!(
+            reloaded.api_config.base_url,
+            "https://custom.mirror.local/api/"
+        );
+        assert_eq!(reloaded.api_config.requested_with, "CustomClient v2");
+        assert_eq!(reloaded.api_config.user_agent, "MirrorTest/2.0");
+        assert_eq!(reloaded.api_config.stream_referer, "https://ref.local");
     }
 }

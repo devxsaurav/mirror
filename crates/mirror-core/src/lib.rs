@@ -10,4 +10,6 @@ pub mod metadata;
 pub mod netmirror;
 pub mod proxy;
 pub mod recommend;
+pub mod resume;
+pub mod tracks;
 pub mod updater;

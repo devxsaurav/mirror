@@ -24,7 +24,7 @@ use crate::hls::{
     decode_proxy_url, find_candidate_variants_for_segment, find_matching_variant, resolve_rel_url,
     rewrite_local_m3u8, rewrite_m3u8, srt_to_vtt,
 };
-use crate::netmirror::{NetMirrorClient, NetMirrorError, Ott, STREAM_REFERER};
+use crate::netmirror::{NetMirrorClient, NetMirrorError, Ott};
 
 const STREAM_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
 
@@ -349,7 +349,7 @@ async fn handle_segment(
     let mut referer = sess_entry
         .as_ref()
         .map(|(s, _)| s.referer.clone())
-        .unwrap_or_else(|| STREAM_REFERER.to_string());
+        .unwrap_or_else(|| state.client.stream_referer());
 
     let mut active_url = if let Some(ref path) = target_path {
         state
@@ -461,7 +461,7 @@ async fn handle_subtitle(
         .await
         .get(&session_id)
         .map(|(s, _)| s.referer.clone())
-        .unwrap_or_else(|| STREAM_REFERER.to_string());
+        .unwrap_or_else(|| state.client.stream_referer());
 
     match fetch_text(&state.client, &target, &referer).await {
         Ok((text, _)) => {
@@ -557,7 +557,12 @@ async fn handle_image(State(state): State<ProxyState>, Query(q): Query<UrlQuery>
         return (StatusCode::FORBIDDEN, "disallowed image host").into_response();
     }
     let bypass = q.nocache.unwrap_or(0) == 1;
-    match state.images.get_or_fetch(&target, bypass).await {
+    let referer = state.client.stream_referer();
+    match state
+        .images
+        .get_or_fetch_with_referer(&target, bypass, &referer)
+        .await
+    {
         Ok((bytes, ct)) => {
             let cache_ctrl = if bypass {
                 "no-store"

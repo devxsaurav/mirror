@@ -1,10 +1,11 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 use reqwest::Url;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::types::*;
@@ -15,6 +16,90 @@ pub const STREAM_REFERER: &str = "https://net52.cc";
 pub const REQUESTED_WITH: &str = "NetmirrorNewTV v1.0";
 pub const API_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0 /OS.GatuNewTV v1.0";
+
+fn default_base_url() -> String {
+    DEFAULT_BASE_URL.to_string()
+}
+
+fn default_requested_with() -> String {
+    REQUESTED_WITH.to_string()
+}
+
+fn default_api_user_agent() -> String {
+    API_USER_AGENT.to_string()
+}
+
+fn default_stream_referer() -> String {
+    STREAM_REFERER.to_string()
+}
+
+/// Configurable NetMirror upstream API endpoints and headers (parity with Android `AppPrefs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiConfig {
+    #[serde(default = "default_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_requested_with")]
+    pub requested_with: String,
+    #[serde(default = "default_api_user_agent")]
+    pub user_agent: String,
+    #[serde(default = "default_stream_referer")]
+    pub stream_referer: String,
+}
+
+impl Default for ApiConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_base_url(),
+            requested_with: default_requested_with(),
+            user_agent: default_api_user_agent(),
+            stream_referer: default_stream_referer(),
+        }
+    }
+}
+
+impl ApiConfig {
+    /// Trims whitespace, falls back to compiled defaults for blank fields,
+    /// and ensures `base_url` ends with a trailing `/`.
+    pub fn normalized(&self) -> Self {
+        let mut base_url = self.base_url.trim().to_string();
+        if base_url.is_empty() {
+            base_url = DEFAULT_BASE_URL.to_string();
+        } else if !base_url.ends_with('/') {
+            base_url.push('/');
+        }
+        let requested_with = {
+            let v = self.requested_with.trim();
+            if v.is_empty() {
+                REQUESTED_WITH.to_string()
+            } else {
+                v.to_string()
+            }
+        };
+        let user_agent = {
+            let v = self.user_agent.trim();
+            if v.is_empty() {
+                API_USER_AGENT.to_string()
+            } else {
+                v.to_string()
+            }
+        };
+        let stream_referer = {
+            let v = self.stream_referer.trim();
+            if v.is_empty() {
+                STREAM_REFERER.to_string()
+            } else {
+                v.to_string()
+            }
+        };
+        Self {
+            base_url,
+            requested_with,
+            user_agent,
+            stream_referer,
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum NetMirrorError {
@@ -43,7 +128,7 @@ pub enum NetMirrorError {
 }
 
 pub struct NetMirrorClient {
-    base_url: String,
+    config: RwLock<ApiConfig>,
     http: reqwest::Client,
     stream_http: reqwest::Client,
     /// Maps OTT -> ep_poster template (episodes.php omits templates, so we reuse post.php's).
@@ -52,10 +137,17 @@ pub struct NetMirrorClient {
 
 impl NetMirrorClient {
     pub fn new() -> Self {
-        Self::with_base_url(DEFAULT_BASE_URL)
+        Self::with_api_config(ApiConfig::default())
     }
 
     pub fn with_base_url(base_url: impl Into<String>) -> Self {
+        Self::with_api_config(ApiConfig {
+            base_url: base_url.into(),
+            ..ApiConfig::default()
+        })
+    }
+
+    pub fn with_api_config(config: ApiConfig) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(6))
             .timeout(Duration::from_secs(12))
@@ -78,11 +170,34 @@ impl NetMirrorClient {
             .expect("reqwest stream client");
 
         Self {
-            base_url: base_url.into(),
+            config: RwLock::new(config.normalized()),
             http,
             stream_http,
             stills: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn api_config(&self) -> ApiConfig {
+        self.config
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|e| e.into_inner().clone())
+    }
+
+    pub fn update_api_config(&self, config: ApiConfig) {
+        let normalized = config.normalized();
+        match self.config.write() {
+            Ok(mut g) => *g = normalized,
+            Err(e) => *e.into_inner() = normalized,
+        }
+    }
+
+    pub fn base_url(&self) -> String {
+        self.api_config().base_url
+    }
+
+    pub fn stream_referer(&self) -> String {
+        self.api_config().stream_referer
     }
 
     pub fn http_client(&self) -> &reqwest::Client {
@@ -100,7 +215,8 @@ impl NetMirrorClient {
         query: &[(&str, &str)],
         extra_headers: &[(&str, &str)],
     ) -> Result<T, NetMirrorError> {
-        let mut url = format!("{}{}", self.base_url, route);
+        let cfg = self.api_config();
+        let mut url = format!("{}{}", cfg.base_url, route);
         if !query.is_empty() {
             let encoded = url::form_urlencoded::Serializer::new(String::new())
                 .extend_pairs(query.iter().copied())
@@ -112,9 +228,14 @@ impl NetMirrorClient {
         let mut headers = HeaderMap::new();
         headers.insert(
             HeaderName::from_static("x-requested-with"),
-            HeaderValue::from_static(REQUESTED_WITH),
+            HeaderValue::from_str(&cfg.requested_with)
+                .unwrap_or_else(|_| HeaderValue::from_static(REQUESTED_WITH)),
         );
-        headers.insert(USER_AGENT, HeaderValue::from_static(API_USER_AGENT));
+        headers.insert(
+            USER_AGENT,
+            HeaderValue::from_str(&cfg.user_agent)
+                .unwrap_or_else(|_| HeaderValue::from_static(API_USER_AGENT)),
+        );
         if let Some(o) = ott {
             if let Ok(v) = HeaderValue::from_str(o) {
                 headers.insert(HeaderName::from_static("ott"), v);
@@ -446,7 +567,7 @@ impl NetMirrorClient {
         }
 
         let referer = if raw.referer.0.is_empty() {
-            STREAM_REFERER.to_string()
+            self.stream_referer()
         } else {
             raw.referer.0
         };
@@ -640,5 +761,26 @@ mod tests {
         assert!(!has_valid_stream_token(
             "https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8?in=UNKNOWN::ni"
         ));
+    }
+
+    #[test]
+    fn test_api_config_normalization_and_live_update() {
+        let cfg = ApiConfig {
+            base_url: "  https://mirror.example.com/api ".into(),
+            requested_with: "  ".into(),
+            user_agent: "CustomUA/1.0".into(),
+            stream_referer: " https://ref.example.com ".into(),
+        }
+        .normalized();
+        assert_eq!(cfg.base_url, "https://mirror.example.com/api/");
+        assert_eq!(cfg.requested_with, REQUESTED_WITH);
+        assert_eq!(cfg.user_agent, "CustomUA/1.0");
+        assert_eq!(cfg.stream_referer, "https://ref.example.com");
+
+        let client = NetMirrorClient::new();
+        assert_eq!(client.base_url(), DEFAULT_BASE_URL);
+        client.update_api_config(cfg.clone());
+        assert_eq!(client.api_config(), cfg);
+        assert_eq!(client.stream_referer(), "https://ref.example.com");
     }
 }

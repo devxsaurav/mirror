@@ -34,7 +34,7 @@ use mirror_core::events::EventSink;
 use mirror_core::metadata::{fetch_tmdb_metadata, EnrichedMetadata};
 use mirror_core::netmirror::{
     token_issued_at, EpisodePage, Home, NetMirrorClient, NetMirrorError, Ott, SearchItem,
-    TitleDetail, TokenStatus, DEFAULT_BASE_URL,
+    TitleDetail, TokenStatus,
 };
 use mirror_core::proxy::{start_proxy_server_with_config, ProxyConfig, ProxyState, StreamSession};
 use mirror_core::recommend::embedder::SemanticModelStatus;
@@ -637,7 +637,14 @@ async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String>
 
 #[tauri::command]
 async fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<(), String> {
-    state.db.save_settings(&settings).map_err(|e| e.to_string())
+    state
+        .db
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
+    state
+        .client
+        .update_api_config(settings.api_config.normalized());
+    Ok(())
 }
 
 #[tauri::command]
@@ -655,9 +662,10 @@ async fn clear_caches(state: State<'_, AppState>) -> Result<CacheStats, String> 
 
 #[tauri::command]
 async fn check_connectivity(state: State<'_, AppState>) -> Result<bool, String> {
+    let base_url = state.client.base_url();
     let resp = tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        state.client.http_client().head(DEFAULT_BASE_URL).send(),
+        state.client.http_client().head(base_url).send(),
     )
     .await;
     Ok(matches!(resp, Ok(Ok(_))))
@@ -954,7 +962,8 @@ pub fn run() {
                     .expect("failed to open sqlite database")
                     .with_default_download_dir(default_download_dir.to_string_lossy().to_string()),
             );
-            let client = Arc::new(NetMirrorClient::new());
+            let initial_api_cfg = db.get_settings().map(|s| s.api_config).unwrap_or_default();
+            let client = Arc::new(NetMirrorClient::with_api_config(initial_api_cfg));
             let images = Arc::new(ImageCache::new(
                 cache_dir.join("images"),
                 client.stream_client().clone(),

@@ -41,7 +41,8 @@ pub struct SelectedHlsVariants {
 }
 
 /// Parses an HLS master playlist and selects the highest-resolution video stream
-/// plus the audio rendition matching `preferred_audio_lang` (or DEFAULT / first).
+/// plus the audio rendition matching `preferred_audio_lang` (using ISO-639-2→1
+/// normalization and numeric-prefix stripping) or DEFAULT / first.
 pub fn select_hls_variants(
     master_text: &str,
     master_base_url: &str,
@@ -51,11 +52,7 @@ pub fn select_hls_variants(
         master_text,
         master_base_url,
         preferred_audio_lang,
-        |lang, name, pref| {
-            lang.starts_with(pref)
-                || (pref.starts_with(lang) && !lang.is_empty())
-                || name.contains(pref)
-        },
+        |lang, name, pref| crate::tracks::matches_language(Some(lang), Some(name), pref),
     )
 }
 
@@ -517,6 +514,29 @@ mod tests {
         );
         assert_eq!(segs.len(), 2);
         assert_eq!(segs[0], "https://cdn.example/files/1/1080p/000.woff2");
+    }
+
+    #[test]
+    fn test_select_hls_variants_normalizes_iso639_2_and_strips_prefixes() {
+        let master = "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"eng\",NAME=\"1. English\",DEFAULT=YES,URI=\"a/0/0.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"jpn\",NAME=\"2. Japanese\",DEFAULT=NO,URI=\"a/1/1.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"spa\",NAME=\"3. Spanish\",DEFAULT=NO,URI=\"a/2/2.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1200000,AUDIO=\"aac\",RESOLUTION=1920x1080\n\
+1080p/1080p.m3u8\n";
+        let ja =
+            select_hls_variants(master, "https://cdn.example/files/1/master.m3u8", "ja").unwrap();
+        assert_eq!(
+            ja.audio_url.as_deref(),
+            Some("https://cdn.example/files/1/a/1/1.m3u8")
+        );
+
+        let es = select_hls_variants(master, "https://cdn.example/files/1/master.m3u8", "Spanish")
+            .unwrap();
+        assert_eq!(
+            es.audio_url.as_deref(),
+            Some("https://cdn.example/files/1/a/2/2.m3u8")
+        );
     }
 
     #[test]
