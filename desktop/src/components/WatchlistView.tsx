@@ -5,6 +5,10 @@ import type { Ott, WatchlistItem } from "../types";
 import { MediaImage } from "./MediaImage";
 import { OttBadge } from "./OttBadge";
 
+const IS_MAC =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
 interface WatchlistViewProps {
   items: WatchlistItem[];
   proxyBaseUrl: string;
@@ -27,7 +31,10 @@ export function WatchlistView({
 
   return (
     <div className="h-full overflow-y-auto px-8 py-6 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div
+        data-tauri-drag-region={IS_MAC ? true : undefined}
+        className="flex flex-wrap items-center justify-between gap-4"
+      >
         <div className="flex items-baseline gap-2.5">
           <h1 className="font-display text-[22px] font-semibold text-[#f4f4f6]">
             Watchlist

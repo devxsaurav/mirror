@@ -198,6 +198,7 @@ export function DiscoverView({
     >
       {/* Minimal sticky OTT switcher & search bar — zero backdrop-blur for 60fps WebKitGTK */}
       <header
+        data-tauri-drag-region={IS_MAC ? true : undefined}
         className={`sticky top-0 z-30 px-8 h-16 flex items-center justify-between gap-4 transition-colors duration-150 ${
           scrolled
             ? "surface-bar border-b border-white/[0.065]"

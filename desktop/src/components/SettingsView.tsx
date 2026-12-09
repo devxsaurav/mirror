@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Cast, Check, Download, ExternalLink, FolderOpen, KeyRound, Loader2, RefreshCw, RotateCw, Trash2 } from "lucide-react";
+import { Cast, Check, Copy, Download, ExternalLink, FolderOpen, KeyRound, Loader2, RefreshCw, RotateCw, Terminal, Trash2 } from "lucide-react";
 import { DEFAULT_API_CONFIG, normalizeApiConfig } from "@mirror/client";
 import { api, formatBytes } from "../api";
 import type {
@@ -92,6 +92,13 @@ const SHORTCUTS: [string, string][] = [
   [`${MOD}K / /`, "Quick search"],
   [`${MOD}T`, "TV Remote / Cast"],
   [`${MOD}B`, "Toggle sidebar"],
+  [`${MOD},`, "Settings"],
+  ...(IS_MAC
+    ? ([
+        ["⌘W", "Hide window"],
+        ["⌘Q", "Quit Mirror"],
+      ] as [string, string][])
+    : []),
   [`${MOD}+ / -`, "Zoom in / out"],
   [`${MOD}0`, "Reset zoom"],
   ["1 / 2 / 3", "Switch OTT platform"],
@@ -103,7 +110,7 @@ const SHORTCUTS: [string, string][] = [
   ["↑ / ↓", "Volume ±5%"],
   ["M", "Mute / unmute"],
   ["F", "Fullscreen"],
-  ["P", "Mini-player"],
+  ["P", IS_MAC ? "Picture-in-Picture / Mini-player" : "Mini-player"],
   ["C", "Toggle subtitles"],
   ["S", "Skip intro"],
   ["Shift + N", "Next episode"],
@@ -153,6 +160,25 @@ export function SettingsView({
   const [tasteStats, setTasteStats] = useState<TasteStats | null>(null);
   const [modelStatus, setModelStatus] = useState<SemanticModelStatus | null>(null);
   const [downloadingModel, setDownloadingModel] = useState(false);
+  const [copiedBrewCmd, setCopiedBrewCmd] = useState(false);
+  const copiedBrewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMac = dependencies?.platform === "macos" || (!dependencies && IS_MAC);
+
+  const handleCopyBrewFfmpeg = async () => {
+    const cmd = "brew install ffmpeg";
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedBrewCmd(true);
+      onToast("Copied: brew install ffmpeg");
+      if (copiedBrewTimerRef.current) clearTimeout(copiedBrewTimerRef.current);
+      copiedBrewTimerRef.current = setTimeout(() => {
+        copiedBrewTimerRef.current = null;
+        setCopiedBrewCmd(false);
+      }, 1800);
+    } catch {
+      onToast("Copy `brew install ffmpeg` and run it in Terminal");
+    }
+  };
 
   useEffect(() => {
     setTmdbInput(settings.tmdbApiKey);
@@ -173,6 +199,7 @@ export function SettingsView({
   useEffect(() => {
     return () => {
       if (subSaveTimerRef.current) clearTimeout(subSaveTimerRef.current);
+      if (copiedBrewTimerRef.current) clearTimeout(copiedBrewTimerRef.current);
     };
   }, []);
 
@@ -245,7 +272,10 @@ export function SettingsView({
   return (
     <div className="h-full overflow-y-auto px-8 py-6">
       <div className="w-full space-y-7 pb-16">
-        <div className="flex items-center justify-between border-b border-white/[0.065] pb-4">
+        <div
+          data-tauri-drag-region={isMac ? true : undefined}
+          className="flex items-center justify-between border-b border-white/[0.065] pb-4"
+        >
           <div className="flex items-center gap-3">
             <h1 className="font-display text-[22px] font-semibold text-[#f4f4f6]">
               Settings
@@ -280,7 +310,9 @@ export function SettingsView({
                       </div>
                     ) : !mpvAvailable ? (
                       <div className="text-[11.5px] text-[#858593]">
-                        Install mpv on PATH for external hardware decoding
+                        {isMac
+                          ? "Install mpv via Homebrew (brew install mpv) or mpv.app for external hardware decoding"
+                          : "Install mpv on PATH for external hardware decoding"}
                       </div>
                     ) : null}
                   </div>
@@ -331,7 +363,7 @@ export function SettingsView({
                       Interface zoom
                     </div>
                     <div className="text-[11.5px] text-[#858593]">
-                      Also adjustable anytime with Ctrl + / - / 0
+                      Also adjustable anytime with {isMac ? "⌘" : "Ctrl "}+ / - / 0
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -934,7 +966,9 @@ export function SettingsView({
                       {embeddedCodecsReady
                         ? dependencies?.platform === "windows"
                           ? "WebView2 + Windows Media Foundation"
-                          : "GStreamer MP4 & AAC plugins ready"
+                          : dependencies?.platform === "macos"
+                            ? "WKWebView + macOS AVFoundation"
+                            : "GStreamer MP4 & AAC plugins ready"
                         : "Install gst-plugins-good & gst-libav"}
                     </div>
                   </div>
@@ -1005,6 +1039,45 @@ export function SettingsView({
                       </p>
                     </div>
                   )}
+                  {!ffmpegAvailable && !dependencies?.canAutoInstallFfmpeg && isMac && (
+                    <div className="pt-1 space-y-2">
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#0a0a0d] border border-white/[0.07]">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Terminal className="h-3.5 w-3.5 text-[#858593] shrink-0" />
+                          <code className="font-mono-num text-[12px] text-[#f4f4f6] truncate select-all">
+                            brew install ffmpeg
+                          </code>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={handleCopyBrewFfmpeg}
+                            className="btn-press h-7 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedBrewCmd ? (
+                              <Check className="h-3 w-3 text-emerald-300" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            <span>{copiedBrewCmd ? "Copied" : "Copy"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={onRecheckDeps}
+                            className="btn-press h-7 px-2.5 rounded-md bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            <span>Recheck</span>
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-[#858593]">
+                        Run in Terminal with Homebrew, then click Recheck. Mirror checks{" "}
+                        <span className="font-mono-num text-[#9b9ba8]">/opt/homebrew/bin</span>,{" "}
+                        <span className="font-mono-num text-[#9b9ba8]">/usr/local/bin</span>, and PATH.
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div className="px-4 py-3 flex items-center justify-between gap-4">
@@ -1018,7 +1091,9 @@ export function SettingsView({
                     >
                       {mpvAvailable
                         ? dependencies?.mpvPath || "Detected"
-                        : "Optional hardware-accelerated external window"}
+                        : isMac
+                          ? "Optional — install via brew install mpv or mpv.app"
+                          : "Optional hardware-accelerated external window"}
                     </div>
                   </div>
                   {mpvAvailable ? (

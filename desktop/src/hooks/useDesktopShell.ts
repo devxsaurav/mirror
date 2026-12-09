@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   MIRROR_EVENTS,
   useCastStore,
@@ -147,10 +148,45 @@ export function useWindowZoom(showToast: (msg: string) => void) {
   return { zoom, applyZoom };
 }
 
+export function useWindowFullscreen(enabled: boolean): boolean {
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    if (!enabled) {
+      setIsFullscreen(false);
+      return;
+    }
+    let disposed = false;
+    const win = getCurrentWindow();
+    const sync = () => {
+      win
+        .isFullscreen()
+        .then((fs) => {
+          if (!disposed) setIsFullscreen(fs);
+        })
+        .catch(() => {});
+    };
+    sync();
+    const unlistenResize = win.onResized(() => {
+      sync();
+    });
+    return () => {
+      disposed = true;
+      unlistenResize.then((u) => u()).catch(() => {});
+    };
+  }, [enabled]);
+
+  return isFullscreen;
+}
+
 export function useDesktopEvents(
   showToast: (msg: string) => void,
   onMpvStatus: (status: MpvLiveStatus | null) => void,
+  onOpenSettings?: () => void,
 ) {
+  const onOpenSettingsRef = useRef(onOpenSettings);
+  onOpenSettingsRef.current = onOpenSettings;
+
   useEffect(() => {
     const u1 = listen<DownloadRecord>(MIRROR_EVENTS.DOWNLOAD_UPDATED, (ev) => {
       useDownloadsStore.getState().upsertDownload(ev.payload);
@@ -196,6 +232,9 @@ export function useDesktopEvents(
       useLibraryStore.getState().bumpProgressSync();
       useLibraryStore.getState().refreshLibrary().catch(() => {});
     });
+    const u10 = listen<void>("open-settings", () => {
+      onOpenSettingsRef.current?.();
+    });
 
     return () => {
       u1.then((f) => f());
@@ -207,6 +246,7 @@ export function useDesktopEvents(
       u7.then((f) => f());
       u8.then((f) => f());
       u9.then((f) => f());
+      u10.then((f) => f());
     };
   }, [showToast, onMpvStatus]);
 }
@@ -283,6 +323,7 @@ export function useDesktopShortcuts(params: {
   onOpenSearch: () => void;
   onToggleCastDrawer: () => void;
   onToggleSidebar: () => void;
+  onOpenSettings?: () => void;
   onSelectOtt: (ott: Ott) => void;
   onCloseDetail: () => void;
   onSetNav: (tab: NavTab) => void;
@@ -299,6 +340,7 @@ export function useDesktopShortcuts(params: {
     onOpenSearch,
     onToggleCastDrawer,
     onToggleSidebar,
+    onOpenSettings,
     onSelectOtt,
     onCloseDetail,
     onSetNav,
@@ -335,6 +377,11 @@ export function useDesktopShortcuts(params: {
         if (!activePlaybackOpen && e.key.toLowerCase() === "b") {
           e.preventDefault();
           onToggleSidebar();
+          return;
+        }
+        if (e.key === "," && onOpenSettings) {
+          e.preventDefault();
+          onOpenSettings();
           return;
         }
       }
@@ -393,6 +440,7 @@ export function useDesktopShortcuts(params: {
     onOpenSearch,
     onToggleCastDrawer,
     onToggleSidebar,
+    onOpenSettings,
     onSelectOtt,
     onCloseDetail,
     onSetNav,

@@ -1,7 +1,21 @@
 import { Fragment, ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-import { isCompletedMs, parseSubtitleLine } from "@mirror/client";
+import {
+  exitElementFullscreen,
+  exitVideoPip,
+  getFullscreenElement,
+  isCompletedMs,
+  isVideoInPip,
+  parseSubtitleLine,
+  requestElementFullscreen,
+  supportsVideoPip,
+  toggleVideoPip,
+  type AutoplayOutcome,
+  type WebKitDocumentLike,
+  type WebKitFullscreenElementLike,
+  type WebKitVideoLike,
+} from "@mirror/client";
 import { MirrorLogo } from "@mirror/ui";
 import {
   ArrowLeft,
@@ -194,6 +208,11 @@ export function VideoPlayer({
   }, []);
 
   const isLinux = platform === "linux";
+  const isMac =
+    platform === "macos" ||
+    (platform === undefined &&
+      typeof navigator !== "undefined" &&
+      /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent));
   const mpvSuffix = mpvAvailable ? " or open in mpv." : " or install mpv in Settings.";
   const decodeErrorMessage = isLinux
     ? `Embedded player could not decode this stream. Install GStreamer codecs (gst-plugins-good, gst-libav)${mpvSuffix}`
@@ -232,6 +251,9 @@ export function VideoPlayer({
   const [speed, setSpeed] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
   const [miniMode, setMiniMode] = useState(false);
+  const [nativePip, setNativePip] = useState(false);
+  const [autoplayMutedFallback, setAutoplayMutedFallback] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [popover, setPopover] = useState<PopoverKind>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -448,6 +470,8 @@ export function VideoPlayer({
     setStreamError(null);
     setHasFirstFrame(false);
     setBuffering(true);
+    setAutoplayMutedFallback(false);
+    setAutoplayBlocked(false);
     setShowSkipIntro(false);
     setUpNextCountdown(null);
     syncTimelineDom(target.startSec || 0, 0, 0);
@@ -460,6 +484,30 @@ export function VideoPlayer({
   const clearExternalSub = useCallback(() => {
     setExternalSubUrl(null);
   }, []);
+
+  const handleAutoplayOutcome = useCallback(
+    (outcome: AutoplayOutcome) => {
+      if (outcome === "muted-fallback") {
+        setMuted(true);
+        setAutoplayMutedFallback(true);
+        setAutoplayBlocked(false);
+      } else if (outcome === "blocked") {
+        clearBuffering();
+        setAutoplayBlocked(true);
+        setControlsShown(true);
+      } else if (outcome === "playing") {
+        setAutoplayBlocked(false);
+        setAutoplayMutedFallback(false);
+      }
+    },
+    [clearBuffering, setControlsShown],
+  );
+
+  const handleUnmuteFromAutoplay = useCallback(() => {
+    const restoreVol = volume > 0 ? volume : 0.8;
+    applyVolume(restoreVol, false, true);
+    setAutoplayMutedFallback(false);
+  }, [volume, applyVolume]);
 
   const {
     hlsRef,
@@ -499,6 +547,7 @@ export function VideoPlayer({
     onStreamError: setStreamError,
     onClearExternalSub: clearExternalSub,
     onNeedOtp,
+    onAutoplayOutcome: handleAutoplayOutcome,
   });
 
   // Save progress every 5s without causing re-renders
@@ -660,10 +709,77 @@ export function VideoPlayer({
     miniModeRef.current = miniMode;
   }, [miniMode]);
 
-  // Always restore native fullscreen / always-on-top / window size on unmount
+  // Keep native window fullscreen, DOM/WebKit fullscreen, and PiP state in sync
+  useEffect(() => {
+    let disposed = false;
+    const win = getCurrentWindow();
+    const syncFullscreen = () => {
+      win
+        .isFullscreen()
+        .then((nativeFs) => {
+          if (disposed) return;
+          const domFs = Boolean(getFullscreenElement(document as unknown as WebKitDocumentLike));
+          setFullscreen(nativeFs || domFs);
+        })
+        .catch(() => {
+          if (disposed) return;
+          setFullscreen(Boolean(getFullscreenElement(document as unknown as WebKitDocumentLike)));
+        });
+    };
+    syncFullscreen();
+    const unlistenResize = win.onResized(() => {
+      syncFullscreen();
+    });
+    const onFsChange = () => syncFullscreen();
+    document.addEventListener("fullscreenchange", onFsChange);
+    document.addEventListener("webkitfullscreenchange", onFsChange);
+
+    const video = videoRef.current;
+    const onPipChange = () => {
+      if (!video) return;
+      setNativePip(
+        isVideoInPip(
+          video as unknown as WebKitVideoLike,
+          document as unknown as WebKitDocumentLike,
+        ),
+      );
+    };
+    video?.addEventListener("enterpictureinpicture", onPipChange);
+    video?.addEventListener("leavepictureinpicture", onPipChange);
+    video?.addEventListener("webkitpresentationmodechanged", onPipChange);
+
+    return () => {
+      disposed = true;
+      unlistenResize.then((u) => u()).catch(() => {});
+      document.removeEventListener("fullscreenchange", onFsChange);
+      document.removeEventListener("webkitfullscreenchange", onFsChange);
+      video?.removeEventListener("enterpictureinpicture", onPipChange);
+      video?.removeEventListener("leavepictureinpicture", onPipChange);
+      video?.removeEventListener("webkitpresentationmodechanged", onPipChange);
+    };
+  }, []);
+
+  // Pause active playback if the macOS window is hidden via Cmd+W / red close button
+  useEffect(() => {
+    const unlisten = listen<void>("window-hidden", () => {
+      videoRef.current?.pause();
+    });
+    return () => {
+      unlisten.then((u) => u()).catch(() => {});
+    };
+  }, []);
+
+  // Always restore native fullscreen / PiP / always-on-top / window size on unmount
   // (covers Cast handoff, mpv handoff, OTP modal exit, and OS media stop).
   useEffect(() => {
+    const videoEl = videoRef.current;
     return () => {
+      if (videoEl) {
+        exitVideoPip(
+          videoEl as unknown as WebKitVideoLike,
+          document as unknown as WebKitDocumentLike,
+        ).catch(() => {});
+      }
       const win = getCurrentWindow();
       if (miniModeRef.current) {
         win.setAlwaysOnTop(false).catch(() => {});
@@ -678,11 +794,29 @@ export function VideoPlayer({
       }
       if (fullscreenRef.current) {
         win.setFullscreen(false).catch(() => {});
+        exitElementFullscreen(
+          document as unknown as WebKitDocumentLike,
+          videoEl as unknown as WebKitVideoLike | null,
+        ).catch(() => {});
       }
     };
   }, []);
 
   const toggleMiniMode = useCallback(async () => {
+    const videoEl = videoRef.current as unknown as WebKitVideoLike | null;
+    const doc = document as unknown as WebKitDocumentLike;
+    if (isMac && !miniMode && supportsVideoPip(videoEl, doc)) {
+      try {
+        const res = await toggleVideoPip(videoEl, doc);
+        if (res.supported) {
+          setNativePip(res.active);
+          return;
+        }
+      } catch {
+        // Fall through to always-on-top mini-player window
+      }
+    }
+
     const win = getCurrentWindow();
     if (!miniMode) {
       try {
@@ -710,10 +844,14 @@ export function VideoPlayer({
       }
       setMiniMode(false);
     }
-  }, [miniMode]);
+  }, [isMac, miniMode]);
 
   const handleExit = useCallback(async () => {
     const win = getCurrentWindow();
+    const videoEl = videoRef.current as unknown as WebKitVideoLike | null;
+    if (videoEl) {
+      await exitVideoPip(videoEl, document as unknown as WebKitDocumentLike).catch(() => {});
+    }
     if (miniMode) {
       try {
         await win.setAlwaysOnTop(false);
@@ -733,6 +871,10 @@ export function VideoPlayer({
       } catch {
         // ignore
       }
+      await exitElementFullscreen(
+        document as unknown as WebKitDocumentLike,
+        videoEl,
+      ).catch(() => {});
     }
     onExit();
   }, [miniMode, fullscreen, onExit]);
@@ -767,17 +909,22 @@ export function VideoPlayer({
 
   const toggleFullscreen = useCallback(async () => {
     const win = getCurrentWindow();
+    const doc = document as unknown as WebKitDocumentLike;
+    const videoEl = videoRef.current as unknown as WebKitVideoLike | null;
     try {
       const next = !fullscreen;
       if (miniMode && next) await toggleMiniMode();
       await win.setFullscreen(next);
       setFullscreen(next);
     } catch {
-      if (!document.fullscreenElement) {
-        containerRef.current?.requestFullscreen?.().catch(() => {});
-        setFullscreen(true);
+      if (!getFullscreenElement(doc)) {
+        const ok = await requestElementFullscreen(
+          containerRef.current as unknown as WebKitFullscreenElementLike | null,
+          videoEl,
+        ).catch(() => false);
+        if (ok) setFullscreen(true);
       } else {
-        document.exitFullscreen?.().catch(() => {});
+        await exitElementFullscreen(doc, videoEl).catch(() => {});
         setFullscreen(false);
       }
     }
@@ -1264,6 +1411,10 @@ export function VideoPlayer({
         }}
         onPlay={() => {
           setPlaying(true);
+          setAutoplayBlocked(false);
+          if (videoRef.current && !videoRef.current.muted) {
+            setAutoplayMutedFallback(false);
+          }
           clearBuffering();
           scheduleHideControls(1600);
           api.updateOsMedia(target.title, target.epLabel, true);
@@ -1711,9 +1862,43 @@ export function VideoPlayer({
           </div>
         )}
 
+        {/* WKWebView autoplay muted-fallback pill — 1-click unmute */}
+        {autoplayMutedFallback && muted && !streamError && !autoplayBlocked && (
+          <button
+            type="button"
+            onClick={handleUnmuteFromAutoplay}
+            className="btn-press absolute top-20 left-1/2 -translate-x-1/2 z-30 h-9 px-4 rounded-full bg-[#111116]/92 hover:bg-[#1a1a22] border border-white/[0.16] text-[#f4f4f6] text-[12.5px] font-medium inline-flex items-center gap-2 cursor-pointer shadow-xl"
+          >
+            <VolumeX className="h-3.5 w-3.5 text-[#e5a93b]" />
+            <span>Muted for autoplay · Click to unmute</span>
+          </button>
+        )}
+
+        {/* WKWebView autoplay blocked overlay — single click initiates playback with audio */}
+        {autoplayBlocked && !playing && !streamError && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/45">
+            <button
+              type="button"
+              onClick={() => {
+                setAutoplayBlocked(false);
+                const v = videoRef.current;
+                if (v) {
+                  v.muted = muted;
+                  v.play().catch(() => {});
+                }
+              }}
+              className="btn-press h-16 w-16 rounded-full bg-[#f4f4f6] hover:bg-white text-[#08080a] flex items-center justify-center shadow-2xl cursor-pointer"
+              aria-label="Start playback"
+              title="Click to play"
+            >
+              <Play className="h-7 w-7 fill-current translate-x-[2px]" />
+            </button>
+          </div>
+        )}
+
         {/* Top OSD Bar (always mounted, GPU-pinned) */}
         <div
-          data-tauri-drag-region={miniMode ? true : undefined}
+          data-tauri-drag-region={miniMode || (isMac && !fullscreen) ? true : undefined}
           onMouseEnter={() => {
             controlsHoverRef.current = true;
             if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
@@ -1722,7 +1907,9 @@ export function VideoPlayer({
             controlsHoverRef.current = false;
             if (playing) scheduleHideControls();
           }}
-          className={`player-osd-layer absolute top-0 inset-x-0 z-20 px-6 pt-5 pb-12 bg-gradient-to-b from-black/80 via-black/35 to-transparent flex items-center justify-between gap-4 ${
+          className={`player-osd-layer absolute top-0 inset-x-0 z-20 ${
+            isMac && !fullscreen ? "pl-[88px] pr-6 pt-4" : "px-6 pt-5"
+          } pb-12 bg-gradient-to-b from-black/80 via-black/35 to-transparent flex items-center justify-between gap-4 ${
             showTopBar ? "player-osd-visible" : "player-osd-hidden-top"
           }`}
         >
@@ -1812,14 +1999,19 @@ export function VideoPlayer({
               type="button"
               onClick={toggleMiniMode}
               className={`btn-press h-8 px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
-                miniMode
+                miniMode || nativePip
                   ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
                   : "bg-[#14141a]/90 hover:bg-[#1f1f28] border border-white/[0.1] text-[#f4f4f6]"
               }`}
-              title="Always-on-top Mini-Player (P)"
+              title={
+                isMac
+                  ? "Picture-in-Picture / Mini-Player (P)"
+                  : "Always-on-top Mini-Player (P)"
+              }
             >
               <PictureInPicture2 className="h-3.5 w-3.5" />
               {miniMode && <span>Expand</span>}
+              {!miniMode && nativePip && <span>PiP</span>}
             </button>
           </div>
         </div>

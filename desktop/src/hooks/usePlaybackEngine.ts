@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
-import { cleanTrackLabel, matchesLanguage } from "@mirror/client";
+import {
+  attemptVideoAutoplay,
+  cleanTrackLabel,
+  hasMseH264Support,
+  matchesLanguage,
+  type AutoplayOutcome,
+} from "@mirror/client";
 import { api } from "../api";
 import type { ActivePlaybackTarget, AppSettings, PlaybackSession } from "../types";
 
@@ -222,6 +228,7 @@ export interface UsePlaybackEngineParams {
   onStreamError: (msg: string | null) => void;
   onClearExternalSub: () => void;
   onNeedOtp: (resumeSec?: number) => void;
+  onAutoplayOutcome?: (outcome: AutoplayOutcome) => void;
 }
 
 export function usePlaybackEngine({
@@ -248,6 +255,7 @@ export function usePlaybackEngine({
   onStreamError,
   onClearExternalSub,
   onNeedOtp,
+  onAutoplayOutcome,
 }: UsePlaybackEngineParams) {
   const hlsRef = useRef<Hls | null>(null);
   const engineKindRef = useRef<PlaybackEngineKind>("hls.js");
@@ -319,6 +327,16 @@ export function usePlaybackEngine({
     const preferredSub =
       target.trackPref?.subLang ?? settings.defaultSubLang ?? "off";
 
+    const startAutoplay = () => {
+      attemptVideoAutoplay(video)
+        .then((outcome) => {
+          if (!disposed) {
+            onAutoplayOutcome?.(outcome);
+          }
+        })
+        .catch(() => {});
+    };
+
     const mountOffline = () => {
       engineKindRef.current = "offline";
       const onMeta = () => {
@@ -336,7 +354,7 @@ export function usePlaybackEngine({
 
       video.src = `${proxyBaseUrl}/offline/${target.offlineDownloadId}`;
       video.load();
-      video.play().catch(() => {});
+      startAutoplay();
     };
 
     const mountHlsJs = (hlsUrl: string) => {
@@ -375,7 +393,7 @@ export function usePlaybackEngine({
           })),
         );
         setActiveLevel(-1);
-        video.play().catch(() => {});
+        startAutoplay();
       });
 
       hls.on(Hls.Events.FRAG_LOADED, () => {
@@ -474,7 +492,7 @@ export function usePlaybackEngine({
             if (disposed) return;
             hls.loadSource(fresh.proxyMasterUrl);
             video.currentTime = resumeAt;
-            video.play().catch(() => {});
+            startAutoplay();
             if (video.readyState < 2 && !fatalErrorShown) {
               armStallTimer(18_000);
             }
@@ -611,7 +629,7 @@ export function usePlaybackEngine({
                 pendingSeekSec = resumeAt;
                 video.src = activeMasterUrl;
                 video.load();
-                video.play().catch(() => {});
+                startAutoplay();
                 armStallTimer(18_000);
                 return;
               } catch (e) {
@@ -668,7 +686,7 @@ export function usePlaybackEngine({
       video.src = activeMasterUrl;
       video.load();
       armStallTimer(18_000);
-      video.play().catch(() => {});
+      startAutoplay();
     };
 
     const mountSource = (hlsUrl: string) => {
@@ -689,10 +707,7 @@ export function usePlaybackEngine({
         return;
       }
 
-      const mseOk =
-        Hls.isSupported() &&
-        typeof MediaSource !== "undefined" &&
-        MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"');
+      const mseOk = Hls.isSupported() && hasMseH264Support();
 
       if (mseOk) {
         mountHlsJs(hlsUrl);

@@ -1,4 +1,7 @@
+import { useState } from "react";
 import {
+  Check,
+  Copy,
   Download,
   HardDrive,
   KeyRound,
@@ -7,6 +10,7 @@ import {
   Play,
   RefreshCw,
   RotateCw,
+  Terminal,
   Trash2,
   WifiOff,
   XCircle,
@@ -28,8 +32,11 @@ interface DownloadsViewProps {
   proxyBaseUrl: string;
   ffmpegAvailable: boolean;
   canAutoInstallFfmpeg: boolean;
+  platform?: string;
   depProgress: DepInstallProgress | null;
   onInstallFfmpeg: () => void;
+  onRecheckDeps?: () => void;
+  onToast?: (msg: string) => void;
   isOffline: boolean;
   checkingOnline: boolean;
   onRetryOnline: () => void;
@@ -68,8 +75,11 @@ export function DownloadsView({
   proxyBaseUrl,
   ffmpegAvailable,
   canAutoInstallFfmpeg,
+  platform,
   depProgress,
   onInstallFfmpeg,
+  onRecheckDeps,
+  onToast,
   isOffline,
   checkingOnline,
   onRetryOnline,
@@ -80,7 +90,20 @@ export function DownloadsView({
   onDelete,
   onOpenOtp,
 }: DownloadsViewProps) {
+  const [copiedBrew, setCopiedBrew] = useState(false);
+  const isMac = platform === "macos";
   const otpPausedCount = downloads.filter(downloadNeedsOtp).length;
+
+  const handleCopyBrew = async () => {
+    try {
+      await navigator.clipboard.writeText("brew install ffmpeg");
+      setCopiedBrew(true);
+      onToast?.("Copied: brew install ffmpeg");
+      setTimeout(() => setCopiedBrew(false), 1800);
+    } catch {
+      onToast?.("Run `brew install ffmpeg` in Terminal");
+    }
+  };
   const activeQueue = downloads.filter(
     (d) => d.status === "queued" || d.status === "downloading" || d.status === "paused",
   );
@@ -139,7 +162,10 @@ export function DownloadsView({
 
   return (
     <div className="h-full overflow-y-auto px-8 py-6 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div
+        data-tauri-drag-region={isMac ? true : undefined}
+        className="flex flex-wrap items-center justify-between gap-4"
+      >
         <div className="flex items-baseline gap-2.5">
           <h1 className="font-display text-[22px] font-semibold text-[#f4f4f6]">
             Downloads
@@ -168,6 +194,35 @@ export function DownloadsView({
                   : "Install ffmpeg"}
               </span>
             </button>
+          ) : isMac ? (
+            <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25">
+              <Terminal className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+              <code className="font-mono-num text-[12px] text-amber-100 select-all">
+                brew install ffmpeg
+              </code>
+              <button
+                type="button"
+                onClick={handleCopyBrew}
+                className="btn-press h-6.5 px-2 rounded bg-white/[0.1] hover:bg-white/[0.18] text-[#f4f4f6] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+              >
+                {copiedBrew ? (
+                  <Check className="h-3 w-3 text-emerald-300" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+                <span>{copiedBrew ? "Copied" : "Copy"}</span>
+              </button>
+              {onRecheckDeps && (
+                <button
+                  type="button"
+                  onClick={onRecheckDeps}
+                  className="btn-press h-6.5 px-2 rounded bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Recheck</span>
+                </button>
+              )}
+            </div>
           ) : (
             <span className="text-[12px] px-2.5 py-1 rounded-md bg-amber-500/15 border border-amber-500/25 text-amber-200">
               Install ffmpeg on PATH to enable offline downloads

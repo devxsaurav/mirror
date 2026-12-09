@@ -12,6 +12,10 @@ const FILTERS: { id: "all" | Ott; label: string; short: string }[] = [
   { id: "hs", label: "Hotstar", short: "HS" },
 ];
 
+const IS_MAC =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
 const RECENT_STORAGE_KEY = "mirror.recentSearches";
 const MAX_RECENT = 6;
 
@@ -114,7 +118,10 @@ export function SearchView({
   return (
     <div className="h-full overflow-y-auto px-8 py-6 space-y-6">
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+        <div
+          data-tauri-drag-region={IS_MAC ? true : undefined}
+          className="flex flex-wrap items-center justify-between gap-4"
+        >
           <div className="flex items-baseline gap-2.5">
             <h1 className="font-display text-[22px] font-semibold text-[#f3f2ee]">
               Search
