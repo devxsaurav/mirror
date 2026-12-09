@@ -1,5 +1,6 @@
 //! Platform-neutral update checking, semver parsing, manifest parsing, and asset selection.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -106,6 +107,8 @@ struct ManifestClientRelease {
     published_at: Option<String>,
     #[serde(default)]
     assets: Vec<ManifestAsset>,
+    #[serde(default)]
+    platforms: HashMap<String, ManifestAsset>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -209,7 +212,30 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
     }
 }
 
+pub fn platform_manifest_keys(os: &str, arch: &str) -> Vec<String> {
+    match os {
+        "macos" => match arch {
+            "aarch64" => vec!["darwin-aarch64".into(), "darwin-universal".into()],
+            "x86_64" => vec!["darwin-x86_64".into(), "darwin-universal".into()],
+            other if !other.is_empty() => {
+                vec![format!("darwin-{other}"), "darwin-universal".into()]
+            }
+            _ => vec!["darwin-universal".into()],
+        },
+        "windows" => match arch {
+            "aarch64" => vec!["windows-aarch64".into(), "windows-x86_64".into()],
+            other if !other.is_empty() => vec![format!("windows-{other}")],
+            _ => Vec::new(),
+        },
+        "linux" if !arch.is_empty() => vec![format!("linux-{arch}")],
+        _ => Vec::new(),
+    }
+}
+
 pub fn asset_arch_matches(name_lower: &str, arch: &str) -> bool {
+    if name_lower.contains("universal") {
+        return true;
+    }
     let is_arm = name_lower.contains("arm64") || name_lower.contains("aarch64");
     let is_x64 =
         name_lower.contains("x86_64") || name_lower.contains("amd64") || name_lower.contains("x64");
@@ -248,7 +274,7 @@ pub fn select_asset_for_platform(
             LinuxInstallKind::SystemPackage => &[".deb", ".rpm", ".appimage", ".tar.gz"],
         },
         "windows" => &["-setup.exe", ".exe", ".msi", ".zip"],
-        "macos" => &[".dmg", ".app.tar.gz"],
+        "macos" => &[".app.tar.gz", ".dmg"],
         _ => &[],
     };
 
@@ -283,6 +309,7 @@ pub fn can_install_in_place_for(
             LinuxInstallKind::SystemPackage => false,
         },
         "windows" => lower.ends_with(".exe"),
+        "macos" => lower.ends_with(".app.tar.gz"),
         _ => false,
     }
 }
@@ -356,6 +383,30 @@ pub fn parse_manifest_into_update_info(
     };
     let latest_version = version_from_tag(&raw_version);
     parse_semver(&latest_version)?;
+    let mut merged_assets: Vec<GithubAsset> = Vec::new();
+    for key in platform_manifest_keys(os, arch) {
+        if let Some(pa) = entry.platforms.get(&key) {
+            if !pa.name.trim().is_empty()
+                && !pa.url.trim().is_empty()
+                && !merged_assets.iter().any(|a| a.name == pa.name)
+            {
+                merged_assets.push(GithubAsset {
+                    name: pa.name.clone(),
+                    browser_download_url: pa.url.clone(),
+                    size: pa.size,
+                });
+            }
+        }
+    }
+    for a in entry.assets {
+        if !merged_assets.iter().any(|existing| existing.name == a.name) {
+            merged_assets.push(GithubAsset {
+                name: a.name,
+                browser_download_url: a.url,
+                size: a.size,
+            });
+        }
+    }
     let release = GithubRelease {
         tag_name: latest_version,
         name: entry.release_name,
@@ -364,15 +415,7 @@ pub fn parse_manifest_into_update_info(
         published_at: entry.published_at,
         draft: false,
         prerelease: false,
-        assets: entry
-            .assets
-            .into_iter()
-            .map(|a| GithubAsset {
-                name: a.name,
-                browser_download_url: a.url,
-                size: a.size,
-            })
-            .collect(),
+        assets: merged_assets,
     };
     Some(parse_release_into_update_info(
         release,
@@ -735,5 +778,122 @@ mod tests {
         .unwrap();
         assert!(!linux.update_available);
         assert!(linux.asset_name.is_none());
+    }
+
+    #[test]
+    fn test_platform_manifest_keys() {
+        assert_eq!(
+            platform_manifest_keys("macos", "aarch64"),
+            vec!["darwin-aarch64", "darwin-universal"]
+        );
+        assert_eq!(
+            platform_manifest_keys("macos", "x86_64"),
+            vec!["darwin-x86_64", "darwin-universal"]
+        );
+        assert_eq!(
+            platform_manifest_keys("windows", "x86_64"),
+            vec!["windows-x86_64"]
+        );
+        assert_eq!(
+            platform_manifest_keys("linux", "x86_64"),
+            vec!["linux-x86_64"]
+        );
+    }
+
+    #[test]
+    fn test_select_asset_and_in_place_for_macos() {
+        let assets = vec![
+            GithubAsset {
+                name: "Mirror_0.3.4_universal.dmg".into(),
+                browser_download_url: "https://example.com/Mirror_0.3.4_universal.dmg".into(),
+                size: 40_000_000,
+            },
+            GithubAsset {
+                name: "Mirror_0.3.4_universal.app.tar.gz".into(),
+                browser_download_url: "https://example.com/Mirror_0.3.4_universal.app.tar.gz"
+                    .into(),
+                size: 38_000_000,
+            },
+            GithubAsset {
+                name: "Mirror_0.3.4_x64-setup.exe".into(),
+                browser_download_url: "https://example.com/setup.exe".into(),
+                size: 35_000_000,
+            },
+        ];
+
+        for arch in ["aarch64", "x86_64"] {
+            let selected =
+                select_asset_for_platform(&assets, "macos", arch, LinuxInstallKind::SystemPackage)
+                    .unwrap();
+            assert_eq!(selected.name, "Mirror_0.3.4_universal.app.tar.gz");
+            assert!(can_install_in_place_for(
+                "macos",
+                LinuxInstallKind::SystemPackage,
+                Some(&selected.name)
+            ));
+        }
+
+        // Fallback to DMG when .app.tar.gz is absent (manual mode, not in-place)
+        let dmg_only = vec![assets[0].clone()];
+        let dmg =
+            select_asset_for_platform(&dmg_only, "macos", "aarch64", LinuxInstallKind::SystemPackage)
+                .unwrap();
+        assert_eq!(dmg.name, "Mirror_0.3.4_universal.dmg");
+        assert!(!can_install_in_place_for(
+            "macos",
+            LinuxInstallKind::SystemPackage,
+            Some(&dmg.name)
+        ));
+    }
+
+    #[test]
+    fn test_manifest_parsing_macos_platforms_map() {
+        let json = r#"{
+            "schemaVersion": 1,
+            "clients": {
+                "desktop": {
+                    "version": "0.3.4",
+                    "tag": "desktop-v0.3.4",
+                    "releaseName": "Mirror Desktop v0.3.4",
+                    "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/desktop-v0.3.4",
+                    "assets": [
+                        {
+                            "name": "Mirror_0.3.4_universal.dmg",
+                            "url": "https://example.com/Mirror_0.3.4_universal.dmg",
+                            "size": 40000000
+                        }
+                    ],
+                    "platforms": {
+                        "darwin-aarch64": {
+                            "name": "Mirror_0.3.4_universal.app.tar.gz",
+                            "url": "https://example.com/Mirror_0.3.4_universal.app.tar.gz",
+                            "size": 38000000
+                        },
+                        "darwin-x86_64": {
+                            "name": "Mirror_0.3.4_universal.app.tar.gz",
+                            "url": "https://example.com/Mirror_0.3.4_universal.app.tar.gz",
+                            "size": 38000000
+                        }
+                    }
+                }
+            }
+        }"#;
+
+        for arch in ["aarch64", "x86_64"] {
+            let info = parse_manifest_into_update_info(
+                json,
+                "0.3.3",
+                "macos",
+                arch,
+                LinuxInstallKind::SystemPackage,
+            )
+            .unwrap();
+            assert!(info.update_available);
+            assert_eq!(
+                info.asset_name.as_deref(),
+                Some("Mirror_0.3.4_universal.app.tar.gz")
+            );
+            assert!(info.can_install_in_place);
+        }
     }
 }
