@@ -1,0 +1,294 @@
+/* Shared Mirror design tokens, surface primitives, and motion keyframes */
+
+:root {
+  --canvas: #08080a;
+  --rail: #0b0b0e;
+  --surface-1: #111115;
+  --surface-2: #17171d;
+  --surface-3: #202028;
+  --surface-inset: #060608;
+  --hairline: rgba(255, 255, 255, 0.065);
+  --hairline-strong: rgba(255, 255, 255, 0.14);
+  --ink-primary: #f4f4f6;
+  --ink-secondary: #9b9ba8;
+  /* Passes WCAG 2.1 AA >= 4.5:1 across Canvas (5.36:1), Surface 1 (5.04:1), and Surface 2 (4.78:1) */
+  --ink-muted: #838391;
+  --accent: #e5a93b;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --sub-size: 24px;
+  --sub-color: #ffffff;
+  --sub-bg: rgba(8, 8, 10, 0.72);
+}
+
+.font-display {
+  font-family: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  letter-spacing: -0.032em;
+  text-wrap: balance;
+}
+
+.font-mono-num {
+  font-family: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tactile press feedback — GPU-composited only */
+.btn-press {
+  transition:
+    transform 120ms var(--ease-out),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+.btn-press:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+/* Isolated GPU card hover system */
+.card-tile {
+  contain: layout style paint;
+  transform: translate3d(0, 0, 0);
+  transition: border-color 160ms var(--ease-out);
+}
+
+.card-overlay {
+  opacity: 0;
+  transform: translate3d(0, 0, 0);
+  will-change: opacity;
+  transition: opacity 160ms var(--ease-out);
+}
+
+.card-overlay-pill {
+  transform: translate3d(0, 4px, 0) scale(0.94);
+  transition: transform 180ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .card-tile:hover {
+    border-color: rgba(255, 255, 255, 0.22);
+  }
+  .card-tile:hover .card-overlay {
+    opacity: 1;
+  }
+  .card-tile:hover .card-overlay-pill {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.card-tile:focus-within .card-overlay {
+  opacity: 1;
+}
+.card-tile:focus-within .card-overlay-pill {
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+/* Floating & recessed surface primitives */
+.surface-bar {
+  background: rgba(8, 8, 10, 0.94);
+}
+
+.surface-popover {
+  background: #131318;
+  border: 1px solid rgba(255, 255, 255, 0.105);
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+
+.input-shell {
+  background: #07070b;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  transition:
+    border-color 150ms var(--ease-out),
+    background-color 150ms var(--ease-out),
+    box-shadow 180ms var(--ease-out);
+}
+.input-shell:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.input-shell:focus-within {
+  background: #0a0a0f;
+  border-color: rgba(243, 242, 238, 0.28);
+  box-shadow: 0 0 0 3px rgba(243, 242, 238, 0.055);
+}
+
+@keyframes shimmerSlide {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  background: #111116;
+}
+.skeleton-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.038) 50%,
+    transparent 100%
+  );
+  animation: shimmerSlide 1.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes viewIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.animate-view {
+  animation: viewIn 180ms var(--ease-out) both;
+}
+
+@keyframes backdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.animate-backdrop {
+  animation: backdropIn 140ms ease-out both;
+}
+
+@keyframes paletteIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+.animate-palette {
+  animation: paletteIn 150ms var(--ease-out) both;
+  overscroll-behavior: contain;
+}
+
+@keyframes heroImgIn {
+  from {
+    opacity: 0.45;
+    transform: scale(1.018);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.animate-hero-img {
+  animation: heroImgIn 360ms var(--ease-out) both;
+  will-change: opacity, transform;
+}
+
+@keyframes heroCopyIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.animate-hero-copy {
+  animation: heroCopyIn 240ms var(--ease-out) both;
+}
+
+@keyframes popoverIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+.animate-popover {
+  animation: popoverIn 140ms var(--ease-out) both;
+}
+
+@keyframes modalIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.animate-modal {
+  animation: modalIn 160ms var(--ease-out) both;
+  overscroll-behavior: contain;
+}
+
+@keyframes drawerIn {
+  from {
+    opacity: 0.65;
+    transform: translate3d(24px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.animate-drawer {
+  animation: drawerIn 180ms var(--ease-out) both;
+  overscroll-behavior: contain;
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translate3d(-50%, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+.animate-toast {
+  animation: toastIn 180ms var(--ease-out) both;
+}
+
+@keyframes splashSweep {
+  0% {
+    transform: translate3d(-110%, 0, 0);
+  }
+  100% {
+    transform: translate3d(220%, 0, 0);
+  }
+}
+.splash-bar {
+  animation: splashSweep 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
