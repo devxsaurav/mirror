@@ -163,13 +163,22 @@ pub fn progress_fraction_ms(position_ms: i64, duration_ms: i64) -> f64 {
     ((position_ms as f64) / (duration_ms as f64)).clamp(0.0, 1.0)
 }
 
+/// Fraction threshold (94%) matching Android `TrackLogic.isCompleted`.
+pub const COMPLETED_FRACTION_THRESHOLD: f64 = 0.94;
+/// Minimum video duration (3 minutes) for the final-window completion rule.
+pub const COMPLETED_LONG_VIDEO_MIN_MS: i64 = 180_000;
+/// Final window (30 seconds) considered completed for videos longer than 3 minutes.
+pub const COMPLETED_FINAL_WINDOW_MS: i64 = 30_000;
+
 /// Consider a title watched/completed once past 94% or within the final 30s of a video > 3 minutes.
 pub fn is_completed_ms(position_ms: i64, duration_ms: i64) -> bool {
     if duration_ms <= 0 {
         return false;
     }
     let frac = (position_ms as f64) / (duration_ms as f64);
-    frac >= 0.94 || (duration_ms > 180_000 && (duration_ms - position_ms) <= 30_000)
+    frac >= COMPLETED_FRACTION_THRESHOLD
+        || (duration_ms > COMPLETED_LONG_VIDEO_MIN_MS
+            && (duration_ms - position_ms) <= COMPLETED_FINAL_WINDOW_MS)
 }
 
 /// Normalizes letterboxed cinema aspect ratios (e.g. `1920x816 -> 1080`) and portrait streams

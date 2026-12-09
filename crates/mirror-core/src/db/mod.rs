@@ -83,6 +83,13 @@ impl WatchProgress {
             0
         }
     }
+
+    /// Returns true when this progress row belongs to a series episode rather than a movie.
+    pub fn is_series(&self) -> bool {
+        !self.season_id.trim().is_empty()
+            || !self.ep_label.trim().is_empty()
+            || (!self.title_id.trim().is_empty() && self.content_id != self.title_id)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -566,13 +573,41 @@ impl AppDb {
                 duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE watch_progress.duration_ms END,
                 completed = excluded.completed,
                 updated_at = excluded.updated_at,
-                next_content_id = CASE WHEN excluded.next_content_id != '' THEN excluded.next_content_id ELSE watch_progress.next_content_id END,
-                next_season_id = CASE WHEN excluded.next_season_id != '' THEN excluded.next_season_id ELSE watch_progress.next_season_id END,
-                next_season_num = CASE WHEN excluded.next_season_num > 0 THEN excluded.next_season_num ELSE watch_progress.next_season_num END,
-                next_episode_num = CASE WHEN excluded.next_episode_num > 0 THEN excluded.next_episode_num ELSE watch_progress.next_episode_num END,
-                next_episode_title = CASE WHEN excluded.next_episode_title != '' THEN excluded.next_episode_title ELSE watch_progress.next_episode_title END,
-                next_still_url = CASE WHEN excluded.next_still_url != '' THEN excluded.next_still_url ELSE watch_progress.next_still_url END,
-                series_finished = CASE WHEN excluded.series_finished != 0 THEN 1 ELSE watch_progress.series_finished END",
+                next_content_id = CASE
+                    WHEN excluded.completed = 0 THEN ''
+                    WHEN excluded.next_content_id != '' THEN excluded.next_content_id
+                    ELSE watch_progress.next_content_id
+                END,
+                next_season_id = CASE
+                    WHEN excluded.completed = 0 THEN ''
+                    WHEN excluded.next_season_id != '' THEN excluded.next_season_id
+                    ELSE watch_progress.next_season_id
+                END,
+                next_season_num = CASE
+                    WHEN excluded.completed = 0 THEN 0
+                    WHEN excluded.next_season_num > 0 THEN excluded.next_season_num
+                    ELSE watch_progress.next_season_num
+                END,
+                next_episode_num = CASE
+                    WHEN excluded.completed = 0 THEN 0
+                    WHEN excluded.next_episode_num > 0 THEN excluded.next_episode_num
+                    ELSE watch_progress.next_episode_num
+                END,
+                next_episode_title = CASE
+                    WHEN excluded.completed = 0 THEN ''
+                    WHEN excluded.next_episode_title != '' THEN excluded.next_episode_title
+                    ELSE watch_progress.next_episode_title
+                END,
+                next_still_url = CASE
+                    WHEN excluded.completed = 0 THEN ''
+                    WHEN excluded.next_still_url != '' THEN excluded.next_still_url
+                    ELSE watch_progress.next_still_url
+                END,
+                series_finished = CASE
+                    WHEN excluded.completed = 0 THEN 0
+                    WHEN excluded.series_finished != 0 THEN 1
+                    ELSE watch_progress.series_finished
+                END",
             params![
                 item.ott,
                 item.content_id,
@@ -652,8 +687,31 @@ impl AppDb {
         Ok(())
     }
 
+    /// Fetches a single watch progress row by `(ott, content_id)`.
+    pub fn get_progress(
+        &self,
+        ott: &str,
+        content_id: &str,
+    ) -> Result<Option<WatchProgress>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let row = conn
+            .query_row(
+                "SELECT ott, content_id, title_id, season_id, title, ep_label, ep_title,
+                        poster, backdrop, position_sec, duration_sec, position_ms, duration_ms,
+                        completed, updated_at,
+                        next_content_id, next_season_id, next_season_num, next_episode_num,
+                        next_episode_title, next_still_url, series_finished
+                 FROM watch_progress
+                 WHERE ott = ?1 AND content_id = ?2",
+                params![ott, content_id],
+                row_to_progress,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     /// Returns the most recent unfinished item (or completed episode with a persisted Up Next
-    /// target) per `(ott, title_id)`.
+    /// target) per `(ott, title_id)` using the shared resume visibility rules.
     pub fn continue_watching(&self, limit: usize) -> Result<Vec<WatchProgress>, DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
         let mut stmt = conn.prepare(
@@ -674,14 +732,7 @@ impl AppDb {
             if !seen.insert(key) {
                 continue;
             }
-            let pos_ms = row.resolved_position_ms();
-            let dur_ms = row.resolved_duration_ms();
-            let is_up_next_queued = pos_ms == 0 && dur_ms == 0 && !row.ep_label.is_empty();
-            let has_persisted_next =
-                row.completed && !row.series_finished && !row.next_content_id.trim().is_empty();
-            let visible =
-                (!row.completed && (pos_ms >= 5_000 || is_up_next_queued)) || has_persisted_next;
-            if visible {
+            if crate::resume::is_progress_continue_watching_visible(&row) {
                 out.push(row);
                 if out.len() >= limit {
                     break;
@@ -1315,13 +1366,41 @@ impl AppDb {
                 duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE watch_progress.duration_ms END,
                 completed = excluded.completed,
                 updated_at = excluded.updated_at,
-                next_content_id = CASE WHEN excluded.next_content_id != '' THEN excluded.next_content_id ELSE watch_progress.next_content_id END,
-                next_season_id = CASE WHEN excluded.next_season_id != '' THEN excluded.next_season_id ELSE watch_progress.next_season_id END,
-                next_season_num = CASE WHEN excluded.next_season_num > 0 THEN excluded.next_season_num ELSE watch_progress.next_season_num END,
-                next_episode_num = CASE WHEN excluded.next_episode_num > 0 THEN excluded.next_episode_num ELSE watch_progress.next_episode_num END,
-                next_episode_title = CASE WHEN excluded.next_episode_title != '' THEN excluded.next_episode_title ELSE watch_progress.next_episode_title END,
-                next_still_url = CASE WHEN excluded.next_still_url != '' THEN excluded.next_still_url ELSE watch_progress.next_still_url END,
-                series_finished = CASE WHEN excluded.series_finished != 0 THEN 1 ELSE watch_progress.series_finished END",
+                next_content_id = CASE
+                    WHEN excluded.completed = 0 THEN ''
+                    WHEN excluded.next_content_id != '' THEN excluded.next_content_id
+                    ELSE watch_progress.next_content_id
+                END,
+                next_season_id = CASE
+                    WHEN excluded.completed = 0 THEN ''
+                    WHEN excluded.next_season_id != '' THEN excluded.next_season_id
+                    ELSE watch_progress.next_season_id
+                END,
+                next_season_num = CASE
+                    WHEN excluded.completed = 0 THEN 0
+                    WHEN excluded.next_season_num > 0 THEN excluded.next_season_num
+                    ELSE watch_progress.next_season_num
+                END,
+                next_episode_num = CASE
+                    WHEN excluded.completed = 0 THEN 0
+                    WHEN excluded.next_episode_num > 0 THEN excluded.next_episode_num
+                    ELSE watch_progress.next_episode_num
+                END,
+                next_episode_title = CASE
+                    WHEN excluded.completed = 0 THEN ''
+                    WHEN excluded.next_episode_title != '' THEN excluded.next_episode_title
+                    ELSE watch_progress.next_episode_title
+                END,
+                next_still_url = CASE
+                    WHEN excluded.completed = 0 THEN ''
+                    WHEN excluded.next_still_url != '' THEN excluded.next_still_url
+                    ELSE watch_progress.next_still_url
+                END,
+                series_finished = CASE
+                    WHEN excluded.completed = 0 THEN 0
+                    WHEN excluded.series_finished != 0 THEN 1
+                    ELSE watch_progress.series_finished
+                END",
             params![
                 item.ott,
                 item.content_id,

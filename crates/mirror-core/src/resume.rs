@@ -2,12 +2,104 @@
 //! visibility semantics (ported from Android `WatchProgressLogic.kt` and
 //! `PlaybackResumeResolver.kt`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::netmirror::{Episode, NetMirrorClient, Ott, Season};
+use crate::db::{AppDb, DbError, WatchProgress};
+use crate::events::{emit_typed, EventSink};
+use crate::netmirror::{
+    Episode, EpisodePage, NetMirrorClient, NetMirrorError, Ott, Season, TitleDetail,
+};
 use crate::tracks::{format_time_ms, is_completed_ms};
+
+/// Event emitted when background Up Next / series-finished resolution updates watch progress.
+pub const EVENT_PROGRESS_UPDATED: &str = "progress-updated";
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Minimal episode/catalog source abstraction so Up Next resolution works with
+/// both the live `NetMirrorClient` and deterministic in-memory mocks in tests.
+pub trait EpisodeCatalogSource: Send + Sync {
+    fn fetch_title<'a>(
+        &'a self,
+        ott: Ott,
+        title_id: &'a str,
+    ) -> BoxFuture<'a, Result<TitleDetail, NetMirrorError>>;
+
+    fn fetch_season<'a>(
+        &'a self,
+        ott: Ott,
+        season_id: &'a str,
+        page: i32,
+    ) -> BoxFuture<'a, Result<EpisodePage, NetMirrorError>>;
+}
+
+impl EpisodeCatalogSource for NetMirrorClient {
+    fn fetch_title<'a>(
+        &'a self,
+        ott: Ott,
+        title_id: &'a str,
+    ) -> BoxFuture<'a, Result<TitleDetail, NetMirrorError>> {
+        Box::pin(self.title(ott, title_id))
+    }
+
+    fn fetch_season<'a>(
+        &'a self,
+        ott: Ott,
+        season_id: &'a str,
+        page: i32,
+    ) -> BoxFuture<'a, Result<EpisodePage, NetMirrorError>> {
+        Box::pin(self.season(ott, season_id, page))
+    }
+}
+
+/// Catalog source that consults SQLite's `catalog_cache` before hitting `NetMirrorClient`.
+pub struct CachedEpisodeSource {
+    client: Arc<NetMirrorClient>,
+    db: Arc<AppDb>,
+}
+
+impl CachedEpisodeSource {
+    pub fn new(client: Arc<NetMirrorClient>, db: Arc<AppDb>) -> Self {
+        Self { client, db }
+    }
+}
+
+impl EpisodeCatalogSource for CachedEpisodeSource {
+    fn fetch_title<'a>(
+        &'a self,
+        ott: Ott,
+        title_id: &'a str,
+    ) -> BoxFuture<'a, Result<TitleDetail, NetMirrorError>> {
+        Box::pin(async move {
+            let cache_key = format!("title:{}:{}", ott.as_str(), title_id);
+            if let Ok(Some(raw)) = self.db.get_catalog_cache(&cache_key) {
+                if let Ok(detail) = serde_json::from_str::<TitleDetail>(&raw) {
+                    return Ok(detail);
+                }
+            }
+            let fresh = self.client.title(ott, title_id).await?;
+            if let Ok(json) = serde_json::to_string(&fresh) {
+                let _ = self.db.set_catalog_cache(&cache_key, &json, 1800);
+            }
+            Ok(fresh)
+        })
+    }
+
+    fn fetch_season<'a>(
+        &'a self,
+        ott: Ott,
+        season_id: &'a str,
+        page: i32,
+    ) -> BoxFuture<'a, Result<EpisodePage, NetMirrorError>> {
+        Box::pin(self.client.season(ott, season_id, page))
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,6 +215,143 @@ pub struct ResolvedPlaybackTarget {
     pub start_position_ms: i64,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveResumeRequest {
+    pub ott: String,
+    pub title_id: String,
+    #[serde(default)]
+    pub is_restoring_instance: bool,
+    #[serde(default)]
+    pub is_offline: bool,
+    pub intent_target: PlaybackLaunchTarget,
+    #[serde(default)]
+    pub saved_state: Option<SavedPlaybackState>,
+    #[serde(default)]
+    pub fallback_still_url: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveSeriesCtaRequest {
+    pub ott: String,
+    pub title_id: String,
+    #[serde(default)]
+    pub selected_season: Option<Season>,
+    #[serde(default)]
+    pub episodes: Vec<Episode>,
+    #[serde(default)]
+    pub default_still_url: String,
+}
+
+fn season_num_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\bS(\d+)").expect("valid season regex"))
+}
+
+fn episode_num_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\bE(\d+)").expect("valid episode regex"))
+}
+
+/// Parses `(season_num, episode_num)` from labels like `"S2 E6"`, `"S2 · E6"`, `"S01E03"`, or `"E4"`.
+pub fn parse_ep_label_numbers(ep_label: &str) -> (i32, i32) {
+    let trimmed = ep_label.trim();
+    if trimmed.is_empty() {
+        return (0, 0);
+    }
+    let s_num = season_num_regex()
+        .captures(trimmed)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<i32>().ok())
+        .unwrap_or(0);
+    let e_num = episode_num_regex()
+        .captures(trimmed)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<i32>().ok())
+        .or_else(|| {
+            // Handle compact "S1E4" where E is not preceded by a word boundary
+            let lower = trimmed.to_ascii_lowercase();
+            let pos = lower.rfind('e')?;
+            let digits: String = lower[pos + 1..]
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect();
+            digits.parse::<i32>().ok()
+        })
+        .unwrap_or(0);
+    (s_num, e_num)
+}
+
+fn normalize_epoch_ms(ts: i64) -> i64 {
+    if ts <= 0 {
+        0
+    } else if ts < 10_000_000_000 {
+        ts.saturating_mul(1000)
+    } else {
+        ts
+    }
+}
+
+fn normalized_ms_for_completion(row: &WatchProgress) -> (i64, i64) {
+    let pos_ms = row.resolved_position_ms().max(0);
+    let dur_ms = row.resolved_duration_ms().max(0);
+    if row.completed && !is_completed_ms(pos_ms, dur_ms) {
+        let synthetic_dur = dur_ms.max(pos_ms).max(1_000);
+        (synthetic_dur, synthetic_dur)
+    } else {
+        (pos_ms, dur_ms)
+    }
+}
+
+/// Converts a SQLite `WatchProgress` row into a `WatchHistoryEntry` for `resume.rs` logic.
+pub fn watch_progress_to_history_entry(row: &WatchProgress) -> WatchHistoryEntry {
+    let (s_num, e_num) = parse_ep_label_numbers(&row.ep_label);
+    let (position_ms, duration_ms) = normalized_ms_for_completion(row);
+    WatchHistoryEntry {
+        ott: row.ott.clone(),
+        title_id: row.title_id.clone(),
+        title: row.title.clone(),
+        is_series: row.is_series(),
+        poster: row.poster.clone(),
+        backdrop: row.backdrop.clone(),
+        last_content_id: row.content_id.clone(),
+        last_season_id: row.season_id.clone(),
+        last_season_num: s_num,
+        last_episode_num: e_num,
+        last_episode_title: row.ep_title.clone(),
+        position_ms,
+        duration_ms,
+        updated_at: normalize_epoch_ms(row.updated_at),
+        next_content_id: row.next_content_id.clone(),
+        next_season_id: row.next_season_id.clone(),
+        next_season_num: row.next_season_num,
+        next_episode_num: row.next_episode_num,
+        next_episode_title: row.next_episode_title.clone(),
+        next_still_url: row.next_still_url.clone(),
+        series_finished: row.series_finished,
+    }
+}
+
+/// Converts a SQLite `WatchProgress` row into an `EpisodeProgressEntry`.
+pub fn watch_progress_to_episode_entry(row: &WatchProgress) -> EpisodeProgressEntry {
+    let (s_num, e_num) = parse_ep_label_numbers(&row.ep_label);
+    let (position_ms, duration_ms) = normalized_ms_for_completion(row);
+    EpisodeProgressEntry {
+        ott: row.ott.clone(),
+        title_id: row.title_id.clone(),
+        episode_id: row.content_id.clone(),
+        season_id: row.season_id.clone(),
+        season_num: s_num,
+        episode_num: e_num,
+        episode_title: row.ep_title.clone(),
+        still_url: row.backdrop.clone(),
+        position_ms,
+        duration_ms,
+        updated_at: normalize_epoch_ms(row.updated_at),
+    }
+}
+
 /// Determines whether a watch-history entry should appear in Continue Watching:
 /// - Movies remain visible until completed.
 /// - Series remain visible mid-episode AND after completing an episode (to surface "Up next"),
@@ -136,6 +365,27 @@ pub fn is_continue_watching_visible(entry: &WatchHistoryEntry) -> bool {
         return true;
     }
     !entry.series_finished
+}
+
+/// Applies the shared Continue Watching visibility rules to a SQLite `WatchProgress` row:
+/// - Completed movies are hidden.
+/// - Finished series (`series_finished`) are hidden.
+/// - Completed series episodes are visible only once a next episode has been resolved ("Up Next").
+/// - In-progress titles require at least 5s watched (or an explicitly queued Up Next row).
+pub fn is_progress_continue_watching_visible(row: &WatchProgress) -> bool {
+    let entry = watch_progress_to_history_entry(row);
+    if !is_continue_watching_visible(&entry) {
+        return false;
+    }
+    let pos_ms = row.resolved_position_ms().max(0);
+    let dur_ms = row.resolved_duration_ms().max(0);
+    let completed = row.completed || is_completed_ms(pos_ms, dur_ms);
+    if completed {
+        !row.next_content_id.trim().is_empty()
+    } else {
+        let is_up_next_queued = pos_ms == 0 && dur_ms == 0 && !row.ep_label.is_empty();
+        pos_ms >= 5_000 || is_up_next_queued
+    }
 }
 
 /// Finds the episode immediately following `current_content_id` / `current_episode_num`.
@@ -171,7 +421,29 @@ pub async fn resolve_next_episode_from_api(
     last_content_id: &str,
     last_episode_num: i32,
 ) -> NextEpisodeResolution {
-    let Ok(detail) = api.title(ott, title_id).await else {
+    resolve_next_episode_from_source(
+        api,
+        ott,
+        title_id,
+        last_season_id,
+        last_season_num,
+        last_content_id,
+        last_episode_num,
+    )
+    .await
+}
+
+/// Resolves the next episode using any `EpisodeCatalogSource` (live API or test mock).
+pub async fn resolve_next_episode_from_source(
+    source: &dyn EpisodeCatalogSource,
+    ott: Ott,
+    title_id: &str,
+    last_season_id: &str,
+    last_season_num: i32,
+    last_content_id: &str,
+    last_episode_num: i32,
+) -> NextEpisodeResolution {
+    let Ok(detail) = source.fetch_title(ott, title_id).await else {
         return NextEpisodeResolution::Unknown;
     };
     if detail.kind != "series" || detail.seasons.is_empty() {
@@ -211,13 +483,13 @@ pub async fn resolve_next_episode_from_api(
         if let Some(ep_page) = detail.episodes.clone() {
             ep_page
         } else {
-            let Ok(p) = api.season(ott, &current_season.id, 1).await else {
+            let Ok(p) = source.fetch_season(ott, &current_season.id, 1).await else {
                 return NextEpisodeResolution::Unknown;
             };
             p
         }
     } else {
-        let Ok(p) = api.season(ott, &current_season.id, 1).await else {
+        let Ok(p) = source.fetch_season(ott, &current_season.id, 1).await else {
             return NextEpisodeResolution::Unknown;
         };
         p
@@ -248,7 +520,10 @@ pub async fn resolve_next_episode_from_api(
         if pages_fetched >= 10 {
             return NextEpisodeResolution::Unknown;
         }
-        let Ok(page) = api.season(ott, &current_season.id, page_to_load).await else {
+        let Ok(page) = source
+            .fetch_season(ott, &current_season.id, page_to_load)
+            .await
+        else {
             return NextEpisodeResolution::Unknown;
         };
         if page.items.is_empty() {
@@ -267,13 +542,13 @@ pub async fn resolve_next_episode_from_api(
         if let Some(ep_page) = detail.episodes {
             ep_page
         } else {
-            let Ok(p) = api.season(ott, &next_season.id, 1).await else {
+            let Ok(p) = source.fetch_season(ott, &next_season.id, 1).await else {
                 return NextEpisodeResolution::Unknown;
             };
             p
         }
     } else {
-        let Ok(p) = api.season(ott, &next_season.id, 1).await else {
+        let Ok(p) = source.fetch_season(ott, &next_season.id, 1).await else {
             return NextEpisodeResolution::Unknown;
         };
         p
@@ -293,6 +568,130 @@ pub async fn resolve_next_episode_from_api(
         },
         queue: next_season_page.items,
     }
+}
+
+/// Returns true when a persisted progress row represents a completed series episode
+/// whose Up Next target (or `series_finished` state) has not yet been resolved.
+pub fn should_resolve_next_episode(row: &WatchProgress) -> bool {
+    if !row.is_series() || row.title_id.trim().is_empty() || row.content_id.trim().is_empty() {
+        return false;
+    }
+    let pos_ms = row.resolved_position_ms().max(0);
+    let dur_ms = row.resolved_duration_ms().max(0);
+    let completed = row.completed || is_completed_ms(pos_ms, dur_ms);
+    completed && row.next_content_id.trim().is_empty() && !row.series_finished
+}
+
+/// Resolves and persists the next episode (or `series_finished`) for a completed episode row.
+pub async fn resolve_and_persist_next_episode(
+    db: &AppDb,
+    source: &dyn EpisodeCatalogSource,
+    progress: &WatchProgress,
+) -> NextEpisodeResolution {
+    let Some(ott) = Ott::from_str_opt(&progress.ott) else {
+        return NextEpisodeResolution::Unknown;
+    };
+    let (season_num, episode_num) = parse_ep_label_numbers(&progress.ep_label);
+    let res = resolve_next_episode_from_source(
+        source,
+        ott,
+        &progress.title_id,
+        &progress.season_id,
+        season_num,
+        &progress.content_id,
+        episode_num,
+    )
+    .await;
+
+    // Guard against races where the episode was unmarked as watched while resolving
+    if let Ok(Some(current)) = db.get_progress(&progress.ott, &progress.content_id) {
+        let cur_completed = current.completed
+            || is_completed_ms(
+                current.resolved_position_ms().max(0),
+                current.resolved_duration_ms().max(0),
+            );
+        if !cur_completed {
+            return NextEpisodeResolution::Unknown;
+        }
+    }
+
+    match &res {
+        NextEpisodeResolution::Next { next, .. } => {
+            let _ = db.save_next_episode(&progress.ott, &progress.content_id, next);
+        }
+        NextEpisodeResolution::SeriesFinished => {
+            let _ = db.mark_series_finished(&progress.ott, &progress.content_id);
+        }
+        NextEpisodeResolution::Unknown => {}
+    }
+    res
+}
+
+/// Persists `progress` and awaits next-episode resolution when needed (useful in tests and
+/// synchronous workflows).
+pub async fn save_progress_and_resolve_next(
+    db: &AppDb,
+    source: &dyn EpisodeCatalogSource,
+    progress: &WatchProgress,
+) -> Result<Option<NextEpisodeResolution>, DbError> {
+    db.upsert_progress(progress)?;
+    let saved = db
+        .get_progress(&progress.ott, &progress.content_id)?
+        .unwrap_or_else(|| progress.clone());
+    if !should_resolve_next_episode(&saved) {
+        return Ok(None);
+    }
+    Ok(Some(
+        resolve_and_persist_next_episode(db, source, &saved).await,
+    ))
+}
+
+/// Persists `progress` synchronously and, if it is a completed series episode without a
+/// persisted Up Next target, spawns a deduplicated background task to resolve and save it.
+/// Returns `Ok(true)` when a background resolution task was spawned.
+pub fn save_progress_and_spawn_up_next<S: EpisodeCatalogSource + 'static>(
+    db: Arc<AppDb>,
+    source: Arc<S>,
+    inflight: Arc<Mutex<HashSet<String>>>,
+    events: Option<Arc<dyn EventSink>>,
+    progress: &WatchProgress,
+) -> Result<bool, DbError> {
+    db.upsert_progress(progress)?;
+    let saved = db
+        .get_progress(&progress.ott, &progress.content_id)?
+        .unwrap_or_else(|| progress.clone());
+    if !should_resolve_next_episode(&saved) {
+        return Ok(false);
+    }
+
+    let key = format!("{}:{}", saved.ott, saved.content_id);
+    if let Ok(mut guard) = inflight.lock() {
+        if !guard.insert(key.clone()) {
+            return Ok(false);
+        }
+    }
+
+    tokio::spawn(async move {
+        let res = resolve_and_persist_next_episode(&db, source.as_ref(), &saved).await;
+        if let Ok(mut guard) = inflight.lock() {
+            guard.remove(&key);
+        }
+        if !matches!(res, NextEpisodeResolution::Unknown) {
+            if let Some(sink) = events {
+                emit_typed(
+                    sink.as_ref(),
+                    EVENT_PROGRESS_UPDATED,
+                    &serde_json::json!({
+                        "ott": saved.ott,
+                        "titleId": saved.title_id,
+                        "contentId": saved.content_id,
+                    }),
+                );
+            }
+        }
+    });
+
+    Ok(true)
 }
 
 /// Loads all episode pages of `season_id` needed to include `target_episode_id` and its follower.
@@ -736,6 +1135,113 @@ pub fn resolve_downloaded_start_position_ms(
     }
 }
 
+/// Resolves the authoritative playback target and start position against SQLite progress.
+pub fn resolve_resume_target_from_db(
+    db: &AppDb,
+    req: &ResolveResumeRequest,
+) -> Result<ResolvedPlaybackTarget, DbError> {
+    let progress_map = db.title_progress(&req.ott, &req.title_id)?;
+    let latest_history = progress_map.values().max_by_key(|p| p.updated_at).map(|p| {
+        let mut h = watch_progress_to_history_entry(p);
+        if req.intent_target.is_series {
+            h.is_series = true;
+        }
+        h
+    });
+
+    let candidate_ep_id = if req.is_restoring_instance {
+        let saved_id = req
+            .saved_state
+            .as_ref()
+            .map(|s| s.content_id.trim())
+            .filter(|s| !s.is_empty());
+        let saved_at = req.saved_state.as_ref().map(|s| s.saved_at_ms).unwrap_or(0);
+        if req.intent_target.is_series {
+            if let Some(hist) = latest_history.as_ref() {
+                if !hist.last_content_id.trim().is_empty()
+                    && (saved_id.is_none() || hist.updated_at > saved_at)
+                {
+                    hist.last_content_id.as_str()
+                } else {
+                    saved_id.unwrap_or(&req.intent_target.content_id)
+                }
+            } else {
+                saved_id.unwrap_or(&req.intent_target.content_id)
+            }
+        } else {
+            saved_id.unwrap_or(&req.intent_target.content_id)
+        }
+    } else {
+        req.intent_target.content_id.as_str()
+    };
+
+    let episode_progress = progress_map
+        .get(candidate_ep_id)
+        .map(watch_progress_to_episode_entry);
+
+    let fallback_still = if req.fallback_still_url.trim().is_empty() {
+        req.intent_target.still_url.as_str()
+    } else {
+        req.fallback_still_url.as_str()
+    };
+
+    if req.is_offline && !req.is_restoring_instance {
+        let start_position_ms = resolve_downloaded_start_position_ms(
+            req.intent_target.is_series,
+            &req.intent_target.content_id,
+            latest_history.as_ref(),
+            episode_progress.as_ref(),
+        );
+        return Ok(ResolvedPlaybackTarget {
+            content_id: req.intent_target.content_id.clone(),
+            season_id: req.intent_target.season_id.clone(),
+            season_num: req.intent_target.season_num,
+            episode_num: req.intent_target.episode_num,
+            episode_title: req.intent_target.episode_title.clone(),
+            still_url: if req.intent_target.still_url.trim().is_empty() {
+                fallback_still.to_string()
+            } else {
+                req.intent_target.still_url.clone()
+            },
+            start_position_ms,
+        });
+    }
+
+    Ok(resolve_playback_resume(
+        req.is_restoring_instance,
+        &req.intent_target,
+        req.saved_state.as_ref(),
+        latest_history.as_ref(),
+        episode_progress.as_ref(),
+        fallback_still,
+    ))
+}
+
+/// Computes the primary Play / Resume / Up Next CTA for a series directly from SQLite progress.
+pub fn resolve_series_primary_cta_from_db(
+    db: &AppDb,
+    req: &ResolveSeriesCtaRequest,
+) -> Result<Option<SeriesPrimaryCta>, DbError> {
+    let progress_map = db.title_progress(&req.ott, &req.title_id)?;
+    let history_entry = progress_map.values().max_by_key(|p| p.updated_at).map(|p| {
+        let mut h = watch_progress_to_history_entry(p);
+        h.is_series = true;
+        h
+    });
+    let episode_progress: HashMap<String, EpisodeProgressEntry> = progress_map
+        .iter()
+        .map(|(k, v)| (k.clone(), watch_progress_to_episode_entry(v)))
+        .collect();
+
+    Ok(resolve_series_primary_cta(
+        req.selected_season.as_ref(),
+        &req.episodes,
+        history_entry.as_ref(),
+        &episode_progress,
+        &req.default_still_url,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1045,5 +1551,556 @@ mod tests {
             resolve_next_episode_from_api(&api, Ott::Nf, "show1", "s2", 2, "s2_e2", 2).await,
             NextEpisodeResolution::SeriesFinished
         );
+    }
+
+    struct MockEpisodeSource {
+        titles: HashMap<(String, String), TitleDetail>,
+        seasons: HashMap<(String, String, i32), EpisodePage>,
+        calls: Mutex<usize>,
+    }
+
+    impl MockEpisodeSource {
+        fn sample_show() -> Self {
+            let mut titles = HashMap::new();
+            let mut seasons = HashMap::new();
+            titles.insert(
+                ("nf".into(), "show1".into()),
+                TitleDetail {
+                    id: "show1".into(),
+                    ott: "nf".into(),
+                    kind: "series".into(),
+                    title: "Dark".into(),
+                    year: "2017".into(),
+                    rating: "TV-MA".into(),
+                    runtime: "50m".into(),
+                    quality: "HD".into(),
+                    desc: String::new(),
+                    backdrop: "https://img/bg.jpg".into(),
+                    poster: "https://img/poster.jpg".into(),
+                    langs: Vec::new(),
+                    imdb_rating: String::new(),
+                    genres: Vec::new(),
+                    more_details: Vec::new(),
+                    seasons: vec![
+                        Season {
+                            id: "s1".into(),
+                            number: 1,
+                            label: "Season 1".into(),
+                            episodes: 2,
+                        },
+                        Season {
+                            id: "s2".into(),
+                            number: 2,
+                            label: "Season 2".into(),
+                            episodes: 1,
+                        },
+                    ],
+                    season_id: "s1".into(),
+                    episodes: Some(EpisodePage {
+                        items: vec![Episode {
+                            id: "s1_e1".into(),
+                            num: 1,
+                            title: "Secrets".into(),
+                            desc: String::new(),
+                            runtime: "50m".into(),
+                            still: "https://img/s1_e1.jpg".into(),
+                        }],
+                        next_page: Some(2),
+                    }),
+                    suggest: Vec::new(),
+                },
+            );
+            seasons.insert(
+                ("nf".into(), "s1".into(), 2),
+                EpisodePage {
+                    items: vec![Episode {
+                        id: "s1_e2".into(),
+                        num: 2,
+                        title: "Lies".into(),
+                        desc: String::new(),
+                        runtime: "45m".into(),
+                        still: "https://img/s1_e2.jpg".into(),
+                    }],
+                    next_page: None,
+                },
+            );
+            seasons.insert(
+                ("nf".into(), "s2".into(), 1),
+                EpisodePage {
+                    items: vec![Episode {
+                        id: "s2_e1".into(),
+                        num: 1,
+                        title: "Beginnings and Endings".into(),
+                        desc: String::new(),
+                        runtime: "52m".into(),
+                        still: "https://img/s2_e1.jpg".into(),
+                    }],
+                    next_page: None,
+                },
+            );
+            Self {
+                titles,
+                seasons,
+                calls: Mutex::new(0),
+            }
+        }
+
+        fn call_count(&self) -> usize {
+            *self.calls.lock().unwrap()
+        }
+    }
+
+    impl EpisodeCatalogSource for MockEpisodeSource {
+        fn fetch_title<'a>(
+            &'a self,
+            ott: Ott,
+            title_id: &'a str,
+        ) -> BoxFuture<'a, Result<TitleDetail, NetMirrorError>> {
+            *self.calls.lock().unwrap() += 1;
+            let res = self
+                .titles
+                .get(&(ott.as_str().into(), title_id.into()))
+                .cloned()
+                .ok_or_else(|| NetMirrorError::NotFound {
+                    ott: ott.as_str().into(),
+                    id: title_id.into(),
+                });
+            Box::pin(async move { res })
+        }
+
+        fn fetch_season<'a>(
+            &'a self,
+            ott: Ott,
+            season_id: &'a str,
+            page: i32,
+        ) -> BoxFuture<'a, Result<EpisodePage, NetMirrorError>> {
+            *self.calls.lock().unwrap() += 1;
+            let res = self
+                .seasons
+                .get(&(ott.as_str().into(), season_id.into(), page))
+                .cloned()
+                .ok_or_else(|| NetMirrorError::NotFound {
+                    ott: ott.as_str().into(),
+                    id: season_id.into(),
+                });
+            Box::pin(async move { res })
+        }
+    }
+
+    struct RecordingEventSink {
+        events: Mutex<Vec<String>>,
+    }
+
+    impl RecordingEventSink {
+        fn new() -> Self {
+            Self {
+                events: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn names(&self) -> Vec<String> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    impl EventSink for RecordingEventSink {
+        fn emit_json(&self, event: &str, _payload: serde_json::Value) {
+            self.events.lock().unwrap().push(event.to_string());
+        }
+    }
+
+    #[test]
+    fn test_parse_ep_label_numbers() {
+        assert_eq!(parse_ep_label_numbers("S2 E6"), (2, 6));
+        assert_eq!(parse_ep_label_numbers("S2 · E6"), (2, 6));
+        assert_eq!(parse_ep_label_numbers("S01E03"), (1, 3));
+        assert_eq!(parse_ep_label_numbers("E4"), (0, 4));
+        assert_eq!(parse_ep_label_numbers(""), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn test_save_progress_persists_up_next_and_filters_continue_watching() {
+        let db = AppDb::open_in_memory().unwrap();
+        let source = MockEpisodeSource::sample_show();
+
+        // 1. Mid-episode save does NOT trigger next-episode lookup, shows in Continue Watching.
+        let mid_ep = WatchProgress {
+            ott: "nf".into(),
+            content_id: "s1_e1".into(),
+            title_id: "show1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E1".into(),
+            ep_title: "Secrets".into(),
+            poster: "p.jpg".into(),
+            backdrop: "b.jpg".into(),
+            position_ms: 600_000,
+            duration_ms: 3_000_000,
+            ..Default::default()
+        };
+        assert!(save_progress_and_resolve_next(&db, &source, &mid_ep)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(source.call_count(), 0);
+        let cw = db.continue_watching(10).unwrap();
+        assert_eq!(cw.len(), 1);
+        assert_eq!(cw[0].content_id, "s1_e1");
+        assert!(cw[0].next_content_id.is_empty());
+
+        // 2. Completing S1 E1 (>=94%) resolves S1 E2 across pagination and keeps show in CW as Up Next.
+        let done_e1 = WatchProgress {
+            position_ms: 2_850_000, // 95%
+            ..mid_ep.clone()
+        };
+        let res_e1 = save_progress_and_resolve_next(&db, &source, &done_e1)
+            .await
+            .unwrap();
+        assert!(matches!(
+            res_e1,
+            Some(NextEpisodeResolution::Next { ref next, .. }) if next.content_id == "s1_e2"
+        ));
+        let cw_e1 = db.continue_watching(10).unwrap();
+        assert_eq!(cw_e1.len(), 1);
+        assert!(cw_e1[0].completed);
+        assert_eq!(cw_e1[0].next_content_id, "s1_e2");
+        assert_eq!(cw_e1[0].next_season_num, 1);
+        assert_eq!(cw_e1[0].next_episode_num, 2);
+        assert!(!cw_e1[0].series_finished);
+
+        // 3. Re-saving completed S1 E1 at 99% preserves persisted next_content_id without refetching.
+        let calls_before = source.call_count();
+        let done_e1_end = WatchProgress {
+            position_ms: 2_980_000,
+            ..mid_ep.clone()
+        };
+        assert!(save_progress_and_resolve_next(&db, &source, &done_e1_end)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(source.call_count(), calls_before);
+        let row_e1 = db.get_progress("nf", "s1_e1").unwrap().unwrap();
+        assert_eq!(row_e1.next_content_id, "s1_e2");
+
+        // 4. Completing S1 finale resolves cross-season S2 E1.
+        let done_s1_finale = WatchProgress {
+            ott: "nf".into(),
+            content_id: "s1_e2".into(),
+            title_id: "show1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E2".into(),
+            ep_title: "Lies".into(),
+            position_ms: 2_680_000,
+            duration_ms: 2_700_000, // final 20s of >3m video
+            ..Default::default()
+        };
+        let res_s1_fin = save_progress_and_resolve_next(&db, &source, &done_s1_finale)
+            .await
+            .unwrap();
+        assert!(matches!(
+            res_s1_fin,
+            Some(NextEpisodeResolution::Next { ref next, .. })
+                if next.content_id == "s2_e1" && next.season_num == 2 && next.episode_num == 1
+        ));
+        let row_s1_fin = db.get_progress("nf", "s1_e2").unwrap().unwrap();
+        assert_eq!(row_s1_fin.next_content_id, "s2_e1");
+        assert_eq!(row_s1_fin.next_season_id, "s2");
+        assert_eq!(row_s1_fin.next_season_num, 2);
+        assert_eq!(row_s1_fin.next_episode_num, 1);
+
+        // 5. Completing series finale (S2 E1) marks series_finished and hides it from Continue Watching.
+        let done_series_finale = WatchProgress {
+            ott: "nf".into(),
+            content_id: "s2_e1".into(),
+            title_id: "show1".into(),
+            season_id: "s2".into(),
+            title: "Dark".into(),
+            ep_label: "S2 E1".into(),
+            ep_title: "Beginnings and Endings".into(),
+            position_ms: 3_100_000,
+            duration_ms: 3_120_000,
+            ..Default::default()
+        };
+        // Ensure updated_at strictly advances if running within the same second.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let res_fin = save_progress_and_resolve_next(&db, &source, &done_series_finale)
+            .await
+            .unwrap();
+        assert_eq!(res_fin, Some(NextEpisodeResolution::SeriesFinished));
+        let row_fin = db.get_progress("nf", "s2_e1").unwrap().unwrap();
+        assert!(row_fin.series_finished);
+        assert!(db.continue_watching(10).unwrap().is_empty());
+
+        // 6. Movies: in-progress shown, completed hidden and never triggers series lookup.
+        let calls_after_series = source.call_count();
+        let movie_mid = WatchProgress {
+            ott: "nf".into(),
+            content_id: "mov1".into(),
+            title_id: "mov1".into(),
+            season_id: String::new(),
+            title: "Inception".into(),
+            ep_label: String::new(),
+            position_ms: 1_200_000,
+            duration_ms: 7_200_000,
+            ..Default::default()
+        };
+        save_progress_and_resolve_next(&db, &source, &movie_mid)
+            .await
+            .unwrap();
+        assert_eq!(db.continue_watching(10).unwrap().len(), 1);
+
+        let movie_done = WatchProgress {
+            position_ms: 7_180_000,
+            ..movie_mid
+        };
+        assert!(save_progress_and_resolve_next(&db, &source, &movie_done)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(source.call_count(), calls_after_series);
+        assert!(db.continue_watching(10).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_save_progress_and_spawn_up_next_emits_event_and_persists() {
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let source = Arc::new(MockEpisodeSource::sample_show());
+        let inflight = Arc::new(Mutex::new(HashSet::new()));
+        let sink = Arc::new(RecordingEventSink::new());
+        let sink_dyn: Arc<dyn EventSink> = sink.clone();
+
+        let done_ep = WatchProgress {
+            ott: "nf".into(),
+            content_id: "s1_e1".into(),
+            title_id: "show1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E1".into(),
+            ep_title: "Secrets".into(),
+            position_ms: 2_900_000,
+            duration_ms: 3_000_000,
+            ..Default::default()
+        };
+
+        let spawned = save_progress_and_spawn_up_next(
+            Arc::clone(&db),
+            Arc::clone(&source),
+            Arc::clone(&inflight),
+            Some(sink_dyn),
+            &done_ep,
+        )
+        .unwrap();
+        assert!(spawned);
+
+        // Wait briefly for the spawned tokio task to finish (in-memory mock, no network)
+        for _ in 0..40 {
+            if let Ok(Some(row)) = db.get_progress("nf", "s1_e1") {
+                if !row.next_content_id.is_empty() {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let persisted = db.get_progress("nf", "s1_e1").unwrap().unwrap();
+        assert_eq!(persisted.next_content_id, "s1_e2");
+        assert_eq!(persisted.next_season_num, 1);
+        assert_eq!(persisted.next_episode_num, 2);
+        assert_eq!(sink.names(), vec![EVENT_PROGRESS_UPDATED.to_string()]);
+    }
+
+    #[test]
+    fn test_resolve_resume_and_series_cta_from_db() {
+        let db = AppDb::open_in_memory().unwrap();
+        let s1 = Season {
+            id: "s1".into(),
+            number: 1,
+            label: "Season 1".into(),
+            episodes: 2,
+        };
+        let eps = vec![
+            Episode {
+                id: "s1_e1".into(),
+                num: 1,
+                title: "Secrets".into(),
+                desc: String::new(),
+                runtime: "50m".into(),
+                still: "https://img/s1_e1.jpg".into(),
+            },
+            Episode {
+                id: "s1_e2".into(),
+                num: 2,
+                title: "Lies".into(),
+                desc: String::new(),
+                runtime: "45m".into(),
+                still: "https://img/s1_e2.jpg".into(),
+            },
+        ];
+
+        // Unwatched series -> Play S1 · E1
+        let cta_fresh = resolve_series_primary_cta_from_db(
+            &db,
+            &ResolveSeriesCtaRequest {
+                ott: "nf".into(),
+                title_id: "show1".into(),
+                selected_season: Some(s1.clone()),
+                episodes: eps.clone(),
+                default_still_url: "bg.jpg".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cta_fresh.label, "Play S1 · E1");
+        assert_eq!(cta_fresh.content_id, "s1_e1");
+
+        // Mid-episode in DB -> Resume CTA and DB-backed resume upgrades stale launch start position
+        db.upsert_progress(&WatchProgress {
+            ott: "nf".into(),
+            content_id: "s1_e1".into(),
+            title_id: "show1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E1".into(),
+            ep_title: "Secrets".into(),
+            position_ms: 900_000,
+            duration_ms: 3_000_000,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let cta_resume = resolve_series_primary_cta_from_db(
+            &db,
+            &ResolveSeriesCtaRequest {
+                ott: "nf".into(),
+                title_id: "show1".into(),
+                selected_season: Some(s1.clone()),
+                episodes: eps.clone(),
+                default_still_url: "bg.jpg".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cta_resume.label, "Resume S1 · E1 (15:00)");
+        assert_eq!(cta_resume.start_position_ms, 900_000);
+
+        // Fresh launch with stale intent 300s upgrades to DB's 900s
+        let resolved_upgrade = resolve_resume_target_from_db(
+            &db,
+            &ResolveResumeRequest {
+                ott: "nf".into(),
+                title_id: "show1".into(),
+                is_restoring_instance: false,
+                is_offline: false,
+                intent_target: PlaybackLaunchTarget {
+                    content_id: "s1_e1".into(),
+                    season_id: "s1".into(),
+                    season_num: 1,
+                    episode_num: 1,
+                    episode_title: "Secrets".into(),
+                    still_url: String::new(),
+                    start_position_ms: 300_000,
+                    is_series: true,
+                },
+                saved_state: None,
+                fallback_still_url: "bg.jpg".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(resolved_upgrade.start_position_ms, 900_000);
+
+        // Explicit start from beginning (0) is respected on online launch
+        let resolved_zero = resolve_resume_target_from_db(
+            &db,
+            &ResolveResumeRequest {
+                ott: "nf".into(),
+                title_id: "show1".into(),
+                is_restoring_instance: false,
+                is_offline: false,
+                intent_target: PlaybackLaunchTarget {
+                    content_id: "s1_e1".into(),
+                    season_id: "s1".into(),
+                    season_num: 1,
+                    episode_num: 1,
+                    episode_title: "Secrets".into(),
+                    still_url: String::new(),
+                    start_position_ms: 0,
+                    is_series: true,
+                },
+                saved_state: None,
+                fallback_still_url: "bg.jpg".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(resolved_zero.start_position_ms, 0);
+
+        // Offline launch resolves directly from DB progress
+        let resolved_offline = resolve_resume_target_from_db(
+            &db,
+            &ResolveResumeRequest {
+                ott: "nf".into(),
+                title_id: "show1".into(),
+                is_restoring_instance: false,
+                is_offline: true,
+                intent_target: PlaybackLaunchTarget {
+                    content_id: "s1_e1".into(),
+                    season_id: "s1".into(),
+                    season_num: 1,
+                    episode_num: 1,
+                    episode_title: "Secrets".into(),
+                    still_url: String::new(),
+                    start_position_ms: 0,
+                    is_series: true,
+                },
+                saved_state: None,
+                fallback_still_url: "bg.jpg".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(resolved_offline.start_position_ms, 900_000);
+
+        // Completed S1 E1 with persisted S2 E1 Up Next -> Play S2 · E1
+        db.upsert_progress(&WatchProgress {
+            ott: "nf".into(),
+            content_id: "s1_e1".into(),
+            title_id: "show1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E1".into(),
+            ep_title: "Secrets".into(),
+            position_ms: 2_950_000,
+            duration_ms: 3_000_000,
+            ..Default::default()
+        })
+        .unwrap();
+        db.save_next_episode(
+            "nf",
+            "s1_e1",
+            &NextEpisodeRef {
+                content_id: "s2_e1".into(),
+                season_id: "s2".into(),
+                season_num: 2,
+                episode_num: 1,
+                episode_title: "Beginnings".into(),
+                still_url: "s2_e1.jpg".into(),
+            },
+        )
+        .unwrap();
+
+        let cta_next = resolve_series_primary_cta_from_db(
+            &db,
+            &ResolveSeriesCtaRequest {
+                ott: "nf".into(),
+                title_id: "show1".into(),
+                selected_season: Some(s1),
+                episodes: eps,
+                default_still_url: "bg.jpg".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cta_next.label, "Play S2 · E1");
+        assert_eq!(cta_next.content_id, "s2_e1");
+        assert_eq!(cta_next.start_position_ms, 0);
     }
 }

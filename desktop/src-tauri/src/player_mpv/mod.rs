@@ -1,5 +1,6 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,9 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use mirror_core::db::{AppDb, WatchProgress};
+use mirror_core::events::EventSink;
+use mirror_core::netmirror::NetMirrorClient;
+use mirror_core::resume::{save_progress_and_spawn_up_next, CachedEpisodeSource};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +94,9 @@ impl MpvManager {
         self: &Arc<Self>,
         app: AppHandle,
         db: Arc<AppDb>,
+        client: Arc<NetMirrorClient>,
+        up_next_inflight: Arc<StdMutex<HashSet<String>>>,
+        event_sink: Arc<dyn EventSink>,
         req: MpvLaunchRequest,
     ) -> Result<(), String> {
         let bin = Self::find_binary().ok_or_else(|| {
@@ -177,7 +184,7 @@ impl MpvManager {
                 if pos < 2.0 {
                     return;
                 }
-                let _ = db.upsert_progress(&WatchProgress {
+                let wp = WatchProgress {
                     ott: req_clone.ott.clone(),
                     content_id: req_clone.content_id.clone(),
                     title_id: req_clone.title_id.clone(),
@@ -194,7 +201,18 @@ impl MpvManager {
                     completed: false,
                     updated_at: 0,
                     ..Default::default()
-                });
+                };
+                let source = Arc::new(CachedEpisodeSource::new(
+                    Arc::clone(&client),
+                    Arc::clone(&db),
+                ));
+                let _ = save_progress_and_spawn_up_next(
+                    Arc::clone(&db),
+                    source,
+                    Arc::clone(&up_next_inflight),
+                    Some(Arc::clone(&event_sink)),
+                    &wp,
+                );
             };
 
             loop {

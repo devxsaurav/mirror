@@ -41,6 +41,11 @@ use mirror_core::recommend::embedder::SemanticModelStatus;
 use mirror_core::recommend::{
     DiscoverShelf, Recommender, TitleRecommendRequest, TitleRecommendationsResponse,
 };
+use mirror_core::resume::{
+    resolve_resume_target_from_db, resolve_series_primary_cta_from_db,
+    save_progress_and_spawn_up_next, CachedEpisodeSource, ResolveResumeRequest,
+    ResolveSeriesCtaRequest, ResolvedPlaybackTarget, SeriesPrimaryCta,
+};
 
 use crate::device_name::DesktopDeviceNameProvider;
 use crate::events_tauri::TauriEventSink;
@@ -104,7 +109,9 @@ pub struct AppState {
     pub recommender: Arc<Recommender>,
     pub pending_update: Arc<updater::PendingUpdateState>,
     pub cast: Arc<DesktopCastManager>,
+    pub event_sink: Arc<dyn EventSink>,
     pub prefetch_inflight: Arc<Mutex<HashSet<String>>>,
+    pub up_next_inflight: Arc<Mutex<HashSet<String>>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -472,12 +479,36 @@ async fn get_continue_watching(state: State<'_, AppState>) -> Result<Vec<WatchPr
 
 #[tauri::command]
 async fn save_progress(state: State<'_, AppState>, progress: WatchProgress) -> Result<(), String> {
-    state
-        .db
-        .upsert_progress(&progress)
-        .map_err(|e| e.to_string())?;
+    let source = Arc::new(CachedEpisodeSource::new(
+        Arc::clone(&state.client),
+        Arc::clone(&state.db),
+    ));
+    save_progress_and_spawn_up_next(
+        Arc::clone(&state.db),
+        source,
+        Arc::clone(&state.up_next_inflight),
+        Some(Arc::clone(&state.event_sink)),
+        &progress,
+    )
+    .map_err(|e| e.to_string())?;
     state.recommender.invalidate_shelves_cache();
     Ok(())
+}
+
+#[tauri::command]
+async fn resolve_resume_target(
+    state: State<'_, AppState>,
+    req: ResolveResumeRequest,
+) -> Result<ResolvedPlaybackTarget, String> {
+    resolve_resume_target_from_db(&state.db, &req).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn resolve_series_primary_cta(
+    state: State<'_, AppState>,
+    req: ResolveSeriesCtaRequest,
+) -> Result<Option<SeriesPrimaryCta>, String> {
+    resolve_series_primary_cta_from_db(&state.db, &req).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -531,7 +562,17 @@ async fn play_in_mpv(
 ) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        state.mpv.launch(app, Arc::clone(&state.db), req).await
+        state
+            .mpv
+            .launch(
+                app,
+                Arc::clone(&state.db),
+                Arc::clone(&state.client),
+                Arc::clone(&state.up_next_inflight),
+                Arc::clone(&state.event_sink),
+                req,
+            )
+            .await
     }
     #[cfg(not(desktop))]
     {
@@ -1049,7 +1090,9 @@ pub fn run() {
                 recommender,
                 pending_update,
                 cast,
+                event_sink,
                 prefetch_inflight: Arc::new(Mutex::new(HashSet::new())),
+                up_next_inflight: Arc::new(Mutex::new(HashSet::new())),
             });
 
             Ok(())
@@ -1067,6 +1110,8 @@ pub fn run() {
             submit_otp,
             get_continue_watching,
             save_progress,
+            resolve_resume_target,
+            resolve_series_primary_cta,
             remove_continue_watching,
             get_watchlist,
             toggle_watchlist,
