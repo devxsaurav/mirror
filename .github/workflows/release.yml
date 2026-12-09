@@ -226,6 +226,79 @@ jobs:
             target/release/bundle/msi/*.msi
           if-no-files-found: ignore
 
+  build-desktop-macos:
+    needs: [plan]
+    if: needs.plan.outputs.build_desktop == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Apple Silicon & Intel Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run workspace TypeScript checks & tests
+        run: |
+          pnpm -r typecheck
+          pnpm -r test
+
+      - name: Run Rust workspace unit tests
+        run: cargo test --workspace
+
+      - name: Build universal macOS Tauri bundles
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: desktop
+          args: "--target universal-apple-darwin"
+
+      - name: Package universal .app.tar.gz for in-app updater
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          APP_DIR="target/universal-apple-darwin/release/bundle/macos"
+          OUT_DIR="target/universal-apple-darwin/release/bundle/tarball"
+          mkdir -p "$OUT_DIR"
+          test -d "${APP_DIR}/Mirror.app"
+          COPYFILE_DISABLE=1 tar -czf "${OUT_DIR}/Mirror_${VERSION}_universal.app.tar.gz" \
+            -C "$APP_DIR" "Mirror.app"
+          ls -lh target/universal-apple-darwin/release/bundle/dmg/*.dmg "$OUT_DIR"/*.app.tar.gz
+
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-macos
+          path: |
+            target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            target/universal-apple-darwin/release/bundle/tarball/*.app.tar.gz
+          if-no-files-found: error
+
   build-android-mobile:
     needs: [plan]
     if: needs.plan.outputs.build_android == 'true'
@@ -353,7 +426,7 @@ jobs:
           path: android-app/release-out/*.apk
 
   publish-release:
-    needs: [plan, build-desktop-linux, build-desktop-windows, build-android-mobile, build-android-tv]
+    needs: [plan, build-desktop-linux, build-desktop-windows, build-desktop-macos, build-android-mobile, build-android-tv]
     if: |
       always() &&
       needs.plan.result == 'success' &&
@@ -386,6 +459,7 @@ jobs:
             if [ "$BUILD_DESKTOP" = "true" ]; then
               echo "- **Linux:** \`.AppImage\`, \`.deb\`, \`.rpm\`, \`*_linux_x64.tar.gz\`"
               echo "- **Windows:** \`*-setup.exe\` (NSIS installer with bundled \`ffmpeg\`) or \`.msi\`"
+              echo "- **macOS (Universal — Apple Silicon & Intel):** \`*_universal.dmg\` (drag to Applications; ad-hoc signed) and \`*_universal.app.tar.gz\` (in-app updater)"
             fi
             if [ "$BUILD_ANDROID" = "true" ]; then
               echo "- **Android (Mobile):** \`Mirror-v*-android.apk\`"

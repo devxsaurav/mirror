@@ -72,6 +72,52 @@ def filter_assets_for_client(assets: list[dict[str, Any]], client: str) -> list[
     return selected
 
 
+def _arch_matches(name_lower: str, arch: str) -> bool:
+    if "universal" in name_lower:
+        return True
+    is_arm = "arm64" in name_lower or "aarch64" in name_lower
+    is_x64 = "x86_64" in name_lower or "amd64" in name_lower or "x64" in name_lower
+    if not is_arm and not is_x64:
+        return True
+    if arch == "aarch64":
+        return is_arm
+    if arch == "x86_64":
+        return is_x64
+    return True
+
+
+def build_desktop_platforms(assets: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Build backward-compatible per-platform updater map entries (e.g. darwin-aarch64/x86_64)."""
+    platforms: dict[str, dict[str, Any]] = {}
+
+    def pick(suffixes: tuple[str, ...], arch: str | None = None, require_universal: bool = False) -> dict[str, Any] | None:
+        for suffix in suffixes:
+            for asset in assets:
+                lower = str(asset.get("name", "")).lower()
+                if not lower.endswith(suffix):
+                    continue
+                if require_universal and "universal" not in lower:
+                    continue
+                if arch is not None and not _arch_matches(lower, arch):
+                    continue
+                return asset
+        return None
+
+    darwin_arm = pick((".app.tar.gz", ".dmg"), arch="aarch64")
+    if darwin_arm:
+        platforms["darwin-aarch64"] = darwin_arm
+
+    darwin_x64 = pick((".app.tar.gz", ".dmg"), arch="x86_64")
+    if darwin_x64:
+        platforms["darwin-x86_64"] = darwin_x64
+
+    darwin_univ = pick((".app.tar.gz", ".dmg"), require_universal=True)
+    if darwin_univ:
+        platforms["darwin-universal"] = darwin_univ
+
+    return platforms
+
+
 def merge_manifest(
     existing: dict[str, Any],
     release: dict[str, Any],
@@ -113,7 +159,7 @@ def merge_manifest(
             )
             continue
 
-        manifest["clients"][client] = {
+        entry: dict[str, Any] = {
             "version": clean_version,
             "tag": tag,
             "releaseName": release_name,
@@ -122,6 +168,11 @@ def merge_manifest(
             "publishedAt": published_at,
             "assets": client_assets,
         }
+        if client == "desktop":
+            platforms = build_desktop_platforms(client_assets)
+            if platforms:
+                entry["platforms"] = platforms
+        manifest["clients"][client] = entry
 
     return manifest
 
