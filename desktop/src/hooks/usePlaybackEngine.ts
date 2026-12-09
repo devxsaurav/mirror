@@ -18,11 +18,175 @@ export interface QualityLevelOption {
 
 export type PlaybackEngineKind = "hls.js" | "native-hls" | "offline";
 
-interface NativeAudioTrack {
+export interface NativeAudioTrack {
   id?: string;
   label?: string;
   language?: string;
   enabled: boolean;
+}
+
+export interface NativeTextTrackLike {
+  kind: string;
+  label?: string;
+  language?: string;
+  mode: TextTrackMode | string;
+}
+
+export interface NativeAudioMappingResult {
+  tracks: TrackOption[];
+  enabledIndex: number;
+  selectedIndex: number;
+  matchedPreferred: boolean;
+}
+
+export interface NativeTextMappingResult {
+  tracks: TrackOption[];
+  rawIndices: number[];
+  currentVisibleIndex: number;
+  selectedIndex: number;
+  autoSelected: boolean;
+}
+
+export type NativeErrorProbeAction =
+  | { kind: "otp" }
+  | { kind: "recover-session" }
+  | { kind: "fatal"; message: string };
+
+/** Maps native `<video>.audioTracks` into clean `TrackOption`s and picks the active index. */
+export function mapNativeAudioTracks(
+  rawTracks: ArrayLike<NativeAudioTrack> | null | undefined,
+  preferredAudio: string,
+  shouldAutoSelect: boolean,
+): NativeAudioMappingResult {
+  if (!rawTracks || rawTracks.length === 0) {
+    return {
+      tracks: [],
+      enabledIndex: -1,
+      selectedIndex: -1,
+      matchedPreferred: false,
+    };
+  }
+  const tracks: TrackOption[] = [];
+  let enabledIndex = -1;
+  for (let i = 0; i < rawTracks.length; i++) {
+    const t = rawTracks[i];
+    if (t.enabled) enabledIndex = i;
+    tracks.push({
+      id: i,
+      name: cleanTrackLabel(t.label, t.language) || `Audio ${i + 1}`,
+      lang: (t.language || "").toLowerCase(),
+    });
+  }
+  if (shouldAutoSelect && preferredAudio) {
+    const match = tracks.find((a) => matchesLanguage(a.lang, a.name, preferredAudio));
+    if (match) {
+      return {
+        tracks,
+        enabledIndex,
+        selectedIndex: match.id,
+        matchedPreferred: true,
+      };
+    }
+  }
+  return {
+    tracks,
+    enabledIndex,
+    selectedIndex: enabledIndex >= 0 ? enabledIndex : 0,
+    matchedPreferred: false,
+  };
+}
+
+/** Maps native `<video>.textTracks` (filtering to subtitles/captions) and resolves auto-selection. */
+export function mapNativeTextTracks(
+  rawTracks: ArrayLike<NativeTextTrackLike> | null | undefined,
+  preferredSub: string,
+  shouldAutoSelect: boolean,
+): NativeTextMappingResult {
+  if (!rawTracks || rawTracks.length === 0) {
+    return {
+      tracks: [],
+      rawIndices: [],
+      currentVisibleIndex: -1,
+      selectedIndex: -1,
+      autoSelected: false,
+    };
+  }
+  const tracks: TrackOption[] = [];
+  const rawIndices: number[] = [];
+  let currentVisibleIndex = -1;
+
+  for (let i = 0; i < rawTracks.length; i++) {
+    const t = rawTracks[i];
+    if (t.kind !== "subtitles" && t.kind !== "captions") continue;
+    const logicalId = tracks.length;
+    rawIndices.push(i);
+    tracks.push({
+      id: logicalId,
+      name: cleanTrackLabel(t.label, t.language) || `Subtitle ${logicalId + 1}`,
+      lang: (t.language || "").toLowerCase(),
+    });
+    if (t.mode === "showing" || t.mode === "hidden") {
+      currentVisibleIndex = logicalId;
+    }
+  }
+
+  if (shouldAutoSelect && tracks.length > 0) {
+    const prefLower = preferredSub.trim().toLowerCase();
+    if (!prefLower || prefLower === "off") {
+      return {
+        tracks,
+        rawIndices,
+        currentVisibleIndex,
+        selectedIndex: -1,
+        autoSelected: true,
+      };
+    }
+    const match = tracks.find((s) => matchesLanguage(s.lang, s.name, preferredSub));
+    return {
+      tracks,
+      rawIndices,
+      currentVisibleIndex,
+      selectedIndex: match ? match.id : -1,
+      autoSelected: true,
+    };
+  }
+
+  return {
+    tracks,
+    rawIndices,
+    currentVisibleIndex,
+    selectedIndex: currentVisibleIndex,
+    autoSelected: false,
+  };
+}
+
+/** Returns true when a playback resolve error indicates missing/invalid session token. */
+export function isNoTokenError(err: unknown): boolean {
+  return String(err).includes("NO_TOKEN");
+}
+
+/** Classifies a native HLS master-URL probe response into OTP, session recovery, or fatal error. */
+export function classifyNativeErrorProbe(params: {
+  status: number;
+  body: string;
+  mediaErrorCode?: number | null;
+  decodeErrorMessage: string;
+  mpvSuffix: string;
+}): NativeErrorProbeAction {
+  if (params.status === 401 || params.body.includes("NO_TOKEN")) {
+    return { kind: "otp" };
+  }
+  if (params.status === 403 || params.status === 410) {
+    return { kind: "recover-session" };
+  }
+  const code = params.mediaErrorCode;
+  return {
+    kind: "fatal",
+    message:
+      code === 3 || code === 4
+        ? params.decodeErrorMessage
+        : `Playback interrupted. Retry, verify your session,${params.mpvSuffix}`,
+  };
 }
 
 interface NativeAudioTrackList extends EventTarget {
@@ -316,7 +480,7 @@ export function usePlaybackEngine({
             }
             return;
           } catch (e) {
-            if (String(e).includes("NO_TOKEN")) {
+            if (isNoTokenError(e)) {
               fatalErrorShown = true;
               clearStallTimer();
               onNeedOtp(resumeAt);
@@ -346,84 +510,51 @@ export function usePlaybackEngine({
       const syncNativeAudioTracks = () => {
         const listObj = video.audioTracks;
         if (!listObj || listObj.length === 0) return;
-        const list: TrackOption[] = [];
-        let enabledIdx = -1;
-        for (let i = 0; i < listObj.length; i++) {
-          const t = listObj[i];
-          if (t.enabled) enabledIdx = i;
-          list.push({
-            id: i,
-            name: cleanTrackLabel(t.label, t.language) || `Audio ${i + 1}`,
-            lang: (t.language || "").toLowerCase(),
-          });
-        }
-        setAudioTracks(list);
+        const mapped = mapNativeAudioTracks(
+          listObj,
+          preferredAudio,
+          !audioAutoSelected,
+        );
+        setAudioTracks(mapped.tracks);
 
-        if (!audioAutoSelected && preferredAudio && list.length > 0) {
+        if (!audioAutoSelected && preferredAudio && mapped.tracks.length > 0) {
           audioAutoSelected = true;
-          const match = list.find((a) => matchesLanguage(a.lang, a.name, preferredAudio));
-          if (match) {
+          if (mapped.matchedPreferred) {
             for (let i = 0; i < listObj.length; i++) {
-              listObj[i].enabled = i === match.id;
+              listObj[i].enabled = i === mapped.selectedIndex;
             }
-            setActiveAudio(match.id);
+            setActiveAudio(mapped.selectedIndex);
             return;
           }
         }
-        setActiveAudio(enabledIdx >= 0 ? enabledIdx : list.length > 0 ? 0 : -1);
+        setActiveAudio(mapped.selectedIndex);
       };
 
       const syncNativeTextTracks = () => {
         const listObj = video.textTracks;
-        const list: TrackOption[] = [];
-        const rawIndices: number[] = [];
-        let currentVisibleIdx = -1;
-
-        for (let i = 0; i < listObj.length; i++) {
-          const t = listObj[i];
-          if (t.kind !== "subtitles" && t.kind !== "captions") continue;
-          const logicalId = list.length;
-          rawIndices.push(i);
-          list.push({
-            id: logicalId,
-            name: cleanTrackLabel(t.label, t.language) || `Subtitle ${logicalId + 1}`,
-            lang: (t.language || "").toLowerCase(),
-          });
-          if (t.mode === "showing" || t.mode === "hidden") {
-            currentVisibleIdx = logicalId;
-            if (t.mode === "showing") t.mode = "hidden";
+        const mapped = mapNativeTextTracks(listObj, preferredSub, !subAutoSelected);
+        for (const rawIdx of mapped.rawIndices) {
+          if (listObj[rawIdx].mode === "showing") {
+            listObj[rawIdx].mode = "hidden";
           }
         }
-        nativeSubTrackIndicesRef.current = rawIndices;
-        setSubTracks(list);
+        nativeSubTrackIndicesRef.current = mapped.rawIndices;
+        setSubTracks(mapped.tracks);
 
-        if (!subAutoSelected && list.length > 0) {
+        if (mapped.autoSelected) {
           subAutoSelected = true;
-          const prefLower = preferredSub.trim().toLowerCase();
-          if (!prefLower || prefLower === "off") {
-            for (const rawIdx of rawIndices) {
-              listObj[rawIdx].mode = "disabled";
-            }
-            setActiveSub(-1);
-          } else {
-            const match = list.find((s) => matchesLanguage(s.lang, s.name, preferredSub));
-            if (match) {
-              for (let k = 0; k < rawIndices.length; k++) {
-                listObj[rawIndices[k]].mode = k === match.id ? "hidden" : "disabled";
-              }
-              setActiveSub(match.id);
-              lastSubTrackRef.current = match.id;
-            } else {
-              for (const rawIdx of rawIndices) {
-                listObj[rawIdx].mode = "disabled";
-              }
-              setActiveSub(-1);
-            }
+          for (let k = 0; k < mapped.rawIndices.length; k++) {
+            listObj[mapped.rawIndices[k]].mode =
+              k === mapped.selectedIndex ? "hidden" : "disabled";
+          }
+          setActiveSub(mapped.selectedIndex);
+          if (mapped.selectedIndex >= 0) {
+            lastSubTrackRef.current = mapped.selectedIndex;
           }
           return;
         }
-        if (list.length > 0 && currentVisibleIdx >= 0) {
-          setActiveSub(currentVisibleIdx);
+        if (mapped.tracks.length > 0 && mapped.currentVisibleIndex >= 0) {
+          setActiveSub(mapped.currentVisibleIndex);
         }
       };
 
@@ -454,20 +585,21 @@ export function usePlaybackEngine({
         try {
           const probe = await fetch(activeMasterUrl, { cache: "no-store" });
           if (disposed) return;
-          if (probe.status === 401) {
-            fatalErrorShown = true;
-            clearStallTimer();
-            onNeedOtp(resumeAt);
-            return;
-          }
           const body = probe.ok ? "" : await probe.text().catch(() => "");
-          if (body.includes("NO_TOKEN")) {
+          const action = classifyNativeErrorProbe({
+            status: probe.status,
+            body,
+            mediaErrorCode: video.error?.code,
+            decodeErrorMessage,
+            mpvSuffix,
+          });
+          if (action.kind === "otp") {
             fatalErrorShown = true;
             clearStallTimer();
             onNeedOtp(resumeAt);
             return;
           }
-          if (probe.status === 403 || probe.status === 410) {
+          if (action.kind === "recover-session") {
             const now = Date.now();
             if (!recoveredOnceRef.current || now - lastRecoveryAtRef.current > 20_000) {
               recoveredOnceRef.current = true;
@@ -483,7 +615,7 @@ export function usePlaybackEngine({
                 armStallTimer(18_000);
                 return;
               } catch (e) {
-                if (String(e).includes("NO_TOKEN")) {
+                if (isNoTokenError(e)) {
                   fatalErrorShown = true;
                   clearStallTimer();
                   onNeedOtp(resumeAt);
@@ -500,11 +632,15 @@ export function usePlaybackEngine({
           // Network probe failed; fall through to fatal error
         }
 
-        const code = video.error?.code;
+        const fallbackAction = classifyNativeErrorProbe({
+          status: 0,
+          body: "",
+          mediaErrorCode: video.error?.code,
+          decodeErrorMessage,
+          mpvSuffix,
+        });
         showFatalError(
-          code === 3 || code === 4
-            ? decodeErrorMessage
-            : `Playback interrupted. Retry, verify your session,${mpvSuffix}`,
+          fallbackAction.kind === "fatal" ? fallbackAction.message : decodeErrorMessage,
         );
       };
 

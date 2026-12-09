@@ -1,0 +1,194 @@
+import { describe, expect, it } from "vitest";
+import {
+  classifyNativeErrorProbe,
+  isNoTokenError,
+  mapNativeAudioTracks,
+  mapNativeTextTracks,
+  type NativeAudioTrack,
+  type NativeTextTrackLike,
+} from "../usePlaybackEngine";
+
+describe("usePlaybackEngine pure helpers", () => {
+  describe("mapNativeAudioTracks", () => {
+    it("handles null or empty track lists cleanly", () => {
+      expect(mapNativeAudioTracks(null, "en", true)).toEqual({
+        tracks: [],
+        enabledIndex: -1,
+        selectedIndex: -1,
+        matchedPreferred: false,
+      });
+      expect(mapNativeAudioTracks([], "hi", true)).toEqual({
+        tracks: [],
+        enabledIndex: -1,
+        selectedIndex: -1,
+        matchedPreferred: false,
+      });
+    });
+
+    it("cleans numeric prefixes and auto-selects preferred ISO-639-2 / BCP-47 audio track", () => {
+      const raw: NativeAudioTrack[] = [
+        { label: "1. English", language: "eng", enabled: true },
+        { label: "2. Hindi", language: "hi-IN", enabled: false },
+        { label: "", language: "tam", enabled: false },
+      ];
+
+      const res = mapNativeAudioTracks(raw, "hin", true);
+      expect(res.tracks).toEqual([
+        { id: 0, name: "English", lang: "eng" },
+        { id: 1, name: "Hindi", lang: "hi-in" },
+        { id: 2, name: "Tamil", lang: "tam" },
+      ]);
+      expect(res.enabledIndex).toBe(0);
+      expect(res.selectedIndex).toBe(1);
+      expect(res.matchedPreferred).toBe(true);
+    });
+
+    it("respects currently enabled track when auto-select is false or no preference matches", () => {
+      const raw: NativeAudioTrack[] = [
+        { label: "1. English", language: "en", enabled: false },
+        { label: "2. Japanese", language: "jpn", enabled: true },
+      ];
+
+      const noAuto = mapNativeAudioTracks(raw, "en", false);
+      expect(noAuto.selectedIndex).toBe(1);
+      expect(noAuto.matchedPreferred).toBe(false);
+
+      const noMatch = mapNativeAudioTracks(raw, "es", true);
+      expect(noMatch.selectedIndex).toBe(1);
+      expect(noMatch.matchedPreferred).toBe(false);
+
+      const noneEnabled = mapNativeAudioTracks(
+        raw.map((t) => ({ ...t, enabled: false })),
+        "es",
+        true,
+      );
+      expect(noneEnabled.selectedIndex).toBe(0);
+    });
+  });
+
+  describe("mapNativeTextTracks", () => {
+    it("filters to subtitles/captions, preserves raw indices, and matches preferred language", () => {
+      const raw: NativeTextTrackLike[] = [
+        { kind: "metadata", label: "ID3", language: "", mode: "hidden" },
+        { kind: "subtitles", label: "1. English [CC]", language: "eng", mode: "disabled" },
+        { kind: "chapters", label: "Chapters", language: "", mode: "disabled" },
+        { kind: "captions", label: "2. Hindi", language: "hin", mode: "showing" },
+      ];
+
+      const res = mapNativeTextTracks(raw, "en-US", true);
+      expect(res.tracks).toEqual([
+        { id: 0, name: "English [CC]", lang: "eng" },
+        { id: 1, name: "Hindi", lang: "hin" },
+      ]);
+      expect(res.rawIndices).toEqual([1, 3]);
+      expect(res.currentVisibleIndex).toBe(1);
+      expect(res.selectedIndex).toBe(0);
+      expect(res.autoSelected).toBe(true);
+    });
+
+    it("disables subtitles when preferredSub is off or empty during auto-select", () => {
+      const raw: NativeTextTrackLike[] = [
+        { kind: "subtitles", label: "1. English", language: "en", mode: "showing" },
+      ];
+
+      expect(mapNativeTextTracks(raw, "off", true).selectedIndex).toBe(-1);
+      expect(mapNativeTextTracks(raw, "  ", true).selectedIndex).toBe(-1);
+      expect(mapNativeTextTracks(raw, "fr", true).selectedIndex).toBe(-1);
+    });
+
+    it("retains currently visible subtitle index after initial auto-selection", () => {
+      const raw: NativeTextTrackLike[] = [
+        { kind: "subtitles", label: "English", language: "en", mode: "disabled" },
+        { kind: "subtitles", label: "Spanish", language: "es", mode: "hidden" },
+      ];
+
+      const res = mapNativeTextTracks(raw, "en", false);
+      expect(res.autoSelected).toBe(false);
+      expect(res.currentVisibleIndex).toBe(1);
+      expect(res.selectedIndex).toBe(1);
+    });
+  });
+
+  describe("classifyNativeErrorProbe & isNoTokenError", () => {
+    const decodeErrorMessage = "Codec decode failed";
+    const mpvSuffix = " or open in mpv.";
+
+    it("routes HTTP 401 and NO_TOKEN bodies to OTP", () => {
+      expect(
+        classifyNativeErrorProbe({
+          status: 401,
+          body: "Unauthorized",
+          decodeErrorMessage,
+          mpvSuffix,
+        }),
+      ).toEqual({ kind: "otp" });
+
+      expect(
+        classifyNativeErrorProbe({
+          status: 500,
+          body: "upstream error: NO_TOKEN",
+          decodeErrorMessage,
+          mpvSuffix,
+        }),
+      ).toEqual({ kind: "otp" });
+
+      expect(isNoTokenError(new Error("NO_TOKEN"))).toBe(true);
+      expect(isNoTokenError("network timeout")).toBe(false);
+    });
+
+    it("routes HTTP 403 and 410 to session recovery", () => {
+      expect(
+        classifyNativeErrorProbe({
+          status: 403,
+          body: "Forbidden",
+          decodeErrorMessage,
+          mpvSuffix,
+        }),
+      ).toEqual({ kind: "recover-session" });
+
+      expect(
+        classifyNativeErrorProbe({
+          status: 410,
+          body: "Gone",
+          decodeErrorMessage,
+          mpvSuffix,
+        }),
+      ).toEqual({ kind: "recover-session" });
+    });
+
+    it("classifies media decode/source errors (codes 3 & 4) vs generic interruption", () => {
+      expect(
+        classifyNativeErrorProbe({
+          status: 200,
+          body: "",
+          mediaErrorCode: 3,
+          decodeErrorMessage,
+          mpvSuffix,
+        }),
+      ).toEqual({ kind: "fatal", message: decodeErrorMessage });
+
+      expect(
+        classifyNativeErrorProbe({
+          status: 0,
+          body: "",
+          mediaErrorCode: 4,
+          decodeErrorMessage,
+          mpvSuffix,
+        }),
+      ).toEqual({ kind: "fatal", message: decodeErrorMessage });
+
+      expect(
+        classifyNativeErrorProbe({
+          status: 502,
+          body: "Bad Gateway",
+          mediaErrorCode: 2,
+          decodeErrorMessage,
+          mpvSuffix,
+        }),
+      ).toEqual({
+        kind: "fatal",
+        message: "Playback interrupted. Retry, verify your session, or open in mpv.",
+      });
+    });
+  });
+});
