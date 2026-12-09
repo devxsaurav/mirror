@@ -118,7 +118,11 @@ impl ImageCache {
         )
     }
 
-    pub async fn get_or_fetch(&self, url: &str, bypass_cache: bool) -> Result<(Bytes, String), String> {
+    pub async fn get_or_fetch(
+        &self,
+        url: &str,
+        bypass_cache: bool,
+    ) -> Result<(Bytes, String), String> {
         let hex_key = Self::hash_key(url);
 
         // 1. Hot in-memory cache hit (concurrent read lock, zero disk I/O)
@@ -184,16 +188,17 @@ impl ImageCache {
                 guard.insert(hex_key, bytes.clone(), ct.clone());
             }
             let tmp = bin_path.with_extension("tmp");
-            if tokio::fs::write(&tmp, &bytes).await.is_ok() {
-                if tokio::fs::rename(&tmp, &bin_path).await.is_ok() {
-                    if self.stats_initialized.load(Ordering::Relaxed) {
-                        self.file_count.fetch_add(1, Ordering::Relaxed);
-                        self.total_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                    }
-                    // Only write sidecar .ct if magic bytes aren't standard JPEG/PNG/WebP/GIF
-                    if sniff_image_content_type(&bytes).is_none() {
-                        let _ = tokio::fs::write(&ct_path, ct.as_bytes()).await;
-                    }
+            if tokio::fs::write(&tmp, &bytes).await.is_ok()
+                && tokio::fs::rename(&tmp, &bin_path).await.is_ok()
+            {
+                if self.stats_initialized.load(Ordering::Relaxed) {
+                    self.file_count.fetch_add(1, Ordering::Relaxed);
+                    self.total_bytes
+                        .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                }
+                // Only write sidecar .ct if magic bytes aren't standard JPEG/PNG/WebP/GIF
+                if sniff_image_content_type(&bytes).is_none() {
+                    let _ = tokio::fs::write(&ct_path, ct.as_bytes()).await;
                 }
             }
         }
@@ -267,9 +272,18 @@ mod tests {
 
     #[test]
     fn test_sniff_image_content_type() {
-        assert_eq!(sniff_image_content_type(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
-        assert_eq!(sniff_image_content_type(b"\x89PNG\r\n\x1a\nxxxx"), Some("image/png"));
-        assert_eq!(sniff_image_content_type(b"RIFF\x00\x00\x00\x00WEBP"), Some("image/webp"));
+        assert_eq!(
+            sniff_image_content_type(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            sniff_image_content_type(b"\x89PNG\r\n\x1a\nxxxx"),
+            Some("image/png")
+        );
+        assert_eq!(
+            sniff_image_content_type(b"RIFF\x00\x00\x00\x00WEBP"),
+            Some("image/webp")
+        );
         assert_eq!(sniff_image_content_type(b"GIF89a"), Some("image/gif"));
         assert_eq!(sniff_image_content_type(b"unknown"), None);
     }

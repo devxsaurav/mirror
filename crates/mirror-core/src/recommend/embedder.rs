@@ -12,8 +12,7 @@ use serde_json::Value;
 use super::scorer::AspectProbes;
 
 pub const MODEL_NAME: &str = "potion-base-8M";
-const VOCAB_URL: &str =
-    "https://huggingface.co/minishlab/potion-base-8M/resolve/main/vocab.txt";
+const VOCAB_URL: &str = "https://huggingface.co/minishlab/potion-base-8M/resolve/main/vocab.txt";
 const WEIGHTS_URL: &str =
     "https://huggingface.co/minishlab/potion-base-8M/resolve/main/model.safetensors";
 
@@ -243,8 +242,8 @@ fn parse_safetensors_f32(bytes: &[u8]) -> Result<(usize, usize, Vec<f32>), Strin
         return Err("safetensors byte size mismatch".into());
     }
     let mut weights = Vec::with_capacity(rows * dim);
-    for chunk in raw.chunks_exact(4) {
-        weights.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    for chunk in raw.as_chunks::<4>().0 {
+        weights.push(f32::from_le_bytes(*chunk));
     }
     Ok((rows, dim, weights))
 }
@@ -282,7 +281,12 @@ impl Model2VecManager {
     }
 
     pub fn status(&self) -> SemanticModelStatus {
-        let loaded = self.loaded.read().ok().map(|g| g.is_some()).unwrap_or(false);
+        let loaded = self
+            .loaded
+            .read()
+            .ok()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
         let downloaded = self.is_downloaded();
         let error = self.last_error.read().ok().and_then(|g| g.clone());
         SemanticModelStatus {
@@ -343,7 +347,13 @@ impl Model2VecManager {
     /// Triggers an idempotent background download of potion-base-8M (~29 MB total).
     pub fn ensure_background_download(self: &Arc<Self>, http: reqwest::Client) {
         if self.is_downloaded() {
-            if self.loaded.read().ok().map(|g| g.is_some()).unwrap_or(false) {
+            if self
+                .loaded
+                .read()
+                .ok()
+                .map(|g| g.is_some())
+                .unwrap_or(false)
+            {
                 return;
             }
             let mgr = Arc::clone(self);
@@ -382,7 +392,10 @@ impl Model2VecManager {
     }
 
     /// Explicit awaitable download (used from Settings button).
-    pub async fn download_now(self: &Arc<Self>, http: &reqwest::Client) -> Result<SemanticModelStatus, String> {
+    pub async fn download_now(
+        self: &Arc<Self>,
+        http: &reqwest::Client,
+    ) -> Result<SemanticModelStatus, String> {
         if self.is_downloaded() {
             let _ = self.get_if_ready();
             return Ok(self.status());
@@ -414,8 +427,7 @@ impl Model2VecManager {
     }
 
     async fn download_files(&self, http: &reqwest::Client) -> Result<(), String> {
-        fs::create_dir_all(&self.model_dir)
-            .map_err(|e| format!("cannot create model dir: {e}"))?;
+        fs::create_dir_all(&self.model_dir).map_err(|e| format!("cannot create model dir: {e}"))?;
         download_atomic(http, VOCAB_URL, &self.model_dir.join("vocab.txt")).await?;
         download_atomic(http, WEIGHTS_URL, &self.model_dir.join("model.safetensors")).await?;
         Ok(())

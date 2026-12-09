@@ -1,14 +1,13 @@
-pub mod cache;
-pub mod cast;
-pub mod db;
+#[cfg(desktop)]
 pub mod deps;
-pub mod downloader;
+pub mod device_name;
+pub mod events_tauri;
+#[cfg(desktop)]
 pub mod media_controls;
-pub mod metadata;
-pub mod netmirror;
+#[cfg(desktop)]
 pub mod player_mpv;
-pub mod proxy;
-pub mod recommend;
+#[cfg(desktop)]
+pub mod remux_ffmpeg;
 pub mod theme;
 pub mod updater;
 
@@ -21,37 +20,86 @@ use chrono::Utc;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
-use crate::cache::{CacheStats, ImageCache};
-use crate::cast::{
+use mirror_core::cache::{CacheStats, ImageCache};
+use mirror_core::cast::{
     CastControlRequest, CastPairingPayload, CastPlayRequest, CastProbeResponse, CastSnapshot,
-    DesktopCastManager, SavedTvDevice,
+    DesktopCastManager, SavedTvDevice, DEFAULT_PORT as CAST_DEFAULT_PORT,
 };
-use crate::db::{
+use mirror_core::db::{
     AppDb, AppSettings, DownloadRecord, SkipRange, TasteStats, TrackPref, WatchProgress,
     WatchlistItem,
 };
-use crate::deps::{inspect_dependencies, DependencyStatus};
-use crate::downloader::{DownloadManager, EnqueueDownloadRequest};
-use crate::media_controls::OsMediaControls;
-use crate::metadata::EnrichedMetadata;
-use crate::netmirror::{
+use mirror_core::downloader::{DownloadManager, EnqueueDownloadRequest, Remuxer};
+use mirror_core::events::EventSink;
+use mirror_core::metadata::{fetch_tmdb_metadata, EnrichedMetadata};
+use mirror_core::netmirror::{
     token_issued_at, EpisodePage, Home, NetMirrorClient, NetMirrorError, Ott, SearchItem,
-    TitleDetail, TokenStatus,
+    TitleDetail, TokenStatus, DEFAULT_BASE_URL,
 };
-use crate::player_mpv::{MpvLaunchRequest, MpvManager};
-use crate::proxy::{start_proxy_server, ProxyState, StreamSession};
-use crate::recommend::embedder::SemanticModelStatus;
-use crate::recommend::{
+use mirror_core::proxy::{start_proxy_server_with_config, ProxyConfig, ProxyState, StreamSession};
+use mirror_core::recommend::embedder::SemanticModelStatus;
+use mirror_core::recommend::{
     DiscoverShelf, Recommender, TitleRecommendRequest, TitleRecommendationsResponse,
 };
+
+use crate::device_name::DesktopDeviceNameProvider;
+use crate::events_tauri::TauriEventSink;
+
+#[cfg(desktop)]
+use crate::deps::{inspect_dependencies, DependencyStatus};
+#[cfg(desktop)]
+use crate::media_controls::OsMediaControls;
+#[cfg(desktop)]
+use crate::player_mpv::{MpvLaunchRequest, MpvManager};
+#[cfg(desktop)]
+use crate::remux_ffmpeg::FfmpegRemuxer;
+
+#[cfg(not(desktop))]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyStatus {
+    pub platform: String,
+    pub ffmpeg_available: bool,
+    pub ffmpeg_path: Option<String>,
+    pub mpv_available: bool,
+    pub mpv_path: Option<String>,
+    pub embedded_codecs_ready: bool,
+    pub can_auto_install_ffmpeg: bool,
+    pub can_auto_install_mpv: bool,
+    pub managed_bin_dir: String,
+}
+
+#[cfg(not(desktop))]
+fn inspect_dependencies() -> DependencyStatus {
+    DependencyStatus {
+        platform: std::env::consts::OS.to_string(),
+        ffmpeg_available: false,
+        ffmpeg_path: None,
+        mpv_available: false,
+        mpv_path: None,
+        embedded_codecs_ready: true,
+        can_auto_install_ffmpeg: false,
+        can_auto_install_mpv: false,
+        managed_bin_dir: String::new(),
+    }
+}
+
+#[cfg(not(desktop))]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MpvLaunchRequest {
+    pub url: String,
+}
 
 pub struct AppState {
     pub client: Arc<NetMirrorClient>,
     pub db: Arc<AppDb>,
     pub images: Arc<ImageCache>,
     pub proxy: ProxyState,
+    #[cfg(desktop)]
     pub mpv: Arc<MpvManager>,
     pub downloader: Arc<DownloadManager>,
+    #[cfg(desktop)]
     pub media_controls: Arc<OsMediaControls>,
     pub recommender: Arc<Recommender>,
     pub pending_update: Arc<updater::PendingUpdateState>,
@@ -121,11 +169,10 @@ fn build_token_status(db: &AppDb) -> TokenStatus {
 async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapInfo, String> {
     let settings = state.db.get_settings().map_err(|e| e.to_string())?;
     let images = Arc::clone(&state.images);
-    let (dependencies, cache_stats) = tokio::task::spawn_blocking(move || {
-        (inspect_dependencies(), images.stats())
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let (dependencies, cache_stats) =
+        tokio::task::spawn_blocking(move || (inspect_dependencies(), images.stats()))
+            .await
+            .map_err(|e| e.to_string())?;
     Ok(BootstrapInfo {
         current_version: env!("CARGO_PKG_VERSION").to_string(),
         proxy_base_url: state.proxy.base_url(),
@@ -151,12 +198,28 @@ async fn install_ffmpeg(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<DependencyStatus, String> {
-    deps::install_ffmpeg(&app, &state.client).await
+    #[cfg(desktop)]
+    {
+        deps::install_ffmpeg(&app, &state.client).await
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, state);
+        Err("ffmpeg auto-install is not supported on this platform".to_string())
+    }
 }
 
 #[tauri::command]
 async fn install_mpv(app: AppHandle) -> Result<DependencyStatus, String> {
-    deps::install_mpv(&app).await
+    #[cfg(desktop)]
+    {
+        deps::install_mpv(&app).await
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err("mpv is not supported on this platform".to_string())
+    }
 }
 
 #[tauri::command]
@@ -174,11 +237,7 @@ async fn get_home(
             }
         }
     }
-    let home = state
-        .client
-        .home(parsed)
-        .await
-        .map_err(|e| e.to_string())?;
+    let home = state.client.home(parsed).await.map_err(|e| e.to_string())?;
     if let Ok(json) = serde_json::to_string(&home) {
         let _ = state.db.set_catalog_cache(&cache_key, &json, 900);
     }
@@ -219,14 +278,22 @@ async fn get_title(
         if let Ok(d) = serde_json::from_str::<TitleDetail>(&raw) {
             d
         } else {
-            let fresh = state.client.title(parsed, &id).await.map_err(|e| e.to_string())?;
+            let fresh = state
+                .client
+                .title(parsed, &id)
+                .await
+                .map_err(|e| e.to_string())?;
             if let Ok(json) = serde_json::to_string(&fresh) {
                 let _ = state.db.set_catalog_cache(&cache_key, &json, 1800);
             }
             fresh
         }
     } else {
-        let fresh = state.client.title(parsed, &id).await.map_err(|e| e.to_string())?;
+        let fresh = state
+            .client
+            .title(parsed, &id)
+            .await
+            .map_err(|e| e.to_string())?;
         if let Ok(json) = serde_json::to_string(&fresh) {
             let _ = state.db.set_catalog_cache(&cache_key, &json, 1800);
         }
@@ -267,7 +334,13 @@ async fn prefetch_title(state: State<'_, AppState>, ott: String, id: String) -> 
         return Ok(());
     };
     let cache_key = format!("title:{}:{}", parsed.as_str(), id);
-    if state.db.get_catalog_cache(&cache_key).ok().flatten().is_some() {
+    if state
+        .db
+        .get_catalog_cache(&cache_key)
+        .ok()
+        .flatten()
+        .is_some()
+    {
         return Ok(());
     }
     if let Ok(mut guard) = state.prefetch_inflight.lock() {
@@ -314,7 +387,7 @@ async fn get_enriched_metadata(
     kind: String,
 ) -> Result<Option<EnrichedMetadata>, String> {
     let settings = state.db.get_settings().unwrap_or_default();
-    metadata::fetch_tmdb_metadata(
+    fetch_tmdb_metadata(
         state.client.http_client(),
         &state.db,
         &settings.tmdb_api_key,
@@ -370,11 +443,7 @@ async fn resolve_playback(
 
 #[tauri::command]
 async fn get_otp_image(state: State<'_, AppState>) -> Result<String, String> {
-    let img_url = state
-        .client
-        .otp_image()
-        .await
-        .map_err(|e| e.to_string())?;
+    let img_url = state.client.otp_image().await.map_err(|e| e.to_string())?;
     let encoded = URL_SAFE_NO_PAD.encode(img_url.as_bytes());
     Ok(format!(
         "{}/img?u={}&nocache=1",
@@ -384,11 +453,7 @@ async fn get_otp_image(state: State<'_, AppState>) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn submit_otp(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    code: String,
-) -> Result<TokenStatus, String> {
+async fn submit_otp(state: State<'_, AppState>, code: String) -> Result<TokenStatus, String> {
     let tok = state
         .client
         .otp_login(&code)
@@ -396,7 +461,7 @@ async fn submit_otp(
         .map_err(|e| e.to_string())?;
     state.db.set_token(&tok).map_err(|e| e.to_string())?;
     state.cast.on_desktop_token_updated();
-    state.downloader.resume_session_paused(app).await;
+    state.downloader.resume_session_paused().await;
     Ok(build_token_status(&state.db))
 }
 
@@ -435,10 +500,7 @@ async fn get_watchlist(state: State<'_, AppState>) -> Result<Vec<WatchlistItem>,
 }
 
 #[tauri::command]
-async fn toggle_watchlist(
-    state: State<'_, AppState>,
-    item: WatchlistItem,
-) -> Result<bool, String> {
+async fn toggle_watchlist(state: State<'_, AppState>, item: WatchlistItem) -> Result<bool, String> {
     state.db.toggle_watchlist(&item).map_err(|e| e.to_string())
 }
 
@@ -467,12 +529,27 @@ async fn play_in_mpv(
     state: State<'_, AppState>,
     req: MpvLaunchRequest,
 ) -> Result<(), String> {
-    state.mpv.launch(app, Arc::clone(&state.db), req).await
+    #[cfg(desktop)]
+    {
+        state.mpv.launch(app, Arc::clone(&state.db), req).await
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, state, req);
+        Err("mpv playback is not supported on this platform".to_string())
+    }
 }
 
 #[tauri::command]
 async fn stop_mpv(state: State<'_, AppState>) -> Result<(), String> {
-    state.mpv.stop().await;
+    #[cfg(desktop)]
+    {
+        state.mpv.stop().await;
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = state;
+    }
     Ok(())
 }
 
@@ -483,13 +560,27 @@ async fn update_os_media(
     subtitle: String,
     playing: bool,
 ) -> Result<(), String> {
-    state.media_controls.update(&title, &subtitle, playing);
+    #[cfg(desktop)]
+    {
+        state.media_controls.update(&title, &subtitle, playing);
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (state, title, subtitle, playing);
+    }
     Ok(())
 }
 
 #[tauri::command]
 async fn clear_os_media(state: State<'_, AppState>) -> Result<(), String> {
-    state.media_controls.clear();
+    #[cfg(desktop)]
+    {
+        state.media_controls.clear();
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = state;
+    }
     Ok(())
 }
 
@@ -500,58 +591,43 @@ async fn list_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadRecord
 
 #[tauri::command]
 async fn enqueue_download(
-    app: AppHandle,
     state: State<'_, AppState>,
     req: EnqueueDownloadRequest,
 ) -> Result<DownloadRecord, String> {
-    state.downloader.enqueue(app, req).await
+    state.downloader.enqueue(req).await
 }
 
 #[tauri::command]
 async fn enqueue_downloads_batch(
-    app: AppHandle,
     state: State<'_, AppState>,
     requests: Vec<EnqueueDownloadRequest>,
 ) -> Result<Vec<DownloadRecord>, String> {
-    state.downloader.enqueue_batch(app, requests).await
+    state.downloader.enqueue_batch(requests).await
 }
 
 #[tauri::command]
-async fn pause_download(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<(), String> {
-    state.downloader.pause(app, &id).await
+async fn pause_download(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.downloader.pause(&id).await
 }
 
 #[tauri::command]
-async fn resume_download(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<DownloadRecord, String> {
-    state.downloader.resume(app, &id).await
+async fn resume_download(state: State<'_, AppState>, id: String) -> Result<DownloadRecord, String> {
+    state.downloader.resume(&id).await
 }
 
 #[tauri::command]
-async fn cancel_download(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<(), String> {
-    state.downloader.cancel(&app, &id).await;
+async fn cancel_download(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.downloader.cancel(&id).await;
     Ok(())
 }
 
 #[tauri::command]
 async fn delete_download(
-    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     delete_file: bool,
 ) -> Result<(), String> {
-    state.downloader.delete(&app, &id, delete_file).await
+    state.downloader.delete(&id, delete_file).await
 }
 
 #[tauri::command]
@@ -572,10 +648,7 @@ async fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, Strin
 #[tauri::command]
 async fn clear_caches(state: State<'_, AppState>) -> Result<CacheStats, String> {
     state.images.clear()?;
-    state
-        .db
-        .clear_catalog_cache()
-        .map_err(|e| e.to_string())?;
+    state.db.clear_catalog_cache().map_err(|e| e.to_string())?;
     state.recommender.invalidate_all_caches();
     Ok(state.images.stats())
 }
@@ -584,11 +657,7 @@ async fn clear_caches(state: State<'_, AppState>) -> Result<CacheStats, String> 
 async fn check_connectivity(state: State<'_, AppState>) -> Result<bool, String> {
     let resp = tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        state
-            .client
-            .http_client()
-            .head(crate::netmirror::DEFAULT_BASE_URL)
-            .send(),
+        state.client.http_client().head(DEFAULT_BASE_URL).send(),
     )
     .await;
     Ok(matches!(resp, Ok(Ok(_))))
@@ -701,7 +770,7 @@ async fn download_app_update(
         .path()
         .app_cache_dir()
         .ok()
-        .or_else(dirs::download_dir)
+        .or_else(|| app.path().download_dir().ok())
         .unwrap_or_else(std::env::temp_dir)
         .join("updates");
     updater::download_and_install_update(
@@ -717,10 +786,7 @@ async fn download_app_update(
 }
 
 #[tauri::command]
-async fn restart_app_for_update(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
+async fn restart_app_for_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     updater::restart_to_apply_update(&app, &state.pending_update)
 }
 
@@ -772,7 +838,7 @@ async fn cast_probe_tv(
 ) -> Result<CastProbeResponse, String> {
     state
         .cast
-        .probe_tv(&host, port.unwrap_or(cast::DEFAULT_PORT))
+        .probe_tv(&host, port.unwrap_or(CAST_DEFAULT_PORT))
         .await
 }
 
@@ -793,7 +859,7 @@ async fn cast_pair_tv(
 ) -> Result<SavedTvDevice, String> {
     state
         .cast
-        .pair_tv(&host, port.unwrap_or(cast::DEFAULT_PORT), &pin)
+        .pair_tv(&host, port.unwrap_or(CAST_DEFAULT_PORT), &pin)
         .await
 }
 
@@ -861,7 +927,7 @@ pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "net_mirror_rust_lib=info".into()),
+                .unwrap_or_else(|_| "net_mirror_rust_lib=info,mirror_core=info".into()),
         )
         .init();
 
@@ -875,35 +941,78 @@ pub fn run() {
                 .path()
                 .app_cache_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("netmirror-cache"));
+            let default_download_dir = app
+                .path()
+                .video_dir()
+                .ok()
+                .or_else(|| app.path().download_dir().ok())
+                .unwrap_or_else(|| data_dir.clone())
+                .join("Mirror");
 
             let db = Arc::new(
                 AppDb::open(&data_dir.join("netmirror.db"))
-                    .expect("failed to open sqlite database"),
+                    .expect("failed to open sqlite database")
+                    .with_default_download_dir(default_download_dir.to_string_lossy().to_string()),
             );
             let client = Arc::new(NetMirrorClient::new());
             let images = Arc::new(ImageCache::new(
                 cache_dir.join("images"),
                 client.stream_client().clone(),
             ));
-            let proxy = tauri::async_runtime::block_on(start_proxy_server(
-                Arc::clone(&client),
-                Arc::clone(&db),
-                Arc::clone(&images),
-            ))
-            .expect("failed to start local proxy server");
 
-            let mpv = Arc::new(MpvManager::new());
-            let downloader = Arc::new(DownloadManager::new(
-                Arc::clone(&db),
-                Arc::clone(&client),
-                proxy.clone(),
-            ));
-            let media_controls = Arc::new(OsMediaControls::init(app.handle().clone()));
+            let mut proxy_cfg = ProxyConfig::default().with_allowed_origins([
+                "tauri://localhost",
+                "http://tauri.localhost",
+                "https://tauri.localhost",
+            ]);
+            if let Ok(dev_host) = std::env::var("TAURI_DEV_HOST") {
+                proxy_cfg = proxy_cfg.with_dev_host(&dev_host);
+            }
+
+            let event_sink: Arc<dyn EventSink> =
+                Arc::new(TauriEventSink::new(app.handle().clone()));
             let recommender = Arc::new(Recommender::new(
                 Arc::clone(&client),
                 Arc::clone(&db),
                 &data_dir,
             ));
+
+            let (proxy, cast) = tauri::async_runtime::block_on(async {
+                let proxy = start_proxy_server_with_config(
+                    Arc::clone(&client),
+                    Arc::clone(&db),
+                    Arc::clone(&images),
+                    proxy_cfg,
+                )
+                .await
+                .expect("failed to start local proxy server");
+
+                let cast = DesktopCastManager::new(
+                    Arc::clone(&db),
+                    Some(Arc::clone(&event_sink)),
+                    Some(Arc::clone(&recommender)),
+                    Arc::new(DesktopDeviceNameProvider),
+                );
+                (proxy, cast)
+            });
+
+            #[cfg(desktop)]
+            let remuxer: Arc<dyn Remuxer> = Arc::new(FfmpegRemuxer);
+            #[cfg(not(desktop))]
+            let remuxer: Arc<dyn Remuxer> = Arc::new(mirror_core::downloader::NoRemuxHlsRemuxer);
+
+            let downloader = Arc::new(DownloadManager::new(
+                Arc::clone(&db),
+                Arc::clone(&client),
+                proxy.clone(),
+                remuxer,
+                Arc::clone(&event_sink),
+            ));
+
+            #[cfg(desktop)]
+            let mpv = Arc::new(MpvManager::new());
+            #[cfg(desktop)]
+            let media_controls = Arc::new(OsMediaControls::init(app.handle().clone()));
 
             // Warm image cache stats & prune expired SQLite cache rows off the startup critical path
             let images_warm = Arc::clone(&images);
@@ -917,19 +1026,16 @@ pub fn run() {
             theme::spawn_theme_watcher(app.handle().clone());
 
             let pending_update = Arc::new(updater::PendingUpdateState::default());
-            let cast = DesktopCastManager::new(
-                Arc::clone(&db),
-                Some(app.handle().clone()),
-                Some(Arc::clone(&recommender)),
-            );
 
             app.manage(AppState {
                 client,
                 db,
                 images,
                 proxy,
+                #[cfg(desktop)]
                 mpv,
                 downloader,
+                #[cfg(desktop)]
                 media_controls,
                 recommender,
                 pending_update,
@@ -1018,6 +1124,7 @@ pub fn run() {
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     state.cast.flush_active_progress();
                     state.cast.stop_discovery();
+                    #[cfg(desktop)]
                     tauri::async_runtime::block_on(state.mpv.stop());
                     updater::apply_pending_on_exit(&state.pending_update);
                 }

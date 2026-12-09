@@ -1,1 +1,13 @@
-//! Platform-neutral core library for Mirror clients.
+//! Platform-neutral core library for Mirror clients (Desktop, iOS, and future targets).
+
+pub mod cache;
+pub mod cast;
+pub mod db;
+pub mod downloader;
+pub mod events;
+pub mod hls;
+pub mod metadata;
+pub mod netmirror;
+pub mod proxy;
+pub mod recommend;
+pub mod updater;

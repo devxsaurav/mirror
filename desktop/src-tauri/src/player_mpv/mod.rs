@@ -9,7 +9,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::db::{AppDb, WatchProgress};
+use mirror_core::db::{AppDb, WatchProgress};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +50,12 @@ struct ActiveMpv {
 
 pub struct MpvManager {
     active: Mutex<Option<ActiveMpv>>,
+}
+
+impl Default for MpvManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MpvManager {

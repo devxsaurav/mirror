@@ -59,10 +59,10 @@ pub struct TrackPref {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleStyle {
-    pub font_size: u32,      // px, default 24
-    pub color: String,       // default "#ffffff"
-    pub bg_opacity: f32,     // 0.0..1.0, default 0.65
-    pub bottom_offset: u32,  // px, default 64
+    pub font_size: u32,     // px, default 24
+    pub color: String,      // default "#ffffff"
+    pub bg_opacity: f32,    // 0.0..1.0, default 0.65
+    pub bottom_offset: u32, // px, default 64
 }
 
 impl Default for SubtitleStyle {
@@ -83,12 +83,12 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
-    pub player_engine: String,      // "embedded" | "mpv"
+    pub player_engine: String, // "embedded" | "mpv"
     pub hw_accel: bool,
     pub auto_next: bool,
     pub skip_intro: bool,
     pub default_audio_lang: String,
-    pub default_sub_lang: String,   // "" or "off" or lang code/label
+    pub default_sub_lang: String, // "" or "off" or lang code/label
     pub subtitle_style: SubtitleStyle,
     pub tmdb_api_key: String,
     pub download_dir: String,
@@ -102,10 +102,6 @@ pub struct AppSettings {
 
 impl Default for AppSettings {
     fn default() -> Self {
-        let dl = dirs::video_dir()
-            .or_else(dirs::download_dir)
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
-            .join("Mirror");
         Self {
             player_engine: "embedded".to_string(),
             hw_accel: true,
@@ -115,7 +111,7 @@ impl Default for AppSettings {
             default_sub_lang: "en".to_string(),
             subtitle_style: SubtitleStyle::default(),
             tmdb_api_key: String::new(),
-            download_dir: dl.to_string_lossy().to_string(),
+            download_dir: String::new(),
             smart_recommendations: false,
             personalize_recommendations: true,
             auto_update: true,
@@ -188,6 +184,7 @@ pub struct SavedTvRecord {
 
 pub struct AppDb {
     conn: Mutex<Connection>,
+    default_download_dir: String,
 }
 
 impl AppDb {
@@ -198,9 +195,19 @@ impl AppDb {
         let conn = Connection::open(path)?;
         let db = Self {
             conn: Mutex::new(conn),
+            default_download_dir: String::new(),
         };
         db.init_schema()?;
         Ok(db)
+    }
+
+    pub fn with_default_download_dir(mut self, dir: impl Into<String>) -> Self {
+        self.default_download_dir = dir.into();
+        self
+    }
+
+    pub fn default_download_dir(&self) -> &str {
+        &self.default_download_dir
     }
 
     #[cfg(test)]
@@ -208,6 +215,7 @@ impl AppDb {
         let conn = Connection::open_in_memory()?;
         let db = Self {
             conn: Mutex::new(conn),
+            default_download_dir: String::new(),
         };
         db.init_schema()?;
         Ok(db)
@@ -375,12 +383,15 @@ impl AppDb {
     }
 
     pub fn get_settings(&self) -> Result<AppSettings, DbError> {
-        if let Some(raw) = self.get_kv("settings")? {
-            if let Ok(parsed) = serde_json::from_str::<AppSettings>(&raw) {
-                return Ok(parsed);
-            }
+        let mut settings = if let Some(raw) = self.get_kv("settings")? {
+            serde_json::from_str::<AppSettings>(&raw).unwrap_or_default()
+        } else {
+            AppSettings::default()
+        };
+        if settings.download_dir.trim().is_empty() && !self.default_download_dir.is_empty() {
+            settings.download_dir = self.default_download_dir.clone();
         }
-        Ok(AppSettings::default())
+        Ok(settings)
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), DbError> {
@@ -446,7 +457,8 @@ impl AppDb {
             let key = (row.ott.clone(), row.title_id.clone());
             let is_up_next_queued =
                 row.position_sec == 0.0 && row.duration_sec == 0.0 && !row.ep_label.is_empty();
-            if seen.insert(key) && !row.completed && (row.position_sec >= 5.0 || is_up_next_queued) {
+            if seen.insert(key) && !row.completed && (row.position_sec >= 5.0 || is_up_next_queued)
+            {
                 out.push(row);
                 if out.len() >= limit {
                     break;
@@ -834,7 +846,10 @@ impl AppDb {
     }
 
     /// Time-decayed average aspect weight in [-1.0, 1.0] across all rated titles (45-day half-life).
-    pub fn get_decayed_aspect_priors(&self, half_life_days: f64) -> Result<HashMap<String, f64>, DbError> {
+    pub fn get_decayed_aspect_priors(
+        &self,
+        half_life_days: f64,
+    ) -> Result<HashMap<String, f64>, DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
         let now = Utc::now().timestamp();
         let half_life_sec = (half_life_days.max(1.0)) * 86_400.0;
@@ -878,7 +893,10 @@ impl AppDb {
         Ok(out)
     }
 
-    pub fn get_positively_rated_titles(&self, limit: usize) -> Result<Vec<RatedTitleSummary>, DbError> {
+    pub fn get_positively_rated_titles(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<RatedTitleSummary>, DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
         let mut stmt = conn.prepare(
             "SELECT ott, title_id, title, imdb_id,
@@ -922,12 +940,9 @@ impl AppDb {
 
     pub fn list_dismissed_keys(&self) -> Result<std::collections::HashSet<String>, DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
-        let mut stmt = conn.prepare(
-            "SELECT dismiss_key, imdb_id FROM dismissed_recommendations",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
+        let mut stmt =
+            conn.prepare("SELECT dismiss_key, imdb_id FROM dismissed_recommendations")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut set = std::collections::HashSet::new();
         for (k, imdb) in rows.flatten() {
             if !k.is_empty() {
@@ -964,9 +979,7 @@ impl AppDb {
         let mut stmt = conn.prepare(
             "SELECT top_aspect, action FROM rec_feedback ORDER BY created_at DESC LIMIT 200",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut counts: HashMap<String, (f64, f64)> = HashMap::new();
         for (aspect, action) in rows.flatten() {
             if aspect.is_empty() {
@@ -1006,11 +1019,9 @@ impl AppDb {
             )
             .unwrap_or(0);
         let dismissed_titles: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM dismissed_recommendations",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT COUNT(*) FROM dismissed_recommendations", [], |r| {
+                r.get(0)
+            })
             .unwrap_or(0);
         let completed_watches: i64 = conn
             .query_row(
@@ -1235,7 +1246,8 @@ fn row_to_progress(r: &rusqlite::Row<'_>) -> rusqlite::Result<WatchProgress> {
 fn row_to_download(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
     let status: String = r.get(9)?;
     let file_path: String = r.get(12)?;
-    let file_exists = status == "completed" && !file_path.is_empty() && Path::new(&file_path).is_file();
+    let file_exists =
+        status == "completed" && !file_path.is_empty() && Path::new(&file_path).exists();
     Ok(DownloadRecord {
         id: r.get(0)?,
         ott: r.get(1)?,

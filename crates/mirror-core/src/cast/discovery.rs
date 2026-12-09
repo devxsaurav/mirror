@@ -351,7 +351,7 @@ where
 
             if !cancel.load(Ordering::Acquire) {
                 let c = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if c % 8 == 0 || c == total {
+                if c.is_multiple_of(8) || c == total {
                     on_progress((c as f32 / total as f32).clamp(0.0, 1.0));
                 }
             }
@@ -368,58 +368,42 @@ where
     found_count.load(Ordering::Relaxed)
 }
 
-/// Extracts a human-readable desktop client name (hostname) to show on Mirror TV's
-/// Paired Devices screen (max 40 chars).
-pub fn desktop_client_name() -> String {
-    let raw = std::env::var("COMPUTERNAME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::var("HOSTNAME").ok().filter(|s| !s.trim().is_empty()))
-        .or_else(|| {
-            std::fs::read_to_string("/etc/hostname")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| {
-            #[cfg(target_os = "macos")]
-            {
-                std::process::Command::new("scutil")
-                    .args(["--get", "ComputerName"])
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-                    .and_then(|o| String::from_utf8(o.stdout).ok())
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                None
-            }
-        })
-        .or_else(|| {
-            std::process::Command::new("hostname")
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .and_then(|o| String::from_utf8(o.stdout).ok())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| "Mirror Desktop".to_string());
+/// Provides a human-readable client name (e.g. desktop hostname or iOS device name)
+/// to display on Mirror TV's Paired Devices screen.
+pub trait DeviceNameProvider: Send + Sync + 'static {
+    fn client_name(&self) -> String;
+}
 
-    let clean = raw
-        .trim()
-        .trim_end_matches(".local")
-        .trim();
-    if clean.is_empty() {
-        return "Mirror Desktop".to_string();
+/// Static fallback `DeviceNameProvider` for tests or callers without OS name lookup.
+#[derive(Debug, Clone)]
+pub struct StaticDeviceNameProvider(pub String);
+
+impl Default for StaticDeviceNameProvider {
+    fn default() -> Self {
+        Self("Mirror".to_string())
     }
-    let label = if clean.to_ascii_lowercase().contains("mirror") {
+}
+
+impl DeviceNameProvider for StaticDeviceNameProvider {
+    fn client_name(&self) -> String {
+        format_client_name(&self.0, "")
+    }
+}
+
+/// Normalizes a raw host/device name into a display label (max 40 chars).
+pub fn format_client_name(raw: &str, suffix: &str) -> String {
+    let clean = raw.trim().trim_end_matches(".local").trim();
+    if clean.is_empty() {
+        return if suffix.trim().is_empty() {
+            "Mirror".to_string()
+        } else {
+            format!("Mirror {}", suffix.trim())
+        };
+    }
+    let label = if clean.to_ascii_lowercase().contains("mirror") || suffix.trim().is_empty() {
         clean.to_string()
     } else {
-        format!("{clean} (Desktop)")
+        format!("{clean} ({})", suffix.trim())
     };
     label.chars().take(40).collect()
 }

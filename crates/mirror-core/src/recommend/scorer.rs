@@ -56,12 +56,30 @@ pub fn select_aspects_for_title(genres: &[String]) -> Vec<AspectDef> {
 
     if joined.contains("horror") || joined.contains("thriller") || joined.contains("mystery") {
         vec![
-            AspectDef { id: "story".into(), label: "Story".into() },
-            AspectDef { id: "suspense".into(), label: "Suspense".into() },
-            AspectDef { id: "scares".into(), label: "Scares & Gore".into() },
-            AspectDef { id: "twist".into(), label: "Ending & Twist".into() },
-            AspectDef { id: "dialogue".into(), label: "Dialogue".into() },
-            AspectDef { id: "cast".into(), label: "Cast".into() },
+            AspectDef {
+                id: "story".into(),
+                label: "Story".into(),
+            },
+            AspectDef {
+                id: "suspense".into(),
+                label: "Suspense".into(),
+            },
+            AspectDef {
+                id: "scares".into(),
+                label: "Scares & Gore".into(),
+            },
+            AspectDef {
+                id: "twist".into(),
+                label: "Ending & Twist".into(),
+            },
+            AspectDef {
+                id: "dialogue".into(),
+                label: "Dialogue".into(),
+            },
+            AspectDef {
+                id: "cast".into(),
+                label: "Cast".into(),
+            },
         ]
     } else if joined.contains("sci-fi")
         || joined.contains("science fiction")
@@ -70,30 +88,84 @@ pub fn select_aspects_for_title(genres: &[String]) -> Vec<AspectDef> {
         || joined.contains("fantasy")
     {
         vec![
-            AspectDef { id: "story".into(), label: "Story".into() },
-            AspectDef { id: "visuals".into(), label: "CGI & Visuals".into() },
-            AspectDef { id: "action".into(), label: "Action & Scale".into() },
-            AspectDef { id: "twist".into(), label: "Ending & Twist".into() },
-            AspectDef { id: "dialogue".into(), label: "Dialogue".into() },
-            AspectDef { id: "cast".into(), label: "Cast".into() },
+            AspectDef {
+                id: "story".into(),
+                label: "Story".into(),
+            },
+            AspectDef {
+                id: "visuals".into(),
+                label: "CGI & Visuals".into(),
+            },
+            AspectDef {
+                id: "action".into(),
+                label: "Action & Scale".into(),
+            },
+            AspectDef {
+                id: "twist".into(),
+                label: "Ending & Twist".into(),
+            },
+            AspectDef {
+                id: "dialogue".into(),
+                label: "Dialogue".into(),
+            },
+            AspectDef {
+                id: "cast".into(),
+                label: "Cast".into(),
+            },
         ]
     } else if joined.contains("comedy") {
         vec![
-            AspectDef { id: "story".into(), label: "Story".into() },
-            AspectDef { id: "humor".into(), label: "Humor".into() },
-            AspectDef { id: "dialogue".into(), label: "Dialogue".into() },
-            AspectDef { id: "emotion".into(), label: "Heart & Vibe".into() },
-            AspectDef { id: "pacing".into(), label: "Pacing".into() },
-            AspectDef { id: "cast".into(), label: "Cast".into() },
+            AspectDef {
+                id: "story".into(),
+                label: "Story".into(),
+            },
+            AspectDef {
+                id: "humor".into(),
+                label: "Humor".into(),
+            },
+            AspectDef {
+                id: "dialogue".into(),
+                label: "Dialogue".into(),
+            },
+            AspectDef {
+                id: "emotion".into(),
+                label: "Heart & Vibe".into(),
+            },
+            AspectDef {
+                id: "pacing".into(),
+                label: "Pacing".into(),
+            },
+            AspectDef {
+                id: "cast".into(),
+                label: "Cast".into(),
+            },
         ]
     } else {
         vec![
-            AspectDef { id: "story".into(), label: "Story".into() },
-            AspectDef { id: "dialogue".into(), label: "Dialogue".into() },
-            AspectDef { id: "emotion".into(), label: "Emotion".into() },
-            AspectDef { id: "pacing".into(), label: "Pacing".into() },
-            AspectDef { id: "atmosphere".into(), label: "Atmosphere".into() },
-            AspectDef { id: "cast".into(), label: "Cast".into() },
+            AspectDef {
+                id: "story".into(),
+                label: "Story".into(),
+            },
+            AspectDef {
+                id: "dialogue".into(),
+                label: "Dialogue".into(),
+            },
+            AspectDef {
+                id: "emotion".into(),
+                label: "Emotion".into(),
+            },
+            AspectDef {
+                id: "pacing".into(),
+                label: "Pacing".into(),
+            },
+            AspectDef {
+                id: "atmosphere".into(),
+                label: "Atmosphere".into(),
+            },
+            AspectDef {
+                id: "cast".into(),
+                label: "Cast".into(),
+            },
         ]
     }
 }
@@ -109,7 +181,16 @@ pub fn rating_to_weight(rating: i32) -> f64 {
 
 pub fn countries_for_lang(lang: &str) -> &'static [&'static str] {
     match lang.trim().to_lowercase().as_str() {
-        "en" => &["united states", "usa", "united kingdom", "uk", "canada", "australia", "new zealand", "ireland"],
+        "en" => &[
+            "united states",
+            "usa",
+            "united kingdom",
+            "uk",
+            "canada",
+            "australia",
+            "new zealand",
+            "ireland",
+        ],
         "hi" | "ta" | "te" | "ml" | "kn" | "bn" | "south_indian" => &["india"],
         "ko" => &["south korea", "korea"],
         "ja" => &["japan"],
@@ -129,7 +210,18 @@ pub fn countries_for_filter(code: &str) -> &'static [&'static str] {
         "jp" => &["japan"],
         "gb" => &["united kingdom", "uk"],
         "au" => &["australia", "new zealand"],
-        "eu" => &["france", "spain", "germany", "italy", "sweden", "denmark", "norway", "belgium", "poland", "netherlands"],
+        "eu" => &[
+            "france",
+            "spain",
+            "germany",
+            "italy",
+            "sweden",
+            "denmark",
+            "norway",
+            "belgium",
+            "poland",
+            "netherlands",
+        ],
         _ => &[],
     }
 }
@@ -225,7 +317,8 @@ pub fn rank_candidates(
     };
 
     let anchor_cast: HashSet<String> = anchor.cast.iter().map(|c| c.to_lowercase()).collect();
-    let anchor_directors: HashSet<String> = anchor.directors.iter().map(|d| d.to_lowercase()).collect();
+    let anchor_directors: HashSet<String> =
+        anchor.directors.iter().map(|d| d.to_lowercase()).collect();
     let anchor_writers: HashSet<String> = anchor.writers.iter().map(|w| w.to_lowercase()).collect();
     let anchor_studio = anchor.studio.to_lowercase();
     let anchor_year = parse_year_num(&anchor.year);
@@ -381,7 +474,13 @@ pub fn rank_candidates(
         let era_bonus = match (anchor_year, parse_year_num(&cand.year)) {
             (Some(ay), Some(cy)) => {
                 let diff = (ay - cy).abs();
-                if diff <= 6 { 0.08 } else if diff <= 14 { 0.04 } else { 0.0 }
+                if diff <= 6 {
+                    0.08
+                } else if diff <= 14 {
+                    0.04
+                } else {
+                    0.0
+                }
             }
             _ => 0.0,
         };
@@ -391,7 +490,18 @@ pub fn rank_candidates(
             &cand_craft_lower,
             cand_craft_vec,
             probes.and_then(|p| p.suspense.as_deref()),
-            &["suspense", "tension", "dread", "thriller", "eerie", "creepy", "haunting", "paranoid", "unsettling", "mystery"],
+            &[
+                "suspense",
+                "tension",
+                "dread",
+                "thriller",
+                "eerie",
+                "creepy",
+                "haunting",
+                "paranoid",
+                "unsettling",
+                "mystery",
+            ],
             &cand_genres,
             &["thriller", "mystery", "horror"],
         );
@@ -399,7 +509,20 @@ pub fn rank_candidates(
             &cand_craft_lower,
             cand_craft_vec,
             probes.and_then(|p| p.scares.as_deref()),
-            &["gore", "terrifying", "brutal", "blood", "slasher", "demon", "haunted", "possess", "nightmare", "frightening", "scare", "horror"],
+            &[
+                "gore",
+                "terrifying",
+                "brutal",
+                "blood",
+                "slasher",
+                "demon",
+                "haunted",
+                "possess",
+                "nightmare",
+                "frightening",
+                "scare",
+                "horror",
+            ],
             &cand_genres,
             &["horror"],
         );
@@ -407,7 +530,18 @@ pub fn rank_candidates(
             &cand_craft_lower,
             cand_craft_vec,
             probes.and_then(|p| p.twist.as_deref()),
-            &["twist", "shocking", "ending", "reveal", "mystery", "puzzle", "mind-bending", "secret", "conspiracy", "unpredictable"],
+            &[
+                "twist",
+                "shocking",
+                "ending",
+                "reveal",
+                "mystery",
+                "puzzle",
+                "mind-bending",
+                "secret",
+                "conspiracy",
+                "unpredictable",
+            ],
             &cand_genres,
             &["mystery", "thriller"],
         );
@@ -415,7 +549,18 @@ pub fn rank_candidates(
             &cand_craft_lower,
             cand_craft_vec,
             probes.and_then(|p| p.dialogue.as_deref()),
-            &["dialogue", "script", "screenplay", "witty", "writing", "written", "conversations", "banter", "character study", "sharp"],
+            &[
+                "dialogue",
+                "script",
+                "screenplay",
+                "witty",
+                "writing",
+                "written",
+                "conversations",
+                "banter",
+                "character study",
+                "sharp",
+            ],
             &cand_genres,
             &["drama", "comedy"],
         );
@@ -423,7 +568,18 @@ pub fn rank_candidates(
             &cand_craft_lower,
             cand_craft_vec,
             probes.and_then(|p| p.visuals_cgi.as_deref()),
-            &["cgi", "visual effects", "vfx", "spectacle", "sci-fi", "futuristic", "alien", "superhero", "fantasy", "universe"],
+            &[
+                "cgi",
+                "visual effects",
+                "vfx",
+                "spectacle",
+                "sci-fi",
+                "futuristic",
+                "alien",
+                "superhero",
+                "fantasy",
+                "universe",
+            ],
             &cand_genres,
             &["sci-fi", "fantasy", "action", "adventure"],
         );
@@ -431,7 +587,17 @@ pub fn rank_candidates(
             &cand_craft_lower,
             cand_craft_vec,
             probes.and_then(|p| p.visuals_grounded.as_deref()),
-            &["practical", "cinematography", "atmospheric", "gritty", "visceral", "visuals", "lighting", "realistic", "raw"],
+            &[
+                "practical",
+                "cinematography",
+                "atmospheric",
+                "gritty",
+                "visceral",
+                "visuals",
+                "lighting",
+                "realistic",
+                "raw",
+            ],
             &cand_genres,
             &["horror", "drama", "crime"],
         );
@@ -439,7 +605,18 @@ pub fn rank_candidates(
             &cand_craft_lower,
             cand_craft_vec,
             probes.and_then(|p| p.atmosphere.as_deref()),
-            &["atmosphere", "atmospheric", "score", "soundtrack", "moody", "eerie", "haunting", "cinematography", "brooding", "immersive"],
+            &[
+                "atmosphere",
+                "atmospheric",
+                "score",
+                "soundtrack",
+                "moody",
+                "eerie",
+                "haunting",
+                "cinematography",
+                "brooding",
+                "immersive",
+            ],
             &cand_genres,
             &["horror", "sci-fi", "mystery"],
         );
@@ -447,7 +624,10 @@ pub fn rank_candidates(
             &cand_craft_lower,
             cand_craft_vec,
             probes.and_then(|p| p.action.as_deref()),
-            &["action", "fight", "chase", "combat", "battle", "mission", "heist", "assassin", "war", "revenge", "stunt"],
+            &[
+                "action", "fight", "chase", "combat", "battle", "mission", "heist", "assassin",
+                "war", "revenge", "stunt",
+            ],
             &cand_genres,
             &["action", "adventure", "war"],
         );
@@ -455,7 +635,18 @@ pub fn rank_candidates(
             &cand_craft_lower,
             cand_craft_vec,
             probes.and_then(|p| p.humor.as_deref()),
-            &["comedy", "funny", "hilarious", "witty", "satire", "humor", "humour", "laugh", "absurd", "quirky"],
+            &[
+                "comedy",
+                "funny",
+                "hilarious",
+                "witty",
+                "satire",
+                "humor",
+                "humour",
+                "laugh",
+                "absurd",
+                "quirky",
+            ],
             &cand_genres,
             &["comedy"],
         );
@@ -463,7 +654,19 @@ pub fn rank_candidates(
             &cand_craft_lower,
             cand_craft_vec,
             probes.and_then(|p| p.emotion.as_deref()),
-            &["grief", "family", "love", "heartfelt", "moving", "emotional", "loss", "trauma", "bond", "friendship", "poignant"],
+            &[
+                "grief",
+                "family",
+                "love",
+                "heartfelt",
+                "moving",
+                "emotional",
+                "loss",
+                "trauma",
+                "bond",
+                "friendship",
+                "poignant",
+            ],
             &cand_genres,
             &["drama", "romance"],
         );
@@ -471,7 +674,16 @@ pub fn rank_candidates(
             &cand_craft_lower,
             cand_craft_vec,
             probes.and_then(|p| p.pacing.as_deref()),
-            &["pacing", "relentless", "gripping", "tight", "slow burn", "tense", "fast paced", "intense"],
+            &[
+                "pacing",
+                "relentless",
+                "gripping",
+                "tight",
+                "slow burn",
+                "tense",
+                "fast paced",
+                "intense",
+            ],
             &cand_genres,
             &["thriller", "action"],
         );
@@ -479,8 +691,7 @@ pub fn rank_candidates(
         let mut contributions: Vec<(&'static str, String, f64)> = Vec::new();
 
         // Base anchor intent (genre alignment weighted strongly so genre coherence leads)
-        let mut anchor_intent =
-            0.52 * genre_sim
+        let mut anchor_intent = 0.52 * genre_sim
             + multi_genre_bonus
             + 0.42 * story_sim
             + 0.20 * quality_score
@@ -524,13 +735,15 @@ pub fn rank_candidates(
             let delta = match aspect.as_str() {
                 "story" => {
                     if w > 0.0 {
-                        let d = w * (0.85 * story_sim + 0.25 * writer_overlap + 0.18 * quality_score);
+                        let d =
+                            w * (0.85 * story_sim + 0.25 * writer_overlap + 0.18 * quality_score);
                         if d > 0.18 {
                             contributions.push(("story", "Similar story".into(), d));
                         }
                         d
                     } else {
-                        let d = (-w) * (0.42 * quality_score + 0.20 * (1.0 - story_sim) - 0.50 * story_sim);
+                        let d = (-w)
+                            * (0.42 * quality_score + 0.20 * (1.0 - story_sim) - 0.50 * story_sim);
                         if quality_score > 0.62 && story_sim < 0.45 {
                             contributions.push(("story", "Fresh story".into(), 0.30));
                         }
@@ -539,13 +752,17 @@ pub fn rank_candidates(
                 }
                 "dialogue" => {
                     if w > 0.0 {
-                        let d = w * (0.55 * dialogue_lvl + 0.35 * quality_score + 0.25 * writer_overlap);
+                        let d = w
+                            * (0.55 * dialogue_lvl + 0.35 * quality_score + 0.25 * writer_overlap);
                         if d > 0.22 {
                             contributions.push(("dialogue", "Sharp dialogue".into(), d));
                         }
                         d
                     } else {
-                        let d = (-w) * (0.55 * dialogue_lvl + 0.42 * quality_score + 0.18 * cand.awards_score);
+                        let d = (-w)
+                            * (0.55 * dialogue_lvl
+                                + 0.42 * quality_score
+                                + 0.18 * cand.awards_score);
                         if quality_score > 0.60 || dialogue_lvl > 0.52 {
                             contributions.push(("dialogue", "Sharper writing".into(), d));
                         }
@@ -554,7 +771,10 @@ pub fn rank_candidates(
                 }
                 "cast" => {
                     if w > 0.0 {
-                        let d = w * (1.05 * cast_overlap + 0.45 * director_overlap + 0.18 * quality_score);
+                        let d = w
+                            * (1.05 * cast_overlap
+                                + 0.45 * director_overlap
+                                + 0.18 * quality_score);
                         if cast_overlap > 0.0 {
                             contributions.push(("cast", "Shared cast".into(), d + 0.25));
                         }
@@ -565,7 +785,10 @@ pub fn rank_candidates(
                 }
                 "director" => {
                     if w > 0.0 {
-                        let d = w * (1.10 * director_overlap + 0.60 * studio_match + 0.25 * atmosphere_lvl);
+                        let d = w
+                            * (1.10 * director_overlap
+                                + 0.60 * studio_match
+                                + 0.25 * atmosphere_lvl);
                         if director_overlap > 0.0 {
                             contributions.push(("director", "Same director".into(), d + 0.2));
                         }
@@ -620,7 +843,8 @@ pub fn rank_candidates(
                         }
                         d
                     } else {
-                        let d = (-w) * (0.45 * grounded_vis_lvl - 0.55 * cgi_lvl + 0.18 * quality_score);
+                        let d = (-w)
+                            * (0.45 * grounded_vis_lvl - 0.55 * cgi_lvl + 0.18 * quality_score);
                         if grounded_vis_lvl > cgi_lvl {
                             contributions.push(("visuals", "Grounded visuals".into(), 0.26));
                         }
@@ -663,14 +887,27 @@ pub fn rank_candidates(
         }
 
         // Explicit More-Parameters Filters: Mood / Language / Country / Era
-        if let Some(mood) = filters.mood.as_deref().filter(|s| !s.is_empty() && *s != "any") {
+        if let Some(mood) = filters
+            .mood
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "any")
+        {
             let (mlvl, mtag) = match mood {
                 "dark" => (
                     aspect_level(
                         &cand_craft_lower,
                         cand_craft_vec,
                         probes.and_then(|p| p.mood_dark.as_deref()),
-                        &["dark", "eerie", "sinister", "bleak", "occult", "haunting", "dread", "nightmare"],
+                        &[
+                            "dark",
+                            "eerie",
+                            "sinister",
+                            "bleak",
+                            "occult",
+                            "haunting",
+                            "dread",
+                            "nightmare",
+                        ],
                         &cand_genres,
                         &["horror", "thriller"],
                     ),
@@ -681,7 +918,16 @@ pub fn rank_candidates(
                         &cand_craft_lower,
                         cand_craft_vec,
                         probes.and_then(|p| p.mood_mindbending.as_deref()),
-                        &["mind-bending", "surreal", "psychological", "twist", "dream", "reality", "puzzle", "time"],
+                        &[
+                            "mind-bending",
+                            "surreal",
+                            "psychological",
+                            "twist",
+                            "dream",
+                            "reality",
+                            "puzzle",
+                            "time",
+                        ],
                         &cand_genres,
                         &["sci-fi", "mystery", "thriller"],
                     ),
@@ -692,7 +938,15 @@ pub fn rank_candidates(
                         &cand_craft_lower,
                         cand_craft_vec,
                         probes.and_then(|p| p.mood_feelgood.as_deref()),
-                        &["heartwarming", "uplifting", "feel-good", "warm", "charming", "joyful", "inspiring"],
+                        &[
+                            "heartwarming",
+                            "uplifting",
+                            "feel-good",
+                            "warm",
+                            "charming",
+                            "joyful",
+                            "inspiring",
+                        ],
                         &cand_genres,
                         &["comedy", "family", "romance"],
                     ),
@@ -704,7 +958,16 @@ pub fn rank_candidates(
                         &cand_craft_lower,
                         cand_craft_vec,
                         probes.and_then(|p| p.mood_gritty.as_deref()),
-                        &["gritty", "raw", "noir", "brutal", "crime", "realistic", "street", "underworld"],
+                        &[
+                            "gritty",
+                            "raw",
+                            "noir",
+                            "brutal",
+                            "crime",
+                            "realistic",
+                            "street",
+                            "underworld",
+                        ],
                         &cand_genres,
                         &["crime", "thriller"],
                     ),
@@ -722,7 +985,11 @@ pub fn rank_candidates(
         }
 
         // Country / Industry filter
-        if let Some(c_code) = filters.country.as_deref().filter(|s| !s.is_empty() && *s != "any") {
+        if let Some(c_code) = filters
+            .country
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "any")
+        {
             let targets = countries_for_filter(c_code);
             let c_low = cand.country.to_lowercase();
             if !targets.is_empty() {
@@ -739,7 +1006,11 @@ pub fn rank_candidates(
         }
 
         // Language filter (matched via country/origin metadata in keyless Cinemeta)
-        if let Some(l_code) = filters.language.as_deref().filter(|s| !s.is_empty() && *s != "any") {
+        if let Some(l_code) = filters
+            .language
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "any")
+        {
             let targets = countries_for_lang(l_code);
             let c_low = cand.country.to_lowercase();
             if !targets.is_empty() {
@@ -756,7 +1027,11 @@ pub fn rank_candidates(
         }
 
         // Era filter
-        if let Some(era) = filters.era.as_deref().filter(|s| !s.is_empty() && *s != "any") {
+        if let Some(era) = filters
+            .era
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "any")
+        {
             match matches_era(&cand.year, era) {
                 Some(true) => {
                     anchor_intent += 0.55;
@@ -798,7 +1073,11 @@ pub fn rank_candidates(
                 && !cand.country.is_empty()
             {
                 let c_low = cand.country.to_lowercase();
-                if taste.preferred_countries.iter().any(|pc| c_low.contains(pc)) {
+                if taste
+                    .preferred_countries
+                    .iter()
+                    .any(|pc| c_low.contains(pc))
+                {
                     personal_prior += 0.18;
                 }
             }
@@ -862,7 +1141,11 @@ pub fn rank_candidates(
         });
     }
 
-    scored.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    scored.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     scored
 }
 
@@ -952,13 +1235,41 @@ fn sentiment_window_polarity(lower: &str, kw: &str) -> f64 {
     let win = &lower[start..end];
 
     const NEG: &[&str] = &[
-        "weak", "bad", "poor", "terrible", "clunky", "flat", "boring", "predictable",
-        "generic", "awful", "lacks", "lacking", "sluggish", "cheesy", "underwhelming",
+        "weak",
+        "bad",
+        "poor",
+        "terrible",
+        "clunky",
+        "flat",
+        "boring",
+        "predictable",
+        "generic",
+        "awful",
+        "lacks",
+        "lacking",
+        "sluggish",
+        "cheesy",
+        "underwhelming",
     ];
     const POS: &[&str] = &[
-        "sharp", "brilliant", "acclaimed", "praised", "stunning", "masterful",
-        "compelling", "gripping", "superb", "terrifying", "clever", "intense",
-        "tight", "smart", "excellent", "impressive", "fresh", "inventive",
+        "sharp",
+        "brilliant",
+        "acclaimed",
+        "praised",
+        "stunning",
+        "masterful",
+        "compelling",
+        "gripping",
+        "superb",
+        "terrifying",
+        "clever",
+        "intense",
+        "tight",
+        "smart",
+        "excellent",
+        "impressive",
+        "fresh",
+        "inventive",
     ];
 
     let neg = NEG.iter().any(|w| win.contains(w));
@@ -976,14 +1287,79 @@ fn tokenize_keywords(text: &str) -> HashSet<String> {
     static STOP_WORDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
     let stop = STOP_WORDS.get_or_init(|| {
         [
-            "the", "and", "for", "with", "that", "this", "from", "into", "when", "where",
-            "while", "after", "before", "about", "their", "they", "them", "have", "has",
-            "been", "being", "were", "was", "are", "his", "her", "she", "him", "who",
-            "whom", "which", "what", "will", "would", "could", "should", "must", "only",
-            "just", "more", "most", "some", "such", "than", "then", "very", "over", "under",
-            "through", "during", "film", "movie", "series", "story", "follows", "young",
-            "group", "friends", "world", "life", "time", "year", "years", "find", "finds",
-            "make", "makes", "take", "takes", "begins", "becomes", "discover", "discovers",
+            "the",
+            "and",
+            "for",
+            "with",
+            "that",
+            "this",
+            "from",
+            "into",
+            "when",
+            "where",
+            "while",
+            "after",
+            "before",
+            "about",
+            "their",
+            "they",
+            "them",
+            "have",
+            "has",
+            "been",
+            "being",
+            "were",
+            "was",
+            "are",
+            "his",
+            "her",
+            "she",
+            "him",
+            "who",
+            "whom",
+            "which",
+            "what",
+            "will",
+            "would",
+            "could",
+            "should",
+            "must",
+            "only",
+            "just",
+            "more",
+            "most",
+            "some",
+            "such",
+            "than",
+            "then",
+            "very",
+            "over",
+            "under",
+            "through",
+            "during",
+            "film",
+            "movie",
+            "series",
+            "story",
+            "follows",
+            "young",
+            "group",
+            "friends",
+            "world",
+            "life",
+            "time",
+            "year",
+            "years",
+            "find",
+            "finds",
+            "make",
+            "makes",
+            "take",
+            "takes",
+            "begins",
+            "becomes",
+            "discover",
+            "discovers",
         ]
         .into_iter()
         .collect()
@@ -1057,14 +1433,26 @@ fn set_overlap_ratio(anchor_set: &HashSet<String>, cand_list: &[String]) -> f64 
         .iter()
         .filter(|p| anchor_set.contains(&p.to_lowercase()))
         .count();
-    if hits > 0 { 1.0 } else { 0.0 }
+    if hits > 0 {
+        1.0
+    } else {
+        0.0
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn mk(id: &str, title: &str, genres: &[&str], cast: &[&str], rating: f64, desc: &str, rec: &str) -> CandidateMeta {
+    fn mk(
+        id: &str,
+        title: &str,
+        genres: &[&str],
+        cast: &[&str],
+        rating: f64,
+        desc: &str,
+        rec: &str,
+    ) -> CandidateMeta {
         CandidateMeta {
             imdb_id: id.into(),
             kind: "movie".into(),

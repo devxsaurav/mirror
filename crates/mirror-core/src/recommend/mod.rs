@@ -91,13 +91,16 @@ struct MirrorMatchCache {
     title: String,
 }
 
+type GenrePoolCache = HashMap<String, (i64, Vec<CandidateMeta>)>;
+type ShelvesCache = Option<(i64, Vec<DiscoverShelf>)>;
+
 pub struct Recommender {
     client: Arc<NetMirrorClient>,
     db: Arc<AppDb>,
     embedder: Arc<Model2VecManager>,
     mirror_cache: Arc<RwLock<HashMap<String, MirrorMatchCache>>>,
-    genre_pool_cache: Arc<RwLock<HashMap<String, (i64, Vec<CandidateMeta>)>>>,
-    shelves_cache: Arc<RwLock<Option<(i64, Vec<DiscoverShelf>)>>>,
+    genre_pool_cache: Arc<RwLock<GenrePoolCache>>,
+    shelves_cache: Arc<RwLock<ShelvesCache>>,
 }
 
 impl Recommender {
@@ -203,7 +206,8 @@ impl Recommender {
                 }
             }
         }
-        let items = fetch_cinemeta_genre_deep(self.client.http_client(), &self.db, kind, genre).await;
+        let items =
+            fetch_cinemeta_genre_deep(self.client.http_client(), &self.db, kind, genre).await;
         if !items.is_empty() {
             if let Ok(mut guard) = self.genre_pool_cache.write() {
                 if guard.len() >= 48 {
@@ -215,7 +219,11 @@ impl Recommender {
         items
     }
 
-    async fn fetch_genres_parallel(&self, kind: &str, genres: &[&'static str]) -> Vec<CandidateMeta> {
+    async fn fetch_genres_parallel(
+        &self,
+        kind: &str,
+        genres: &[&'static str],
+    ) -> Vec<CandidateMeta> {
         let g0 = genres.first().copied();
         let g1 = genres.get(1).copied();
         let g2 = genres.get(2).copied();
@@ -273,7 +281,11 @@ impl Recommender {
             .unwrap_or(settings.personalize_recommendations);
 
         let http = self.client.http_client();
-        let cm_kind = if req.kind == "series" { "series" } else { "movie" };
+        let cm_kind = if req.kind == "series" {
+            "series"
+        } else {
+            "movie"
+        };
 
         // Resolve known genres upfront so Cinemeta genre pools run IN PARALLEL with anchor metadata!
         let initial_source_genres: &[String] = if !req.filters.selected_genres.is_empty() {
@@ -296,7 +308,8 @@ impl Recommender {
                 if initial_cm_genres.is_empty() {
                     Vec::new()
                 } else {
-                    self.fetch_genres_parallel(cm_kind, &initial_cm_genres).await
+                    self.fetch_genres_parallel(cm_kind, &initial_cm_genres)
+                        .await
                 }
             },
             self.embedder.get_if_ready_async(),
@@ -521,7 +534,11 @@ impl Recommender {
         for w in watch_history {
             let n = normalize_title(&w.title);
             if !n.is_empty() && seen_norm.insert(n) {
-                let kind = if !w.ep_label.is_empty() { "series" } else { "movie" };
+                let kind = if !w.ep_label.is_empty() {
+                    "series"
+                } else {
+                    "movie"
+                };
                 raw_anchors.push((w.ott, w.title_id, w.title, String::new(), kind.into()));
             }
             if raw_anchors.len() >= 6 {
@@ -534,14 +551,17 @@ impl Recommender {
         }
 
         // Resolve up to 4 anchor titles on Cinemeta + load embedder in parallel
-        let anchor_futs = raw_anchors.into_iter().take(4).map(|(ott, tid, title, year, kind)| {
-            let http = http.clone();
-            let db = Arc::clone(&self.db);
-            async move {
-                let meta = search_cinemeta_best(&http, &db, &title, &year, &kind).await;
-                meta.map(|m| (ott, tid, m))
-            }
-        });
+        let anchor_futs = raw_anchors
+            .into_iter()
+            .take(4)
+            .map(|(ott, tid, title, year, kind)| {
+                let http = http.clone();
+                let db = Arc::clone(&self.db);
+                async move {
+                    let meta = search_cinemeta_best(&http, &db, &title, &year, &kind).await;
+                    meta.map(|m| (ott, tid, m))
+                }
+            });
         let (resolved_raw, embedder) = tokio::join!(
             futures_util::future::join_all(anchor_futs),
             self.embedder.get_if_ready_async(),
@@ -557,12 +577,11 @@ impl Recommender {
         let mut chosen_anchors: Vec<(String, String, CandidateMeta)> = Vec::new();
         let mut used_primary_genres: HashSet<String> = HashSet::new();
         for a in resolved_anchors {
-            let primary = a
-                .2
-                .genres
-                .first()
-                .map(|g| g.to_lowercase())
-                .unwrap_or_else(|| "general".into());
+            let primary =
+                a.2.genres
+                    .first()
+                    .map(|g| g.to_lowercase())
+                    .unwrap_or_else(|| "general".into());
             if used_primary_genres.insert(primary) {
                 chosen_anchors.push(a);
             }
@@ -575,7 +594,11 @@ impl Recommender {
         let mut global_used_ids: HashSet<String> = HashSet::new();
 
         for (idx, (ott, tid, anchor)) in chosen_anchors.into_iter().enumerate() {
-            let cm_kind = if anchor.kind == "series" { "series" } else { "movie" };
+            let cm_kind = if anchor.kind == "series" {
+                "series"
+            } else {
+                "movie"
+            };
             let mut cm_genres: Vec<&'static str> = anchor
                 .genres
                 .iter()
@@ -608,12 +631,12 @@ impl Recommender {
                 &taste,
                 embedder.as_deref(),
             );
-            let unseen_ranked: Vec<ScoredCandidate> = ranked
-                .into_iter()
-                .filter(|r| !r.watched)
-                .collect();
+            let unseen_ranked: Vec<ScoredCandidate> =
+                ranked.into_iter().filter(|r| !r.watched).collect();
 
-            let items = self.resolve_playable_batch(&unseen_ranked, &ott, &tid, 10).await;
+            let items = self
+                .resolve_playable_batch(&unseen_ranked, &ott, &tid, 10)
+                .await;
             if items.len() >= 3 {
                 for it in &items {
                     if !it.imdb_id.is_empty() {
@@ -630,10 +653,22 @@ impl Recommender {
                     if !liked.is_empty() {
                         format!("Tuned for {}", liked.join(" & "))
                     } else {
-                        anchor.genres.iter().take(2).cloned().collect::<Vec<_>>().join(" · ")
+                        anchor
+                            .genres
+                            .iter()
+                            .take(2)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(" · ")
                     }
                 } else {
-                    anchor.genres.iter().take(2).cloned().collect::<Vec<_>>().join(" · ")
+                    anchor
+                        .genres
+                        .iter()
+                        .take(2)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" · ")
                 };
 
                 shelves.push(DiscoverShelf {
@@ -679,7 +714,11 @@ impl Recommender {
                 let cache_key = format!("title:{}:{}", p.ott, p.title_id);
                 if let Ok(Some(raw)) = self.db.get_catalog_cache(&cache_key) {
                     if let Ok(detail) = serde_json::from_str::<TitleDetail>(&raw) {
-                        abandoned_texts.push(format!("{} {}", detail.genres.join(" "), detail.desc));
+                        abandoned_texts.push(format!(
+                            "{} {}",
+                            detail.genres.join(" "),
+                            detail.desc
+                        ));
                     }
                 }
             }
@@ -946,9 +985,7 @@ fn pick_best_mirror_match(
         }
         let mut score = if item_norm == target_norm {
             10.0
-        } else if item_norm.starts_with(target_norm)
-            && (item_norm.len() - target_norm.len()) <= 6
-        {
+        } else if item_norm.starts_with(target_norm) && (item_norm.len() - target_norm.len()) <= 6 {
             7.0
         } else {
             continue;

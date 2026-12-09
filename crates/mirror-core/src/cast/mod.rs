@@ -3,6 +3,7 @@ pub mod discovery;
 pub mod manager;
 pub mod models;
 
+pub use discovery::{format_client_name, DeviceNameProvider, StaticDeviceNameProvider};
 pub use manager::DesktopCastManager;
 pub use models::*;
 
@@ -18,7 +19,9 @@ mod tests {
     use serde_json::{json, Value};
     use tokio::net::{TcpListener, UdpSocket};
 
-    use crate::cast::client::{build_url, format_host_for_url, parse_host_and_port, parse_pairing_uri};
+    use crate::cast::client::{
+        build_url, format_host_for_url, parse_host_and_port, parse_pairing_uri,
+    };
     use crate::cast::discovery::{
         candidate_hosts_for_local_ip, filter_and_sort_lan_interfaces, parse_udp_discovery_reply,
         LanInterfaceInfo,
@@ -426,7 +429,7 @@ mod tests {
 
         let db = Arc::new(AppDb::open_in_memory().unwrap());
         db.set_token("desktop::tok::1700000000::ni").unwrap();
-        let mgr = DesktopCastManager::new(Arc::clone(&db), None, None);
+        let mgr = DesktopCastManager::new_headless(Arc::clone(&db));
 
         // 1. Wrong PIN fails with remaining attempts info
         let bad = mgr.pair_tv("127.0.0.1", port, "0000").await;
@@ -442,7 +445,10 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         {
             let g = mock.lock().unwrap();
-            let synced = g.last_token_sync.as_ref().expect("token should auto-sync on pair");
+            let synced = g
+                .last_token_sync
+                .as_ref()
+                .expect("token should auto-sync on pair");
             assert_eq!(
                 synced.get("userToken").and_then(Value::as_str),
                 Some("desktop::tok::1700000000::ni")
@@ -451,7 +457,9 @@ mod tests {
         }
 
         let cw = db.continue_watching(10).unwrap();
-        assert!(cw.iter().any(|p| p.title_id == "99999" && p.title == "Dune"));
+        assert!(cw
+            .iter()
+            .any(|p| p.title_id == "99999" && p.title == "Dune"));
         assert!(cw
             .iter()
             .any(|p| p.title_id == "series-1" && p.content_id == "ep-2" && p.ep_label == "S1 E2"));
@@ -515,14 +523,18 @@ mod tests {
             let mut buf = [0u8; 256];
             if let Ok((len, src)) = responder.recv_from(&mut buf).await {
                 if std::str::from_utf8(&buf[..len]).unwrap_or("").trim() == DISCOVERY_MAGIC {
-                    let reply = json!({"id":"tv-udp-1","name":"Den TV","port":8787,"v":1}).to_string();
+                    let reply =
+                        json!({"id":"tv-udp-1","name":"Den TV","port":8787,"v":1}).to_string();
                     let _ = responder.send_to(reply.as_bytes(), src).await;
                 }
             }
         });
         let probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         probe
-            .send_to(DISCOVERY_MAGIC.as_bytes(), SocketAddr::from(([127, 0, 0, 1], udp_port)))
+            .send_to(
+                DISCOVERY_MAGIC.as_bytes(),
+                SocketAddr::from(([127, 0, 0, 1], udp_port)),
+            )
             .await
             .unwrap();
         let mut rbuf = [0u8; 512];
@@ -541,8 +553,14 @@ mod tests {
     #[tokio::test]
     async fn rejects_non_mirror_http_200_and_empty_pair_token() {
         let bogus = Router::new()
-            .route("/v1/info", get(|| async { (StatusCode::OK, "<html>Router</html>") }))
-            .route("/v1/pair", post(|| async { (StatusCode::OK, Json(json!({"token": ""}))) }));
+            .route(
+                "/v1/info",
+                get(|| async { (StatusCode::OK, "<html>Router</html>") }),
+            )
+            .route(
+                "/v1/pair",
+                post(|| async { (StatusCode::OK, Json(json!({"token": ""}))) }),
+            );
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
             .unwrap();
@@ -553,6 +571,9 @@ mod tests {
 
         let client = crate::cast::client::TvCastClient::new();
         assert!(client.fetch_info("127.0.0.1", port, None).await.is_err());
-        assert!(client.pair("127.0.0.1", port, "1234", "Test").await.is_err());
+        assert!(client
+            .pair("127.0.0.1", port, "1234", "Test")
+            .await
+            .is_err());
     }
 }

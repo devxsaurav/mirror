@@ -33,6 +33,12 @@ pub struct TvCastClient {
     http: reqwest::Client,
 }
 
+impl Default for TvCastClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TvCastClient {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
@@ -67,7 +73,10 @@ impl TvCastClient {
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty());
         let has_proto = obj.get("protocolVersion").and_then(Value::as_i64).is_some();
-        let has_requires = obj.get("requiresPairing").and_then(Value::as_bool).is_some();
+        let has_requires = obj
+            .get("requiresPairing")
+            .and_then(Value::as_bool)
+            .is_some();
         if !(has_id || (has_proto && has_requires)) {
             return Err(CastClientError::Network(
                 "Endpoint is not a Mirror TV receiver".to_string(),
@@ -227,7 +236,10 @@ impl TvCastClient {
         let mut obj = serde_json::Map::new();
         obj.insert("userToken".into(), json!(user_token.trim()));
         if let Some(cfg) = api_config {
-            obj.insert("apiConfig".into(), serde_json::to_value(cfg).unwrap_or(Value::Null));
+            obj.insert(
+                "apiConfig".into(),
+                serde_json::to_value(cfg).unwrap_or(Value::Null),
+            );
         }
         let body = Value::Object(obj).to_string();
         let url = build_url(host, port, "/v1/token");
@@ -306,7 +318,8 @@ fn friendly_network_error(err: &reqwest::Error) -> String {
     if err.is_timeout() {
         "Couldn't reach your TV in time. Make sure Mirror TV is open and both devices are on the same Wi-Fi.".to_string()
     } else if err.is_connect() {
-        "Couldn't connect to your TV. Make sure Mirror TV is open on your TV screen and try again.".to_string()
+        "Couldn't connect to your TV. Make sure Mirror TV is open on your TV screen and try again."
+            .to_string()
     } else {
         err.to_string()
     }

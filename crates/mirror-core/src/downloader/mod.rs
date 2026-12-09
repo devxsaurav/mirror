@@ -1,28 +1,29 @@
+pub mod remux;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use futures_util::stream::{self, StreamExt};
-use regex::Regex;
 use reqwest::header::{REFERER, USER_AGENT};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, Semaphore};
-use url::Url;
 use uuid::Uuid;
 
 use crate::db::{AppDb, DownloadRecord};
+use crate::events::{emit_typed, EventSink};
+use crate::hls::{parse_media_segments_with_durations, select_hls_variants};
 use crate::netmirror::{NetMirrorClient, NetMirrorError, Ott};
 use crate::proxy::{ProxyState, StreamSession};
 
-const STREAM_UA: &str =
-    "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
+pub use self::remux::{
+    BoxFuture, ControlSignal, NoRemuxHlsRemuxer, RemuxOutcome, RemuxRequest, Remuxer,
+};
+
+const STREAM_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
 const CONCURRENT_DOWNLOADS: usize = 2;
 const PARALLEL_SEGMENTS_PER_DOWNLOAD: usize = 8;
 const MAX_DOWNLOAD_TOKEN_REFRESHES: usize = 6;
@@ -56,44 +57,45 @@ pub struct EnqueueDownloadRequest {
     pub duration_hint_sec: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ControlSignal {
-    Run,
-    Pause,
-    Cancel,
-}
-
 pub struct DownloadManager {
     db: Arc<AppDb>,
     client: Arc<NetMirrorClient>,
     proxy: ProxyState,
+    remuxer: Arc<dyn Remuxer>,
+    events: Arc<dyn EventSink>,
     semaphore: Arc<Semaphore>,
     controls: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<ControlSignal>>>>,
 }
 
 impl DownloadManager {
-    pub fn new(db: Arc<AppDb>, client: Arc<NetMirrorClient>, proxy: ProxyState) -> Self {
-        // Recover any interrupted downloads from a previous session into resumable 'paused' state
+    pub fn new(
+        db: Arc<AppDb>,
+        client: Arc<NetMirrorClient>,
+        proxy: ProxyState,
+        remuxer: Arc<dyn Remuxer>,
+        events: Arc<dyn EventSink>,
+    ) -> Self {
         let _ = db.mark_interrupted_downloads_paused();
         Self {
             db,
             client,
             proxy,
+            remuxer,
+            events,
             semaphore: Arc::new(Semaphore::new(CONCURRENT_DOWNLOADS)),
             controls: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    pub fn is_ffmpeg_available() -> bool {
-        find_ffmpeg().is_some()
+    fn emit_updated(&self, rec: &DownloadRecord) {
+        emit_typed(self.events.as_ref(), "download-updated", rec);
     }
 
     pub async fn enqueue(
         self: &Arc<Self>,
-        app: AppHandle,
         req: EnqueueDownloadRequest,
     ) -> Result<DownloadRecord, String> {
-        let mut results = self.enqueue_batch(app, vec![req]).await?;
+        let mut results = self.enqueue_batch(vec![req]).await?;
         results
             .pop()
             .ok_or_else(|| "Download already queued or completed".to_string())
@@ -101,18 +103,15 @@ impl DownloadManager {
 
     pub async fn enqueue_batch(
         self: &Arc<Self>,
-        app: AppHandle,
         requests: Vec<EnqueueDownloadRequest>,
     ) -> Result<Vec<DownloadRecord>, String> {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
-        let _ffmpeg = find_ffmpeg().ok_or_else(|| {
-            "ffmpeg was not found. Install ffmpeg in Settings to enable offline downloads."
-                .to_string()
-        })?;
+        if !self.remuxer.is_available() {
+            return Err(self.remuxer.unavailable_error());
+        }
 
-        // Fast upfront token check (no network call per episode -> instant batch queueing)
         let _token = self
             .db
             .get_token()
@@ -121,6 +120,9 @@ impl DownloadManager {
 
         let settings = self.db.get_settings().unwrap_or_default();
         let dl_dir = PathBuf::from(&settings.download_dir);
+        if settings.download_dir.trim().is_empty() {
+            return Err("Download directory is not configured".to_string());
+        }
         std::fs::create_dir_all(&dl_dir)
             .map_err(|e| format!("failed to create download folder: {e}"))?;
 
@@ -132,7 +134,6 @@ impl DownloadManager {
                 continue;
             };
 
-            // Avoid duplicating an active, paused, or already-completed download for the same content
             if let Some(prev) = existing
                 .iter()
                 .find(|d| d.ott == req.ott && d.content_id == req.content_id)
@@ -144,7 +145,7 @@ impl DownloadManager {
                     continue;
                 }
                 if prev.status == "paused" {
-                    if let Ok(resumed) = self.resume(app.clone(), &prev.id).await {
+                    if let Ok(resumed) = self.resume(&prev.id).await {
                         created.push(resumed);
                     }
                     continue;
@@ -157,10 +158,18 @@ impl DownloadManager {
             } else {
                 format!("{} - {}", req.title, req.ep_label)
             });
-            let file_path = dl_dir
-                .join(format!("{safe_name} [{}].mp4", &id[..6]))
-                .to_string_lossy()
-                .to_string();
+            let file_path = if self.remuxer.output_is_hls_folder() {
+                dl_dir
+                    .join(format!("{safe_name} [{}]", &id[..6]))
+                    .join("master.m3u8")
+                    .to_string_lossy()
+                    .to_string()
+            } else {
+                dl_dir
+                    .join(format!("{safe_name} [{}].mp4", &id[..6]))
+                    .to_string_lossy()
+                    .to_string()
+            };
 
             let now = Utc::now().timestamp();
             let record = DownloadRecord {
@@ -183,9 +192,11 @@ impl DownloadManager {
                 updated_at: now,
             };
 
-            self.db.upsert_download(&record).map_err(|e| e.to_string())?;
-            let _ = app.emit("download-updated", &record);
-            self.spawn_worker(app.clone(), record.clone(), req.duration_hint_sec.max(1.0))
+            self.db
+                .upsert_download(&record)
+                .map_err(|e| e.to_string())?;
+            self.emit_updated(&record);
+            self.spawn_worker(record.clone(), req.duration_hint_sec.max(1.0))
                 .await;
             created.push(record);
         }
@@ -193,7 +204,7 @@ impl DownloadManager {
         Ok(created)
     }
 
-    pub async fn pause(self: &Arc<Self>, app: AppHandle, id: &str) -> Result<(), String> {
+    pub async fn pause(self: &Arc<Self>, id: &str) -> Result<(), String> {
         if let Some(tx) = self.controls.lock().await.get(id) {
             let _ = tx.send(ControlSignal::Pause);
         }
@@ -202,16 +213,16 @@ impl DownloadManager {
                 rec.status = "paused".into();
                 rec.updated_at = Utc::now().timestamp();
                 let _ = self.db.upsert_download(&rec);
-                let _ = app.emit("download-updated", &rec);
+                self.emit_updated(&rec);
             }
         }
         Ok(())
     }
 
-    pub async fn resume(self: &Arc<Self>, app: AppHandle, id: &str) -> Result<DownloadRecord, String> {
-        let _ffmpeg = find_ffmpeg().ok_or_else(|| {
-            "ffmpeg was not found. Install ffmpeg in Settings to resume downloads.".to_string()
-        })?;
+    pub async fn resume(self: &Arc<Self>, id: &str) -> Result<DownloadRecord, String> {
+        if !self.remuxer.is_available() {
+            return Err(self.remuxer.unavailable_error());
+        }
         let _token = self
             .db
             .get_token()
@@ -224,7 +235,10 @@ impl DownloadManager {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "Download not found".to_string())?;
 
-        if rec.status == "downloading" || rec.status == "queued" || (rec.status == "completed" && rec.file_exists) {
+        if rec.status == "downloading"
+            || rec.status == "queued"
+            || (rec.status == "completed" && rec.file_exists)
+        {
             return Ok(rec);
         }
 
@@ -232,16 +246,14 @@ impl DownloadManager {
         rec.error.clear();
         rec.updated_at = Utc::now().timestamp();
         self.db.upsert_download(&rec).map_err(|e| e.to_string())?;
-        let _ = app.emit("download-updated", &rec);
+        self.emit_updated(&rec);
 
-        self.spawn_worker(app, rec.clone(), 3600.0).await;
+        self.spawn_worker(rec.clone(), 3600.0).await;
         Ok(rec)
     }
 
-    /// Automatically resumes all downloads paused/failed due to an expired playback session
-    /// once the user completes OTP verification.
-    pub async fn resume_session_paused(self: &Arc<Self>, app: AppHandle) {
-        if find_ffmpeg().is_none() {
+    pub async fn resume_session_paused(self: &Arc<Self>) {
+        if !self.remuxer.is_available() {
             return;
         }
         let Ok(all) = self.db.list_downloads() else {
@@ -252,13 +264,13 @@ impl DownloadManager {
             rec.error.clear();
             rec.updated_at = Utc::now().timestamp();
             if self.db.upsert_download(&rec).is_ok() {
-                let _ = app.emit("download-updated", &rec);
-                self.spawn_worker(app.clone(), rec, 3600.0).await;
+                self.emit_updated(&rec);
+                self.spawn_worker(rec, 3600.0).await;
             }
         }
     }
 
-    pub async fn cancel(&self, app: &AppHandle, id: &str) {
+    pub async fn cancel(&self, id: &str) {
         if let Some(tx) = self.controls.lock().await.get(id) {
             let _ = tx.send(ControlSignal::Cancel);
         }
@@ -266,33 +278,28 @@ impl DownloadManager {
             if rec.status == "queued" || rec.status == "downloading" || rec.status == "paused" {
                 let stage = staging_dir_for(&rec.file_path, &rec.id);
                 let _ = tokio::fs::remove_dir_all(&stage).await;
-                let _ = tokio::fs::remove_file(&rec.file_path).await;
+                cleanup_output_path(&rec.file_path).await;
                 rec.status = "cancelled".into();
                 rec.updated_at = Utc::now().timestamp();
                 let _ = self.db.upsert_download(&rec);
-                let _ = app.emit("download-updated", &rec);
+                self.emit_updated(&rec);
             }
         }
     }
 
-    pub async fn delete(&self, app: &AppHandle, id: &str, delete_file: bool) -> Result<(), String> {
-        self.cancel(app, id).await;
+    pub async fn delete(&self, id: &str, delete_file: bool) -> Result<(), String> {
+        self.cancel(id).await;
         if let Some(path) = self.db.delete_download(id).map_err(|e| e.to_string())? {
             let stage = staging_dir_for(&path, id);
             let _ = tokio::fs::remove_dir_all(&stage).await;
             if delete_file && !path.is_empty() {
-                let _ = tokio::fs::remove_file(&path).await;
+                cleanup_output_path(&path).await;
             }
         }
         Ok(())
     }
 
-    async fn spawn_worker(
-        self: &Arc<Self>,
-        app: AppHandle,
-        mut rec_task: DownloadRecord,
-        dur_hint: f64,
-    ) {
+    async fn spawn_worker(self: &Arc<Self>, mut rec_task: DownloadRecord, dur_hint: f64) {
         let (ctrl_tx, mut ctrl_rx) = tokio::sync::watch::channel(ControlSignal::Run);
         self.controls
             .lock()
@@ -301,7 +308,6 @@ impl DownloadManager {
 
         let mgr = Arc::clone(self);
         tokio::spawn(async move {
-            // Wait for a worker slot while remaining immediately responsive to Pause / Cancel
             let permit = tokio::select! {
                 res = mgr.semaphore.acquire() => match res {
                     Ok(p) => p,
@@ -313,7 +319,7 @@ impl DownloadManager {
                 _ = wait_for_stop(&mut ctrl_rx) => {
                     let sig = *ctrl_rx.borrow();
                     mgr.controls.lock().await.remove(&rec_task.id);
-                    finish_stopped(&mgr.db, &app, &mut rec_task, sig).await;
+                    finish_stopped(&mgr.db, mgr.events.as_ref(), &mut rec_task, sig).await;
                     return;
                 }
             };
@@ -322,19 +328,19 @@ impl DownloadManager {
             let sig = *ctrl_rx.borrow();
             if sig != ControlSignal::Run {
                 mgr.controls.lock().await.remove(&rec_task.id);
-                finish_stopped(&mgr.db, &app, &mut rec_task, sig).await;
+                finish_stopped(&mgr.db, mgr.events.as_ref(), &mut rec_task, sig).await;
                 return;
             }
 
-            let Some(ffmpeg) = find_ffmpeg() else {
+            if !mgr.remuxer.is_available() {
                 mgr.controls.lock().await.remove(&rec_task.id);
                 rec_task.status = "failed".into();
-                rec_task.error = "ffmpeg not found".into();
+                rec_task.error = mgr.remuxer.unavailable_error();
                 rec_task.updated_at = Utc::now().timestamp();
                 let _ = mgr.db.upsert_download(&rec_task);
-                let _ = app.emit("download-updated", &rec_task);
+                mgr.emit_updated(&rec_task);
                 return;
-            };
+            }
 
             let Some(ott) = Ott::from_str_opt(&rec_task.ott) else {
                 mgr.controls.lock().await.remove(&rec_task.id);
@@ -345,7 +351,7 @@ impl DownloadManager {
             rec_task.error.clear();
             rec_task.updated_at = Utc::now().timestamp();
             let _ = mgr.db.upsert_download(&rec_task);
-            let _ = app.emit("download-updated", &rec_task);
+            mgr.emit_updated(&rec_task);
 
             let token = match mgr.db.get_token().ok().flatten() {
                 Some(t) => t,
@@ -355,7 +361,7 @@ impl DownloadManager {
                     rec_task.error = SESSION_EXPIRED_ERROR.into();
                     rec_task.updated_at = Utc::now().timestamp();
                     let _ = mgr.db.upsert_download(&rec_task);
-                    let _ = app.emit("download-updated", &rec_task);
+                    mgr.emit_updated(&rec_task);
                     return;
                 }
             };
@@ -368,7 +374,7 @@ impl DownloadManager {
                     rec_task.error = SESSION_EXPIRED_ERROR.into();
                     rec_task.updated_at = Utc::now().timestamp();
                     let _ = mgr.db.upsert_download(&rec_task);
-                    let _ = app.emit("download-updated", &rec_task);
+                    mgr.emit_updated(&rec_task);
                     return;
                 }
                 Err(e) => {
@@ -377,15 +383,13 @@ impl DownloadManager {
                     rec_task.error = format!("Stream resolve failed: {e}");
                     rec_task.updated_at = Utc::now().timestamp();
                     let _ = mgr.db.upsert_download(&rec_task);
-                    let _ = app.emit("download-updated", &rec_task);
+                    mgr.emit_updated(&rec_task);
                     return;
                 }
             };
 
             let outcome = run_parallel_hls_download(
                 &mgr,
-                &app,
-                &ffmpeg,
                 ott,
                 &resolved.url,
                 &resolved.referer,
@@ -398,59 +402,95 @@ impl DownloadManager {
             mgr.controls.lock().await.remove(&rec_task.id);
 
             match outcome {
-                DownloadOutcome::Completed => {
+                DownloadOutcome::Completed { final_path } => {
                     let stage = staging_dir_for(&rec_task.file_path, &rec_task.id);
                     let _ = tokio::fs::remove_dir_all(&stage).await;
-                    if let Ok(meta) = tokio::fs::metadata(&rec_task.file_path).await {
+                    rec_task.file_path = final_path.to_string_lossy().to_string();
+                    if final_path.extension().and_then(|e| e.to_str()) == Some("m3u8") {
+                        if let Some(dir) = final_path.parent() {
+                            rec_task.bytes_written = dir_size_bytes(dir);
+                        }
+                    } else if let Ok(meta) = tokio::fs::metadata(&final_path).await {
                         rec_task.bytes_written = meta.len();
                     }
                     rec_task.status = "completed".into();
                     rec_task.progress = 100.0;
-                    rec_task.file_exists = Path::new(&rec_task.file_path).is_file();
+                    rec_task.file_exists = Path::new(&rec_task.file_path).exists();
                     rec_task.error.clear();
                     rec_task.updated_at = Utc::now().timestamp();
                     let _ = mgr.db.upsert_download(&rec_task);
-                    let _ = app.emit("download-updated", &rec_task);
+                    mgr.emit_updated(&rec_task);
                 }
                 DownloadOutcome::Paused => {
-                    // Keep staging directory intact so Resume continues right where it stopped
                     rec_task.status = "paused".into();
                     rec_task.updated_at = Utc::now().timestamp();
                     let _ = mgr.db.upsert_download(&rec_task);
-                    let _ = app.emit("download-updated", &rec_task);
+                    mgr.emit_updated(&rec_task);
                 }
                 DownloadOutcome::SessionExpired => {
-                    // Keep staging directory intact so verifying OTP resumes right where it stopped
                     rec_task.status = "paused".into();
                     rec_task.error = SESSION_EXPIRED_ERROR.into();
                     rec_task.updated_at = Utc::now().timestamp();
                     let _ = mgr.db.upsert_download(&rec_task);
-                    let _ = app.emit("download-updated", &rec_task);
+                    mgr.emit_updated(&rec_task);
                 }
                 DownloadOutcome::Cancelled => {
                     let stage = staging_dir_for(&rec_task.file_path, &rec_task.id);
                     let _ = tokio::fs::remove_dir_all(&stage).await;
-                    let _ = tokio::fs::remove_file(&rec_task.file_path).await;
+                    cleanup_output_path(&rec_task.file_path).await;
                     rec_task.status = "cancelled".into();
                     rec_task.updated_at = Utc::now().timestamp();
                     let _ = mgr.db.upsert_download(&rec_task);
-                    let _ = app.emit("download-updated", &rec_task);
+                    mgr.emit_updated(&rec_task);
                 }
                 DownloadOutcome::Failed(err) => {
-                    let _ = tokio::fs::remove_file(&rec_task.file_path).await;
+                    cleanup_output_path(&rec_task.file_path).await;
                     rec_task.status = "failed".into();
                     rec_task.error = err;
                     rec_task.updated_at = Utc::now().timestamp();
                     let _ = mgr.db.upsert_download(&rec_task);
-                    let _ = app.emit("download-updated", &rec_task);
+                    mgr.emit_updated(&rec_task);
                 }
             }
         });
     }
 }
 
+async fn cleanup_output_path(file_path: &str) {
+    if file_path.is_empty() {
+        return;
+    }
+    let p = Path::new(file_path);
+    if p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("m3u8"))
+    {
+        if let Some(dir) = p.parent() {
+            let _ = tokio::fs::remove_dir_all(dir).await;
+            return;
+        }
+    }
+    if p.is_dir() {
+        let _ = tokio::fs::remove_dir_all(p).await;
+    } else {
+        let _ = tokio::fs::remove_file(p).await;
+    }
+}
+
+fn dir_size_bytes(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
 enum DownloadOutcome {
-    Completed,
+    Completed { final_path: PathBuf },
     Paused,
     SessionExpired,
     Cancelled,
@@ -472,7 +512,7 @@ impl std::fmt::Display for FetchErr {
     }
 }
 
-async fn wait_for_stop(rx: &mut tokio::sync::watch::Receiver<ControlSignal>) {
+pub async fn wait_for_stop(rx: &mut tokio::sync::watch::Receiver<ControlSignal>) {
     loop {
         if *rx.borrow() != ControlSignal::Run {
             return;
@@ -485,7 +525,7 @@ async fn wait_for_stop(rx: &mut tokio::sync::watch::Receiver<ControlSignal>) {
 
 async fn finish_stopped(
     db: &AppDb,
-    app: &AppHandle,
+    events: &dyn EventSink,
     rec: &mut DownloadRecord,
     sig: ControlSignal,
 ) {
@@ -494,162 +534,36 @@ async fn finish_stopped(
             rec.status = "paused".into();
             rec.updated_at = Utc::now().timestamp();
             let _ = db.upsert_download(rec);
-            let _ = app.emit("download-updated", &*rec);
+            emit_typed(events, "download-updated", rec);
         }
         ControlSignal::Cancel => {
             let stage = staging_dir_for(&rec.file_path, &rec.id);
             let _ = tokio::fs::remove_dir_all(&stage).await;
-            let _ = tokio::fs::remove_file(&rec.file_path).await;
+            cleanup_output_path(&rec.file_path).await;
             rec.status = "cancelled".into();
             rec.updated_at = Utc::now().timestamp();
             let _ = db.upsert_download(rec);
-            let _ = app.emit("download-updated", &*rec);
+            emit_typed(events, "download-updated", rec);
         }
         ControlSignal::Run => {}
     }
 }
 
 fn staging_dir_for(file_path: &str, id: &str) -> PathBuf {
-    let parent = Path::new(file_path)
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
+    let p = Path::new(file_path);
+    let base = if p
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("m3u8"))
+    {
+        p.parent().and_then(Path::parent)
+    } else {
+        p.parent()
+    };
+    let parent = base
+        .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     parent.join(".mirror-tmp").join(id)
-}
-
-#[derive(Debug, Clone)]
-struct SelectedHlsVariants {
-    video_url: String,
-    audio_url: Option<String>,
-}
-
-/// Parses an HLS master playlist and selects the highest-resolution video stream
-/// plus the audio rendition matching `preferred_audio_lang` (or DEFAULT / first).
-fn select_hls_variants(
-    master_text: &str,
-    master_base_url: &str,
-    preferred_audio_lang: &str,
-) -> Option<SelectedHlsVariants> {
-    let base = Url::parse(master_base_url).ok();
-    let resolve = |raw: &str| -> String {
-        if raw.starts_with("http://") || raw.starts_with("https://") {
-            return raw.to_string();
-        }
-        base.as_ref()
-            .and_then(|b| b.join(raw).ok())
-            .map(|u| u.to_string())
-            .unwrap_or_else(|| raw.to_string())
-    };
-
-    // Direct media playlist (already contains #EXTINF segments)
-    if master_text.contains("#EXTINF:") && !master_text.contains("#EXT-X-STREAM-INF:") {
-        return Some(SelectedHlsVariants {
-            video_url: master_base_url.to_string(),
-            audio_url: None,
-        });
-    }
-
-    let uri_re = Regex::new(r#"URI="([^"]+)""#).ok()?;
-    let lang_re = Regex::new(r#"LANGUAGE="([^"]+)""#).ok()?;
-    let name_re = Regex::new(r#"NAME="([^"]+)""#).ok()?;
-    let bw_re = Regex::new(r"BANDWIDTH=(\d+)").ok()?;
-    let res_re = Regex::new(r"RESOLUTION=(\d+)x(\d+)").ok()?;
-
-    let mut audio_tracks: Vec<(String, String, bool, String)> = Vec::new();
-    let mut video_variants: Vec<(u64, u64, String)> = Vec::new();
-
-    let lines: Vec<&str> = master_text.lines().map(str::trim).collect();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        if line.starts_with("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO") {
-            if let Some(uri_cap) = uri_re.captures(line) {
-                let uri = resolve(&uri_cap[1]);
-                let lang = lang_re
-                    .captures(line)
-                    .map(|c| c[1].to_lowercase())
-                    .unwrap_or_default();
-                let name = name_re
-                    .captures(line)
-                    .map(|c| c[1].to_lowercase())
-                    .unwrap_or_default();
-                let is_default = line.contains("DEFAULT=YES");
-                audio_tracks.push((lang, name, is_default, uri));
-            }
-        } else if line.starts_with("#EXT-X-STREAM-INF:") {
-            let bw: u64 = bw_re
-                .captures(line)
-                .and_then(|c| c[1].parse().ok())
-                .unwrap_or(0);
-            let height: u64 = res_re
-                .captures(line)
-                .and_then(|c| c[2].parse().ok())
-                .unwrap_or(0);
-            // Next non-empty non-comment line is the variant URL
-            let mut j = i + 1;
-            while j < lines.len() {
-                if !lines[j].is_empty() && !lines[j].starts_with('#') {
-                    video_variants.push((height, bw, resolve(lines[j])));
-                    i = j;
-                    break;
-                }
-                j += 1;
-            }
-        }
-        i += 1;
-    }
-
-    video_variants.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    let video_url = video_variants.first()?.2.clone();
-
-    let pref = preferred_audio_lang.trim().to_lowercase();
-    let audio_url = if audio_tracks.is_empty() {
-        None
-    } else if !pref.is_empty() {
-        audio_tracks
-            .iter()
-            .find(|(lang, name, _, _)| {
-                lang.starts_with(&pref)
-                    || pref.starts_with(lang.as_str()) && !lang.is_empty()
-                    || name.contains(&pref)
-            })
-            .or_else(|| audio_tracks.iter().find(|(_, _, def, _)| *def))
-            .or_else(|| audio_tracks.first())
-            .map(|t| t.3.clone())
-    } else {
-        audio_tracks
-            .iter()
-            .find(|(_, _, def, _)| *def)
-            .or_else(|| audio_tracks.first())
-            .map(|t| t.3.clone())
-    };
-
-    Some(SelectedHlsVariants {
-        video_url,
-        audio_url,
-    })
-}
-
-fn parse_media_segments(playlist: &str, base_url: &str) -> Vec<String> {
-    let base = Url::parse(base_url).ok();
-    let mut out = Vec::new();
-    for line in playlist.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let abs = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            trimmed.to_string()
-        } else if let Some(b) = base.as_ref() {
-            b.join(trimmed)
-                .map(|u| u.to_string())
-                .unwrap_or_else(|_| trimmed.to_string())
-        } else {
-            trimmed.to_string()
-        };
-        out.push(abs);
-    }
-    out
 }
 
 async fn fetch_playlist_text(
@@ -682,10 +596,10 @@ async fn fetch_playlist_text(
 }
 
 struct ResolvedSegmentPlan {
-    video_segs: Vec<String>,
-    audio_segs: Vec<String>,
+    video_segs: Vec<(f64, String)>,
+    audio_segs: Vec<(f64, String)>,
     referer: String,
-    needs_ffmpeg_fallback: bool,
+    needs_fallback: bool,
 }
 
 async fn resolve_segment_plan(
@@ -724,52 +638,56 @@ async fn resolve_segment_plan(
                 .ok()
                 .flatten()
                 .ok_or(DownloadOutcome::SessionExpired)?;
-            let resolved = mgr
-                .client
-                .resolve(ott, content_id, &token)
-                .await
-                .map_err(|e| match e {
-                    NetMirrorError::NoToken => DownloadOutcome::SessionExpired,
-                    other => DownloadOutcome::Failed(format!("Stream resolve failed: {other}")),
-                })?;
+            let resolved =
+                mgr.client
+                    .resolve(ott, content_id, &token)
+                    .await
+                    .map_err(|e| match e {
+                        NetMirrorError::NoToken => DownloadOutcome::SessionExpired,
+                        other => DownloadOutcome::Failed(format!("Stream resolve failed: {other}")),
+                    })?;
             (resolved.url, resolved.referer)
         };
 
-        let (master_text, master_final) = match fetch_playlist_text(&mgr.client, &master_url, &referer).await {
-            Ok(v) => v,
-            Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
-            Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
-            Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
-        };
+        let (master_text, master_final) =
+            match fetch_playlist_text(&mgr.client, &master_url, &referer).await {
+                Ok(v) => v,
+                Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
+                Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
+                Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
+            };
 
         let Some(variants) = select_hls_variants(&master_text, &master_final, audio_lang) else {
             return Ok(ResolvedSegmentPlan {
                 video_segs: Vec::new(),
                 audio_segs: Vec::new(),
                 referer,
-                needs_ffmpeg_fallback: true,
+                needs_fallback: true,
             });
         };
 
-        let (video_m3u8, video_final) = match fetch_playlist_text(&mgr.client, &variants.video_url, &referer).await {
-            Ok(v) => v,
-            Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
-            Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
-            Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
-        };
+        let (video_m3u8, video_final) =
+            match fetch_playlist_text(&mgr.client, &variants.video_url, &referer).await {
+                Ok(v) => v,
+                Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
+                Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
+                Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
+            };
 
         if video_m3u8.contains("#EXT-X-KEY:") || video_m3u8.contains("#EXT-X-MAP:") {
             return Ok(ResolvedSegmentPlan {
                 video_segs: Vec::new(),
                 audio_segs: Vec::new(),
                 referer,
-                needs_ffmpeg_fallback: true,
+                needs_fallback: true,
             });
         }
 
-        let video_segs = parse_media_segments(&video_m3u8, &video_final);
+        let video_segs = parse_media_segments_with_durations(&video_m3u8, &video_final);
         if video_segs.is_empty() {
-            return Err(DownloadOutcome::Failed("No video segments found in stream".into()));
+            return Err(DownloadOutcome::Failed(
+                "No video segments found in stream".into(),
+            ));
         }
 
         let audio_segs = if let Some(ref aurl) = variants.audio_url {
@@ -780,10 +698,10 @@ async fn resolve_segment_plan(
                             video_segs: Vec::new(),
                             audio_segs: Vec::new(),
                             referer,
-                            needs_ffmpeg_fallback: true,
+                            needs_fallback: true,
                         });
                     }
-                    parse_media_segments(&atext, &afinal)
+                    parse_media_segments_with_durations(&atext, &afinal)
                 }
                 Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
                 Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
@@ -797,7 +715,7 @@ async fn resolve_segment_plan(
             video_segs,
             audio_segs,
             referer,
-            needs_ffmpeg_fallback: false,
+            needs_fallback: false,
         });
     }
 
@@ -807,8 +725,6 @@ async fn resolve_segment_plan(
 #[allow(clippy::too_many_arguments)]
 async fn run_parallel_hls_download(
     mgr: &Arc<DownloadManager>,
-    app: &AppHandle,
-    ffmpeg: &Path,
     ott: Ott,
     master_url: &str,
     referer: &str,
@@ -829,11 +745,54 @@ async fn run_parallel_hls_download(
         Err(outcome) => return outcome,
     };
 
-    if plan.needs_ffmpeg_fallback {
-        return run_proxy_ffmpeg_fallback(
-            mgr, app, ffmpeg, ott, master_url, &plan.referer, rec_task, dur_hint, ctrl_rx,
-        )
-        .await;
+    if plan.needs_fallback {
+        let (_sess_id, local_master_url) = mgr
+            .proxy
+            .register_session(StreamSession {
+                ott,
+                content_id: rec_task.content_id.clone(),
+                master_url: master_url.to_string(),
+                referer: plan.referer.clone(),
+            })
+            .await;
+
+        let db = Arc::clone(&mgr.db);
+        let events = Arc::clone(&mgr.events);
+        let rec_snap = Arc::new(std::sync::Mutex::new(rec_task.clone()));
+        let rec_for_cb = Arc::clone(&rec_snap);
+        let on_progress: Arc<dyn Fn(f64, u64) + Send + Sync> = Arc::new(move |pct, bytes| {
+            if let Ok(mut r) = rec_for_cb.lock() {
+                r.progress = pct;
+                if bytes > 0 {
+                    r.bytes_written = bytes;
+                }
+                r.updated_at = Utc::now().timestamp();
+                let _ = db.upsert_download(&r);
+                emit_typed(events.as_ref(), "download-updated", &*r);
+            }
+        });
+
+        let out = mgr
+            .remuxer
+            .fallback_proxy_download(
+                &local_master_url,
+                Path::new(&rec_task.file_path),
+                dur_hint,
+                on_progress,
+                ctrl_rx,
+            )
+            .await;
+
+        if let Ok(r) = rec_snap.lock() {
+            rec_task.progress = r.progress;
+            rec_task.bytes_written = r.bytes_written;
+        }
+        return match out {
+            RemuxOutcome::Completed { final_path } => DownloadOutcome::Completed { final_path },
+            RemuxOutcome::Paused => DownloadOutcome::Paused,
+            RemuxOutcome::Cancelled => DownloadOutcome::Cancelled,
+            RemuxOutcome::Failed(e) => DownloadOutcome::Failed(e),
+        };
     }
 
     let video_segs = plan.video_segs;
@@ -845,28 +804,27 @@ async fn run_parallel_hls_download(
         return DownloadOutcome::Failed(format!("failed to create staging folder: {e}"));
     }
 
-    // Build segment download jobs (video + optional audio) indexed so mid-download refreshes update URLs in-place
     struct SegJob {
         idx: usize,
         dest: PathBuf,
     }
     let mut initial_urls = Vec::with_capacity(video_segs.len() + audio_segs.len());
     let mut jobs = Vec::with_capacity(video_segs.len() + audio_segs.len());
-    let mut video_files = Vec::with_capacity(video_segs.len());
-    let mut audio_files = Vec::with_capacity(audio_segs.len());
+    let mut video_files: Vec<(f64, String)> = Vec::with_capacity(video_segs.len());
+    let mut audio_files: Vec<(f64, String)> = Vec::with_capacity(audio_segs.len());
 
-    for (idx, u) in video_segs.into_iter().enumerate() {
+    for (idx, (dur, u)) in video_segs.into_iter().enumerate() {
         let name = format!("v_{idx:05}.ts");
         let dest = stage_dir.join(&name);
-        video_files.push(name);
+        video_files.push((dur, name));
         let job_idx = initial_urls.len();
         initial_urls.push(u);
         jobs.push(SegJob { idx: job_idx, dest });
     }
-    for (idx, u) in audio_segs.into_iter().enumerate() {
+    for (idx, (dur, u)) in audio_segs.into_iter().enumerate() {
         let name = format!("a_{idx:05}.ts");
         let dest = stage_dir.join(&name);
-        audio_files.push(name);
+        audio_files.push((dur, name));
         let job_idx = initial_urls.len();
         initial_urls.push(u);
         jobs.push(SegJob { idx: job_idx, dest });
@@ -877,7 +835,6 @@ async fn run_parallel_hls_download(
     let bytes_total = Arc::new(AtomicU64::new(0));
     let last_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
 
-    // Count already-downloaded segments on disk (enables instant resume after Pause!)
     let mut pending_jobs = Vec::with_capacity(jobs.len());
     for job in jobs {
         if let Ok(meta) = tokio::fs::metadata(&job.dest).await {
@@ -890,7 +847,6 @@ async fn run_parallel_hls_download(
         pending_jobs.push(job);
     }
 
-    // Emit initial resumed progress immediately
     {
         let done = completed_segs.load(Ordering::Relaxed);
         let pct = ((done as f64 / total_segs as f64) * 95.0).clamp(0.0, 95.0);
@@ -898,7 +854,7 @@ async fn run_parallel_hls_download(
         rec_task.bytes_written = bytes_total.load(Ordering::Relaxed);
         rec_task.updated_at = Utc::now().timestamp();
         let _ = mgr.db.upsert_download(rec_task);
-        let _ = app.emit("download-updated", &*rec_task);
+        mgr.emit_updated(rec_task);
     }
 
     let shared_urls = Arc::new(RwLock::new(initial_urls));
@@ -914,7 +870,6 @@ async fn run_parallel_hls_download(
     let content_id_owned = rec_task.content_id.clone();
     let audio_lang_owned = rec_task.audio_lang.clone();
 
-    // Download segments concurrently (8 parallel HTTP/2 requests) with deduplicated mid-download token refresh
     let mut work = stream::iter(pending_jobs)
         .map(|job| {
             let mgr_c = Arc::clone(mgr);
@@ -933,7 +888,7 @@ async fn run_parallel_hls_download(
             let bytes = Arc::clone(&bytes_total);
             let last_emit = Arc::clone(&last_emit);
             let db = Arc::clone(&mgr.db);
-            let app_h = app.clone();
+            let events = Arc::clone(&mgr.events);
             let rec_arc = Arc::clone(&rec_snapshot);
             let first_err = Arc::clone(&first_error);
 
@@ -979,7 +934,7 @@ async fn run_parallel_hls_download(
                                 r.bytes_written = total_b;
                                 r.updated_at = Utc::now().timestamp();
                                 let _ = db.upsert_download(&r);
-                                let _ = app_h.emit("download-updated", &*r);
+                                emit_typed(events.as_ref(), "download-updated", &*r);
                             }
                             return;
                         }
@@ -1005,12 +960,16 @@ async fn run_parallel_hls_download(
                                     )
                                     .await
                                     {
-                                        Ok(fresh) if !fresh.needs_ffmpeg_fallback => {
+                                        Ok(fresh) if !fresh.needs_fallback => {
                                             let mut combined = Vec::with_capacity(
                                                 fresh.video_segs.len() + fresh.audio_segs.len(),
                                             );
-                                            combined.extend(fresh.video_segs);
-                                            combined.extend(fresh.audio_segs);
+                                            combined.extend(
+                                                fresh.video_segs.into_iter().map(|(_, u)| u),
+                                            );
+                                            combined.extend(
+                                                fresh.audio_segs.into_iter().map(|(_, u)| u),
+                                            );
                                             if !combined.is_empty() {
                                                 *urls_arc.write().await = combined;
                                             }
@@ -1041,10 +1000,8 @@ async fn run_parallel_hls_download(
                             last_err = e;
                             io_attempts += 1;
                             if io_attempts < 3 {
-                                tokio::time::sleep(Duration::from_millis(
-                                    250 * io_attempts as u64,
-                                ))
-                                .await;
+                                tokio::time::sleep(Duration::from_millis(250 * io_attempts as u64))
+                                    .await;
                             }
                         }
                     }
@@ -1071,7 +1028,6 @@ async fn run_parallel_hls_download(
     }
     drop(work);
 
-    // Sync latest progress back to rec_task
     {
         let r = rec_snapshot.lock().await;
         rec_task.progress = r.progress;
@@ -1092,106 +1048,24 @@ async fn run_parallel_hls_download(
         return DownloadOutcome::Failed(format!("Segment download failed: {err}"));
     }
 
-    // Final local remux (all segments on SSD -> finishes in ~0.5–2 seconds!)
     rec_task.progress = 96.0;
     rec_task.updated_at = Utc::now().timestamp();
     let _ = mgr.db.upsert_download(rec_task);
-    let _ = app.emit("download-updated", &*rec_task);
+    mgr.emit_updated(rec_task);
 
-    let video_list = stage_dir.join("video.txt");
-    let v_content: String = video_files
-        .iter()
-        .map(|name| format!("file '{name}'\n"))
-        .collect();
-    if let Err(e) = tokio::fs::write(&video_list, v_content).await {
-        return DownloadOutcome::Failed(format!("failed writing concat list: {e}"));
-    }
-
-    let mut cmd = Command::new(ffmpeg);
-    cmd.args(["-y", "-f", "concat", "-safe", "0", "-i"])
-        .arg(&video_list);
-
-    if !audio_files.is_empty() {
-        let audio_list = stage_dir.join("audio.txt");
-        let a_content: String = audio_files
-            .iter()
-            .map(|name| format!("file '{name}'\n"))
-            .collect();
-        if let Err(e) = tokio::fs::write(&audio_list, a_content).await {
-            return DownloadOutcome::Failed(format!("failed writing audio concat list: {e}"));
-        }
-        cmd.args(["-f", "concat", "-safe", "0", "-i"])
-            .arg(&audio_list)
-            .args(["-map", "0:v:0", "-map", "1:a:0"]);
-    } else {
-        cmd.args(["-map", "0:v:0", "-map", "0:a:0?"]);
-    }
-
-    cmd.args([
-        "-c:v",
-        "copy",
-        "-c:a",
-        "copy",
-        "-bsf:a",
-        "aac_adtstoasc",
-        "-movflags",
-        "+faststart",
-        "-loglevel",
-        "error",
-        &rec_task.file_path,
-    ])
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped());
-
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => return DownloadOutcome::Failed(format!("ffmpeg remux spawn failed: {e}")),
+    let req = RemuxRequest {
+        stage_dir: &stage_dir,
+        video_segments: &video_files,
+        audio_segments: &audio_files,
+        audio_lang: &rec_task.audio_lang,
+        output_path: Path::new(&rec_task.file_path),
     };
 
-    let stderr = child.stderr.take();
-    let stderr_task = tokio::spawn(async move {
-        let mut lines = Vec::new();
-        if let Some(s) = stderr {
-            let mut reader = BufReader::new(s).lines();
-            while let Ok(Some(l)) = reader.next_line().await {
-                let t = l.trim();
-                if !t.is_empty() {
-                    lines.push(t.to_string());
-                    if lines.len() > 5 {
-                        lines.remove(0);
-                    }
-                }
-            }
-        }
-        lines.join(" | ")
-    });
-
-    let wait_res = tokio::select! {
-        st = child.wait() => Ok(st),
-        _ = wait_for_stop(ctrl_rx) => {
-            let _ = child.kill().await;
-            Err(*ctrl_rx.borrow())
-        }
-    };
-
-    let err_txt = stderr_task.await.unwrap_or_default();
-    match wait_res {
-        Err(ControlSignal::Pause) => DownloadOutcome::Paused,
-        Err(ControlSignal::Cancel) => DownloadOutcome::Cancelled,
-        Err(ControlSignal::Run) => DownloadOutcome::Failed("Remux interrupted".into()),
-        Ok(Ok(status)) if status.success() => DownloadOutcome::Completed,
-        Ok(Ok(_)) => DownloadOutcome::Failed(if err_txt.is_empty() {
-            "Local remux failed".into()
-        } else {
-            format!("Remux failed: {err_txt}")
-        }),
-        Ok(Err(e)) => DownloadOutcome::Failed(format!("ffmpeg wait error: {e}")),
+    match mgr.remuxer.remux(req, ctrl_rx).await {
+        RemuxOutcome::Completed { final_path } => DownloadOutcome::Completed { final_path },
+        RemuxOutcome::Paused => DownloadOutcome::Paused,
+        RemuxOutcome::Cancelled => DownloadOutcome::Cancelled,
+        RemuxOutcome::Failed(err) => DownloadOutcome::Failed(err),
     }
 }
 
@@ -1231,145 +1105,7 @@ async fn fetch_segment_to_file(
     Ok(len)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_proxy_ffmpeg_fallback(
-    mgr: &Arc<DownloadManager>,
-    app: &AppHandle,
-    ffmpeg: &Path,
-    ott: Ott,
-    master_url: &str,
-    referer: &str,
-    rec_task: &mut DownloadRecord,
-    dur_hint: f64,
-    ctrl_rx: &mut tokio::sync::watch::Receiver<ControlSignal>,
-) -> DownloadOutcome {
-    let (_sess_id, local_master_url) = mgr
-        .proxy
-        .register_session(StreamSession {
-            ott,
-            content_id: rec_task.content_id.clone(),
-            master_url: master_url.to_string(),
-            referer: referer.to_string(),
-        })
-        .await;
-
-    let mut cmd = Command::new(ffmpeg);
-    cmd.args([
-        "-y",
-        "-i",
-        &local_master_url,
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
-        "-c:v",
-        "copy",
-        "-c:a",
-        "copy",
-        "-bsf:a",
-        "aac_adtstoasc",
-        "-movflags",
-        "+faststart",
-        "-progress",
-        "pipe:1",
-        "-nostats",
-        "-loglevel",
-        "error",
-        &rec_task.file_path,
-    ])
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => return DownloadOutcome::Failed(format!("ffmpeg spawn failed: {e}")),
-    };
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let stderr_task = tokio::spawn(async move {
-        let mut lines = Vec::new();
-        if let Some(s) = stderr {
-            let mut r = BufReader::new(s).lines();
-            while let Ok(Some(l)) = r.next_line().await {
-                let t = l.trim();
-                if !t.is_empty() {
-                    lines.push(t.to_string());
-                    if lines.len() > 5 {
-                        lines.remove(0);
-                    }
-                }
-            }
-        }
-        lines.join(" | ")
-    });
-
-    let mut lines = stdout.map(|s| BufReader::new(s).lines());
-    loop {
-        tokio::select! {
-            _ = wait_for_stop(ctrl_rx) => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                return match *ctrl_rx.borrow() {
-                    ControlSignal::Pause => DownloadOutcome::Paused,
-                    _ => DownloadOutcome::Cancelled,
-                };
-            }
-            line_res = async {
-                match lines.as_mut() {
-                    Some(l) => l.next_line().await,
-                    None => Ok(None),
-                }
-            } => {
-                match line_res {
-                    Ok(Some(line)) => {
-                        if let Some(us_str) = line.strip_prefix("out_time_us=") {
-                            if let Ok(us) = us_str.trim().parse::<f64>() {
-                                let sec = us / 1_000_000.0;
-                                let pct = ((sec / dur_hint) * 100.0).clamp(0.0, 99.0);
-                                if (pct - rec_task.progress).abs() >= 1.0 {
-                                    rec_task.progress = pct;
-                                    rec_task.updated_at = Utc::now().timestamp();
-                                    let _ = mgr.db.upsert_download(rec_task);
-                                    let _ = app.emit("download-updated", &*rec_task);
-                                }
-                            }
-                        } else if let Some(sz_str) = line.strip_prefix("total_size=") {
-                            if let Ok(sz) = sz_str.trim().parse::<u64>() {
-                                rec_task.bytes_written = sz;
-                            }
-                        }
-                    }
-                    _ => break,
-                }
-            }
-        }
-    }
-
-    let status = child.wait().await;
-    let err_txt = stderr_task.await.unwrap_or_default();
-    if status.map(|s| s.success()).unwrap_or(false) {
-        DownloadOutcome::Completed
-    } else {
-        DownloadOutcome::Failed(if err_txt.is_empty() {
-            "Download failed during remux.".into()
-        } else {
-            format!("Remux failed: {err_txt}")
-        })
-    }
-}
-
-fn find_ffmpeg() -> Option<PathBuf> {
-    crate::deps::find_ffmpeg()
-}
-
-fn sanitize_filename(name: &str) -> String {
+pub fn sanitize_filename(name: &str) -> String {
     let cleaned = name
         .chars()
         .map(|c| match c {
@@ -1387,7 +1123,6 @@ fn sanitize_filename(name: &str) -> String {
         return "video".to_string();
     }
 
-    // Avoid Windows reserved DOS device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
     let upper = trimmed.to_ascii_uppercase();
     let is_reserved = matches!(
         upper.as_str(),
@@ -1423,7 +1158,7 @@ fn sanitize_filename(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_media_segments, sanitize_filename, select_hls_variants};
+    use super::*;
 
     #[test]
     fn test_sanitize_filename_windows_safe() {
@@ -1434,24 +1169,45 @@ mod tests {
         assert_eq!(sanitize_filename("   "), "video");
     }
 
-    #[test]
-    fn test_select_hls_variants_picks_highest_res_and_preferred_audio() {
-        let master = "#EXTM3U\n\
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"eng\",NAME=\"1. English\",DEFAULT=YES,URI=\"a/0/0.m3u8\"\n\
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"hin\",NAME=\"2. Hindi\",DEFAULT=NO,URI=\"a/1/1.m3u8\"\n\
-#EXT-X-STREAM-INF:BANDWIDTH=600000,AUDIO=\"aac\",RESOLUTION=1280x720\n\
-720p/720p.m3u8\n\
-#EXT-X-STREAM-INF:BANDWIDTH=1200000,AUDIO=\"aac\",RESOLUTION=1920x1080\n\
-1080p/1080p.m3u8\n";
-        let picked = select_hls_variants(master, "https://cdn.example/files/1/master.m3u8", "hi").unwrap();
-        assert_eq!(picked.video_url, "https://cdn.example/files/1/1080p/1080p.m3u8");
-        assert_eq!(picked.audio_url.as_deref(), Some("https://cdn.example/files/1/a/1/1.m3u8"));
+    #[tokio::test]
+    async fn test_no_remux_hls_remuxer_writes_playable_playlists() {
+        let tmp = std::env::temp_dir().join(format!("mirror-noremux-test-{}", Uuid::new_v4()));
+        let stage = tmp.join("stage");
+        let out_dir = tmp.join("out");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("v_00000.ts"), b"VIDEO0").unwrap();
+        std::fs::write(stage.join("a_00000.ts"), b"AUDIO0").unwrap();
 
-        let segs = parse_media_segments(
-            "#EXTM3U\n#EXTINF:5.0,\n000.woff2\n#EXTINF:5.0,\n001.jpg\n",
-            "https://cdn.example/files/1/1080p/1080p.m3u8",
-        );
-        assert_eq!(segs.len(), 2);
-        assert_eq!(segs[0], "https://cdn.example/files/1/1080p/000.woff2");
+        let remuxer = NoRemuxHlsRemuxer;
+        let (_tx, mut rx) = tokio::sync::watch::channel(ControlSignal::Run);
+        let outcome = remuxer
+            .remux(
+                RemuxRequest {
+                    stage_dir: &stage,
+                    video_segments: &[(5.0, "v_00000.ts".into())],
+                    audio_segments: &[(5.0, "a_00000.ts".into())],
+                    audio_lang: "en",
+                    output_path: &out_dir.join("master.m3u8"),
+                },
+                &mut rx,
+            )
+            .await;
+
+        match outcome {
+            RemuxOutcome::Completed { final_path } => {
+                assert_eq!(final_path, out_dir.join("master.m3u8"));
+                assert!(final_path.is_file());
+                assert!(out_dir.join("video.m3u8").is_file());
+                assert!(out_dir.join("audio.m3u8").is_file());
+                assert!(out_dir.join("v_00000.ts").is_file());
+                assert!(out_dir.join("a_00000.ts").is_file());
+                let master = std::fs::read_to_string(&final_path).unwrap();
+                assert!(master.contains("audio.m3u8"));
+                assert!(master.contains("video.m3u8"));
+            }
+            _ => panic!("expected Completed"),
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

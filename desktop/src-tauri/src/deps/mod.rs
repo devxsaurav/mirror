@@ -5,7 +5,7 @@ use tauri::AppHandle;
 #[cfg(target_os = "windows")]
 use tauri::Emitter;
 
-use crate::netmirror::NetMirrorClient;
+use mirror_core::netmirror::NetMirrorClient;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,7 +43,11 @@ pub fn bundled_bin_candidates(names: &[&str]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for sub in [dir.join("bin"), dir.join("resources").join("bin"), dir.to_path_buf()] {
+            for sub in [
+                dir.join("bin"),
+                dir.join("resources").join("bin"),
+                dir.to_path_buf(),
+            ] {
                 for name in names {
                     out.push(sub.join(name));
                 }
@@ -173,7 +177,11 @@ pub fn check_embedded_codecs_ready() -> bool {
         "/usr/lib/x86_64-linux-gnu/gstreamer-1.0".into(),
         "/usr/lib/aarch64-linux-gnu/gstreamer-1.0".into(),
     ];
-    for env_key in ["GST_PLUGIN_PATH_1_0", "GST_PLUGIN_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0"] {
+    for env_key in [
+        "GST_PLUGIN_PATH_1_0",
+        "GST_PLUGIN_PATH",
+        "GST_PLUGIN_SYSTEM_PATH_1_0",
+    ] {
         if let Ok(val) = std::env::var(env_key) {
             for part in val.split(':') {
                 if !part.is_empty() {
@@ -261,7 +269,8 @@ pub async fn install_ffmpeg(
         .await
         .map_err(|e| format!("failed to create bin folder: {e}"))?;
 
-    let tmp_zip = std::env::temp_dir().join(format!("netmirror-ffmpeg-{}.zip", uuid::Uuid::new_v4()));
+    let tmp_zip =
+        std::env::temp_dir().join(format!("netmirror-ffmpeg-{}.zip", uuid::Uuid::new_v4()));
     let resp = client
         .stream_client()
         .get(FFMPEG_ZIP_URL)
@@ -412,7 +421,10 @@ pub async fn install_mpv(_app: &AppHandle) -> Result<DependencyStatus, String> {
     if find_mpv().is_some() {
         return Ok(inspect_dependencies());
     }
-    Err("Install mpv using your package manager (e.g. sudo pacman -S mpv or sudo apt install mpv).".to_string())
+    Err(
+        "Install mpv using your package manager (e.g. sudo pacman -S mpv or sudo apt install mpv)."
+            .to_string(),
+    )
 }
 
 #[cfg(test)]
@@ -422,7 +434,9 @@ mod tests {
     #[test]
     fn test_bundled_candidates_include_bin_and_managed() {
         let cands = bundled_bin_candidates(&["ffmpeg.exe"]);
-        assert!(cands.iter().any(|p| p.ends_with("bin/ffmpeg.exe") || p.ends_with(r"bin\ffmpeg.exe")));
+        assert!(cands
+            .iter()
+            .any(|p| p.ends_with("bin/ffmpeg.exe") || p.ends_with(r"bin\ffmpeg.exe")));
         let status = inspect_dependencies();
         assert!(!status.platform.is_empty());
         assert!(!status.managed_bin_dir.is_empty());
@@ -430,10 +444,7 @@ mod tests {
 
     #[test]
     fn test_gst_plugins_require_mp4_h264_and_aac() {
-        let base = std::env::temp_dir().join(format!(
-            "mirror-gst-test-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("mirror-gst-test-{}", std::process::id()));
         let make_dir = |name: &str, files: &[&str]| -> PathBuf {
             let dir = base.join(name);
             let _ = std::fs::remove_dir_all(&dir);

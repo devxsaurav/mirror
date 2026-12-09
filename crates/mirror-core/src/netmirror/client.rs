@@ -311,14 +311,13 @@ impl NetMirrorClient {
             if kl.contains("imdb rating") && imdb_rating.is_empty() {
                 imdb_rating = md.v.0.clone();
             } else if kl.contains("genre") && genres.is_empty() {
-                genres = md
-                    .v
-                    .0
-                    .split(',')
-                    .map(|g| g.trim().to_string())
-                    .filter(|g| !g.is_empty())
-                    .take(6)
-                    .collect();
+                genres =
+                    md.v.0
+                        .split(',')
+                        .map(|g| g.trim().to_string())
+                        .filter(|g| !g.is_empty())
+                        .take(6)
+                        .collect();
             } else {
                 more_details.push(DetailFact {
                     key: md.k.0,
@@ -502,7 +501,11 @@ fn has_valid_stream_token(link: &str) -> bool {
         })
         .or_else(|| {
             trimmed.split_once("in=").map(|(_, rest)| {
-                rest.split(['&', '#']).next().unwrap_or("").trim().to_string()
+                rest.split(['&', '#'])
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string()
             })
         });
 
@@ -550,7 +553,10 @@ mod tests {
 
     #[test]
     fn test_fill_template_and_season_parsing() {
-        let url = fill_template("https://imgcdn.kim/poster/341/------------------.jpg", "81234567");
+        let url = fill_template(
+            "https://imgcdn.kim/poster/341/------------------.jpg",
+            "81234567",
+        );
         assert_eq!(url, "https://imgcdn.kim/poster/341/81234567.jpg");
 
         let (label, num, eps) = parse_season_label("Season 2 (8 EP)", 0);
@@ -611,7 +617,8 @@ mod tests {
 
     #[test]
     fn test_token_issued_at() {
-        let tok = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa::bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb::1759038420::ni";
+        let tok =
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa::bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb::1759038420::ni";
         assert_eq!(token_issued_at(tok), Some(1759038420));
         assert_eq!(token_issued_at("invalid"), None);
     }

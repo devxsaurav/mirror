@@ -60,7 +60,10 @@ pub fn parse_year_num(raw: &str) -> Option<i32> {
     }
     for i in 0..=bytes.len() - 4 {
         if bytes[i..i + 4].iter().all(|b| b.is_ascii_digit()) {
-            if let Ok(y) = std::str::from_utf8(&bytes[i..i + 4]).unwrap_or("").parse::<i32>() {
+            if let Ok(y) = std::str::from_utf8(&bytes[i..i + 4])
+                .unwrap_or("")
+                .parse::<i32>()
+            {
                 if (1900..=2035).contains(&y) {
                     return Some(y);
                 }
@@ -79,7 +82,10 @@ pub fn parse_awards_score(awards: &str) -> f64 {
     let mut noms = 0.0_f64;
     let tokens: Vec<&str> = lower.split_whitespace().collect();
     for i in 0..tokens.len() {
-        if let Ok(n) = tokens[i].trim_matches(|c: char| !c.is_ascii_digit()).parse::<f64>() {
+        if let Ok(n) = tokens[i]
+            .trim_matches(|c: char| !c.is_ascii_digit())
+            .parse::<f64>()
+        {
             let next = tokens.get(i + 1).copied().unwrap_or("");
             if next.starts_with("win") || next.starts_with("oscar") {
                 wins += n;
@@ -115,7 +121,11 @@ fn parse_cinemeta_item(v: &Value, default_kind: &str) -> Option<CandidateMeta> {
         return None;
     }
 
-    let kind = match v.get("type").and_then(|x| x.as_str()).unwrap_or(default_kind) {
+    let kind = match v
+        .get("type")
+        .and_then(|x| x.as_str())
+        .unwrap_or(default_kind)
+    {
         "series" => "series".to_string(),
         _ => "movie".to_string(),
     };
@@ -389,7 +399,9 @@ pub async fn fetch_cinemeta_genre_catalog(
 
     let encoded_genre: String = url::form_urlencoded::byte_serialize(genre.as_bytes()).collect();
     let url = if skip > 0 {
-        format!("{CINEMETA_BASE}/catalog/{cm_kind}/{catalog}/genre={encoded_genre}&skip={skip}.json")
+        format!(
+            "{CINEMETA_BASE}/catalog/{cm_kind}/{catalog}/genre={encoded_genre}&skip={skip}.json"
+        )
     } else {
         format!("{CINEMETA_BASE}/catalog/{cm_kind}/{catalog}/genre={encoded_genre}.json")
     };
@@ -401,7 +413,11 @@ pub async fn fetch_cinemeta_genre_catalog(
         Ok(v) => v,
         Err(_) => return Vec::new(),
     };
-    let current_year = chrono::Utc::now().format("%Y").to_string().parse::<i32>().unwrap_or(2026);
+    let current_year = chrono::Utc::now()
+        .format("%Y")
+        .to_string()
+        .parse::<i32>()
+        .unwrap_or(2026);
     let items: Vec<CandidateMeta> = val
         .get("metas")
         .and_then(|m| m.as_array())
@@ -409,12 +425,10 @@ pub async fn fetch_cinemeta_genre_catalog(
             arr.iter()
                 .filter_map(|v| parse_cinemeta_item(v, cm_kind))
                 // Skip unreleased/future titles with no IMDb rating yet
-                .filter(|m| {
-                    match parse_year_num(&m.year) {
-                        Some(y) if y > current_year => false,
-                        Some(y) if y == current_year && m.imdb_rating <= 0.0 => false,
-                        _ => true,
-                    }
+                .filter(|m| match parse_year_num(&m.year) {
+                    Some(y) if y > current_year => false,
+                    Some(y) if y == current_year && m.imdb_rating <= 0.0 => false,
+                    _ => true,
                 })
                 .collect()
         })
@@ -477,7 +491,11 @@ pub async fn fetch_wikipedia_sections(
         }
     }
 
-    let media_hint = if kind == "series" { "TV series" } else { "film" };
+    let media_hint = if kind == "series" {
+        "TV series"
+    } else {
+        "film"
+    };
     let search_q = if !year.trim().is_empty() {
         format!("{} {} {}", title.trim(), year.trim(), media_hint)
     } else {
@@ -558,7 +576,10 @@ pub fn split_wikipedia_extract(extract: &str) -> (String, String) {
         let trimmed = line.trim();
         if trimmed.starts_with("==") && trimmed.ends_with("==") {
             let heading = trimmed.trim_matches('=').trim().to_lowercase();
-            if heading.contains("plot") || heading.contains("premise") || heading.contains("synopsis") {
+            if heading.contains("plot")
+                || heading.contains("premise")
+                || heading.contains("synopsis")
+            {
                 current = "plot";
             } else if heading.contains("reception") || heading.contains("critical") {
                 current = "reception";
@@ -593,8 +614,15 @@ pub fn split_wikipedia_extract(extract: &str) -> (String, String) {
         }
     }
 
-    let final_plot = if plot.is_empty() { intro.clone() } else { format!("{intro} {plot}") };
-    (truncate_chars(&final_plot, 1800), truncate_chars(&reception, 1600))
+    let final_plot = if plot.is_empty() {
+        intro.clone()
+    } else {
+        format!("{intro} {plot}")
+    };
+    (
+        truncate_chars(&final_plot, 1800),
+        truncate_chars(&reception, 1600),
+    )
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -675,16 +703,20 @@ pub async fn fetch_wikidata_neighbors(
     if let Ok(r) = resp {
         if r.status().is_success() {
             if let Ok(val) = r.json::<Value>().await {
-                if let Some(bindings) = val.pointer("/results/bindings").and_then(|v| v.as_array()) {
+                if let Some(bindings) = val.pointer("/results/bindings").and_then(|v| v.as_array())
+                {
                     let mut seen = HashSet::new();
                     for row in bindings {
                         if result.studio.is_empty() {
-                            if let Some(st) = row.pointer("/studioLabel/value").and_then(|v| v.as_str()) {
+                            if let Some(st) =
+                                row.pointer("/studioLabel/value").and_then(|v| v.as_str())
+                            {
                                 result.studio = st.to_string();
                             }
                         }
                         if let Some(id) = row.pointer("/otherImdb/value").and_then(|v| v.as_str()) {
-                            if id.starts_with("tt") && id != safe_id && seen.insert(id.to_string()) {
+                            if id.starts_with("tt") && id != safe_id && seen.insert(id.to_string())
+                            {
                                 result.neighbor_imdb_ids.push(id.to_string());
                             }
                         }

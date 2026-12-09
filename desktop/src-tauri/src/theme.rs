@@ -87,12 +87,33 @@ mod linux_impl {
         let default_fg = if is_light { "#181a1c" } else { "#e3e2e3" };
 
         let canvas = pick_hex(c, &["background", "surface", "base"], default_bg);
-        let rail = pick_hex(c, &["surfaceContainerLowest", "mantle", "background"], &canvas);
-        let surface1 = pick_hex(c, &["surfaceContainerLow", "surfaceContainer", "surface0"], &canvas);
-        let surface2 = pick_hex(c, &["surfaceContainer", "surfaceContainerHigh", "surface1"], &surface1);
-        let surface3 = pick_hex(c, &["surfaceContainerHigh", "surfaceContainerHighest", "surface2"], &surface2);
+        let rail = pick_hex(
+            c,
+            &["surfaceContainerLowest", "mantle", "background"],
+            &canvas,
+        );
+        let surface1 = pick_hex(
+            c,
+            &["surfaceContainerLow", "surfaceContainer", "surface0"],
+            &canvas,
+        );
+        let surface2 = pick_hex(
+            c,
+            &["surfaceContainer", "surfaceContainerHigh", "surface1"],
+            &surface1,
+        );
+        let surface3 = pick_hex(
+            c,
+            &[
+                "surfaceContainerHigh",
+                "surfaceContainerHighest",
+                "surface2",
+            ],
+            &surface2,
+        );
         let surface_inset = pick_hex(c, &["surfaceContainerLowest", "crust", "background"], &rail);
-        let accent_container = pick_hex(c, &["primaryContainer", "surfaceContainerHigh"], &surface2);
+        let accent_container =
+            pick_hex(c, &["primaryContainer", "surfaceContainerHigh"], &surface2);
 
         Some(SystemTheme {
             source: "caelestia".to_string(),

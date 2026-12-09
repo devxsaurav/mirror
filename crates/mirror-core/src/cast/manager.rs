@@ -5,19 +5,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use tauri::{AppHandle, Emitter};
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use crate::db::{AppDb, SavedTvRecord, WatchProgress};
+use crate::events::{emit_typed, EventSink};
 use crate::recommend::Recommender;
 
 use super::client::{parse_host_and_port, parse_pairing_uri, CastClientError, TvCastClient};
 use super::discovery::{
-    desktop_client_name, parse_udp_discovery_reply, scan_local_subnet, send_udp_probe_burst,
-    udp_probe_once,
+    parse_udp_discovery_reply, scan_local_subnet, send_udp_probe_burst, udp_probe_once,
+    DeviceNameProvider, StaticDeviceNameProvider,
 };
 use super::models::*;
 
@@ -87,7 +87,7 @@ impl CastInner {
         let mut seen_endpoints = HashSet::new();
         let mut entries: Vec<(DiscoveredTv, Instant)> = freshest_by_id.into_values().collect();
         // Keep newest endpoints first when deduplicating overlapping host:port
-        entries.sort_by(|a, b| b.1.cmp(&a.1));
+        entries.sort_by_key(|(_, seen_at)| std::cmp::Reverse(*seen_at));
         let mut out: Vec<DiscoveredTv> = entries
             .into_iter()
             .filter_map(|(tv, _)| {
@@ -99,7 +99,7 @@ impl CastInner {
                 }
             })
             .collect();
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.sort_by_key(|tv| tv.name.to_lowercase());
         out
     }
 
@@ -125,7 +125,8 @@ pub struct DesktopCastManager {
     db: Arc<AppDb>,
     recommender: Option<Arc<Recommender>>,
     client: Arc<TvCastClient>,
-    app: Option<AppHandle>,
+    events: Option<Arc<dyn EventSink>>,
+    device_name: Arc<dyn DeviceNameProvider>,
     inner: Mutex<CastInner>,
     poll_wakeup: Notify,
 }
@@ -133,8 +134,9 @@ pub struct DesktopCastManager {
 impl DesktopCastManager {
     pub fn new(
         db: Arc<AppDb>,
-        app: Option<AppHandle>,
+        events: Option<Arc<dyn EventSink>>,
         recommender: Option<Arc<Recommender>>,
+        device_name: Arc<dyn DeviceNameProvider>,
     ) -> Arc<Self> {
         let saved_records = db.list_paired_tvs().unwrap_or_default();
         let saved_tvs: Vec<SavedTvDevice> = saved_records.iter().map(SavedTvDevice::from).collect();
@@ -144,29 +146,42 @@ impl DesktopCastManager {
             .flatten()
             .and_then(|id| db.find_paired_tv(&id).ok().flatten());
 
-        let mut inner = CastInner::default();
-        inner.saved_tvs = saved_tvs;
-        inner.active_tv = active_tv;
-        inner.token_sync_state = TvTokenSyncState::Idle;
+        let inner = CastInner {
+            saved_tvs,
+            active_tv,
+            token_sync_state: TvTokenSyncState::Idle,
+            ..Default::default()
+        };
 
+        let start_poller = events.is_some();
         let manager = Arc::new(Self {
             db,
             recommender,
             client: Arc::new(TvCastClient::new()),
-            app,
+            events,
+            device_name,
             inner: Mutex::new(inner),
             poll_wakeup: Notify::new(),
         });
 
-        // Start adaptive background status poller when running inside the Tauri app runtime.
-        if manager.app.is_some() {
+        // Start adaptive background status poller when running with an active event sink.
+        if start_poller {
             let mgr = Arc::clone(&manager);
-            tauri::async_runtime::spawn(async move {
+            tokio::spawn(async move {
                 mgr.background_poll_loop().await;
             });
         }
 
         manager
+    }
+
+    pub fn new_headless(db: Arc<AppDb>) -> Arc<Self> {
+        Self::new(
+            db,
+            None,
+            None,
+            Arc::new(StaticDeviceNameProvider("Mirror Desktop".to_string())),
+        )
     }
 
     fn lock_inner(&self) -> MutexGuard<'_, CastInner> {
@@ -219,7 +234,7 @@ impl DesktopCastManager {
     }
 
     fn emit_snapshot(&self) {
-        let Some(app) = &self.app else {
+        let Some(events) = &self.events else {
             return;
         };
         let next = {
@@ -231,12 +246,13 @@ impl DesktopCastManager {
             g.last_emitted = Some(snap.clone());
             snap
         };
-        let _ = app.emit("tv-cast-state", next);
+        emit_typed(events.as_ref(), "tv-cast-state", &next);
     }
 
     fn emit_event(&self, message: impl Into<String>) {
-        if let Some(app) = &self.app {
-            let _ = app.emit("tv-cast-event", message.into());
+        if let Some(events) = &self.events {
+            let msg = message.into();
+            emit_typed(events.as_ref(), "tv-cast-event", &msg);
         }
     }
 
@@ -244,8 +260,8 @@ impl DesktopCastManager {
         if let Some(rec) = &self.recommender {
             rec.invalidate_shelves_cache();
         }
-        if let Some(app) = &self.app {
-            let _ = app.emit("tv-cast-progress-synced", ());
+        if let Some(events) = &self.events {
+            events.emit_json("tv-cast-progress-synced", serde_json::Value::Null);
         }
     }
 
@@ -542,23 +558,19 @@ impl DesktopCastManager {
         let _tx_guard = TxGuard(tx_task);
 
         let mut buf = [0u8; 1024];
-        loop {
-            match sock.recv_from(&mut buf).await {
-                Ok((len, src)) => {
-                    let host = src.ip().to_string();
-                    if let Some(tv) = parse_udp_discovery_reply(&buf[..len], &host) {
-                        self.sync_saved_endpoint_if_known(&tv);
-                        {
-                            let mut g = self.lock_inner();
-                            if g.discovery_epoch != epoch {
-                                return;
-                            }
-                            g.udp_devices.insert(tv.device_id.clone(), (tv, Instant::now()));
-                        }
-                        self.emit_snapshot();
+        while let Ok((len, src)) = sock.recv_from(&mut buf).await {
+            let host = src.ip().to_string();
+            if let Some(tv) = parse_udp_discovery_reply(&buf[..len], &host) {
+                self.sync_saved_endpoint_if_known(&tv);
+                {
+                    let mut g = self.lock_inner();
+                    if g.discovery_epoch != epoch {
+                        return;
                     }
+                    g.udp_devices
+                        .insert(tv.device_id.clone(), (tv, Instant::now()));
                 }
-                Err(_) => break,
+                self.emit_snapshot();
             }
         }
     }
@@ -603,7 +615,8 @@ impl DesktopCastManager {
                         if cancel_found.load(Ordering::Acquire) {
                             return;
                         }
-                        g.subnet_devices.insert(tv.device_id.clone(), (tv, Instant::now()));
+                        g.subnet_devices
+                            .insert(tv.device_id.clone(), (tv, Instant::now()));
                     }
                     mgr_found.emit_snapshot();
                 },
@@ -682,7 +695,10 @@ impl DesktopCastManager {
         }
     }
 
-    pub async fn select_saved_tv(self: &Arc<Self>, device_id: &str) -> Result<SavedTvDevice, String> {
+    pub async fn select_saved_tv(
+        self: &Arc<Self>,
+        device_id: &str,
+    ) -> Result<SavedTvDevice, String> {
         let mut fresh = self
             .db
             .find_paired_tv(device_id)
@@ -899,8 +915,7 @@ impl DesktopCastManager {
     }
 
     pub fn parse_pairing_link(&self, raw: &str) -> Result<CastPairingPayload, String> {
-        parse_pairing_uri(raw)
-            .ok_or_else(|| "Not a valid Mirror TV pairing link".to_string())
+        parse_pairing_uri(raw).ok_or_else(|| "Not a valid Mirror TV pairing link".to_string())
     }
 
     pub async fn pair_tv(
@@ -911,7 +926,7 @@ impl DesktopCastManager {
     ) -> Result<SavedTvDevice, String> {
         let (clean_host, resolved_port) = parse_host_and_port(raw_host, default_port)
             .ok_or_else(|| "Enter a valid TV IP address and port (1–65535)".to_string())?;
-        let client_name = desktop_client_name();
+        let client_name = self.device_name.client_name();
         let mut pair_res = self
             .client
             .pair(&clean_host, resolved_port, pin.trim(), &client_name)
@@ -973,18 +988,28 @@ impl DesktopCastManager {
                 let cfg = CastApiConfig::desktop_default();
                 if mgr
                     .client
-                    .sync_token(&saved_bg.host, saved_bg.port, &saved_bg.pair_token, &tok, Some(&cfg))
+                    .sync_token(
+                        &saved_bg.host,
+                        saved_bg.port,
+                        &saved_bg.pair_token,
+                        &tok,
+                        Some(&cfg),
+                    )
                     .await
                     .is_ok()
                 {
                     let mut g = mgr.lock_inner();
-                    g.synced_tokens_by_device.insert(saved_bg.device_id.clone(), tok);
+                    g.synced_tokens_by_device
+                        .insert(saved_bg.device_id.clone(), tok);
                 }
             }
             mgr.refresh_status().await;
         });
 
-        info!("Paired desktop with TV {} ({}:{})", saved.name, saved.host, saved.port);
+        info!(
+            "Paired desktop with TV {} ({}:{})",
+            saved.name, saved.host, saved.port
+        );
         Ok(SavedTvDevice::from(&saved))
     }
 
@@ -1202,10 +1227,7 @@ impl DesktopCastManager {
         }
     }
 
-    pub async fn send_control(
-        self: &Arc<Self>,
-        cmd: CastControlRequest,
-    ) -> Result<(), String> {
+    pub async fn send_control(self: &Arc<Self>, cmd: CastControlRequest) -> Result<(), String> {
         let (tv, previous, flush_on_stop, my_seq) = {
             let mut g = self.lock_inner();
             let tv = match g.active_tv.clone() {
@@ -1732,7 +1754,10 @@ impl DesktopCastManager {
         let mut any_changed = false;
         for item in items {
             let ott = item.ott.trim().to_ascii_lowercase();
-            if ott.is_empty() || item.title_id.trim().is_empty() || item.last_content_id.trim().is_empty() {
+            if ott.is_empty()
+                || item.title_id.trim().is_empty()
+                || item.last_content_id.trim().is_empty()
+            {
                 continue;
             }
             let pos_sec = (item.position_ms.max(0) as f64) / 1000.0;
@@ -1741,13 +1766,16 @@ impl DesktopCastManager {
                 continue;
             }
             let ep_label = if item.is_series && item.last_episode_num > 0 {
-                format!("S{} E{}", item.last_season_num.max(1), item.last_episode_num)
+                format!(
+                    "S{} E{}",
+                    item.last_season_num.max(1),
+                    item.last_episode_num
+                )
             } else {
                 String::new()
             };
             let updated_at_sec = normalize_epoch_seconds(item.updated_at);
-            let completed =
-                item.series_finished || (dur_sec > 60.0 && (pos_sec / dur_sec) >= 0.92);
+            let completed = item.series_finished || (dur_sec > 60.0 && (pos_sec / dur_sec) >= 0.92);
             let title_text = if item.title.trim().is_empty() {
                 "Watched on TV".to_string()
             } else {
@@ -1785,7 +1813,11 @@ impl DesktopCastManager {
                 && !item.next_content_id.trim().is_empty()
             {
                 let next_ep_label = if item.next_episode_num > 0 {
-                    format!("S{} E{}", item.next_season_num.max(1), item.next_episode_num)
+                    format!(
+                        "S{} E{}",
+                        item.next_season_num.max(1),
+                        item.next_episode_num
+                    )
                 } else {
                     "Up Next".to_string()
                 };
@@ -1892,10 +1924,7 @@ fn normalize_epoch_seconds(ts: i64) -> i64 {
     }
 }
 
-pub(crate) fn apply_optimistic_control(
-    cur: &mut CastPlaybackStatus,
-    cmd: &CastControlRequest,
-) {
+pub(crate) fn apply_optimistic_control(cur: &mut CastPlaybackStatus, cmd: &CastControlRequest) {
     let max_pos = if cur.duration_ms > 0 {
         cur.duration_ms
     } else {
@@ -1915,7 +1944,10 @@ pub(crate) fn apply_optimistic_control(
             cur.position_ms = cmd.position_ms.clamp(0, max_pos);
         }
         CastControlAction::SeekDelta => {
-            cur.position_ms = cur.position_ms.saturating_add(cmd.delta_ms).clamp(0, max_pos);
+            cur.position_ms = cur
+                .position_ms
+                .saturating_add(cmd.delta_ms)
+                .clamp(0, max_pos);
         }
         CastControlAction::Stop => {
             *cur = CastPlaybackStatus::default();
