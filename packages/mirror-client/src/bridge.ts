@@ -31,6 +31,7 @@ import type {
   WatchProgress,
   WatchlistItem,
 } from "./types.ts";
+import type { PlatformCapabilities } from "./capabilities.ts";
 import type {
   ResolvedPlaybackTarget,
   ResolveResumeRequest,
@@ -60,7 +61,63 @@ export const MIRROR_EVENTS = {
   SYSTEM_THEME_CHANGED: "system-theme-changed",
   OS_MEDIA_CONTROL: "os-media-control",
   MPV_STATUS: "mpv-status",
+  PROXY_NO_TOKEN: "proxy-no-token",
+  NATIVE_PLAYER_PROGRESS: "mirror-player-progress",
+  NATIVE_PLAYER_ENDED: "mirror-player-ended",
+  NATIVE_PLAYER_ERROR: "mirror-player-error",
+  NATIVE_PLAYER_CLOSED: "mirror-player-closed",
 } as const;
+
+export interface NativePlayerContext {
+  ott: Ott;
+  titleId: string;
+  contentId: string;
+  seasonId: string;
+  title: string;
+  epLabel: string;
+  epTitle: string;
+  poster: string;
+  backdrop: string;
+}
+
+export interface OpenNativePlayerRequest {
+  url: string;
+  startMs: number;
+  title: string;
+  subtitle?: string;
+  artworkUrl?: string | null;
+  preferredAudioLang?: string | null;
+  preferredSubLang?: string | null;
+  context?: NativePlayerContext | null;
+}
+
+export interface NativePlayerProgressEvent {
+  positionMs: number;
+  durationMs: number;
+  playing: boolean;
+  reason: string;
+}
+
+export interface NativePlayerEndedEvent {
+  positionMs: number;
+  durationMs: number;
+}
+
+export interface NativePlayerErrorEvent {
+  message: string;
+  code?: string | null;
+  statusCode?: number | null;
+}
+
+export interface NativePlayerClosedEvent {
+  positionMs: number;
+  durationMs: number;
+}
+
+export interface ProxyNoTokenEvent {
+  sessionId: string;
+  reason: string;
+}
 
 export interface PlayInMpvRequest {
   url: string;
@@ -121,6 +178,10 @@ export function createMirrorApi(transport: MirrorTransport) {
     },
 
     getBootstrap: () => invoke<BootstrapInfo>("get_bootstrap"),
+    platformCapabilities: () => invoke<PlatformCapabilities>("platform_capabilities"),
+    openNativePlayer: (payload: OpenNativePlayerRequest) =>
+      invoke<void>("plugin:mirror-player|open", { payload }),
+    closeNativePlayer: () => invoke<void>("plugin:mirror-player|close"),
     getHome: (ott: Ott, forceRefresh = false) =>
       invoke<Home>("get_home", { ott, forceRefresh }),
     searchCatalog: (ott: Ott | "all", query: string) =>
