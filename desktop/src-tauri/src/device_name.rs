@@ -5,7 +5,12 @@ pub struct DesktopDeviceNameProvider;
 
 #[cfg(target_os = "macos")]
 fn macos_computer_name() -> Option<String> {
-    std::process::Command::new("scutil")
+    let scutil = if std::path::Path::new("/usr/sbin/scutil").is_file() {
+        "/usr/sbin/scutil"
+    } else {
+        "scutil"
+    };
+    std::process::Command::new(scutil)
         .args(["--get", "ComputerName"])
         .output()
         .ok()
