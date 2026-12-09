@@ -1,6 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
+  buildContinueWatchingTarget,
   DEFAULT_API_CONFIG,
+  isWatchProgressCompleted,
+  parseEpisodeLabelNumbers,
+  resolveWatchProgressMs,
   useAuthStore,
   useCastStore,
   useCatalogStore,
@@ -372,27 +376,65 @@ export function App() {
         target.offlineDownloadId,
       );
 
+      const { seasonNum, episodeNum } = parseEpisodeLabelNumbers(target.epLabel);
+      const isSeries = Boolean(
+        target.seasonId ||
+          target.epLabel ||
+          (target.titleId && target.contentId !== target.titleId),
+      );
+      let resolvedTarget = target;
+      try {
+        const resolved = await api.resolveResumeTarget({
+          ott: target.ott,
+          titleId: target.titleId,
+          isRestoringInstance: false,
+          isOffline: Boolean(localDownload),
+          intentTarget: {
+            contentId: target.contentId,
+            seasonId: target.seasonId,
+            seasonNum,
+            episodeNum,
+            episodeTitle: target.epTitle,
+            stillUrl: target.backdrop || target.poster,
+            startPositionMs: Math.round(Math.max(0, target.startSec) * 1000),
+            isSeries,
+          },
+          fallbackStillUrl: target.backdrop || target.poster,
+        });
+        resolvedTarget = {
+          ...target,
+          contentId: resolved.contentId || target.contentId,
+          seasonId: resolved.seasonId || target.seasonId,
+          epTitle: resolved.episodeTitle || target.epTitle,
+          backdrop: resolved.stillUrl || target.backdrop,
+          startSec: Math.max(0, resolved.startPositionMs / 1000),
+        };
+      } catch {
+        // Fall back to caller-supplied target if core resume resolution fails
+      }
+
       if (localDownload) {
         if (forceMpv && boot?.mpvAvailable) {
           try {
             await api.playInMpv({
               url: localDownload.filePath,
               referer: "",
-              ott: target.ott,
-              titleId: target.titleId,
-              contentId: target.contentId,
-              seasonId: target.seasonId,
-              title: target.title,
-              epLabel: target.epLabel,
-              epTitle: target.epTitle,
-              poster: target.poster,
-              backdrop: target.backdrop,
-              startSec: target.startSec,
+              ott: resolvedTarget.ott,
+              titleId: resolvedTarget.titleId,
+              contentId: resolvedTarget.contentId,
+              seasonId: resolvedTarget.seasonId,
+              title: resolvedTarget.title,
+              epLabel: resolvedTarget.epLabel,
+              epTitle: resolvedTarget.epTitle,
+              poster: resolvedTarget.poster,
+              backdrop: resolvedTarget.backdrop,
+              startSec: resolvedTarget.startSec,
               hwAccel: settings.hwAccel,
-              audioLang: target.trackPref?.audioLang ?? settings.defaultAudioLang,
-              subLang: target.trackPref?.subLang ?? settings.defaultSubLang,
+              audioLang:
+                resolvedTarget.trackPref?.audioLang ?? settings.defaultAudioLang,
+              subLang: resolvedTarget.trackPref?.subLang ?? settings.defaultSubLang,
             });
-            showToast(`Playing offline file "${target.title}" in mpv`);
+            showToast(`Playing offline file "${resolvedTarget.title}" in mpv`);
             setActivePlayback(null);
             return;
           } catch (e) {
@@ -400,13 +442,13 @@ export function App() {
           }
         }
         setActivePlayback({
-          target: { ...target, offlineDownloadId: localDownload.id },
+          target: { ...resolvedTarget, offlineDownloadId: localDownload.id },
           session: null,
         });
         return;
       }
 
-      if (target.offlineDownloadId) {
+      if (resolvedTarget.offlineDownloadId) {
         showToast("Downloaded file is missing from disk");
         return;
       }
@@ -418,7 +460,7 @@ export function App() {
       try {
         const session =
           prefetchedSession ??
-          (await api.resolvePlayback(target.ott, target.contentId));
+          (await api.resolvePlayback(resolvedTarget.ott, resolvedTarget.contentId));
 
         const missingEmbeddedCodecs = boot ? !boot.embeddedCodecsReady : false;
         const useMpv =
@@ -430,33 +472,34 @@ export function App() {
           await api.playInMpv({
             url: session.directUrl,
             referer: session.referer,
-            ott: target.ott,
-            titleId: target.titleId,
-            contentId: target.contentId,
-            seasonId: target.seasonId,
-            title: target.title,
-            epLabel: target.epLabel,
-            epTitle: target.epTitle,
-            poster: target.poster,
-            backdrop: target.backdrop,
-            startSec: target.startSec,
+            ott: resolvedTarget.ott,
+            titleId: resolvedTarget.titleId,
+            contentId: resolvedTarget.contentId,
+            seasonId: resolvedTarget.seasonId,
+            title: resolvedTarget.title,
+            epLabel: resolvedTarget.epLabel,
+            epTitle: resolvedTarget.epTitle,
+            poster: resolvedTarget.poster,
+            backdrop: resolvedTarget.backdrop,
+            startSec: resolvedTarget.startSec,
             hwAccel: settings.hwAccel,
-            audioLang: target.trackPref?.audioLang ?? settings.defaultAudioLang,
-            subLang: target.trackPref?.subLang ?? settings.defaultSubLang,
+            audioLang:
+              resolvedTarget.trackPref?.audioLang ?? settings.defaultAudioLang,
+            subLang: resolvedTarget.trackPref?.subLang ?? settings.defaultSubLang,
           });
           showToast(
             missingEmbeddedCodecs && !forceMpv && settings.playerEngine === "embedded"
               ? "Opened in mpv (install gst-plugins-good & gst-libav for embedded playback)"
-              : `Playing "${target.title}" in mpv`,
+              : `Playing "${resolvedTarget.title}" in mpv`,
           );
           setActivePlayback(null);
         } else {
-          setActivePlayback({ target, session });
+          setActivePlayback({ target: resolvedTarget, session });
         }
       } catch (err) {
         const msg = String(err);
         if (msg.includes("NO_TOKEN")) {
-          useAuthStore.getState().openOtp(() => startPlayback(target, forceMpv));
+          useAuthStore.getState().openOtp(() => startPlayback(resolvedTarget, forceMpv));
         } else {
           const lower = msg.toLowerCase();
           if (
@@ -711,22 +754,8 @@ export function App() {
 
   const handleCastProgress = useCallback(
     (item: WatchProgress) => {
-      handleCastTarget(
-        {
-          ott: item.ott,
-          titleId: item.titleId,
-          contentId: item.contentId,
-          seasonId: item.seasonId,
-          title: item.title,
-          epLabel: item.epLabel,
-          epTitle: item.epTitle,
-          poster: item.poster,
-          backdrop: item.backdrop,
-          startSec: item.positionSec,
-        },
-        item.positionSec,
-        false,
-      );
+      const target = buildContinueWatchingTarget(item);
+      handleCastTarget(target, target.startSec, false);
     },
     [handleCastTarget],
   );
@@ -750,9 +779,13 @@ export function App() {
 
           let eps = detail.episodes?.items ?? [];
           let targetSeasonId = detail.seasonId || detail.seasons[0]?.id || "";
+          const preferredSeasonId =
+            latest && isWatchProgressCompleted(latest) && latest.nextSeasonId
+              ? latest.nextSeasonId
+              : latest?.seasonId;
 
-          if (latest?.seasonId && latest.seasonId !== targetSeasonId) {
-            const matchedSeason = detail.seasons.find((s) => s.id === latest!.seasonId);
+          if (preferredSeasonId && preferredSeasonId !== targetSeasonId) {
+            const matchedSeason = detail.seasons.find((s) => s.id === preferredSeasonId);
             if (matchedSeason) {
               targetSeasonId = matchedSeason.id;
               try {
@@ -764,37 +797,38 @@ export function App() {
             }
           }
 
-          const seasonNum =
-            detail.seasons.find((s) => s.id === targetSeasonId)?.number ?? 1;
-          const epIdx = latest
-            ? eps.findIndex((ep) => ep.id === latest!.contentId)
-            : -1;
-          const matchedEp = epIdx >= 0 ? eps[epIdx] : eps[0];
-          const nextEp =
-            epIdx >= 0 ? eps[epIdx + 1] : eps.length > 1 ? eps[1] : undefined;
+          const selectedSeason =
+            detail.seasons.find((s) => s.id === targetSeasonId) ?? null;
+          const cta = await api
+            .resolveSeriesPrimaryCta({
+              ott: o,
+              titleId: id,
+              selectedSeason,
+              episodes: eps,
+              defaultStillUrl: backdrop,
+            })
+            .catch(() => null);
 
-          if (matchedEp) {
-            const prog = progress[matchedEp.id];
-            const ratio =
-              prog && prog.durationSec > 0 ? prog.positionSec / prog.durationSec : 0;
-            const startSec = prog && ratio < 0.95 ? prog.positionSec : 0;
+          if (cta) {
+            const epIdx = eps.findIndex((ep) => ep.id === cta.contentId);
+            const nextEp = epIdx >= 0 ? eps[epIdx + 1] : undefined;
             await startPlayback(
               {
                 ott: o,
                 titleId: id,
-                contentId: matchedEp.id,
-                seasonId: targetSeasonId,
+                contentId: cta.contentId,
+                seasonId: cta.seasonId || targetSeasonId,
                 title: detail.title,
-                epLabel: `S${seasonNum} · E${matchedEp.num}`,
-                epTitle: matchedEp.title,
+                epLabel: `S${cta.seasonNum} E${cta.episodeNum}`,
+                epTitle: cta.episodeTitle,
                 poster,
-                backdrop,
-                startSec,
+                backdrop: cta.stillUrl || backdrop,
+                startSec: cta.startPositionMs / 1000,
                 nextEpisode: nextEp
                   ? {
                       contentId: nextEp.id,
-                      seasonId: targetSeasonId,
-                      epLabel: `S${seasonNum} · E${nextEp.num}`,
+                      seasonId: cta.seasonId || targetSeasonId,
+                      epLabel: `S${cta.seasonNum} E${nextEp.num}`,
                       epTitle: nextEp.title,
                     }
                   : undefined,
@@ -810,9 +844,9 @@ export function App() {
         }
 
         const prog = progress[id];
-        const ratio =
-          prog && prog.durationSec > 0 ? prog.positionSec / prog.durationSec : 0;
-        const startSec = prog && ratio < 0.95 ? prog.positionSec : 0;
+        const { positionMs } = prog ? resolveWatchProgressMs(prog) : { positionMs: 0 };
+        const startSec =
+          prog && !isWatchProgressCompleted(prog) ? positionMs / 1000 : 0;
         await startPlayback(
           {
             ott: o,
@@ -946,18 +980,7 @@ export function App() {
                 onOpenTitle={openDetail}
                 onPlayNow={handlePlayNow}
                 onResumeProgress={(item) =>
-                  startPlayback({
-                    ott: item.ott,
-                    titleId: item.titleId,
-                    contentId: item.contentId,
-                    seasonId: item.seasonId,
-                    title: item.title,
-                    epLabel: item.epLabel,
-                    epTitle: item.epTitle,
-                    poster: item.poster,
-                    backdrop: item.backdrop,
-                    startSec: item.positionSec,
-                  })
+                  startPlayback(buildContinueWatchingTarget(item))
                 }
                 onCastProgress={handleCastProgress}
                 onRemoveContinue={(o, tid) => {

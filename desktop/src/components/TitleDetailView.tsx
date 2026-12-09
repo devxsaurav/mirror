@@ -30,6 +30,11 @@ import type {
   TitleBundle,
   WatchProgress,
 } from "../types";
+import {
+  isWatchProgressCompleted,
+  resolveWatchProgressMs,
+  type SeriesPrimaryCta,
+} from "@mirror/client";
 import { DetailFacts, GenrePills, MediaImage, OttBadge, Select } from "@mirror/ui";
 import { isCastStatusActive } from "./CastMiniBar";
 import { MoreLikeThisSection } from "./MoreLikeThisSection";
@@ -49,6 +54,13 @@ function pickInitialSeasonId(
     }
   }
   if (latest) {
+    if (
+      isWatchProgressCompleted(latest) &&
+      latest.nextSeasonId &&
+      seasons.some((s) => s.id === latest!.nextSeasonId)
+    ) {
+      return latest.nextSeasonId;
+    }
     if (latest.seasonId && seasons.some((s) => s.id === latest!.seasonId)) {
       return latest.seasonId;
     }
@@ -142,6 +154,7 @@ export function TitleDetailView({
   const [error, setError] = useState<string | null>(null);
   const [inWatchlist, setInWatchlist] = useState(false);
   const [meta, setMeta] = useState<EnrichedMetadata | null>(null);
+  const [seriesCta, setSeriesCta] = useState<SeriesPrimaryCta | null>(null);
   const [queueingBulk, setQueueingBulk] = useState<"season" | "show" | null>(null);
   const seasonReqIdRef = useRef(0);
 
@@ -234,6 +247,32 @@ export function TitleDetailView({
       active = false;
     };
   }, [progressSyncVersion, ott, titleId]);
+
+  // Resolve primary CTA for series via Rust core (Resume / Play next / Watch Again / Play S1 E1)
+  useEffect(() => {
+    if (!bundle || bundle.detail.type !== "series") {
+      setSeriesCta(null);
+      return;
+    }
+    let active = true;
+    const selectedSeason =
+      bundle.detail.seasons.find((s) => s.id === selectedSeasonId) ?? null;
+    api
+      .resolveSeriesPrimaryCta({
+        ott: bundle.detail.ott,
+        titleId: bundle.detail.id,
+        selectedSeason,
+        episodes,
+        defaultStillUrl: bundle.detail.backdrop || bundle.detail.poster,
+      })
+      .then((cta) => {
+        if (active) setSeriesCta(cta);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [bundle, selectedSeasonId, episodes, progressMap]);
 
   const handleSelectSeason = async (seasonId: string) => {
     const reqId = ++seasonReqIdRef.current;
@@ -431,6 +470,8 @@ export function TitleDetailView({
     const ep = episodes[idx];
     const next = episodes[idx + 1];
     const prog = progressMap[ep.id];
+    const epCompleted = prog ? isWatchProgressCompleted(prog) : false;
+    const { positionMs } = prog ? resolveWatchProgressMs(prog) : { positionMs: 0 };
     const epLabel = `S${seasonNum} E${ep.num || idx + 1}`;
     const offlineDl = completedDownloadByContent.get(ep.id);
     return {
@@ -443,7 +484,7 @@ export function TitleDetailView({
       epTitle: ep.title,
       poster: detail.poster,
       backdrop: ep.still || detail.backdrop,
-      startSec: prog && !prog.completed ? prog.positionSec : 0,
+      startSec: prog && !epCompleted ? positionMs / 1000 : 0,
       offlineDownloadId: offlineDl?.id,
       nextEpisode: next
         ? {
@@ -459,6 +500,35 @@ export function TitleDetailView({
   };
 
   const primaryTarget = (): ActivePlaybackTarget => {
+    if (detail.type === "series" && seriesCta) {
+      const matchedIdx = episodes.findIndex((ep) => ep.id === seriesCta.contentId);
+      const next = matchedIdx >= 0 ? episodes[matchedIdx + 1] : undefined;
+      const offlineDl = completedDownloadByContent.get(seriesCta.contentId);
+      return {
+        ott: detail.ott,
+        titleId: detail.id,
+        contentId: seriesCta.contentId,
+        seasonId: seriesCta.seasonId || selectedSeasonId,
+        title: detail.title,
+        epLabel: `S${seriesCta.seasonNum} E${seriesCta.episodeNum}`,
+        epTitle: seriesCta.episodeTitle,
+        poster: detail.poster,
+        backdrop: seriesCta.stillUrl || detail.backdrop,
+        startSec: seriesCta.startPositionMs / 1000,
+        offlineDownloadId: offlineDl?.id,
+        nextEpisode: next
+          ? {
+              contentId: next.id,
+              seasonId: seriesCta.seasonId || selectedSeasonId,
+              epLabel: `S${seriesCta.seasonNum} E${next.num || matchedIdx + 2}`,
+              epTitle: next.title,
+            }
+          : undefined,
+        trackPref,
+        skipRange,
+      };
+    }
+
     if (detail.type === "series" && episodes.length > 0) {
       let resumeIdx = 0;
       let latestTs = 0;
@@ -466,13 +536,18 @@ export function TitleDetailView({
         const p = progressMap[ep.id];
         if (p && p.updatedAt > latestTs) {
           latestTs = p.updatedAt;
-          resumeIdx = p.completed && idx + 1 < episodes.length ? idx + 1 : idx;
+          resumeIdx =
+            isWatchProgressCompleted(p) && idx + 1 < episodes.length ? idx + 1 : idx;
         }
       });
       return buildEpisodeTarget(resumeIdx);
     }
 
     const movieProg = progressMap[detail.id];
+    const movieCompleted = movieProg ? isWatchProgressCompleted(movieProg) : false;
+    const { positionMs } = movieProg
+      ? resolveWatchProgressMs(movieProg)
+      : { positionMs: 0 };
     const offlineDl = completedDownloadByContent.get(detail.id);
     return {
       ott: detail.ott,
@@ -484,7 +559,7 @@ export function TitleDetailView({
       epTitle: "",
       poster: detail.poster,
       backdrop: detail.backdrop,
-      startSec: movieProg && !movieProg.completed ? movieProg.positionSec : 0,
+      startSec: movieProg && !movieCompleted ? positionMs / 1000 : 0,
       offlineDownloadId: offlineDl?.id,
       trackPref,
       skipRange,
@@ -494,11 +569,13 @@ export function TitleDetailView({
   const target = primaryTarget();
   const primaryOffline = Boolean(target.offlineDownloadId);
   const primaryCtaLabel =
-    target.startSec > 10
-      ? `Resume ${target.epLabel ? target.epLabel + " · " : ""}${formatTime(target.startSec)}`
-      : detail.type === "series" && target.epLabel
-        ? `Play ${target.epLabel}`
-        : "Play";
+    detail.type === "series" && seriesCta
+      ? seriesCta.label
+      : target.startSec > 5
+        ? `Resume ${target.epLabel ? target.epLabel + " · " : ""}${formatTime(target.startSec)}`
+        : detail.type === "series" && target.epLabel
+          ? `Play ${target.epLabel}`
+          : "Play";
 
   const handleToggleWatchlist = async () => {
     try {
@@ -521,8 +598,9 @@ export function TitleDetailView({
 
   const handleToggleEpisodeWatched = async (ep: Episode, idx: number) => {
     const existing = progressMap[ep.id];
-    const nextCompleted = !(existing?.completed ?? false);
+    const nextCompleted = !(existing ? isWatchProgressCompleted(existing) : false);
     const dur = existing?.durationSec || parseRuntimeSeconds(ep.runtime);
+    const pos = nextCompleted ? dur : 0;
     const updated: WatchProgress = {
       ott: detail.ott,
       contentId: ep.id,
@@ -533,8 +611,10 @@ export function TitleDetailView({
       epTitle: ep.title,
       poster: detail.poster,
       backdrop: ep.still || detail.backdrop,
-      positionSec: nextCompleted ? dur : 0,
+      positionSec: pos,
       durationSec: dur,
+      positionMs: Math.round(pos * 1000),
+      durationMs: Math.round(dur * 1000),
       completed: nextCompleted,
       updatedAt: Math.floor(Date.now() / 1000),
     };

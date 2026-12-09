@@ -11,6 +11,7 @@ import {
   WifiOff,
   XCircle,
 } from "lucide-react";
+import { isWatchProgressCompleted } from "@mirror/client";
 import { formatBytes, formatTime } from "../api";
 import type {
   ActivePlaybackTarget,
@@ -130,7 +131,7 @@ export function DownloadsView({
       epTitle: prog?.epTitle ?? "",
       poster: d.poster,
       backdrop: prog?.backdrop || d.poster,
-      startSec: prog && !prog.completed ? prog.positionSec : 0,
+      startSec: prog && !isWatchProgressCompleted(prog) ? prog.positionSec : 0,
       offlineDownloadId: d.id,
       nextEpisode,
     };
@@ -324,12 +325,13 @@ function DownloadList({
         const playable = d.status === "completed" && d.fileExists;
         const missingFile = d.status === "completed" && !d.fileExists;
         const prog = progressByKey.get(`${d.ott}:${d.contentId}`);
+        const progCompleted = prog ? isWatchProgressCompleted(prog) : false;
         const pct =
-          prog && !prog.completed && prog.durationSec > 0
+          prog && !progCompleted && prog.durationSec > 0
             ? Math.min(100, (prog.positionSec / prog.durationSec) * 100)
             : 0;
         const resumeLabel =
-          prog && !prog.completed && prog.positionSec > 10
+          prog && !progCompleted && prog.positionSec > 10
             ? `Resume ${formatTime(prog.positionSec)}`
             : "Play";
 

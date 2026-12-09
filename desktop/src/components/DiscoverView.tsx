@@ -13,6 +13,11 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
+import {
+  formatUpNextEpLabel,
+  hasUpNextEpisode,
+  isWatchProgressCompleted,
+} from "@mirror/client";
 import { HeroSpotlight, MediaImage, MediaRow, OttBadge } from "@mirror/ui";
 import { api, formatBytes, formatTime } from "../api";
 import type {
@@ -332,8 +337,9 @@ export function DiscoverView({
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
               {playableDownloads.map((d) => {
                 const prog = progressByKey.get(`${d.ott}:${d.contentId}`);
+                const progDone = prog ? isWatchProgressCompleted(prog) : false;
                 const pct =
-                  prog && !prog.completed && prog.durationSec > 0
+                  prog && !progDone && prog.durationSec > 0
                     ? Math.min(100, (prog.positionSec / prog.durationSec) * 100)
                     : 0;
                 return (
@@ -351,7 +357,7 @@ export function DiscoverView({
                         epTitle: prog?.epTitle ?? "",
                         poster: d.poster,
                         backdrop: prog?.backdrop || d.poster,
-                        startSec: prog && !prog.completed ? prog.positionSec : 0,
+                        startSec: prog && !progDone ? prog.positionSec : 0,
                         offlineDownloadId: d.id,
                       })
                     }
@@ -415,16 +421,28 @@ export function DiscoverView({
 
             <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-1">
               {continueWatching.map((item) => {
-                const isDownloaded = offlineKeys.has(`${item.ott}:${item.contentId}`);
+                const isUpNext = hasUpNextEpisode(item);
+                const targetContentId = isUpNext
+                  ? item.nextContentId!
+                  : item.contentId;
+                const isDownloaded = offlineKeys.has(`${item.ott}:${targetContentId}`);
                 const unavailableOffline = isOffline && !isDownloaded;
                 const pct =
-                  item.durationSec > 0
+                  !isUpNext && item.durationSec > 0
                     ? Math.min(100, (item.positionSec / item.durationSec) * 100)
                     : 0;
                 const remaining =
-                  item.durationSec > item.positionSec
+                  !isUpNext && item.durationSec > item.positionSec
                     ? formatTime(item.durationSec - item.positionSec)
                     : "";
+                const cardImage = isUpNext
+                  ? item.nextStillUrl || item.backdrop || item.poster
+                  : item.backdrop || item.poster;
+                const subtitleLabel = isUpNext
+                  ? `Up next · ${formatUpNextEpLabel(item)}`
+                  : item.positionSec === 0 && item.durationSec === 0 && item.epLabel
+                    ? `Up next · ${item.epLabel}`
+                    : item.epLabel || "Resume";
                 return (
                   <div
                     key={`${item.ott}:${item.contentId}`}
@@ -440,7 +458,7 @@ export function DiscoverView({
                       <div className="relative aspect-video overflow-hidden">
                         <MediaImage
                           proxyBaseUrl={proxyBaseUrl}
-                          src={item.backdrop || item.poster}
+                          src={cardImage}
                           alt={item.title}
                           fallbackLabel={item.title}
                         />
@@ -458,21 +476,21 @@ export function DiscoverView({
                             <Play className="h-4 w-4 fill-current translate-x-[1px]" />
                           </span>
                         </div>
-                        <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-white/15">
-                          <div
-                            className="h-full bg-[#e5a93b]"
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
+                        {pct > 0 && (
+                          <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-white/15">
+                            <div
+                              className="h-full bg-[#e5a93b]"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        )}
                       </div>
                       <div className="px-3 py-2.5">
                         <p className="text-[13px] font-medium text-[#f4f4f6] truncate">
                           {item.title}
                         </p>
                         <p className="text-[11.5px] text-[#7a7a88] truncate">
-                          {item.positionSec === 0 && item.durationSec === 0 && item.epLabel
-                            ? `Up next · ${item.epLabel}`
-                            : item.epLabel || "Resume"}
+                          {subtitleLabel}
                           {remaining ? (
                             <span className="font-mono-num">
                               {" "}

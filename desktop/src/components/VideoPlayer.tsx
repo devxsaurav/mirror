@@ -1,7 +1,7 @@
 import { Fragment, ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-import { parseSubtitleLine } from "@mirror/client";
+import { isCompletedMs, parseSubtitleLine } from "@mirror/client";
 import { MirrorLogo } from "@mirror/ui";
 import {
   ArrowLeft,
@@ -396,6 +396,9 @@ export function VideoPlayer({
   const persistProgress = useCallback(
     (pos: number, dur: number, forceComplete = false) => {
       if (pos < 2 && !forceComplete) return;
+      const posMs = Math.max(0, Math.round(pos * 1000));
+      const durMs = Math.max(0, Math.round(dur * 1000));
+      const completed = forceComplete || isCompletedMs(posMs, durMs);
       api
         .saveProgress({
           ott: target.ott,
@@ -409,7 +412,9 @@ export function VideoPlayer({
           backdrop: target.backdrop,
           positionSec: pos,
           durationSec: dur,
-          completed: forceComplete,
+          positionMs: posMs,
+          durationMs: durMs,
+          completed,
           updatedAt: 0,
         })
         .then(onProgressSaved)

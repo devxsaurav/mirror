@@ -192,6 +192,10 @@ export function useDesktopEvents(
       useLibraryStore.getState().bumpProgressSync();
       useLibraryStore.getState().refreshLibrary().catch(() => {});
     });
+    const u9 = listen<void>(MIRROR_EVENTS.PROGRESS_UPDATED, () => {
+      useLibraryStore.getState().bumpProgressSync();
+      useLibraryStore.getState().refreshLibrary().catch(() => {});
+    });
 
     return () => {
       u1.then((f) => f());
@@ -202,6 +206,7 @@ export function useDesktopEvents(
       u6.then((f) => f());
       u7.then((f) => f());
       u8.then((f) => f());
+      u9.then((f) => f());
     };
   }, [showToast, onMpvStatus]);
 }

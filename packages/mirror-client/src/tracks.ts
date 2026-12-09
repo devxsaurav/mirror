@@ -178,14 +178,21 @@ export function matchesLanguage(
   return false;
 }
 
-/** Completion threshold matching Android & Rust core (92% or <= 2 minutes remaining for >= 10m titles). */
+/** Completion threshold constants matching Android `TrackLogic.isCompleted` & Rust `mirror-core::tracks`. */
+export const COMPLETED_FRACTION_THRESHOLD = 0.94;
+export const COMPLETED_LONG_VIDEO_MIN_MS = 180_000;
+export const COMPLETED_FINAL_WINDOW_MS = 30_000;
+
+/** Consider a title watched/completed once past 94% or within the final 30s of a video > 3 minutes. */
 export function isCompletedMs(positionMs: number, durationMs: number): boolean {
   if (!Number.isFinite(positionMs) || !Number.isFinite(durationMs)) return false;
-  if (durationMs < 60_000) return false;
+  if (durationMs <= 0) return false;
   const fraction = positionMs / durationMs;
-  if (fraction >= 0.92) return true;
-  const remaining = durationMs - positionMs;
-  return durationMs >= 600_000 && remaining <= 120_000;
+  return (
+    fraction >= COMPLETED_FRACTION_THRESHOLD ||
+    (durationMs > COMPLETED_LONG_VIDEO_MIN_MS &&
+      durationMs - positionMs <= COMPLETED_FINAL_WINDOW_MS)
+  );
 }
 
 /** Maps anamorphic/ultrawide dimensions to their standard nominal quality tier (e.g. 1920x816 -> 1080). */

@@ -31,6 +31,12 @@ import type {
   WatchProgress,
   WatchlistItem,
 } from "./types.ts";
+import type {
+  ResolvedPlaybackTarget,
+  ResolveResumeRequest,
+  ResolveSeriesCtaRequest,
+  SeriesPrimaryCta,
+} from "./resume.ts";
 
 export type MirrorEventUnlisten = () => void;
 
@@ -48,6 +54,7 @@ export const MIRROR_EVENTS = {
   TV_CAST_STATE: "tv-cast-state",
   TV_CAST_EVENT: "tv-cast-event",
   TV_CAST_PROGRESS_SYNCED: "tv-cast-progress-synced",
+  PROGRESS_UPDATED: "progress-updated",
   UPDATE_DOWNLOAD_PROGRESS: "update-download-progress",
   DEP_INSTALL_PROGRESS: "dep-install-progress",
   SYSTEM_THEME_CHANGED: "system-theme-changed",
@@ -142,6 +149,10 @@ export function createMirrorApi(transport: MirrorTransport) {
     submitOtp: (code: string) => invoke<TokenStatus>("submit_otp", { code }),
     getContinueWatching: () => invoke<WatchProgress[]>("get_continue_watching"),
     saveProgress: (progress: WatchProgress) => invoke<void>("save_progress", { progress }),
+    resolveResumeTarget: (req: ResolveResumeRequest) =>
+      invoke<ResolvedPlaybackTarget>("resolve_resume_target", { req }),
+    resolveSeriesPrimaryCta: (req: ResolveSeriesCtaRequest) =>
+      invoke<SeriesPrimaryCta | null>("resolve_series_primary_cta", { req }),
     removeContinueWatching: (ott: Ott, titleId: string) =>
       invoke<void>("remove_continue_watching", { ott, titleId }),
     getWatchlist: () => invoke<WatchlistItem[]>("get_watchlist"),

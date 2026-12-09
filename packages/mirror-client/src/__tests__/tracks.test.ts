@@ -39,11 +39,14 @@ describe("tracks", () => {
     expect(matchesLanguage("eng", "1. English", "off")).toBe(false);
   });
 
-  it("evaluates playback completion thresholds in milliseconds", () => {
-    expect(isCompletedMs(30_000, 45_000)).toBe(false); // < 60s total
-    expect(isCompletedMs(2_760_000, 3_000_000)).toBe(true); // 92%
-    expect(isCompletedMs(2_500_000, 3_000_000)).toBe(false); // 83%, 500s left
-    expect(isCompletedMs(5_300_000, 5_400_000)).toBe(true); // >=10m and <=120s remaining
+  it("evaluates playback completion thresholds in milliseconds (matching Android & Rust)", () => {
+    expect(isCompletedMs(10_000, 0)).toBe(false); // zero duration
+    expect(isCompletedMs(939_000, 1_000_000)).toBe(false); // 93.9%, 61s remaining
+    expect(isCompletedMs(940_000, 1_000_000)).toBe(true); // 94%
+    expect(isCompletedMs(170_000, 200_000)).toBe(true); // >3m video, final 30s
+    expect(isCompletedMs(169_999, 200_000)).toBe(false); // >3m video, >30s left and <94%
+    expect(isCompletedMs(120_000, 150_000)).toBe(false); // <=3m video uses 94% rule
+    expect(isCompletedMs(141_000, 150_000)).toBe(true); // <=3m video at 94%
   });
 
   it("normalizes ultrawide aspect ratios to standard quality tiers", () => {
