@@ -1,8 +1,11 @@
 //! Platform-neutral core library for Mirror clients (Desktop, iOS, and future targets).
 
 pub mod cache;
+pub mod capabilities;
+#[cfg(feature = "cast")]
 pub mod cast;
 pub mod db;
+pub mod device;
 pub mod downloader;
 pub mod events;
 pub mod hls;
