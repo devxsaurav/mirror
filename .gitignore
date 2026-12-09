@@ -12,13 +12,19 @@ Thumbs.db
 .env
 .env.*
 
-# Desktop (Tauri / Rust / Node / pnpm)
-desktop/node_modules/
-desktop/dist/
-desktop/dist-windows/
+# JavaScript / TypeScript / pnpm (at any depth)
+node_modules/
+dist/
+dist-windows/
+.vite/
+coverage/
+
+# Rust / Cargo (at any depth)
+target/
+target-win/
+
+# Desktop / Tauri artifacts
 desktop/releases/
-desktop/src-tauri/target/
-desktop/src-tauri/target-win/
 desktop/src-tauri/bin/
 
 # Android (Gradle / Kotlin / SDK / Signing)

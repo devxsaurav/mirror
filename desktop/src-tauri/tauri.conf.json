@@ -4,9 +4,9 @@
   "version": "0.3.3",
   "identifier": "com.netmirror.desktop",
   "build": {
-    "beforeDevCommand": "pnpm dev",
+    "beforeDevCommand": "pnpm --filter net-mirror-rust dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "pnpm --filter net-mirror-rust build",
     "frontendDist": "../dist"
   },
   "app": {

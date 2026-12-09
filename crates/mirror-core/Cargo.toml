@@ -1,0 +1,28 @@
+[package]
+name = "mirror-core"
+version = "0.1.0"
+description = "Platform-neutral core library for Mirror clients"
+authors.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+url.workspace = true
+base64.workspace = true
+sha2.workspace = true
+hex.workspace = true
+uuid.workspace = true
+futures-util.workspace = true
+tracing.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+if-addrs.workspace = true
+mdns-sd.workspace = true

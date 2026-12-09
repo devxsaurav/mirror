@@ -18,7 +18,7 @@ Commands:
   <scope> <bump>
       Bump only the selected client's version files, commit the bump, and create the
       matching release tag:
-        desktop -> desktop-vX.Y.Z  (desktop/package.json, Cargo.toml, Cargo.lock, tauri.conf.json)
+        desktop -> desktop-vX.Y.Z  (desktop/package.json, desktop/src-tauri/Cargo.toml, Cargo.lock, tauri.conf.json)
         android -> android-vX.Y.Z  (android-app/app/build.gradle.kts)
         tv      -> tv-vX.Y.Z       (android-app/app-tv/build.gradle.kts)
         all     -> vX.Y.Z          (unified release bumping all three clients)
@@ -69,7 +69,7 @@ latest_tag_for_client() {
 client_paths() {
   case "$1" in
     desktop)
-      echo "desktop"
+      echo "desktop crates packages Cargo.toml Cargo.lock package.json pnpm-workspace.yaml pnpm-lock.yaml"
       ;;
     android)
       echo "android-app/app android-app/core-data android-app/core-player android-app/core-cast android-app/build.gradle.kts android-app/settings.gradle.kts android-app/gradle"
@@ -178,7 +178,7 @@ if scope in ("desktop", "all"):
         flags=re.MULTILINE,
     )
     replace_once(
-        "desktop/src-tauri/Cargo.lock",
+        "Cargo.lock",
         r'(name = "net-mirror-rust"\nversion = ")([^"]+)(")',
         rf'\g<1>{new_ver}\g<3>',
     )
@@ -267,7 +267,7 @@ case "$SCOPE" in
     FILES=(
       desktop/package.json
       desktop/src-tauri/Cargo.toml
-      desktop/src-tauri/Cargo.lock
+      Cargo.lock
       desktop/src-tauri/tauri.conf.json
     )
     ;;
@@ -287,7 +287,7 @@ case "$SCOPE" in
     FILES=(
       desktop/package.json
       desktop/src-tauri/Cargo.toml
-      desktop/src-tauri/Cargo.lock
+      Cargo.lock
       desktop/src-tauri/tauri.conf.json
       android-app/app/build.gradle.kts
       android-app/app-tv/build.gradle.kts

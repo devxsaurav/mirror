@@ -1,0 +1,9 @@
+{
+  "name": "mirror-workspace",
+  "private": true,
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "build:desktop": "pnpm --filter net-mirror-rust build"
+  }
+}
