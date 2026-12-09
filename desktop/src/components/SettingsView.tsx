@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Cast, Check, Download, ExternalLink, FolderOpen, KeyRound, Loader2, RefreshCw, RotateCw, Trash2 } from "lucide-react";
+import { DEFAULT_API_CONFIG, normalizeApiConfig } from "@mirror/client";
 import { api, formatBytes } from "../api";
 import type {
+  ApiConfig,
   AppSettings,
   CacheStats,
   DepInstallProgress,
@@ -143,6 +145,9 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [tmdbInput, setTmdbInput] = useState(settings.tmdbApiKey);
   const [dlDirInput, setDlDirInput] = useState(settings.downloadDir);
+  const [apiDraft, setApiDraft] = useState<ApiConfig>(() =>
+    normalizeApiConfig(settings.apiConfig),
+  );
   const [subDraft, setSubDraft] = useState(settings.subtitleStyle);
   const subSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [tasteStats, setTasteStats] = useState<TasteStats | null>(null);
@@ -156,6 +161,10 @@ export function SettingsView({
   useEffect(() => {
     setDlDirInput(settings.downloadDir);
   }, [settings.downloadDir]);
+
+  useEffect(() => {
+    setApiDraft(normalizeApiConfig(settings.apiConfig));
+  }, [settings.apiConfig]);
 
   useEffect(() => {
     setSubDraft(settings.subtitleStyle);
@@ -1043,6 +1052,100 @@ export function SettingsView({
             </section>
           </div>
         </div>
+
+        {/* Advanced / API Overrides */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
+                Advanced / API
+              </h2>
+              <p className="text-[11.5px] text-[#858593]">
+                Override upstream NetMirror endpoints and headers if defaults change.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const defaults = { ...DEFAULT_API_CONFIG };
+                setApiDraft(defaults);
+                onUpdateSettings({ ...settings, apiConfig: defaults });
+                onToast("API settings reset to defaults");
+              }}
+              className="btn-press h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[12px] font-medium text-[#d4d4dc] cursor-pointer shrink-0"
+            >
+              Reset to defaults
+            </button>
+          </div>
+          <div className="rounded-xl bg-[#111115] border border-white/[0.07] p-4 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <label className="space-y-1 block">
+                <span className="text-[12px] font-medium text-[#c8c8d2]">Base URL</span>
+                <input
+                  type="text"
+                  value={apiDraft.baseUrl}
+                  onChange={(e) => setApiDraft((prev) => ({ ...prev, baseUrl: e.target.value }))}
+                  placeholder={DEFAULT_API_CONFIG.baseUrl}
+                  spellCheck={false}
+                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#6f6f7d] outline-none"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-[12px] font-medium text-[#c8c8d2]">Stream Referer</span>
+                <input
+                  type="text"
+                  value={apiDraft.streamReferer}
+                  onChange={(e) =>
+                    setApiDraft((prev) => ({ ...prev, streamReferer: e.target.value }))
+                  }
+                  placeholder={DEFAULT_API_CONFIG.streamReferer}
+                  spellCheck={false}
+                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#6f6f7d] outline-none"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-[12px] font-medium text-[#c8c8d2]">X-Requested-With</span>
+                <input
+                  type="text"
+                  value={apiDraft.requestedWith}
+                  onChange={(e) =>
+                    setApiDraft((prev) => ({ ...prev, requestedWith: e.target.value }))
+                  }
+                  placeholder={DEFAULT_API_CONFIG.requestedWith}
+                  spellCheck={false}
+                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#6f6f7d] outline-none"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-[12px] font-medium text-[#c8c8d2]">User-Agent</span>
+                <input
+                  type="text"
+                  value={apiDraft.userAgent}
+                  onChange={(e) =>
+                    setApiDraft((prev) => ({ ...prev, userAgent: e.target.value }))
+                  }
+                  placeholder={DEFAULT_API_CONFIG.userAgent}
+                  spellCheck={false}
+                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#6f6f7d] outline-none"
+                />
+              </label>
+            </div>
+            <div className="flex items-center justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const normalized = normalizeApiConfig(apiDraft);
+                  setApiDraft(normalized);
+                  onUpdateSettings({ ...settings, apiConfig: normalized });
+                  onToast("API settings saved");
+                }}
+                className="btn-press h-8.5 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12.5px] font-semibold cursor-pointer"
+              >
+                Save API overrides
+              </button>
+            </div>
+          </div>
+        </section>
 
         {/* Full-width Keyboard Shortcuts Reference (3 cols on wide desktop) */}
         <section className="space-y-2">

@@ -30,11 +30,9 @@ import type {
   TitleBundle,
   WatchProgress,
 } from "../types";
+import { DetailFacts, GenrePills, MediaImage, OttBadge, Select } from "@mirror/ui";
 import { isCastStatusActive } from "./CastMiniBar";
-import { MediaImage } from "./MediaImage";
 import { MoreLikeThisSection } from "./MoreLikeThisSection";
-import { OttBadge } from "./OttBadge";
-import { Select } from "./Select";
 
 function pickInitialSeasonId(
   seasons: Season[],
@@ -617,18 +615,7 @@ export function TitleDetailView({
               </p>
             )}
 
-            {displayGenres.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {displayGenres.map((g) => (
-                  <span
-                    key={g}
-                    className="px-2.5 py-0.5 rounded-full text-[11.5px] bg-white/[0.06] text-[#c8c8d2]"
-                  >
-                    {g}
-                  </span>
-                ))}
-              </div>
-            )}
+            <GenrePills genres={displayGenres} />
 
             <div className="flex flex-wrap items-center gap-2.5 pt-2">
               <button
@@ -897,22 +884,15 @@ export function TitleDetailView({
           </div>
 
           {(detail.moreDetails.length > 0 || detail.langs.length > 0) && (
-            <aside className="rounded-xl bg-[#0e0e13]/92 border border-white/[0.08] p-4 space-y-2.5 text-[12.5px]">
-              {detail.langs.length > 0 && (
-                <div>
-                  <span className="text-[#858593] block mb-0.5">Audio</span>
-                  <span className="text-[#d4d4dc]">
-                    {detail.langs.map((l) => l.label).join(", ")}
-                  </span>
-                </div>
-              )}
-              {detail.moreDetails.slice(0, 4).map((d) => (
-                <div key={d.key}>
-                  <span className="text-[#858593] block mb-0.5">{d.key}</span>
-                  <span className="text-[#d4d4dc] line-clamp-2">{d.value}</span>
-                </div>
-              ))}
-            </aside>
+            <DetailFacts
+              className="rounded-xl bg-[#0e0e13]/92 border border-white/[0.08] p-4 !space-y-2.5"
+              facts={[
+                ...(detail.langs.length > 0
+                  ? [{ key: "Audio", value: detail.langs.map((l) => l.label).join(", ") }]
+                  : []),
+                ...detail.moreDetails.slice(0, 4),
+              ]}
+            />
           )}
         </div>
       </div>

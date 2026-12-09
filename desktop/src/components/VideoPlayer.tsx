@@ -1,7 +1,8 @@
 import { Fragment, ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import Hls from "hls.js";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { parseSubtitleLine } from "@mirror/client";
+import { MirrorLogo } from "@mirror/ui";
 import {
   ArrowLeft,
   Captions,
@@ -31,7 +32,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { api, formatTime } from "../api";
-import { MirrorLogo } from "./MirrorLogo";
+import { usePlaybackEngine } from "../hooks/usePlaybackEngine";
 import type {
   ActivePlaybackTarget,
   AppSettings,
@@ -122,74 +123,22 @@ function readSavedMuted(): boolean {
   return false;
 }
 
-function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_m, dec) => {
-      const code = Number(dec);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
-    });
-}
-
 function renderFormattedSubtitleLine(line: string, lineKey: string): ReactNode {
-  // Strip ASS/SSA override blocks like {\an8} and WebVTT voice/class/timestamp tags
-  const cleaned = line
-    .replace(/\{\\[^}]*\}/g, "")
-    .replace(/<\/?(?:c|v|lang|ruby|rt)\b[^>]*>/gi, "")
-    .replace(/<\d{1,2}:\d{2}(?::\d{2})?\.\d{3}>/g, "");
-
-  const tokenRe = /(<\/?(?:i|b|u)>)/gi;
-  const parts = cleaned.split(tokenRe);
-  let italic = false;
-  let bold = false;
-  let underline = false;
-
-  return parts.map((part, idx) => {
-    const lower = part.toLowerCase();
-    if (lower === "<i>") {
-      italic = true;
-      return null;
-    }
-    if (lower === "</i>") {
-      italic = false;
-      return null;
-    }
-    if (lower === "<b>") {
-      bold = true;
-      return null;
-    }
-    if (lower === "</b>") {
-      bold = false;
-      return null;
-    }
-    if (lower === "<u>") {
-      underline = true;
-      return null;
-    }
-    if (lower === "</u>") {
-      underline = false;
-      return null;
-    }
-    const text = decodeHtmlEntities(part.replace(/<[^>]+>/g, ""));
-    if (!text) return null;
+  const spans = parseSubtitleLine(line);
+  return spans.map((span, idx) => {
     const cls = [
-      italic ? "italic" : "",
-      bold ? "font-semibold" : "",
-      underline ? "underline underline-offset-4" : "",
+      span.italic ? "italic" : "",
+      span.bold ? "font-semibold" : "",
+      span.underline ? "underline underline-offset-4" : "",
     ]
       .filter(Boolean)
       .join(" ");
     return cls ? (
       <span key={`${lineKey}-${idx}`} className={cls}>
-        {text}
+        {span.text}
       </span>
     ) : (
-      <Fragment key={`${lineKey}-${idx}`}>{text}</Fragment>
+      <Fragment key={`${lineKey}-${idx}`}>{span.text}</Fragment>
     );
   });
 }
@@ -228,7 +177,6 @@ export function VideoPlayer({
   const peekFillRef = useRef<HTMLDivElement | null>(null);
   const timeTextRef = useRef<HTMLSpanElement | null>(null);
   const durTextRef = useRef<HTMLSpanElement | null>(null);
-  const hlsRef = useRef<Hls | null>(null);
 
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -254,8 +202,6 @@ export function VideoPlayer({
   const savedWindowSizeRef = useRef<{ width: number; height: number } | null>(null);
   const fullscreenRef = useRef(false);
   const miniModeRef = useRef(false);
-  const recoveredOnceRef = useRef(false);
-  const lastRecoveryAtRef = useRef(0);
   const preResolvedRef = useRef<PlaybackSession | null>(null);
   const preResolvingRef = useRef(false);
   const lastCueSigRef = useRef("");
@@ -304,17 +250,9 @@ export function VideoPlayer({
   });
   const [peekBarVisible, setPeekBarVisible] = useState(false);
 
-  // Tracks from hls.js
-  const [audioTracks, setAudioTracks] = useState<{ id: number; name: string; lang: string }[]>([]);
-  const [activeAudio, setActiveAudio] = useState<number>(-1);
-  const [subTracks, setSubTracks] = useState<{ id: number; name: string; lang: string }[]>([]);
-  const [activeSub, setActiveSub] = useState<number>(-1);
   const [externalSubUrl, setExternalSubUrl] = useState<string | null>(null);
   const [externalSubLabel, setExternalSubLabel] = useState<string>("");
   const [activeSubtitleCues, setActiveSubtitleCues] = useState<string[]>([]);
-  const [levels, setLevels] = useState<{ id: number; height: number; bitrate: number }[]>([]);
-  const [activeLevel, setActiveLevel] = useState<number>(-1);
-  const [autoLevelHeight, setAutoLevelHeight] = useState<number | null>(null);
   const [subOffsetMs, setSubOffsetMs] = useState<number>(
     target.trackPref?.subOffsetMs ?? 0,
   );
@@ -493,13 +431,8 @@ export function VideoPlayer({
     };
   }, [clearStallTimer]);
 
-  // Attach HLS or offline stream with desktop high-performance tuning
-  useEffect(() => {
+  const handleResetForSource = useCallback(() => {
     const video = videoRef.current;
-    if (!video) return;
-
-    recoveredOnceRef.current = false;
-    lastRecoveryAtRef.current = 0;
     preResolvedRef.current = null;
     preResolvingRef.current = false;
     upNextDismissedRef.current = false;
@@ -512,298 +445,56 @@ export function VideoPlayer({
     setBuffering(true);
     setShowSkipIntro(false);
     setUpNextCountdown(null);
-    setAutoLevelHeight(null);
     syncTimelineDom(target.startSec || 0, 0, 0);
-
-    video.volume = volume;
-    video.muted = muted;
-
-    clearStallTimer();
-    let onOfflineMeta: (() => void) | null = null;
-    let manifestParsed = false;
-    let fragLoaded = false;
-    let lastHlsError: string | null = null;
-    let fatalErrorShown = false;
-    let mediaRecoveryAttempts = 0;
-
-    const showFatalError = (msg: string) => {
-      fatalErrorShown = true;
-      clearStallTimer();
-      setStreamError(msg);
-      clearBuffering();
-    };
-
-    const armStallTimer = (timeoutMs: number) => {
-      clearStallTimer();
-      stallTimerRef.current = setTimeout(() => {
-        stallTimerRef.current = null;
-        if (fatalErrorShown || video.readyState >= 2) return;
-        if (hlsRef.current) {
-          hlsRef.current.stopLoad();
-        }
-        if (!manifestParsed || !fragLoaded) {
-          const detail = lastHlsError ? ` (${lastHlsError})` : "";
-          showFatalError(
-            `Stream timed out while loading${detail}. Check your connection, retry, verify your session,${mpvSuffix}`,
-          );
-        } else {
-          showFatalError(decodeErrorMessage);
-        }
-      }, timeoutMs);
-    };
-
-    const mountSource = (hlsUrl: string) => {
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
-
-      if (!embeddedCodecsReady) {
-        showFatalError(
-          `Embedded player requires GStreamer MP4/H.264/AAC plugins (install gst-plugins-good and gst-libav)${mpvSuffix}`,
-        );
-        return;
-      }
-
-      if (target.offlineDownloadId) {
-        onOfflineMeta = () => {
-          const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-          if (dur > 0) durationRef.current = dur;
-          if (target.startSec > 5 && (dur === 0 || target.startSec < dur - 2)) {
-            video.currentTime = target.startSec;
-            currentTimeRef.current = target.startSec;
-          }
-          syncTimelineDom(video.currentTime, dur);
-        };
-        video.addEventListener("loadedmetadata", onOfflineMeta, { once: true });
-        video.src = `${proxyBaseUrl}/offline/${target.offlineDownloadId}`;
-        video.load();
-        video.play().catch(() => {});
-        return;
-      }
-
-      const mseOk =
-        Hls.isSupported() &&
-        typeof MediaSource !== "undefined" &&
-        MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"');
-
-      if (mseOk) {
-        const hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: false,
-          startFragPrefetch: false,
-          abrEwmaDefaultEstimate: 1_500_000,
-          // Larger forward + back buffer makes ±10s / ±30s seeks instant from RAM
-          maxBufferLength: 45,
-          maxMaxBufferLength: 90,
-          backBufferLength: 60,
-          maxBufferHole: 0.5,
-          highBufferWatchdogPeriod: 1,
-          nudgeMaxRetry: 5,
-          fragLoadingMaxRetry: 4,
-          manifestLoadingMaxRetry: 3,
-          startPosition: target.startSec > 5 ? target.startSec : -1,
-        });
-        // Keep tracks in 'hidden' mode so hls.js parses cues while our elevated overlay renders them
-        hls.subtitleDisplay = false;
-        hlsRef.current = hls;
-        hls.loadSource(hlsUrl);
-        hls.attachMedia(video);
-
-        // Stall watchdog: never spin forever if system codecs or CDN stall at load
-        armStallTimer(18_000);
-
-        hls.on(Hls.Events.MANIFEST_PARSED, (_ev, data) => {
-          manifestParsed = true;
-          if (video.readyState < 2 && !fatalErrorShown) {
-            armStallTimer(18_000);
-          }
-          setLevels(
-            data.levels.map((l, idx) => ({
-              id: idx,
-              height: l.height,
-              bitrate: l.bitrate,
-            })),
-          );
-          setActiveLevel(-1);
-          video.play().catch(() => {});
-        });
-
-        hls.on(Hls.Events.FRAG_LOADED, () => {
-          fragLoaded = true;
-        });
-
-        hls.on(Hls.Events.LEVEL_SWITCHED, (_ev, data) => {
-          const lvl = hls.levels[data.level];
-          if (lvl?.height) {
-            setAutoLevelHeight(lvl.height);
-          }
-        });
-
-        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
-          const list = hls.audioTracks.map((t, idx) => ({
-            id: idx,
-            name: t.name || t.lang || `Audio ${idx + 1}`,
-            lang: (t.lang || "").toLowerCase(),
-          }));
-          setAudioTracks(list);
-
-          const preferred = (
-            target.trackPref?.audioLang ||
-            settings.defaultAudioLang ||
-            ""
-          ).toLowerCase();
-          if (preferred && list.length > 0) {
-            const match = list.find(
-              (a) =>
-                a.lang.startsWith(preferred) ||
-                a.name.toLowerCase().includes(preferred),
-            );
-            if (match) {
-              hls.audioTrack = match.id;
-              setActiveAudio(match.id);
-              return;
-            }
-          }
-          if (hls.audioTrack < 0 && list.length > 0) {
-            hls.audioTrack = 0;
-            setActiveAudio(0);
-          } else {
-            setActiveAudio(hls.audioTrack);
-          }
-        });
-
-        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
-          const list = hls.subtitleTracks.map((t, idx) => ({
-            id: idx,
-            name: t.name || t.lang || `Subtitle ${idx + 1}`,
-            lang: (t.lang || "").toLowerCase(),
-          }));
-          setSubTracks(list);
-
-          const preferred = (
-            target.trackPref?.subLang ??
-            settings.defaultSubLang ??
-            "off"
-          ).toLowerCase();
-          if (preferred === "off" || !preferred) {
-            hls.subtitleTrack = -1;
-            setActiveSub(-1);
-          } else {
-            const match = list.find(
-              (s) =>
-                s.lang.startsWith(preferred) ||
-                s.name.toLowerCase().includes(preferred),
-            );
-            if (match) {
-              hls.subtitleTrack = match.id;
-              setActiveSub(match.id);
-              lastSubTrackRef.current = match.id;
-            } else {
-              hls.subtitleTrack = -1;
-              setActiveSub(-1);
-            }
-          }
-        });
-
-        hls.on(Hls.Events.ERROR, async (_ev, data) => {
-          const respCode = data.response?.code ?? 0;
-          lastHlsError = respCode ? `${data.details}, HTTP ${respCode}` : data.details;
-
-          if (!data.fatal) return;
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-            if (mediaRecoveryAttempts < 2) {
-              mediaRecoveryAttempts += 1;
-              hls.recoverMediaError();
-              return;
-            }
-            hls.stopLoad();
-            showFatalError(decodeErrorMessage);
-            return;
-          }
-          const resumeAt = video.currentTime || currentTimeRef.current;
-
-          // Proxy explicitly signalled NO_TOKEN (HTTP 401) -> jump straight to OTP verification
-          if (respCode === 401) {
-            fatalErrorShown = true;
-            clearStallTimer();
-            onNeedOtp(resumeAt);
-            return;
-          }
-
-          const now = Date.now();
-          if (
-            data.type === Hls.ErrorTypes.NETWORK_ERROR &&
-            (!recoveredOnceRef.current || now - lastRecoveryAtRef.current > 20_000)
-          ) {
-            recoveredOnceRef.current = true;
-            lastRecoveryAtRef.current = now;
-            try {
-              const fresh = await api.resolvePlayback(target.ott, target.contentId);
-              hls.loadSource(fresh.proxyMasterUrl);
-              video.currentTime = resumeAt;
-              video.play().catch(() => {});
-              if (video.readyState < 2 && !fatalErrorShown) {
-                armStallTimer(18_000);
-              }
-              return;
-            } catch (e) {
-              if (String(e).includes("NO_TOKEN")) {
-                fatalErrorShown = true;
-                clearStallTimer();
-                onNeedOtp(resumeAt);
-                return;
-              }
-            }
-          }
-
-          if (respCode === 403 || respCode === 410) {
-            showFatalError(
-              "Your playback session expired. Verify once to resume where you left off.",
-            );
-            return;
-          }
-          showFatalError(
-            `Playback interrupted (${lastHlsError || data.details}). Retry, verify your session,${mpvSuffix}`,
-          );
-        });
-      } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
-        video.src = hlsUrl;
-        if (target.startSec > 5) video.currentTime = target.startSec;
-        armStallTimer(18_000);
-        video.play().catch(() => {});
-      } else {
-        showFatalError(
-          mpvAvailable
-            ? "HLS playback is unsupported in this webview. Open in mpv."
-            : "HLS playback is unsupported in this webview. Install mpv in Settings.",
-        );
-      }
-    };
-
-    if (target.offlineDownloadId) {
-      mountSource("");
-    } else if (session?.proxyMasterUrl) {
-      mountSource(session.proxyMasterUrl);
+    if (video) {
+      video.volume = volume;
+      video.muted = muted;
     }
+  }, [target.startSec, syncTimelineDom, volume, muted]);
 
-    return () => {
-      clearStallTimer();
-      if (onOfflineMeta) {
-        video.removeEventListener("loadedmetadata", onOfflineMeta);
-      }
-      const v = videoRef.current;
-      if (v && v.currentTime > 2) {
-        persistProgress(v.currentTime, v.duration || 0);
-      }
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
-      api.clearOsMedia();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target.contentId, target.offlineDownloadId, session?.sessionId]);
+  const clearExternalSub = useCallback(() => {
+    setExternalSubUrl(null);
+  }, []);
+
+  const {
+    hlsRef,
+    engineKindRef,
+    audioTracks,
+    activeAudio,
+    subTracks,
+    activeSub,
+    levels,
+    activeLevel,
+    autoLevelHeight,
+    selectAudioTrack: engineSelectAudioTrack,
+    selectSubTrack: engineSelectSubTrack,
+    selectQuality: engineSelectQuality,
+    disableEmbeddedSubtitles,
+  } = usePlaybackEngine({
+    videoRef,
+    target,
+    session,
+    proxyBaseUrl,
+    settings,
+    mpvAvailable,
+    embeddedCodecsReady,
+    decodeErrorMessage,
+    mpvSuffix,
+    currentTimeRef,
+    durationRef,
+    lastSubTrackRef,
+    subOffsetMs,
+    externalSubUrl,
+    clearStallTimer,
+    stallTimerRef,
+    clearBuffering,
+    syncTimelineDom,
+    persistProgress,
+    onResetForSource: handleResetForSource,
+    onStreamError: setStreamError,
+    onClearExternalSub: clearExternalSub,
+    onNeedOtp,
+  });
 
   // Save progress every 5s without causing re-renders
   useEffect(() => {
@@ -1237,53 +928,20 @@ export function VideoPlayer({
   };
 
   const selectAudioTrack = (id: number) => {
-    const hls = hlsRef.current;
-    if (!hls) return;
-    hls.audioTrack = id;
-    setActiveAudio(id);
-    const chosen = audioTracks.find((a) => a.id === id);
-    if (chosen) {
-      api
-        .saveTrackPref({
-          ott: target.ott,
-          titleId: target.titleId,
-          audioLang: chosen.lang || chosen.name,
-          subLang: null,
-          subOffsetMs,
-        })
-        .catch(() => {});
-    }
+    engineSelectAudioTrack(id);
     setPopover(null);
   };
 
   const selectSubTrack = useCallback(
     (id: number) => {
-      setExternalSubUrl(null);
-      const hls = hlsRef.current;
-      if (hls) {
-        hls.subtitleDisplay = false;
-        hls.subtitleTrack = id;
-      }
-      setActiveSub(id);
-      if (id >= 0) lastSubTrackRef.current = id;
-      const chosen = id === -1 ? null : subTracks.find((s) => s.id === id);
-      api
-        .saveTrackPref({
-          ott: target.ott,
-          titleId: target.titleId,
-          audioLang: null,
-          subLang: chosen ? chosen.lang || chosen.name : "off",
-          subOffsetMs,
-        })
-        .catch(() => {});
+      engineSelectSubTrack(id);
       setPopover(null);
     },
-    [subTracks, target.ott, target.titleId, subOffsetMs],
+    [engineSelectSubTrack],
   );
 
   const selectQuality = (id: number) => {
-    if (hlsRef.current) hlsRef.current.currentLevel = id;
-    setActiveLevel(id);
+    engineSelectQuality(id);
     setPopover(null);
   };
 
@@ -1302,8 +960,7 @@ export function VideoPlayer({
       const text = await file.text();
       const isSrt = file.name.toLowerCase().endsWith(".srt");
       const url = await api.registerExternalSubtitle(text, isSrt);
-      if (hlsRef.current) hlsRef.current.subtitleTrack = -1;
-      setActiveSub(-1);
+      disableEmbeddedSubtitles();
       setExternalSubUrl(url);
       setExternalSubLabel(file.name);
       onToast(`Loaded subtitles: ${file.name}`);
@@ -1635,7 +1292,12 @@ export function VideoPlayer({
             clearBuffering();
             return;
           }
-          if (hlsRef.current) return;
+          if (
+            engineKindRef.current === "hls.js" ||
+            engineKindRef.current === "native-hls"
+          ) {
+            return;
+          }
           clearStallTimer();
           const code = e.currentTarget.error?.code;
           if (

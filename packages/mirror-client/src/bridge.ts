@@ -44,15 +44,15 @@ export interface MirrorTransport {
 
 /** Canonical backend event names emitted by Mirror shells. */
 export const MIRROR_EVENTS = {
-  DOWNLOAD_PROGRESS: "download-progress",
+  DOWNLOAD_UPDATED: "download-updated",
   TV_CAST_STATE: "tv-cast-state",
   TV_CAST_EVENT: "tv-cast-event",
   TV_CAST_PROGRESS_SYNCED: "tv-cast-progress-synced",
   UPDATE_DOWNLOAD_PROGRESS: "update-download-progress",
   DEP_INSTALL_PROGRESS: "dep-install-progress",
   SYSTEM_THEME_CHANGED: "system-theme-changed",
-  OS_MEDIA_COMMAND: "os-media-command",
-  MPV_EXITED: "mpv-exited",
+  OS_MEDIA_CONTROL: "os-media-control",
+  MPV_STATUS: "mpv-status",
 } as const;
 
 export interface PlayInMpvRequest {

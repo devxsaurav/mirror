@@ -6,7 +6,6 @@ import {
   Download,
   HardDrive,
   Info,
-  Loader2,
   Play,
   RefreshCw,
   Search,
@@ -14,7 +13,8 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { api, formatBytes, formatTime, proxyImg } from "../api";
+import { HeroSpotlight, MediaImage, MediaRow, OttBadge } from "@mirror/ui";
+import { api, formatBytes, formatTime } from "../api";
 import type {
   ActivePlaybackTarget,
   DiscoverShelf,
@@ -22,13 +22,9 @@ import type {
   Home,
   Ott,
   RecommendedTitle,
-  Row,
   SavedTvDevice,
-  Slide,
   WatchProgress,
 } from "../types";
-import { MediaImage } from "./MediaImage";
-import { OttBadge } from "./OttBadge";
 
 interface DiscoverViewProps {
   ott: Ott;
@@ -569,11 +565,12 @@ export function DiscoverView({
           </div>
         ) : (
           home?.rows.map((row, idx) => (
-            <CatalogRail
+            <MediaRow
               key={`${row.title}-${idx}`}
               row={row}
               proxyBaseUrl={proxyBaseUrl}
               onOpenTitle={onOpenTitle}
+              onPrefetchTitle={(o, id) => api.prefetchTitle(o, id)}
             />
           ))
         )}
@@ -581,158 +578,6 @@ export function DiscoverView({
     </div>
   );
 }
-
-const HeroSpotlight = memo(function HeroSpotlight({
-  slides,
-  proxyBaseUrl,
-  onOpenTitle,
-  onPlayNow,
-}: {
-  slides: Slide[];
-  proxyBaseUrl: string;
-  onOpenTitle: (ott: Ott, id: string) => void;
-  onPlayNow: (ott: Ott, id: string) => Promise<void>;
-}) {
-  const [slideIdx, setSlideIdx] = useState(0);
-  const [startingPlayId, setStartingPlayId] = useState<string | null>(null);
-
-  useEffect(() => {
-    setSlideIdx(0);
-  }, [slides]);
-
-  useEffect(() => {
-    if (slides.length <= 1) return;
-    const t = setInterval(() => {
-      setSlideIdx((i) => (i + 1) % slides.length);
-    }, 9000);
-    return () => clearInterval(t);
-  }, [slides]);
-
-  const activeSlide = slides[slideIdx] ?? slides[0];
-  if (!activeSlide) return null;
-
-  const stepSlide = (dir: number) => {
-    if (slides.length <= 1) return;
-    setSlideIdx((i) => (i + dir + slides.length) % slides.length);
-  };
-
-  return (
-    <section className="hero-spotlight relative h-[480px] w-full overflow-hidden bg-[#0c0c10]">
-      <img
-        key={activeSlide.id}
-        src={proxyImg(proxyBaseUrl, activeSlide.img)}
-        alt=""
-        decoding="async"
-        className="animate-hero-img w-full h-full object-cover object-[50%_20%]"
-      />
-      <div className="absolute inset-0 bg-gradient-to-r from-[#08080a] via-[#08080a]/60 to-transparent" />
-      <div className="absolute inset-0 bg-gradient-to-t from-[#08080a] via-[#08080a]/20 to-[#08080a]/35" />
-
-      <div
-        key={`copy-${activeSlide.id}`}
-        className="animate-hero-copy absolute inset-y-0 left-0 max-w-[580px] px-8 pb-12 pt-24 flex flex-col justify-end gap-4"
-      >
-        <div className="flex items-center gap-2">
-          <OttBadge ott={activeSlide.ott} />
-          {activeSlide.rating && (
-            <span className="px-1.5 py-0.5 rounded text-[11px] font-mono-num bg-[#08080a]/85 border border-white/[0.1] text-[#d4d4dc]">
-              {activeSlide.rating}
-            </span>
-          )}
-        </div>
-
-        {activeSlide.logo ? (
-          <img
-            src={proxyImg(proxyBaseUrl, activeSlide.logo)}
-            alt=""
-            className="max-h-20 max-w-[340px] object-contain object-left"
-          />
-        ) : null}
-
-        {activeSlide.desc && (
-          <p className="text-[14px] leading-[1.6] text-[#c8c8d2] line-clamp-3 max-w-[54ch]">
-            {activeSlide.desc}
-          </p>
-        )}
-
-        <div className="flex items-center gap-2.5 pt-1">
-          <button
-            type="button"
-            disabled={startingPlayId !== null}
-            onClick={async () => {
-              const key = `${activeSlide.ott}:${activeSlide.id}`;
-              setStartingPlayId(key);
-              try {
-                await onPlayNow(activeSlide.ott, activeSlide.id);
-              } finally {
-                setStartingPlayId((curr) => (curr === key ? null : curr));
-              }
-            }}
-            className="btn-press h-10 px-5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold text-[13.5px] flex items-center gap-2 cursor-pointer disabled:opacity-65"
-          >
-            {startingPlayId === `${activeSlide.ott}:${activeSlide.id}` ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Play className="h-3.5 w-3.5 fill-current translate-x-[1px]" />
-            )}
-            <span>
-              {startingPlayId === `${activeSlide.ott}:${activeSlide.id}`
-                ? "Starting…"
-                : "Watch now"}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenTitle(activeSlide.ott, activeSlide.id)}
-            className="btn-press h-10 px-4 rounded-lg bg-[#14141a]/90 hover:bg-[#1e1e26] border border-white/[0.12] text-[#f4f4f6] font-medium text-[13.5px] flex items-center gap-2 cursor-pointer"
-          >
-            <Info className="h-3.5 w-3.5" />
-            <span>Details</span>
-          </button>
-        </div>
-      </div>
-
-      {slides.length > 1 && (
-        <div className="absolute right-8 bottom-12 flex items-center gap-3">
-          <div className="flex items-center gap-1.5">
-            {slides.map((s, idx) => (
-              <button
-                key={s.id}
-                type="button"
-                aria-label={`Slide ${idx + 1}`}
-                onClick={() => setSlideIdx(idx)}
-                className={`h-1 rounded-full transition-[width,background-color] duration-150 cursor-pointer ${
-                  idx === slideIdx
-                    ? "w-6 bg-[#f4f4f6]"
-                    : "w-1.5 bg-white/30 hover:bg-white/60"
-                }`}
-              />
-            ))}
-          </div>
-
-          <div className="flex items-center gap-1 ml-1">
-            <button
-              type="button"
-              onClick={() => stepSlide(-1)}
-              aria-label="Previous spotlight"
-              className="btn-press h-7.5 w-7.5 rounded-full bg-[#111115]/90 hover:bg-[#1b1b22] border border-white/[0.12] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => stepSlide(1)}
-              aria-label="Next spotlight"
-              className="btn-press h-7.5 w-7.5 rounded-full bg-[#111115]/90 hover:bg-[#1b1b22] border border-white/[0.12] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      )}
-    </section>
-  );
-});
 
 const PersonalizedRail = memo(function PersonalizedRail({
   shelf,
@@ -853,85 +698,6 @@ const PersonalizedRail = memo(function PersonalizedRail({
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
-        ))}
-      </div>
-    </section>
-  );
-});
-
-const CatalogRail = memo(function CatalogRail({
-  row,
-  proxyBaseUrl,
-  onOpenTitle,
-}: {
-  row: Row;
-  proxyBaseUrl: string;
-  onOpenTitle: (ott: Ott, id: string) => void;
-}) {
-  const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const isVertical = row.layout === "v";
-
-  const scrollBy = (dir: number) => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    el.scrollBy({ left: dir * el.clientWidth * 0.82, behavior: "smooth" });
-  };
-
-  return (
-    <section
-      className="space-y-3 group/rail"
-      style={{
-        contentVisibility: "auto",
-        containIntrinsicSize: isVertical ? "auto 296px" : "auto 192px",
-      }}
-    >
-      <div className="flex items-center justify-between gap-4">
-        <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6] truncate">
-          {row.title}
-        </h2>
-        <div className="flex items-center gap-1 opacity-0 group-hover/rail:opacity-100 transition-opacity duration-150">
-          <button
-            type="button"
-            onClick={() => scrollBy(-1)}
-            aria-label="Scroll left"
-            className="btn-press h-7 w-7 rounded-md bg-white/[0.05] hover:bg-white/[0.11] text-[#d4d4dc] flex items-center justify-center cursor-pointer"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollBy(1)}
-            aria-label="Scroll right"
-            className="btn-press h-7 w-7 rounded-md bg-white/[0.05] hover:bg-white/[0.11] text-[#d4d4dc] flex items-center justify-center cursor-pointer"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      <div
-        ref={scrollerRef}
-        className="flex gap-3 overflow-x-auto no-scrollbar pb-1"
-      >
-        {row.items.map((item) => (
-          <button
-            key={`${item.ott}-${item.id}`}
-            type="button"
-            onMouseEnter={() => api.prefetchTitle(item.ott, item.id)}
-            onClick={() => onOpenTitle(item.ott, item.id)}
-            className={`card-tile btn-press relative shrink-0 rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer ${
-              isVertical
-                ? "w-[164px] aspect-[2/3]"
-                : "w-[244px] aspect-[16/9]"
-            }`}
-          >
-            <MediaImage proxyBaseUrl={proxyBaseUrl} src={item.poster} />
-            <div className="card-overlay absolute inset-0 bg-black/30 flex items-end justify-end p-2.5">
-              <span className="card-overlay-pill h-8 w-8 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
-                <Play className="h-3.5 w-3.5 fill-current translate-x-[1px]" />
-              </span>
-            </div>
-          </button>
         ))}
       </div>
     </section>

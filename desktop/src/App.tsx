@@ -1,9 +1,17 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { CheckCircle2, Download, ExternalLink, FolderOpen, Loader2, RotateCw, X } from "lucide-react";
+import {
+  DEFAULT_API_CONFIG,
+  useAuthStore,
+  useCastStore,
+  useCatalogStore,
+  useDownloadsStore,
+  useLibraryStore,
+  useSettingsStore,
+  useUpdaterStore,
+} from "@mirror/client";
+import { SplashScreen } from "@mirror/ui";
 import pkg from "../package.json";
-import { api, buildCastPlayRequest, formatBytes } from "./api";
+import { api, buildCastPlayRequest } from "./api";
 import { CastMiniBar, isCastStatusActive, isCastStatusError } from "./components/CastMiniBar";
 import { DiscoverView } from "./components/DiscoverView";
 import { DownloadsView } from "./components/DownloadsView";
@@ -11,33 +19,31 @@ import { OtpModal } from "./components/OtpModal";
 import { SearchPalette, SearchView } from "./components/SearchView";
 import { SettingsView } from "./components/SettingsView";
 import { MpvLiveStatus, NavTab, Sidebar } from "./components/Sidebar";
-import { SplashScreen } from "./components/SplashScreen";
 import { TitleDetailView } from "./components/TitleDetailView";
 import { TvRemoteDrawer } from "./components/TvRemoteDrawer";
+import { UpdateBanners } from "./components/UpdateBanners";
 import { WatchlistView } from "./components/WatchlistView";
+import {
+  readSavedSidebarCollapsed,
+  useDesktopEvents,
+  useDesktopShortcuts,
+  useOsMediaMirror,
+  useWindowZoom,
+  writeSavedSidebarCollapsed,
+} from "./hooks/useDesktopShell";
+import type {
+  ActivePlaybackTarget,
+  AppSettings,
+  CastPlayRequest,
+  CastSnapshot,
+  Ott,
+  PlaybackSession,
+  WatchProgress,
+} from "./types";
 
 const VideoPlayer = lazy(() =>
   import("./components/VideoPlayer").then((m) => ({ default: m.VideoPlayer })),
 );
-import type {
-  ActivePlaybackTarget,
-  AppSettings,
-  BootstrapInfo,
-  CastPlayRequest,
-  CastSnapshot,
-  DepInstallProgress,
-  DependencyStatus,
-  DownloadRecord,
-  InstalledUpdate,
-  Ott,
-  PlaybackSession,
-  SystemTheme,
-  TokenStatus,
-  UpdateDownloadProgress,
-  UpdateInfo,
-  WatchProgress,
-  WatchlistItem,
-} from "./types";
 
 const EMPTY_CAST_SNAPSHOT: CastSnapshot = {
   savedTvs: [],
@@ -86,150 +92,68 @@ const DEFAULT_SETTINGS: AppSettings = {
   smartRecommendations: false,
   personalizeRecommendations: true,
   autoUpdate: true,
+  apiConfig: { ...DEFAULT_API_CONFIG },
 };
 
-const ZOOM_STORAGE_KEY = "netmirror.zoom";
-const SIDEBAR_STORAGE_KEY = "netmirror.sidebarCollapsed";
-const MIN_ZOOM = 0.7;
-const MAX_ZOOM = 1.5;
-
-function hexToRgbTriplet(hex: string): string {
-  const clean = hex.replace(/^#/, "");
-  if (clean.length < 6) return "18, 20, 20";
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return "18, 20, 20";
-  return `${r}, ${g}, ${b}`;
-}
-
-function applySystemTheme(theme: SystemTheme | null) {
-  const root = document.documentElement;
-  if (!theme) {
-    delete root.dataset.dynamicTheme;
-    delete root.dataset.glass;
-    root.style.colorScheme = "dark";
-    return;
-  }
-
-  root.dataset.dynamicTheme = theme.mode;
-  root.dataset.glass = theme.glassEnabled ? "on" : "off";
-  root.style.colorScheme = theme.mode;
-
-  const isLight = theme.mode === "light";
-  const vars: Record<string, string> = {
-    "--canvas": theme.canvas,
-    "--rail": theme.rail,
-    "--surface-1": theme.surface1,
-    "--surface-2": theme.surface2,
-    "--surface-3": theme.surface3,
-    "--surface-inset": theme.surfaceInset,
-    "--ink-primary": theme.inkPrimary,
-    "--ink-secondary": theme.inkSecondary,
-    "--ink-muted": theme.inkMuted,
-    "--accent": theme.accent,
-    "--on-accent": theme.onAccent,
-    "--accent-container": theme.accentContainer,
-    "--on-accent-container": theme.onAccentContainer,
-    "--tertiary": theme.tertiary,
-    "--outline": theme.outline,
-    "--outline-variant": theme.outlineVariant,
-    "--canvas-rgb": hexToRgbTriplet(theme.canvas),
-    "--rail-rgb": hexToRgbTriplet(theme.rail),
-    "--surface-1-rgb": hexToRgbTriplet(theme.surface1),
-    "--surface-2-rgb": hexToRgbTriplet(theme.surface2),
-    "--surface-3-rgb": hexToRgbTriplet(theme.surface3),
-    "--ink-rgb": hexToRgbTriplet(theme.inkPrimary),
-    "--accent-rgb": hexToRgbTriplet(theme.accent),
-    "--tertiary-rgb": hexToRgbTriplet(theme.tertiary),
-    "--outline-rgb": hexToRgbTriplet(theme.outlineVariant),
-    "--hairline": isLight
-      ? `rgba(${hexToRgbTriplet(theme.outlineVariant)}, 0.34)`
-      : `rgba(${hexToRgbTriplet(theme.outlineVariant)}, 0.42)`,
-    "--hairline-strong": isLight
-      ? `rgba(${hexToRgbTriplet(theme.outline)}, 0.45)`
-      : `rgba(${hexToRgbTriplet(theme.outline)}, 0.38)`,
-  };
-  for (const [k, v] of Object.entries(vars)) {
-    root.style.setProperty(k, v);
-  }
-}
-
-function readSavedSidebarCollapsed(): boolean {
-  try {
-    return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function readSavedZoom(): number {
-  try {
-    const v = parseFloat(localStorage.getItem(ZOOM_STORAGE_KEY) || "1");
-    if (Number.isFinite(v)) return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, v));
-  } catch {
-    // ignore
-  }
-  return 1;
-}
-
 export function App() {
-  const [boot, setBoot] = useState<BootstrapInfo | null>(null);
-  const [tokenStatus, setTokenStatus] = useState<TokenStatus>({
-    hasToken: false,
-    issuedAt: null,
-    ageHours: null,
-  });
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  // Shared domain stores (@mirror/client)
+  const boot = useSettingsStore((s) => s.boot);
+  const settings = useSettingsStore((s) => s.settings) ?? DEFAULT_SETTINGS;
+  const cacheStats = useSettingsStore((s) => s.cacheStats);
+  const depProgress = useSettingsStore((s) => s.depProgress);
+
+  const ott = useCatalogStore((s) => s.ott);
+  const detailTarget = useCatalogStore((s) => s.detailTarget);
+  const setOtt = useCatalogStore((s) => s.setOtt);
+  const openDetail = useCatalogStore((s) => s.openDetail);
+  const closeDetail = useCatalogStore((s) => s.closeDetail);
+
+  const continueWatching = useLibraryStore((s) => s.continueWatching);
+  const watchlist = useLibraryStore((s) => s.watchlist);
+  const progressSyncVersion = useLibraryStore((s) => s.progressSyncVersion);
+
+  const downloads = useDownloadsStore((s) => s.downloads);
+
+  const tokenStatus = useAuthStore((s) => s.tokenStatus);
+  const otpOpen = useAuthStore((s) => s.otpOpen);
+
+  const updateInfo = useUpdaterStore((s) => s.updateInfo);
+  const checkingUpdate = useUpdaterStore((s) => s.checkingUpdate);
+  const updateProgress = useUpdaterStore((s) => s.updateProgress);
+  const installedUpdate = useUpdaterStore((s) => s.installedUpdate);
+  const restartingForUpdate = useUpdaterStore((s) => s.restartingForUpdate);
+  const updateError = useUpdaterStore((s) => s.updateError);
+  const updateBannerDismissed = useUpdaterStore((s) => s.updateBannerDismissed);
+
+  const castSnapshot = useCastStore((s) => s.castSnapshot) ?? EMPTY_CAST_SNAPSHOT;
+  const castDrawerOpen = useCastStore((s) => s.castDrawerOpen);
+  const pendingCastPlay = useCastStore((s) => s.pendingCastPlay);
+  const castDrawerError = useCastStore((s) => s.castDrawerError);
+  const castingContentId = useCastStore((s) => s.castingContentId);
+
+  // Desktop-only UI shell state
   const [nav, setNav] = useState<NavTab>("discover");
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSavedSidebarCollapsed);
-  const [ott, setOtt] = useState<Ott>("nf");
-  const [detailTarget, setDetailTarget] = useState<{ ott: Ott; id: string } | null>(null);
-  const [continueWatching, setContinueWatching] = useState<WatchProgress[]>([]);
-  const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
-  const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
   const [mpvStatus, setMpvStatus] = useState<MpvLiveStatus | null>(null);
-  const [zoom, setZoom] = useState<number>(readSavedZoom);
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );
   const [checkingOnline, setCheckingOnline] = useState(false);
-  const [depProgress, setDepProgress] = useState<DepInstallProgress | null>(null);
-  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
-  const [installedUpdate, setInstalledUpdate] = useState<InstalledUpdate | null>(null);
-  const [restartingForUpdate, setRestartingForUpdate] = useState(false);
   const [restartPromptDismissed, setRestartPromptDismissed] = useState(false);
-  const [updateError, setUpdateError] = useState<string | null>(null);
-  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
-
   const [searchOpen, setSearchOpen] = useState(false);
-  const [otpOpen, setOtpOpen] = useState(false);
-  const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
   const [activePlayback, setActivePlayback] = useState<{
     target: ActivePlaybackTarget;
     session: PlaybackSession | null;
   } | null>(null);
-  const [castSnapshot, setCastSnapshot] = useState<CastSnapshot>(EMPTY_CAST_SNAPSHOT);
-  const castSnapshotRef = useRef<CastSnapshot>(EMPTY_CAST_SNAPSHOT);
-  castSnapshotRef.current = castSnapshot;
-  const [castDrawerOpen, setCastDrawerOpen] = useState(false);
-  const [pendingCastPlay, setPendingCastPlay] = useState<CastPlayRequest | null>(null);
-  const [castDrawerError, setCastDrawerError] = useState<string | null>(null);
-  const [castingContentId, setCastingContentId] = useState<string | null>(null);
-  const [progressSyncVersion, setProgressSyncVersion] = useState(0);
+
   const castFromPlayerRef = useRef(false);
   const reopenDrawerAfterOtpRef = useRef(false);
-  const osMediaOwnedByTvRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-    }
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
       toastTimerRef.current = null;
       setToast(null);
@@ -242,44 +166,15 @@ export function App() {
     };
   }, []);
 
-  const applyZoom = useCallback(
-    (nextZoom: number, notify = true) => {
-      const clamped = Math.round(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextZoom)) * 100) / 100;
-      setZoom(clamped);
-      try {
-        localStorage.setItem(ZOOM_STORAGE_KEY, String(clamped));
-      } catch {
-        // ignore
-      }
-      getCurrentWebview()
-        .setZoom(clamped)
-        .catch(() => {});
-      if (notify) {
-        showToast(`Zoom ${Math.round(clamped * 100)}%`);
-      }
-    },
-    [showToast],
-  );
+  const { zoom, applyZoom } = useWindowZoom(showToast);
+  useDesktopEvents(showToast, setMpvStatus);
+  useOsMediaMirror(Boolean(activePlayback), castSnapshot);
 
-  // Restore saved zoom on mount
-  useEffect(() => {
-    if (zoom !== 1) {
-      getCurrentWebview()
-        .setZoom(zoom)
-        .catch(() => {});
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const refreshLibrary = useCallback(async () => {
-    const [cw, wl, dls] = await Promise.all([
-      api.getContinueWatching().catch(() => []),
-      api.getWatchlist().catch(() => []),
-      api.listDownloads().catch(() => []),
+  const refreshLibraryAndDownloads = useCallback(async () => {
+    await Promise.all([
+      useLibraryStore.getState().refreshLibrary(),
+      useDownloadsStore.getState().loadDownloads().catch(() => []),
     ]);
-    setContinueWatching(cw);
-    setWatchlist(wl);
-    setDownloads(dls);
   }, []);
 
   const recheckConnectivity = useCallback(
@@ -305,74 +200,41 @@ export function App() {
 
   const handleCheckUpdates = useCallback(
     async (silent = false) => {
-      setCheckingUpdate(true);
-      setUpdateError(null);
-      try {
-        const info = await api.checkForUpdates();
-        setUpdateInfo(info);
-        if (info.updateAvailable) {
-          setUpdateBannerDismissed(false);
-          if (!silent) {
-            showToast(`Update v${info.latestVersion} available`);
-          }
-        } else if (!silent) {
+      const info = await useUpdaterStore.getState().checkForUpdates(silent);
+      if (info) {
+        if (info.updateAvailable && !silent) {
+          showToast(`Update v${info.latestVersion} available`);
+        } else if (!info.updateAvailable && !silent) {
           showToast(`Mirror v${info.currentVersion} is up to date`);
         }
-      } catch (e) {
-        const msg = String(e);
-        setUpdateError(msg);
-        if (!silent) {
-          showToast(`Update check failed: ${msg}`);
-        }
-      } finally {
-        setCheckingUpdate(false);
+      } else if (!silent) {
+        const err = useUpdaterStore.getState().updateError;
+        if (err) showToast(`Update check failed: ${err}`);
       }
     },
     [showToast],
   );
 
   const handleDownloadUpdate = useCallback(async () => {
-    if (!updateInfo?.assetUrl || !updateInfo.assetName) return;
-    setUpdateError(null);
-    setInstalledUpdate(null);
     setRestartPromptDismissed(false);
-    setUpdateProgress({
-      stage: "downloading",
-      fileName: updateInfo.assetName,
-      downloadedBytes: 0,
-      totalBytes: updateInfo.assetSize,
-      progress: 0,
-    });
-    try {
-      const done = await api.downloadAppUpdate(
-        updateInfo.latestVersion,
-        updateInfo.assetUrl,
-        updateInfo.assetName,
-      );
-      setInstalledUpdate(done);
-      setUpdateProgress(null);
+    const done = await useUpdaterStore.getState().downloadUpdate();
+    if (done) {
       if (done.needsRestart) {
-        setUpdateBannerDismissed(true);
+        useUpdaterStore.getState().dismissBanner();
         setRestartPromptDismissed(false);
       } else {
         showToast(`Downloaded ${done.fileName}`);
       }
-    } catch (e) {
-      setUpdateProgress(null);
-      const msg = String(e);
-      setUpdateError(msg);
-      showToast(`Update failed: ${msg}`);
+    } else {
+      const err = useUpdaterStore.getState().updateError;
+      if (err) showToast(`Update failed: ${err}`);
     }
-  }, [updateInfo, showToast]);
+  }, [showToast]);
 
   const handleRestartForUpdate = useCallback(async () => {
-    setRestartingForUpdate(true);
-    try {
-      await api.restartAppForUpdate();
-    } catch (e) {
-      setRestartingForUpdate(false);
-      showToast(`Could not restart automatically: ${e}`);
-    }
+    await useUpdaterStore.getState().restartForUpdate();
+    const err = useUpdaterStore.getState().updateError;
+    if (err) showToast(`Could not restart automatically: ${err}`);
   }, [showToast]);
 
   const handleRestartLater = useCallback(() => {
@@ -388,23 +250,20 @@ export function App() {
 
   const handleOpenUpdate = useCallback(
     async (openFolder = false) => {
-      if (!installedUpdate) return;
-      try {
-        await api.openDownloadedUpdate(installedUpdate.filePath, openFolder);
-      } catch (e) {
-        showToast(`Could not open update: ${e}`);
-      }
+      await useUpdaterStore.getState().openDownloadedUpdate(openFolder);
+      const err = useUpdaterStore.getState().updateError;
+      if (err) showToast(`Could not open update: ${err}`);
     },
-    [installedUpdate, showToast],
+    [showToast],
   );
 
+  // Boot sequence + online/offline probes
   useEffect(() => {
     api
       .getBootstrap()
       .then((info) => {
-        setBoot(info);
-        setTokenStatus(info.tokenStatus);
-        setSettings(info.settings);
+        useSettingsStore.getState().applyBootstrap(info);
+        useAuthStore.getState().setTokenStatus(info.tokenStatus);
         if (
           info.settings.autoUpdate &&
           (typeof navigator === "undefined" || navigator.onLine)
@@ -413,9 +272,8 @@ export function App() {
         }
       })
       .catch((e) => showToast(`Startup failed: ${e}`));
-    refreshLibrary();
+    refreshLibraryAndDownloads();
 
-    // Probe real connectivity at startup; if offline, open Downloads immediately
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       setIsOffline(true);
       setNav("downloads");
@@ -443,223 +301,51 @@ export function App() {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, [refreshLibrary, recheckConnectivity, showToast]);
+  }, [refreshLibraryAndDownloads, recheckConnectivity, handleCheckUpdates, showToast]);
 
-  useEffect(() => {
-    const u1 = listen<DownloadRecord>("download-updated", (ev) => {
-      const rec = ev.payload;
-      setDownloads((prev) => {
-        const idx = prev.findIndex((d) => d.id === rec.id);
-        if (idx >= 0) {
-          const copy = [...prev];
-          copy[idx] = rec;
-          return copy;
-        }
-        return [rec, ...prev];
-      });
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      writeSavedSidebarCollapsed(next);
+      return next;
     });
+  }, []);
 
-    const u2 = listen<MpvLiveStatus>("mpv-status", (ev) => {
-      if (ev.payload.running) {
-        setMpvStatus(ev.payload);
-      } else {
-        setMpvStatus(null);
-        api.getContinueWatching().then(setContinueWatching).catch(() => {});
-      }
-    });
-
-    const u3 = listen<DepInstallProgress>("dep-install-progress", (ev) => {
-      setDepProgress(ev.payload);
-    });
-
-    api.getSystemTheme().then(applySystemTheme).catch(() => {});
-    const u4 = listen<SystemTheme>("system-theme-changed", (ev) => {
-      applySystemTheme(ev.payload);
-    });
-
-    const u5 = listen<UpdateDownloadProgress>("update-download-progress", (ev) => {
-      setUpdateProgress(ev.payload);
-    });
-
-    api.castGetState().then(setCastSnapshot).catch(() => {});
-    const u6 = listen<CastSnapshot>("tv-cast-state", (ev) => {
-      setCastSnapshot(ev.payload);
-    });
-    const u7 = listen<string>("tv-cast-event", (ev) => {
-      showToast(ev.payload);
-    });
-    const u8 = listen<void>("tv-cast-progress-synced", () => {
-      setProgressSyncVersion((v) => v + 1);
-      api.getContinueWatching().then(setContinueWatching).catch(() => {});
-    });
-
-    return () => {
-      u1.then((f) => f());
-      u2.then((f) => f());
-      u3.then((f) => f());
-      u4.then((f) => f());
-      u5.then((f) => f());
-      u6.then((f) => f());
-      u7.then((f) => f());
-      u8.then((f) => f());
-    };
-  }, [showToast]);
-
-  // Global keyboard shortcuts including Ctrl + / Ctrl - / Ctrl 0 zoom
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey) {
-        if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") {
-          e.preventDefault();
-          applyZoom(zoom + 0.1);
-          return;
-        }
-        if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") {
-          e.preventDefault();
-          applyZoom(zoom - 0.1);
-          return;
-        }
-        if (e.key === "0" || e.code === "Numpad0") {
-          e.preventDefault();
-          applyZoom(1);
-          return;
-        }
-        if (!activePlayback && e.key.toLowerCase() === "k") {
-          e.preventDefault();
-          setCastDrawerOpen(false);
-          setSearchOpen((v) => !v);
-          return;
-        }
-        if (!activePlayback && e.key.toLowerCase() === "t") {
-          e.preventDefault();
-          setSearchOpen(false);
-          setPendingCastPlay(null);
-          setCastDrawerError(null);
-          castFromPlayerRef.current = false;
-          setCastDrawerOpen((v) => !v);
-          return;
-        }
-        if (!activePlayback && e.key.toLowerCase() === "b") {
-          e.preventDefault();
-          setSidebarCollapsed((prev) => {
-            const next = !prev;
-            try {
-              localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0");
-            } catch {
-              // ignore
-            }
-            return next;
-          });
-          return;
-        }
-      }
-
-      if (activePlayback || castDrawerOpen || searchOpen || otpOpen) return;
-
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement
-      ) {
-        return;
-      }
-      if (e.key === "/") {
-        e.preventDefault();
-        setCastDrawerOpen(false);
-        setSearchOpen(true);
-      } else if (e.key === "1") {
-        setDetailTarget(null);
-        setNav("discover");
-        setOtt("nf");
-      } else if (e.key === "2") {
-        setDetailTarget(null);
-        setNav("discover");
-        setOtt("pv");
-      } else if (e.key === "3") {
-        setDetailTarget(null);
-        setNav("discover");
-        setOtt("hs");
-      } else if (e.key === "Escape" && detailTarget) {
-        setDetailTarget(null);
-      }
-    };
-
-    const onWheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        applyZoom(zoom + (e.deltaY < 0 ? 0.1 : -0.1));
-      }
-    };
-
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("wheel", onWheel, { passive: false });
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("wheel", onWheel);
-    };
-  }, [activePlayback, castDrawerOpen, searchOpen, otpOpen, detailTarget, zoom, applyZoom]);
-
-  // Mirror active TV playback to OS media controls (MPRIS / SMTC / Now Playing)
-  // whenever no local desktop player is active.
-  useEffect(() => {
-    if (activePlayback) {
-      osMediaOwnedByTvRef.current = false;
-      return;
-    }
-    const tv = castSnapshot.activeTv;
-    const status = castSnapshot.status;
-    if (tv && castSnapshot.reachable && isCastStatusActive(status.state)) {
-      osMediaOwnedByTvRef.current = true;
-      const artist = status.episodeLabel
-        ? `${status.episodeLabel} · ${tv.name}`
-        : `On ${tv.name}`;
-      api
-        .updateOsMedia(status.title || tv.name, artist, status.state === "playing")
-        .catch(() => {});
-    } else if (osMediaOwnedByTvRef.current) {
-      osMediaOwnedByTvRef.current = false;
-      api.clearOsMedia().catch(() => {});
-    }
-  }, [
-    activePlayback,
-    castSnapshot.activeTv,
-    castSnapshot.reachable,
-    castSnapshot.status.state,
-    castSnapshot.status.title,
-    castSnapshot.status.episodeLabel,
-  ]);
-
-  useEffect(() => {
-    if (activePlayback) return;
-    const unlistenPromise = listen<string>("os-media-control", (ev) => {
-      const snap = castSnapshotRef.current;
-      if (!snap.activeTv || !snap.reachable || !isCastStatusActive(snap.status.state)) {
-        return;
-      }
-      const action = ev.payload;
-      if (
-        action === "play" ||
-        action === "pause" ||
-        action === "toggle" ||
-        action === "next" ||
-        action === "stop"
-      ) {
-        api.castControl({ action }).catch(() => {});
-      }
-    });
-    return () => {
-      unlistenPromise.then((u) => u());
-    };
-  }, [activePlayback]);
+  useDesktopShortcuts({
+    activePlaybackOpen: Boolean(activePlayback),
+    castDrawerOpen,
+    searchOpen,
+    otpOpen,
+    hasDetailTarget: Boolean(detailTarget),
+    zoom,
+    applyZoom,
+    onToggleSearch: () => {
+      useCastStore.getState().closeCastDrawer();
+      setSearchOpen((v) => !v);
+    },
+    onOpenSearch: () => {
+      useCastStore.getState().closeCastDrawer();
+      setSearchOpen(true);
+    },
+    onToggleCastDrawer: () => {
+      setSearchOpen(false);
+      castFromPlayerRef.current = false;
+      const store = useCastStore.getState();
+      if (store.castDrawerOpen) store.closeCastDrawer();
+      else store.openCastDrawer(null);
+    },
+    onToggleSidebar: handleToggleSidebar,
+    onSelectOtt: setOtt,
+    onCloseDetail: closeDetail,
+    onSetNav: setNav,
+  });
 
   const findCompletedDownload = useCallback(
     (ottVal: Ott, contentId: string, offlineDownloadId?: string) => {
       if (offlineDownloadId) {
         const byId = downloads.find(
           (d) =>
-            d.id === offlineDownloadId &&
-            d.status === "completed" &&
-            d.fileExists,
+            d.id === offlineDownloadId && d.status === "completed" && d.fileExists,
         );
         if (byId) return byId;
       }
@@ -680,7 +366,6 @@ export function App() {
       forceMpv = false,
       prefetchedSession?: PlaybackSession,
     ) => {
-      // Prefer local completed downloads automatically in the embedded player
       const localDownload = findCompletedDownload(
         target.ott,
         target.contentId,
@@ -725,7 +410,6 @@ export function App() {
         showToast("Downloaded file is missing from disk");
         return;
       }
-
       if (isOffline) {
         showToast("You're offline — only downloaded titles can be played");
         return;
@@ -762,7 +446,7 @@ export function App() {
           });
           showToast(
             missingEmbeddedCodecs && !forceMpv && settings.playerEngine === "embedded"
-              ? `Opened in mpv (install gst-plugins-good & gst-libav for embedded playback)`
+              ? "Opened in mpv (install gst-plugins-good & gst-libav for embedded playback)"
               : `Playing "${target.title}" in mpv`,
           );
           setActivePlayback(null);
@@ -772,13 +456,13 @@ export function App() {
       } catch (err) {
         const msg = String(err);
         if (msg.includes("NO_TOKEN")) {
-          setPendingAction(() => () => startPlayback(target, forceMpv));
-          setOtpOpen(true);
+          useAuthStore.getState().openOtp(() => startPlayback(target, forceMpv));
         } else {
+          const lower = msg.toLowerCase();
           if (
-            msg.toLowerCase().includes("network") ||
-            msg.toLowerCase().includes("dns") ||
-            msg.toLowerCase().includes("connect")
+            lower.includes("network") ||
+            lower.includes("dns") ||
+            lower.includes("connect")
           ) {
             setIsOffline(true);
           }
@@ -786,13 +470,7 @@ export function App() {
         }
       }
     },
-    [
-      findCompletedDownload,
-      isOffline,
-      settings,
-      boot,
-      showToast,
-    ],
+    [findCompletedDownload, isOffline, settings, boot, showToast],
   );
 
   const handleEnqueueDownload = useCallback(
@@ -806,7 +484,7 @@ export function App() {
       durationHintSec: number;
     }) => {
       try {
-        await api.enqueueDownload({
+        await useDownloadsStore.getState().enqueueDownload({
           ...req,
           quality: "best",
           audioLang: settings.defaultAudioLang,
@@ -817,8 +495,7 @@ export function App() {
       } catch (err) {
         const msg = String(err);
         if (msg.includes("NO_TOKEN")) {
-          setPendingAction(() => () => handleEnqueueDownload(req));
-          setOtpOpen(true);
+          useAuthStore.getState().openOtp(() => handleEnqueueDownload(req));
         } else {
           showToast(`Download failed: ${msg}`);
         }
@@ -845,7 +522,7 @@ export function App() {
         return;
       }
       try {
-        const queued = await api.enqueueDownloadsBatch(
+        const queued = await useDownloadsStore.getState().enqueueDownloadsBatch(
           items.map((req) => ({
             ...req,
             quality: "best",
@@ -855,13 +532,14 @@ export function App() {
         if (queued.length === 0) {
           showToast("All episodes are already downloaded or queued");
         } else {
-          showToast(`Queued ${queued.length} ${queued.length === 1 ? "episode" : "episodes"} (${label})`);
+          showToast(
+            `Queued ${queued.length} ${queued.length === 1 ? "episode" : "episodes"} (${label})`,
+          );
         }
       } catch (err) {
         const msg = String(err);
         if (msg.includes("NO_TOKEN")) {
-          setPendingAction(() => () => handleEnqueueDownloadBatch(items, label));
-          setOtpOpen(true);
+          useAuthStore.getState().openOtp(() => handleEnqueueDownloadBatch(items, label));
         } else {
           showToast(`Batch download failed: ${msg}`);
         }
@@ -873,7 +551,7 @@ export function App() {
   const handlePauseDownload = useCallback(
     async (id: string) => {
       try {
-        await api.pauseDownload(id);
+        await useDownloadsStore.getState().pauseDownload(id);
       } catch (e) {
         showToast(`Pause failed: ${e}`);
       }
@@ -884,12 +562,11 @@ export function App() {
   const handleResumeDownload = useCallback(
     async (id: string) => {
       try {
-        await api.resumeDownload(id);
+        await useDownloadsStore.getState().resumeDownload(id);
       } catch (err) {
         const msg = String(err);
         if (msg.includes("NO_TOKEN")) {
-          setPendingAction(() => () => handleResumeDownload(id));
-          setOtpOpen(true);
+          useAuthStore.getState().openOtp(() => handleResumeDownload(id));
         } else {
           showToast(`Resume failed: ${msg}`);
         }
@@ -898,88 +575,66 @@ export function App() {
     [showToast],
   );
 
-  const handleCancelDownload = useCallback(
-    async (id: string) => {
-      await api.cancelDownload(id).catch(() => {});
-    },
-    [],
-  );
-
-  const handleUpdateSettings = async (next: AppSettings) => {
-    setSettings(next);
-    try {
-      await api.saveSettings(next);
-    } catch (e) {
-      showToast(`Failed to save settings: ${e}`);
-    }
-  };
-
-  const applyDepsUpdate = useCallback((deps: DependencyStatus) => {
-    setBoot((b) =>
-      b
-        ? {
-            ...b,
-            mpvAvailable: deps.mpvAvailable,
-            ffmpegAvailable: deps.ffmpegAvailable,
-            embeddedCodecsReady: deps.embeddedCodecsReady,
-            dependencies: deps,
-          }
-        : b,
-    );
+  const handleCancelDownload = useCallback(async (id: string) => {
+    await useDownloadsStore.getState().cancelDownload(id).catch(() => {});
   }, []);
+
+  const handleUpdateSettings = useCallback(
+    async (next: AppSettings) => {
+      try {
+        await useSettingsStore.getState().saveSettings(next);
+      } catch (e) {
+        showToast(`Failed to save settings: ${e}`);
+      }
+    },
+    [showToast],
+  );
 
   const handleRecheckDeps = useCallback(async () => {
     try {
-      const deps = await api.checkDependencies();
-      applyDepsUpdate(deps);
+      await useSettingsStore.getState().refreshDependencies();
       showToast("Requirements refreshed");
     } catch (e) {
       showToast(`Check failed: ${e}`);
     }
-  }, [applyDepsUpdate, showToast]);
+  }, [showToast]);
 
   const handleInstallFfmpeg = useCallback(async () => {
-    setDepProgress({ tool: "ffmpeg", stage: "Preparing…", progress: 2 });
+    useSettingsStore
+      .getState()
+      .setDepProgress({ tool: "ffmpeg", stage: "Preparing…", progress: 2 });
     try {
-      const deps = await api.installFfmpeg();
-      applyDepsUpdate(deps);
+      await useSettingsStore.getState().installFfmpeg();
       showToast("ffmpeg installed — offline downloads are ready");
     } catch (e) {
       showToast(String(e));
-    } finally {
-      setDepProgress(null);
     }
-  }, [applyDepsUpdate, showToast]);
+  }, [showToast]);
 
   const handleInstallMpv = useCallback(async () => {
-    setDepProgress({ tool: "mpv", stage: "Starting winget…", progress: 10 });
+    useSettingsStore
+      .getState()
+      .setDepProgress({ tool: "mpv", stage: "Starting winget…", progress: 10 });
     try {
-      const deps = await api.installMpv();
-      applyDepsUpdate(deps);
+      await useSettingsStore.getState().installMpv();
       showToast("mpv installed");
     } catch (e) {
       showToast(String(e));
-    } finally {
-      setDepProgress(null);
     }
-  }, [applyDepsUpdate, showToast]);
+  }, [showToast]);
 
-  const handleClearCaches = async () => {
+  const handleClearCaches = useCallback(async () => {
     try {
-      const stats = await api.clearCaches();
-      setBoot((b) => (b ? { ...b, cacheStats: stats } : b));
+      await useSettingsStore.getState().clearCaches();
+      useCatalogStore.getState().clearHomes();
       showToast("Artwork & catalog caches cleared");
     } catch (e) {
       showToast(`Cache clear failed: ${e}`);
     }
-  };
-
-  const handleOpenTitle = useCallback((o: Ott, id: string) => {
-    setDetailTarget({ ott: o, id });
-  }, []);
+  }, [showToast]);
 
   const handleOpenSearch = useCallback(() => {
-    setCastDrawerOpen(false);
+    useCastStore.getState().closeCastDrawer();
     setSearchOpen(true);
   }, []);
 
@@ -995,22 +650,13 @@ export function App() {
     recheckConnectivity(false);
   }, [recheckConnectivity]);
 
-  const handleToggleSidebar = useCallback(() => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0");
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, []);
-
-  const handleSelectNav = useCallback((tab: NavTab) => {
-    setDetailTarget(null);
-    setNav(tab);
-  }, []);
+  const handleSelectNav = useCallback(
+    (tab: NavTab) => {
+      closeDetail();
+      setNav(tab);
+    },
+    [closeDetail],
+  );
 
   const handleStopMpv = useCallback(() => {
     api.stopMpv().catch(() => {});
@@ -1022,17 +668,12 @@ export function App() {
       const tv = castSnapshot.activeTv;
       if (!tv) {
         castFromPlayerRef.current = fromPlayer;
-        setPendingCastPlay(req);
-        setCastDrawerError(null);
         setSearchOpen(false);
-        setCastDrawerOpen(true);
+        useCastStore.getState().openCastDrawer(req);
         return;
       }
-      setCastingContentId(req.contentId);
       try {
-        await api.castPlay(req);
-        setPendingCastPlay(null);
-        setCastDrawerError(null);
+        await useCastStore.getState().sendCastPlay(req);
         showToast(`Playing on ${tv.name}`);
         if (mpvStatus?.running) {
           api.stopMpv().catch(() => {});
@@ -1041,18 +682,15 @@ export function App() {
         if (fromPlayer) {
           castFromPlayerRef.current = false;
           setActivePlayback(null);
-          api.getContinueWatching().then(setContinueWatching).catch(() => {});
+          useLibraryStore.getState().refreshLibrary().catch(() => {});
         }
       } catch (e) {
         const msg = String(e) || `Could not reach ${tv.name}`;
         castFromPlayerRef.current = fromPlayer;
-        setPendingCastPlay(req);
-        setCastDrawerError(msg);
         setSearchOpen(false);
-        setCastDrawerOpen(true);
+        useCastStore.getState().openCastDrawer(req);
+        useCastStore.getState().setCastDrawerError(msg);
         showToast(msg);
-      } finally {
-        setCastingContentId((curr) => (curr === req.contentId ? null : curr));
       }
     },
     [castSnapshot.activeTv, mpvStatus?.running, showToast],
@@ -1167,8 +805,7 @@ export function App() {
             );
             return;
           }
-          // Series with no episodes loaded — fall back to details page
-          setDetailTarget({ ott: o, id });
+          openDetail(o, id);
           return;
         }
 
@@ -1195,37 +832,35 @@ export function App() {
         );
       } catch (e) {
         showToast(`Could not start playback: ${e}`);
-        setDetailTarget({ ott: o, id });
+        openDetail(o, id);
       }
     },
-    [startPlayback, showToast],
+    [startPlayback, showToast, openDetail],
   );
 
   const handleOpenTvRemote = useCallback(() => {
     setSearchOpen(false);
-    setPendingCastPlay(null);
-    setCastDrawerError(null);
     castFromPlayerRef.current = false;
-    setCastDrawerOpen(true);
+    useCastStore.getState().openCastDrawer(null);
   }, []);
 
   const handleMiniBarUnlockTv = useCallback(async () => {
     const tv = castSnapshot.activeTv;
     if (!tv) return;
     if (castSnapshot.tokenSyncState === "needs_desktop_otp") {
-      setOtpOpen(true);
+      useAuthStore.getState().openOtp();
       return;
     }
     try {
       await api.castSyncToken();
       const fresh = await api.castRefreshStatus();
       if (fresh.status.state === "otp_required") {
-        setOtpOpen(true);
+        useAuthStore.getState().openOtp();
       } else {
         showToast(`Unlocked ${tv.name}`);
       }
     } catch {
-      setOtpOpen(true);
+      useAuthStore.getState().openOtp();
     }
   }, [castSnapshot.activeTv, castSnapshot.tokenSyncState, showToast]);
 
@@ -1244,7 +879,6 @@ export function App() {
   const offlineReadyCount = downloads.filter(
     (d) => d.status === "completed" && d.fileExists,
   ).length;
-
   const viewKey = detailTarget
     ? `detail:${detailTarget.ott}:${detailTarget.id}`
     : nav;
@@ -1261,6 +895,7 @@ export function App() {
               : "Ready"
         }
       />
+
       <Sidebar
         active={nav}
         collapsed={sidebarCollapsed}
@@ -1290,13 +925,7 @@ export function App() {
       <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         <div className="flex-1 min-h-0 w-full relative">
           {nav === "discover" && (
-            <div
-              className={
-                detailTarget
-                  ? "hidden"
-                  : "h-full w-full animate-view"
-              }
-            >
+            <div className={detailTarget ? "hidden" : "h-full w-full animate-view"}>
               <DiscoverView
                 ott={ott}
                 onChangeOtt={setOtt}
@@ -1314,7 +943,7 @@ export function App() {
                 onOpenDownloads={handleOpenDownloads}
                 onOpenSearch={handleOpenSearch}
                 onPlayOffline={(target) => startPlayback(target, false)}
-                onOpenTitle={handleOpenTitle}
+                onOpenTitle={openDetail}
                 onPlayNow={handlePlayNow}
                 onResumeProgress={(item) =>
                   startPlayback({
@@ -1331,11 +960,11 @@ export function App() {
                   })
                 }
                 onCastProgress={handleCastProgress}
-                onRemoveContinue={async (o, tid) => {
-                  await api.removeContinueWatching(o, tid).catch(() => {});
-                  setContinueWatching((prev) =>
-                    prev.filter((p) => !(p.ott === o && p.titleId === tid)),
-                  );
+                onRemoveContinue={(o, tid) => {
+                  useLibraryStore
+                    .getState()
+                    .removeContinueWatching(o, tid)
+                    .catch(() => {});
                 }}
               />
             </div>
@@ -1356,8 +985,8 @@ export function App() {
                 activeCastStatus={castSnapshot.status}
                 castingContentId={castingContentId}
                 progressSyncVersion={progressSyncVersion}
-                onBack={() => setDetailTarget(null)}
-                onOpenTitle={handleOpenTitle}
+                onBack={closeDetail}
+                onOpenTitle={openDetail}
                 onPlay={(target, forceMpv) => startPlayback(target, forceMpv)}
                 onCastToTv={(target) => handleCastTarget(target, undefined, false)}
                 onOpenTvRemote={handleOpenTvRemote}
@@ -1366,35 +995,30 @@ export function App() {
                 onPauseDownload={handlePauseDownload}
                 onResumeDownload={handleResumeDownload}
                 onCancelDownload={handleCancelDownload}
-                onWatchlistChanged={() =>
-                  api.getWatchlist().then(setWatchlist).catch(() => {})
-                }
-                onProgressChanged={() =>
-                  api.getContinueWatching().then(setContinueWatching).catch(() => {})
-                }
+                onWatchlistChanged={() => {
+                  useLibraryStore.getState().refreshLibrary().catch(() => {});
+                }}
+                onProgressChanged={() => {
+                  useLibraryStore.getState().refreshLibrary().catch(() => {});
+                }}
                 onToast={showToast}
               />
             </div>
           ) : nav === "search" ? (
             <div key={viewKey} className="h-full w-full animate-view">
-              <SearchView
-                proxyBaseUrl={proxyBaseUrl}
-                onOpenTitle={(o, id) => setDetailTarget({ ott: o, id })}
-              />
+              <SearchView proxyBaseUrl={proxyBaseUrl} onOpenTitle={openDetail} />
             </div>
           ) : nav === "watchlist" ? (
             <div key={viewKey} className="h-full w-full animate-view">
               <WatchlistView
                 items={watchlist}
                 proxyBaseUrl={proxyBaseUrl}
-                onOpenTitle={(o, id) => setDetailTarget({ ott: o, id })}
+                onOpenTitle={openDetail}
                 onRemove={async (item) => {
-                  await api.toggleWatchlist(item).catch(() => {});
-                  setWatchlist((prev) =>
-                    prev.filter(
-                      (w) => !(w.ott === item.ott && w.titleId === item.titleId),
-                    ),
-                  );
+                  await useLibraryStore
+                    .getState()
+                    .toggleWatchlist(item)
+                    .catch(() => {});
                 }}
                 onGoDiscover={() => setNav("discover")}
               />
@@ -1417,10 +1041,12 @@ export function App() {
                 onResume={handleResumeDownload}
                 onCancel={handleCancelDownload}
                 onDelete={async (id) => {
-                  await api.deleteDownload(id, true).catch(() => {});
-                  setDownloads((prev) => prev.filter((d) => d.id !== id));
+                  await useDownloadsStore
+                    .getState()
+                    .deleteDownload(id, true)
+                    .catch(() => {});
                 }}
-                onOpenOtp={() => setOtpOpen(true)}
+                onOpenOtp={() => useAuthStore.getState().openOtp()}
               />
             </div>
           ) : nav === "settings" ? (
@@ -1428,7 +1054,7 @@ export function App() {
               <SettingsView
                 currentVersion={boot?.currentVersion ?? pkg.version}
                 settings={settings}
-                cacheStats={boot?.cacheStats ?? { fileCount: 0, totalBytes: 0 }}
+                cacheStats={cacheStats}
                 tokenStatus={tokenStatus}
                 zoom={zoom}
                 mpvAvailable={boot?.mpvAvailable ?? false}
@@ -1454,7 +1080,7 @@ export function App() {
                 onInstallFfmpeg={handleInstallFfmpeg}
                 onInstallMpv={handleInstallMpv}
                 onChangeZoom={(z) => applyZoom(z, false)}
-                onOpenOtp={() => setOtpOpen(true)}
+                onOpenOtp={() => useAuthStore.getState().openOtp()}
                 onUpdateSettings={handleUpdateSettings}
                 onClearCaches={handleClearCaches}
                 onToast={showToast}
@@ -1462,6 +1088,7 @@ export function App() {
             </div>
           ) : null}
         </div>
+
         {showCastMiniBar && castSnapshot.activeTv && (
           <CastMiniBar
             tv={castSnapshot.activeTv}
@@ -1505,19 +1132,17 @@ export function App() {
               }
               onExit={() => {
                 setActivePlayback(null);
-                api.getContinueWatching().then(setContinueWatching).catch(() => {});
+                useLibraryStore.getState().refreshLibrary().catch(() => {});
               }}
               onRetry={(t, pos) => startPlayback({ ...t, startSec: pos }, false)}
               onOpenSettings={() => {
-                setDetailTarget(null);
+                closeDetail();
                 setNav("settings");
               }}
               onPlayNext={(nextTarget, prefetched) =>
                 startPlayback(nextTarget, false, prefetched)
               }
-              onHandoffMpv={(t, pos) =>
-                startPlayback({ ...t, startSec: pos }, true)
-              }
+              onHandoffMpv={(t, pos) => startPlayback({ ...t, startSec: pos }, true)}
               onCastHandoff={(t, pos, tracks) => handleCastTarget(t, pos, true, tracks)}
               onNeedOtp={(resumeSec) => {
                 const current = activePlayback.target;
@@ -1526,12 +1151,11 @@ export function App() {
                     ? { ...current, startSec: resumeSec }
                     : current;
                 setActivePlayback(null);
-                setPendingAction(() => () => startPlayback(nextTarget, false));
-                setOtpOpen(true);
+                useAuthStore.getState().openOtp(() => startPlayback(nextTarget, false));
               }}
-              onProgressSaved={() =>
-                api.getContinueWatching().then(setContinueWatching).catch(() => {})
-              }
+              onProgressSaved={() => {
+                useLibraryStore.getState().refreshLibrary().catch(() => {});
+              }}
               onToast={showToast}
             />
           </Suspense>
@@ -1542,7 +1166,7 @@ export function App() {
         open={searchOpen}
         proxyBaseUrl={proxyBaseUrl}
         onClose={() => setSearchOpen(false)}
-        onOpenTitle={(o, id) => setDetailTarget({ ott: o, id })}
+        onOpenTitle={openDetail}
       />
 
       <TvRemoteDrawer
@@ -1551,22 +1175,23 @@ export function App() {
         proxyBaseUrl={proxyBaseUrl}
         pendingPlay={pendingCastPlay}
         initialError={castDrawerError}
-        onClearInitialError={() => setCastDrawerError(null)}
+        onClearInitialError={() => useCastStore.getState().setCastDrawerError(null)}
         onNeedDesktopOtp={(queuedCast) => {
-          setCastDrawerOpen(false);
-          setPendingCastPlay(null);
+          useCastStore.getState().closeCastDrawer();
           if (queuedCast) {
             reopenDrawerAfterOtpRef.current = false;
             const fromPlayer = castFromPlayerRef.current;
-            setPendingAction(() => () => dispatchCastPlayRequest(queuedCast, fromPlayer));
+            useAuthStore
+              .getState()
+              .openOtp(() => dispatchCastPlayRequest(queuedCast, fromPlayer));
           } else {
             reopenDrawerAfterOtpRef.current = true;
+            useAuthStore.getState().openOtp();
           }
-          setOtpOpen(true);
         }}
         onPlaySent={(tvName) => {
-          setPendingCastPlay(null);
-          setCastDrawerError(null);
+          useCastStore.getState().setPendingCastPlay(null);
+          useCastStore.getState().setCastDrawerError(null);
           showToast(`Playing on ${tvName}`);
           if (mpvStatus?.running) {
             api.stopMpv().catch(() => {});
@@ -1575,14 +1200,12 @@ export function App() {
           if (castFromPlayerRef.current) {
             castFromPlayerRef.current = false;
             setActivePlayback(null);
-            api.getContinueWatching().then(setContinueWatching).catch(() => {});
+            useLibraryStore.getState().refreshLibrary().catch(() => {});
           }
         }}
         onToast={showToast}
         onClose={() => {
-          setCastDrawerOpen(false);
-          setPendingCastPlay(null);
-          setCastDrawerError(null);
+          useCastStore.getState().closeCastDrawer();
           castFromPlayerRef.current = false;
         }}
       />
@@ -1590,207 +1213,37 @@ export function App() {
       <OtpModal
         open={otpOpen}
         onClose={() => {
-          setOtpOpen(false);
-          setPendingAction(null);
+          useAuthStore.getState().closeOtp();
           reopenDrawerAfterOtpRef.current = false;
           castFromPlayerRef.current = false;
         }}
         onSuccess={(status) => {
-          setOtpOpen(false);
-          setTokenStatus(status);
+          const retry = useAuthStore.getState().completeOtp(status);
           showToast("Stream token updated");
-          const retry = pendingAction;
-          setPendingAction(null);
           if (retry) {
             retry();
           } else if (reopenDrawerAfterOtpRef.current) {
             reopenDrawerAfterOtpRef.current = false;
-            setCastDrawerOpen(true);
+            useCastStore.getState().openCastDrawer(null);
           }
         }}
       />
 
-      {updateInfo?.updateAvailable &&
-        !installedUpdate?.needsRestart &&
-        !updateBannerDismissed &&
-        !activePlayback && (
-          <div
-            className={`fixed right-5 z-40 w-[356px] rounded-xl surface-popover p-4 space-y-3 ${
-              showCastMiniBar ? "bottom-20" : "bottom-5"
-            }`}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[13.5px] font-semibold text-[#f4f4f6]">
-                  {updateProgress?.stage === "installing"
-                    ? `Installing Mirror v${updateInfo.latestVersion}…`
-                    : updateProgress
-                      ? `Downloading Mirror v${updateInfo.latestVersion}…`
-                      : `Mirror v${updateInfo.latestVersion} available`}
-                </div>
-                <div className="font-mono-num text-[11px] text-[#8a8a98] truncate mt-0.5">
-                  {updateProgress?.stage === "installing"
-                    ? "Unpacking and staging in the background"
-                    : installedUpdate
-                      ? installedUpdate.message
-                      : updateInfo.canInstallInPlace
-                        ? `${updateInfo.assetSize ? `${formatBytes(updateInfo.assetSize)} · ` : ""}Installs without closing Mirror`
-                        : updateInfo.assetName
-                          ? `${updateInfo.assetName}${updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ""}`
-                          : "New GitHub Release published"}
-                </div>
-              </div>
-              {!updateProgress && (
-                <button
-                  type="button"
-                  aria-label="Dismiss update notice"
-                  onClick={() => setUpdateBannerDismissed(true)}
-                  className="p-1 rounded-md text-[#787886] hover:text-[#f4f4f6] hover:bg-white/[0.06] cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-
-            {updateProgress && (
-              <div className="space-y-1.5">
-                <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
-                  <div
-                    className={`h-full bg-[#f4f4f6] transition-[width] duration-150 ${
-                      updateProgress.stage === "installing" ? "animate-pulse" : ""
-                    }`}
-                    style={{
-                      width: `${
-                        updateProgress.stage === "installing"
-                          ? 100
-                          : Math.max(4, updateProgress.progress)
-                      }%`,
-                    }}
-                  />
-                </div>
-                <div className="flex items-center justify-between font-mono-num text-[10.5px] text-[#8a8a98]">
-                  <span>
-                    {updateProgress.stage === "installing"
-                      ? "Applying update…"
-                      : formatBytes(updateProgress.downloadedBytes)}
-                  </span>
-                  <span>
-                    {updateProgress.stage === "installing"
-                      ? "Almost done"
-                      : updateProgress.totalBytes
-                        ? `${Math.round(updateProgress.progress)}% · ${formatBytes(updateProgress.totalBytes)}`
-                        : "Downloading…"}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            <div className="flex items-center gap-2">
-              {installedUpdate && !installedUpdate.needsRestart ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenUpdate(false)}
-                    className="btn-press flex-1 h-8.5 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Open package</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenUpdate(true)}
-                    className="btn-press h-8.5 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                    title="Open folder"
-                    aria-label="Open update folder"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                  </button>
-                </>
-              ) : updateInfo.assetUrl ? (
-                <button
-                  type="button"
-                  disabled={updateProgress !== null}
-                  onClick={handleDownloadUpdate}
-                  className="btn-press flex-1 h-8.5 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {updateProgress ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Download className="h-3.5 w-3.5" />
-                  )}
-                  <span>
-                    {updateProgress?.stage === "installing"
-                      ? "Installing…"
-                      : updateProgress
-                        ? "Downloading…"
-                        : updateInfo.canInstallInPlace
-                          ? "Install update"
-                          : "Download update"}
-                  </span>
-                </button>
-              ) : null}
-              <a
-                href={updateInfo.releaseUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="btn-press h-8.5 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#d4d4dc] text-[12px] font-medium inline-flex items-center gap-1"
-                title="View release notes on GitHub"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                <span>Notes</span>
-              </a>
-            </div>
-          </div>
-        )}
-
-      {installedUpdate?.needsRestart && !restartPromptDismissed && !activePlayback && (
-        <div
-          role="dialog"
-          aria-label="Update ready to restart"
-          className={`fixed right-5 z-40 w-[370px] rounded-xl surface-popover border-emerald-400/25 p-4 space-y-3 ${
-            showCastMiniBar ? "bottom-20" : "bottom-5"
-          }`}
-        >
-          <div className="flex items-start gap-2.5">
-            <div className="h-8 w-8 rounded-lg bg-emerald-500/15 border border-emerald-400/20 flex items-center justify-center shrink-0 mt-0.5">
-              <CheckCircle2 className="h-4 w-4 text-emerald-300" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[13.5px] font-semibold text-[#f4f4f6]">
-                Mirror v{installedUpdate.version} is ready
-              </div>
-              <p className="text-[12px] text-[#9b9ba8] leading-relaxed mt-0.5">
-                {installedUpdate.mode === "installed"
-                  ? "Installed in the background. Restart now to switch to the new version, or choose Later to keep watching."
-                  : "Downloaded and ready to install silently. Restart now to update, or choose Later to apply when you close Mirror."}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              disabled={restartingForUpdate}
-              onClick={handleRestartLater}
-              className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#d4d4dc] text-[12px] font-medium cursor-pointer disabled:opacity-50"
-            >
-              Later
-            </button>
-            <button
-              type="button"
-              disabled={restartingForUpdate}
-              onClick={handleRestartForUpdate}
-              className="btn-press h-8.5 px-3.5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              {restartingForUpdate ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <RotateCw className="h-3.5 w-3.5" />
-              )}
-              <span>{restartingForUpdate ? "Restarting…" : "Restart now"}</span>
-            </button>
-          </div>
-        </div>
-      )}
+      <UpdateBanners
+        updateInfo={updateInfo}
+        updateProgress={updateProgress}
+        installedUpdate={installedUpdate}
+        restartingForUpdate={restartingForUpdate}
+        updateBannerDismissed={updateBannerDismissed}
+        restartPromptDismissed={restartPromptDismissed}
+        activePlayback={Boolean(activePlayback)}
+        showCastMiniBar={showCastMiniBar}
+        onDismissBanner={() => useUpdaterStore.getState().dismissBanner()}
+        onDownloadUpdate={handleDownloadUpdate}
+        onOpenUpdate={handleOpenUpdate}
+        onRestartForUpdate={handleRestartForUpdate}
+        onRestartLater={handleRestartLater}
+      />
 
       {toast && (
         <div
