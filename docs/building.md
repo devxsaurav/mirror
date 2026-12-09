@@ -45,41 +45,45 @@ Optional runtime tools on `PATH`:
 
 ### Development
 
+Run all dependency installation and workspace checks from the **repository root**:
+
 ```bash
-cd desktop
-pnpm install --config.strict-dep-builds=false
-pnpm tauri dev
+pnpm install
+pnpm --filter net-mirror-rust tauri dev
 ```
 
 ### Testing & Type Checking
 
 ```bash
-cd desktop
-pnpm build
-cargo test --manifest-path src-tauri/Cargo.toml
+# TypeScript typecheck & Vitest unit tests across all workspace packages
+pnpm -r typecheck
+pnpm -r test
+pnpm --filter net-mirror-rust build
+
+# Rust formatting, clippy, and unit tests across crates/mirror-core & desktop/src-tauri
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
 ### Release Builds
 
 **Linux (AppImage / `.deb` / `.rpm`):**
 ```bash
-cd desktop
-pnpm tauri build
+pnpm --filter net-mirror-rust tauri build
 ```
 
 **Windows (standard installer):**
 ```bash
-cd desktop
-pnpm tauri build
+pnpm --filter net-mirror-rust tauri build
 ```
 
 **Windows (self-contained installer with bundled static `ffmpeg.exe`):**
 ```powershell
-cd desktop
-pnpm tauri:build:win
+pnpm --filter net-mirror-rust tauri:build:win
 ```
 
-`pnpm tauri:build:win` downloads the official static `ffmpeg.exe` into `desktop/src-tauri/bin/ffmpeg.exe` (gitignored) and builds with `src-tauri/tauri.windows.bundle.json`.
+`pnpm --filter net-mirror-rust tauri:build:win` downloads the official static `ffmpeg.exe` into `desktop/src-tauri/bin/ffmpeg.exe` (gitignored) and builds with `desktop/src-tauri/tauri.windows.bundle.json`.
 
 ---
 
@@ -138,7 +142,7 @@ cd android-app
 ## CI & Automated GitHub Releases
 
 GitHub Actions workflows in [`.github/workflows/`](../.github/workflows/) automatically test, build, and publish releases:
-- [`desktop.yml`](../.github/workflows/desktop.yml) — Rust unit tests + Linux & Windows Tauri bundles on changes under `desktop/`
+- [`desktop.yml`](../.github/workflows/desktop.yml) — Workspace Rust & TypeScript checks (`cargo test --workspace`, `pnpm -r typecheck`, `pnpm -r test`) + Linux & Windows Tauri bundles on changes under `desktop/`, `crates/`, or `packages/`
 - [`android.yml`](../.github/workflows/android.yml) — Gradle unit tests + debug APKs on changes under `android-app/`
 - [`release.yml`](../.github/workflows/release.yml) — Tag-routed release pipeline that builds only the targeted client(s), computes `SHA256SUMS.txt`, publishes the GitHub Release, and updates the per-client `updates.json` manifest on the `releases-meta` branch.
 

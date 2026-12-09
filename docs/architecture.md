@@ -14,41 +14,41 @@ Both clients solve the same set of upstream quirks documented in [`api.md`](api.
 
 ---
 
-## Desktop Architecture (`desktop/`)
+## Shared Workspace & Desktop Architecture (`crates/`, `packages/`, `desktop/`)
 
-Mirror Desktop is built with **Tauri v2** (Rust backend + React 19 / TypeScript / Tailwind CSS v4 frontend). All networking, HLS proxying, SQLite state, caching, downloading, OS media keys, and recommendation scoring live in native Rust (`desktop/src-tauri/src/`).
+Mirror's Tauri clients are organized as a **Cargo + pnpm workspace** so platform-neutral Rust core logic and React/TypeScript state & UI components can be shared cleanly across **Mirror Desktop** (`desktop/`, Linux/Windows/macOS) and future Tauri shells (such as iOS):
 
 ```text
-React 19 UI (desktop/src/)
-   │  Tauri invoke() / events
-   ▼
-Rust Core (desktop/src-tauri/src/)
-├── netmirror/       # Stateless HTTP client (home, search, detail, episodes, resolve, OTP)
-├── proxy/           # Local Axum server (127.0.0.1:<port>)
-│                    #   - Rewrites HLS playlists & disguised segments -> video/mp2t
-│                    #   - Injects Referer: https://net52.cc
-│                    #   - Proxies WebVTT & converts external .srt subtitles
-│                    #   - Serves local offline MP4 downloads with HTTP Range support
-├── player_mpv/      # Optional native mpv IPC engine (Unix socket on Linux, Named Pipe on Windows)
-├── downloader/      # Background HLS -> MP4 remux queue powered by ffmpeg
-├── db/              # Local SQLite database (rusqlite, bundled)
-│                    #   - Continue Watching, Watchlist, episode checkmarks, track prefs,
-│                    #     skip-intro timestamps, paired TVs, catalog TTL cache, taste state
-├── cast/            # Zero-cloud LAN TV Remote & Cast controller (mDNS + UDP + /24 subnet scan,
-│                    #   PIN/link pairing, live TV status/progress merge, auto OTP token sync)
-├── cache/           # Local disk & concurrent RwLock in-memory cache for posters/backdrops
-├── metadata/        # Optional BYOK TMDB metadata enrichment (cast, ratings, trailers)
-├── recommend/       # Keyless genre-strict recommendations (Cinemeta + Wikipedia + Wikidata
-│                    #   + optional static embeddings) with manual inline Refine tuner
-├── media_controls/  # OS media keys (Linux MPRIS D-Bus, Windows SMTC via souvlaki)
-├── deps/            # Runtime dependency inspection (mpv, ffmpeg, embedded codecs)
-└── theme.rs         # Optional Linux dynamic system theme integration
+Mirror Workspace (root Cargo.toml + pnpm-workspace.yaml)
+├── crates/mirror-core/        # Platform-neutral Rust core (zero tauri/souvlaki/dirs/subprocess deps)
+│   ├── netmirror/             # Stateless HTTP client + configurable ApiConfig overrides
+│   ├── hls.rs                 # Shared HLS manifest parsing, variant selection, URI rewriting, SRT->VTT
+│   ├── tracks.rs              # ISO-639-2->1 normalization, prefix stripping, completion thresholds
+│   ├── resume.rs              # Series CTA, Up Next episode resolution & resume target selection
+│   ├── proxy/                 # Local Axum proxy (HLS, images, offline MP4 + local HLS folder routes,
+│   │                          #   configurable CORS origins + TAURI_DEV_HOST support)
+│   ├── db/                    # SQLite (rusqlite) with millisecond watch_progress migration & Up Next
+│   ├── cache/                 # Disk + concurrent RwLock in-memory artwork cache (caller-injected dir)
+│   ├── metadata/              # Optional BYOK TMDB metadata enrichment
+│   ├── recommend/             # Keyless genre-strict recommendations + optional static embeddings
+│   ├── cast/                  # LAN TV Remote & Cast protocol + DeviceNameProvider & EventSink traits
+│   ├── downloader/            # Background HLS downloader with pluggable Remuxer trait (incl. NoRemuxHlsRemuxer)
+│   ├── updater/               # Pure semver, manifest parsing, scoped tag & asset selection
+│   └── events.rs              # Platform-neutral EventSink trait replacing Tauri AppHandle::emit
+├── packages/mirror-client/    # Platform-neutral TS types, injectable invoke/listen bridge, formatters,
+│                              #   track/subtitle helpers, and Zustand domain stores (Vitest-tested)
+├── packages/ui/               # Shared presentational React components & design tokens (tokens.css)
+└── desktop/                   # Thin Tauri v2 Desktop shell (React 19 + Vite 6 + Tailwind v4 + Rust)
+    ├── src/                   # Desktop shell UI (Sidebar, VideoPlayer + usePlaybackEngine, SettingsView)
+    └── src-tauri/src/         # Thin Tauri commands, EventSink/DeviceName/FfmpegRemuxer impls,
+                               #   #[cfg(desktop)] player_mpv, media_controls (souvlaki), deps, theme, updater
 ```
 
 ### Key Design Decisions
-- **Dual Video Engine:** The default embedded player uses `hls.js` backed by the local Rust Axum proxy so it works out of the box on both Linux and Windows with zero native media ABI fragility. Users who prefer hardware-accelerated external playback can toggle the native `mpv` engine per title or globally.
-- **Self-Contained Windows Packaging:** Windows release builds can bundle a static `ffmpeg.exe` via `scripts/fetch-windows-ffmpeg.ps1` and `src-tauri/tauri.windows.bundle.json` so offline downloads require no separate user installation.
-- **Zero-Auth-Friction Recommendations:** The `More like this` section defaults to NetMirror's native `detail.suggest` with zero external requests; external keyless scoring runs only when the user opts into `Refine` mode and clicks **Done**.
+- **Trait-Decoupled Core (`crates/mirror-core`):** All OS/Tauri-specific behavior (`EventSink`, `Remuxer`, `DeviceNameProvider`, filesystem directories, CORS origins) is injected by the host shell. Desktop binds `TauriEventSink`, `FfmpegRemuxer`, and `DesktopDeviceNameProvider`, while mobile targets can use `NoRemuxHlsRemuxer` (serving local `.m3u8` + `.ts` folders via the proxy's `/offline/{id}/{*asset}` route).
+- **Dual Video Engine & Native HLS Parity:** `VideoPlayer` delegates playback lifecycle to `usePlaybackEngine`, supporting `hls.js` on MSE-capable webviews, a full native-HLS adapter (`loadedmetadata` seek, `audioTracks`/`textTracks` selection, and `401`/`NO_TOKEN` probe to trigger OTP), offline playback, and optional external `mpv`.
+- **Self-Contained Windows Packaging:** Windows release builds can bundle a static `ffmpeg.exe` via `desktop/scripts/fetch-windows-ffmpeg.ps1` and `desktop/src-tauri/tauri.windows.bundle.json` so offline downloads require no separate user installation.
+- **Configurable Upstream Overrides & Zero-Auth-Friction Recommendations:** Base URL, `x-requested-with`, `User-Agent`, and `Referer` are persisted in `AppSettings.apiConfig` (editable in Settings → Advanced / API with reset-to-defaults). `More like this` defaults to NetMirror's native `detail.suggest` with zero external requests until the user opts into `Refine`.
 
 ---
 

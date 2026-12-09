@@ -80,7 +80,7 @@ All notable changes to **Mirror** (Desktop, Android Mobile, and Android TV) are 
   - Pure-Kotlin HTTP/1.1 JSON server on Android TV (`:8787`) protected by one-time 4-digit PIN pairing, Bearer token auth, rate limiting, and IPv6/CORS hardening.
   - Zero-cloud architecture: paired Mobile and Desktop clients send logical playback intents (`ott`, `titleId`, `contentId`, `positionMs`) so Android TV resolves streams directly on the local public IP—allowing phones to lock immediately and keeping native mid-stream `403`/`410` recovery working on TV.
 - **Multi-Layer Discovery & Frictionless Pairing:**
-  - Automatic mDNS/NSD (`_mirrorcast._tcp`) + UDP broadcast discovery (`:8788`), with an on-demand `/24` local Wi-Fi subnet scanner fallback and manual IP/host entry.
+  - Automatic mDNS/NSD (`_mirror-tv._tcp.`) + UDP broadcast discovery (`:8788`), with an on-demand `/24` local Wi-Fi subnet scanner fallback and manual IP/host entry.
   - Scannable QR code & deep-link pairing on Android TV (`GET /pair` HTML bridge → `mirror://pair`), zero-permission Google Code Scanner on Android Mobile, 1-tap Confirm TV Pairing card, and pairing link paste on Desktop.
 - **Full Remote Controls on Desktop & Mobile:**
   - **Mirror Desktop:** Slide-over **TV Remote Drawer** (`Ctrl+T` / `⌘T`), docked bottom **Now-Playing `CastMiniBar`**, Sidebar TV status/controls, **Play on TV** actions across Discover and Title Details, seamless **Cast Handoff** directly from the local video player, live Audio / Subtitle / Quality switching, and unified keyboard shortcuts (`Space`/`K`, `←`/`→`).
