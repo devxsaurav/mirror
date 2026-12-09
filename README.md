@@ -5,7 +5,7 @@
 <h1 align="center">Mirror</h1>
 
 <p align="center">
-  Cross-platform <strong>Desktop (Linux &amp; Windows)</strong>, native <strong>Android</strong>, and lean <strong>Android TV</strong> streaming clients for the NetMirror TV HTTP API.
+  Cross-platform <strong>Desktop (Linux, Windows &amp; macOS)</strong>, native <strong>Android</strong>, and lean <strong>Android TV</strong> streaming clients for the NetMirror TV HTTP API.
 </p>
 
 ---
@@ -25,14 +25,30 @@
 
 ## Releases & Downloads
 
-Pre-built binaries for **Linux**, **Windows**, and **Android** are published on [GitHub Releases](https://github.com/devxsaurav/mirror/releases/latest):
+Pre-built binaries for **Linux**, **Windows**, **macOS**, and **Android** are published on [GitHub Releases](https://github.com/devxsaurav/mirror/releases/latest):
 
 | Platform | Assets |
 | --- | --- |
 | **Linux** | `.AppImage`, `.deb`, `.rpm` |
 | **Windows** | `*-setup.exe` (NSIS installer with bundled `ffmpeg`), `.msi` |
+| **macOS** | `*_universal.dmg` (macOS 11+, Apple Silicon &amp; Intel), `*_universal.app.tar.gz` (in-app updater) |
 | **Android (Mobile)** | `Mirror-*-android.apk` (Android 7.0+ / API 24+) |
 | **Android TV** | `Mirror-*-tv.apk` (Android TV 7.0+ / API 24+, lean & R8-optimized, no downloads) |
+
+### Installing on macOS
+
+1. Download `Mirror_*_universal.dmg` from [GitHub Releases](https://github.com/devxsaurav/mirror/releases/latest), open it, and drag **Mirror** into **Applications**.
+2. **First launch (ad-hoc signed, not notarized):** macOS Gatekeeper will warn about an unidentified developer the first time you open Mirror. Either:
+   - Right-click **Mirror.app** in Applications → **Open** (or go to **System Settings → Privacy & Security → Open Anyway**), **or**
+   - Clear the quarantine attribute in Terminal:
+     ```bash
+     xattr -dr com.apple.quarantine /Applications/Mirror.app
+     ```
+3. **Optional tools via Homebrew** (auto-detected from `/opt/homebrew/bin`, `/usr/local/bin`, and `PATH`):
+   ```bash
+   brew install ffmpeg   # Required for offline MP4 downloads
+   brew install mpv      # Optional external hardware-accelerated player (or mpv.app in /Applications)
+   ```
 
 ### Built-In Update Checker
 **Mirror Desktop**, **Mirror Android (Mobile)**, and **Mirror Android TV** check [GitHub Releases](https://github.com/devxsaurav/mirror/releases) for newer versions and let you download updates directly inside the app (and launch the installer / Android package installer). You can toggle **Auto-check for updates** off at any time in **Settings → Updates** and still trigger manual checks whenever you like.
@@ -43,7 +59,7 @@ Pre-built binaries for **Linux**, **Windows**, and **Android** are published on 
 
 | Client | Directory | Stack | Platforms |
 | --- | --- | --- | --- |
-| **Mirror Desktop** | [`desktop/`](desktop/) | Tauri v2, Rust (`axum`, `rusqlite`, `reqwest`, `souvlaki`, `mdns-sd`), React 19, TypeScript, Tailwind CSS v4, `hls.js`, optional `mpv`, LAN TV Remote | Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS, MSI) |
+| **Mirror Desktop** | [`desktop/`](desktop/) | Tauri v2, Rust (`axum`, `rusqlite`, `reqwest`, `souvlaki`, `mdns-sd`), React 19, TypeScript, Tailwind CSS v4, `hls.js`, optional `mpv`, LAN TV Remote | Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS, MSI), macOS 11+ (Universal DMG & `.app.tar.gz`) |
 | **Mirror Android** | [`android-app/app/`](android-app/app/) | Kotlin, Jetpack Compose (Material 3), Media3 / ExoPlayer, OkHttp, Coil, SQLite, LAN Cast Client | Android 7.0+ (API 24+, Target SDK 36) |
 | **Mirror Android TV** | [`android-app/app-tv/`](android-app/app-tv/) | Kotlin, Compose 10-foot TV UI, Media3 (`SurfaceView` + low-RAM profile), LAN Cast Receiver, R8-minified | Android TV 7.0+ (API 24+, Target SDK 36) |
 
@@ -51,7 +67,7 @@ Pre-built binaries for **Linux**, **Windows**, and **Android** are published on 
 
 ```text
 mirror/
-├── desktop/               # Rust + Tauri v2 desktop app (Linux & Windows)
+├── desktop/               # Rust + Tauri v2 desktop app (Linux, Windows & macOS)
 ├── android-app/           # Native Kotlin + Jetpack Compose Android app
 ├── docs/
 │   ├── architecture.md    # Client architecture, HLS handling, storage, and downloads
@@ -74,12 +90,12 @@ mirror/
 | In-app OTP token refresh | Yes (inline modal + auto-sync to TV) | Yes (bottom sheet + auto-sync to TV) | Yes (QR code, D-pad keypad, or auto-sync from paired device) |
 | Embedded HLS player + mid-stream token recovery | Yes (`hls.js` + local Rust Axum proxy) | Yes (Media3 / ExoPlayer) | Yes (Media3 `SurfaceView` + low-RAM profile) |
 | TV Remote & Zero-Cloud LAN Cast | Yes (Controller: mDNS/UDP/subnet, PIN/link, `Ctrl+T`, Mini-Bar, Handoff) | Yes (Controller: QR/deep-link/PIN, mDNS/UDP/subnet, Mini-Remote, Handoff) | Yes (Receiver: `:8787` HTTP + `:8788` UDP, QR/PIN pairing) |
-| External native player engine | Optional `mpv` IPC (Unix socket / Named Pipe) | — | — |
-| Picture-in-Picture / Mini-Player | Always-on-top Mini-Player (`P`) | System Picture-in-Picture | — |
+| External native player engine | Optional `mpv` IPC (Unix socket on Linux/macOS / Named Pipe on Windows) | — | — |
+| Picture-in-Picture / Mini-Player | Native PiP on macOS + Always-on-top Mini-Player (`P`) | System Picture-in-Picture | — |
 | Home screen widgets | — | Continue Watching, Quick Bar & Up Next/Watchlist widgets | — |
 | Offline downloads (MP4) | Background queue via `ffmpeg` remux | Parallel segment downloader + lossless Media3 MP4 export to `Movies/Mirror` | Intentionally omitted (keeps TV APK & storage lean) |
 | Up Next auto-play countdown | Yes | Yes (10s countdown) | Yes |
-| OS media controls | Linux MPRIS + Windows SMTC | Android Media3 / system controls | Android TV D-pad & media keys |
+| OS media controls | Linux MPRIS + Windows SMTC + macOS Now Playing | Android Media3 / system controls | Android TV D-pad & media keys |
 | GitHub Releases auto-updater (toggleable) | Yes (background in-place update / OS installer) | Yes (checks, downloads & installs APK) | Yes (checks, downloads & installs TV APK) |
 | Smart genre-strict recommendations | Yes (keyless Cinemeta/Wikipedia/Wikidata + inline Refine tuner) | Catalog "More Like This" | Catalog "More Like This" |
 | Optional TMDB metadata enrichment | Yes (bring your own key in Settings) | — | — |
@@ -119,7 +135,7 @@ Debug APKs are written to `android-app/app/build/outputs/apk/debug/app-debug.apk
 
 - **[Changelog](CHANGELOG.md)** — Detailed release history and what's new in each version.
 - **[Architecture Overview](docs/architecture.md)** — How Desktop, Android Mobile, and Android TV handle the NetMirror API, disguised HLS segments, LAN Cast, local persistence, downloads, and recommendations.
-- **[Building & Packaging](docs/building.md)** — Full setup instructions for Linux, Windows, Android, and publishing GitHub Releases.
+- **[Building & Packaging](docs/building.md)** — Full setup instructions for Linux, Windows, macOS, Android, and publishing GitHub Releases.
 - **[API Reference](docs/api.md)** — Technical specification of the third-party NetMirror TV `/newtv/*.php` endpoints, headers, OTP flow, and HLS stream quirks.
 - **[Desktop README](desktop/README.md)** — Desktop-specific details and commands.
 - **[Android README](android-app/README.md)** — Android-specific details and controls.

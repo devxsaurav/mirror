@@ -2,6 +2,18 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, and Android TV) are documented in this file.
 
+## [Unreleased]
+
+### Mirror Desktop — macOS Support (Universal Apple Silicon & Intel)
+- **macOS Packaging & Ad-Hoc Signing (`desktop/src-tauri/tauri.macos.conf.json`):** Added macOS 11+ Tauri bundle config with ad-hoc signing (`"-"`), non-sandboxed network entitlements (`Entitlements.plist`), `Info.plist` (`NSLocalNetworkUsageDescription`, `_mirror-tv._tcp` Bonjour service, and local networking ATS exceptions for the Axum proxy and LAN cast), and generated `icons/icon.icns`.
+- **In-Place macOS Auto-Updater:** Added `.app.tar.gz` preference and backward-compatible `darwin-aarch64` / `darwin-x86_64` / `darwin-universal` manifest platform entries in `mirror-core` and `.github/scripts/update_manifest.py`; implemented macOS Mach-O + `.app` bundle verification, atomic bundle swap with rollback, best-effort `xattr -dr com.apple.quarantine`, and clean `open -n` relaunch in `desktop/src-tauri/src/updater/mod.rs`.
+- **Homebrew `ffmpeg` & `mpv` Discovery + In-App Guidance:** Explicitly probes `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `~/.local/bin`, `PATH`, and `/Applications/mpv.app/Contents/MacOS/mpv` to work around minimal macOS GUI `PATH`; added copyable `brew install ffmpeg` + **Recheck** guidance in Settings and Downloads, and shortened macOS `mpv` IPC Unix socket paths under `/tmp` to stay within `UNIX_PATH_MAX`.
+- **WKWebView Playback Polish (`@mirror/client` + `VideoPlayer`):** Added `ManagedMediaSource` / `MediaSource` probing, automatic muted-autoplay fallback with 1-click unmute pill and play overlay when WKWebView blocks unmuted autoplay, WebKit-prefixed fullscreen fallbacks + native fullscreen state syncing, and native macOS Picture-in-Picture via `webkitSetPresentationMode`.
+- **Native macOS Desktop Shell Polish:** Added macOS overlay title bar (`titleBarStyle: "Overlay"`, hidden title, traffic-light safe areas in Sidebar and VideoPlayer, top-bar drag regions), native App/File/Edit/View/Window menus (`⌘Q`, `⌘W`, `⌘,`, `⌃⌘F`, clipboard `⌘C`/`⌘V`/`⌘A`), Dock-icon reopen (`RunEvent::Reopen`) with hide-on-close (`⌘W`) and auto-pause on hide, and main-thread-safe macOS Now Playing / Media Keys (`souvlaki`).
+- **CI & Releases:** Added universal macOS build (`universal-apple-darwin` DMG + `.app.tar.gz`) to `.github/workflows/release.yml` and a `macos-latest` `cargo check --target aarch64-apple-darwin` PR check to `.github/workflows/desktop.yml`.
+
+---
+
 ## [android-v0.3.4 / tv-v0.3.4] - 2026-12-08
 
 ### Android Mobile — Home Screen Widgets
