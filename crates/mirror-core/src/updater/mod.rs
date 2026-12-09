@@ -835,9 +835,13 @@ mod tests {
 
         // Fallback to DMG when .app.tar.gz is absent (manual mode, not in-place)
         let dmg_only = vec![assets[0].clone()];
-        let dmg =
-            select_asset_for_platform(&dmg_only, "macos", "aarch64", LinuxInstallKind::SystemPackage)
-                .unwrap();
+        let dmg = select_asset_for_platform(
+            &dmg_only,
+            "macos",
+            "aarch64",
+            LinuxInstallKind::SystemPackage,
+        )
+        .unwrap();
         assert_eq!(dmg.name, "Mirror_0.3.4_universal.dmg");
         assert!(!can_install_in_place_for(
             "macos",
