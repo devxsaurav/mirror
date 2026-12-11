@@ -3,6 +3,7 @@ import {
   buildOfflinePlaybackTarget,
   canStartDownloads,
   computeDownloadsSummary,
+  createMirrorApi,
   DEFAULT_DESKTOP_CAPABILITIES,
   DEFAULT_IOS_CAPABILITIES,
   downloadNeedsOtp,
@@ -15,6 +16,7 @@ import {
   parseEpisodeSortKey,
   pickInitialSeasonId,
   type DownloadRecord,
+  type PlayNativeRequest,
   type Season,
   type WatchProgress,
 } from "../index.ts";
@@ -166,5 +168,29 @@ describe("download helpers", () => {
       },
     };
     expect(pickInitialSeasonId(seasons, progress, "s1")).toBe("s2");
+  });
+
+  it("invokes play_native with PlayNativeRequest payload", async () => {
+    const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+    const api = createMirrorApi({
+      invoke: async <T,>(command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+        return undefined as T;
+      },
+      listen: async () => () => {},
+    });
+
+    const req: PlayNativeRequest = {
+      ott: "nf",
+      titleId: "show-1",
+      contentId: "ep-1",
+      seasonId: "s1",
+      title: "Dark",
+      epLabel: "S1 E1",
+      epTitle: "Secrets",
+      startMs: 12000,
+    };
+    await api.playNative(req);
+    expect(calls).toEqual([{ command: "play_native", args: { req } }]);
   });
 });

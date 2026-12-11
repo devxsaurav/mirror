@@ -91,6 +91,22 @@ export interface OpenNativePlayerRequest {
   context?: NativePlayerContext | null;
 }
 
+export interface PlayNativeRequest {
+  ott: Ott;
+  titleId: string;
+  contentId: string;
+  seasonId?: string;
+  title: string;
+  epLabel?: string;
+  epTitle?: string;
+  poster?: string;
+  backdrop?: string;
+  startMs?: number;
+  offlineDownloadId?: string | null;
+  preferredAudioLang?: string | null;
+  preferredSubLang?: string | null;
+}
+
 export interface NativePlayerProgressEvent {
   positionMs: number;
   durationMs: number;
@@ -182,6 +198,7 @@ export function createMirrorApi(transport: MirrorTransport) {
     openNativePlayer: (payload: OpenNativePlayerRequest) =>
       invoke<void>("plugin:mirror-player|open", { payload }),
     closeNativePlayer: () => invoke<void>("plugin:mirror-player|close"),
+    playNative: (req: PlayNativeRequest) => invoke<void>("play_native", { req }),
     getHome: (ott: Ott, forceRefresh = false) =>
       invoke<Home>("get_home", { ott, forceRefresh }),
     searchCatalog: (ott: Ott | "all", query: string) =>
