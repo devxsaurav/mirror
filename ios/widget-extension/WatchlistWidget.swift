@@ -69,7 +69,7 @@ struct WatchlistWidgetView: View {
         Spacer(minLength: 0)
       }
     }
-    .padding(14)
+    .mirrorWidgetPadding(14)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .mirrorWidgetBackground {
       MirrorTheme.background
@@ -215,6 +215,5 @@ struct WatchlistWidget: Widget {
     .configurationDisplayName("Up Next & Watchlist")
     .description("Track your active shows and bookmarked movies from your Home Screen.")
     .supportedFamilies([.systemMedium, .systemLarge])
-    .mirrorContentMarginsDisabled()
   }
 }

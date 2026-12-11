@@ -31,10 +31,12 @@ function useOtpViewportLayout(open: boolean): OtpViewportLayout {
 
     const vv = window.visualViewport;
     window.addEventListener("resize", update);
+    window.addEventListener("orientationchange", update);
     vv?.addEventListener("resize", update);
     vv?.addEventListener("scroll", update);
     return () => {
       window.removeEventListener("resize", update);
+      window.removeEventListener("orientationchange", update);
       vv?.removeEventListener("resize", update);
       vv?.removeEventListener("scroll", update);
     };
@@ -103,42 +105,44 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="ios-otp-modal-title"
-      style={{
-        top: `${viewportLayout.topPx}px`,
-        height: `${viewportLayout.heightPx}px`,
-      }}
-      className={`animate-backdrop fixed inset-x-0 z-50 bg-black/75 backdrop-blur-sm overflow-y-auto scroll-touch flex items-start justify-center pl-[calc(env(safe-area-inset-left,0px)+16px)] pr-[calc(env(safe-area-inset-right,0px)+16px)] pt-[calc(env(safe-area-inset-top,0px)+16px)] ${
-        viewportLayout.isCompact
-          ? "pb-3"
-          : "pb-[calc(env(safe-area-inset-bottom,0px)+16px)]"
-      }`}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <div className="animate-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm">
       <div
-        className={`animate-modal w-full max-w-[400px] ${
-          viewportLayout.align === "center" ? "my-auto" : "my-0"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ios-otp-modal-title"
+        style={{
+          top: `${viewportLayout.topPx}px`,
+          height: `${viewportLayout.heightPx}px`,
+        }}
+        className={`fixed inset-x-0 overflow-y-auto scroll-touch flex items-start justify-center pl-[calc(env(safe-area-inset-left,0px)+16px)] pr-[calc(env(safe-area-inset-right,0px)+16px)] pt-[calc(env(safe-area-inset-top,0px)+16px)] ${
+          viewportLayout.isCompact
+            ? "pb-3"
+            : "pb-[calc(env(safe-area-inset-bottom,0px)+16px)]"
         }`}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
       >
-        <OtpModalContent
-          titleId="ios-otp-modal-title"
-          imgUrl={imgUrl}
-          loadingImg={loadingImg}
-          code={code}
-          submitting={submitting}
-          error={error}
-          compact={viewportLayout.isCompact}
-          touchTargets
-          onCodeChange={setCode}
-          onReloadImage={() => void loadImage()}
-          onSubmit={handleSubmit}
-          onClose={onClose}
-        />
+        <div
+          className={`animate-modal w-full max-w-[400px] ${
+            viewportLayout.align === "center" ? "my-auto" : "my-0"
+          }`}
+        >
+          <OtpModalContent
+            titleId="ios-otp-modal-title"
+            imgUrl={imgUrl}
+            loadingImg={loadingImg}
+            code={code}
+            submitting={submitting}
+            error={error}
+            compact={viewportLayout.isCompact}
+            touchTargets
+            onCodeChange={setCode}
+            onReloadImage={() => void loadImage()}
+            onSubmit={handleSubmit}
+            onClose={onClose}
+          />
+        </div>
       </div>
     </div>
   );

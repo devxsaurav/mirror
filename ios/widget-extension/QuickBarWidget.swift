@@ -86,7 +86,7 @@ struct QuickBarWidgetView: View {
         )
       }
     }
-    .padding(14)
+    .mirrorWidgetPadding(14)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .mirrorWidgetBackground {
       MirrorTheme.background
@@ -146,6 +146,5 @@ struct QuickBarWidget: Widget {
     .configurationDisplayName("Quick Bar")
     .description("Jump straight to Search, Resume, Downloads, or Home.")
     .supportedFamilies([.systemMedium])
-    .mirrorContentMarginsDisabled()
   }
 }

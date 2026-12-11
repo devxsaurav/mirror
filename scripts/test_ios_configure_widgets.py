@@ -89,7 +89,15 @@ class IosConfigureWidgetsTests(unittest.TestCase):
             self.assertIn('        IPHONEOS_DEPLOYMENT_TARGET: "15.0"\n', first_output)
             self.assertIn("        PRODUCT_BUNDLE_IDENTIFIER: com.netmirror.ios.MirrorWidgets\n", first_output)
             self.assertIn("        CODE_SIGN_ENTITLEMENTS: MirrorWidgets/MirrorWidgets.entitlements\n", first_output)
+            self.assertIn("        CODE_SIGN_STYLE: Automatic\n", first_output)
             self.assertIn("        SKIP_INSTALL: YES\n", first_output)
+            self.assertIn(
+                '        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"]\n',
+                first_output,
+            )
+            widget_section = first_output.split("  MirrorWidgets:\n", 1)[1]
+            self.assertNotIn("VALID_ARCHS:", widget_section)
+            self.assertNotIn("ARCHS:", widget_section)
             self.assertIn("        DEVELOPMENT_TEAM: 0000000000\n", first_output)
             self.assertIn("      - sdk: WidgetKit.framework\n", first_output)
             self.assertIn("      - sdk: SwiftUI.framework\n", first_output)

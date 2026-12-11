@@ -47,12 +47,27 @@ struct ContinueWatchingWidgetView: View {
     Group {
       if let item = entry.item {
         populatedView(item: item)
+          .mirrorWidgetBackground {
+            ZStack {
+              backdropLayer
+              // Dark cinema scrim for guaranteed text legibility over any artwork
+              LinearGradient(
+                gradient: Gradient(stops: [
+                  .init(color: MirrorTheme.background.opacity(0.28), location: 0.0),
+                  .init(color: MirrorTheme.background.opacity(0.62), location: 0.45),
+                  .init(color: MirrorTheme.background.opacity(0.95), location: 1.0),
+                ]),
+                startPoint: .top,
+                endPoint: .bottom
+              )
+            }
+          }
       } else {
         emptyView
+          .mirrorWidgetBackground {
+            MirrorTheme.surface
+          }
       }
-    }
-    .mirrorWidgetBackground {
-      MirrorTheme.background
     }
   }
 
@@ -62,98 +77,84 @@ struct ContinueWatchingWidgetView: View {
       ? MirrorWidgetLinks.resume(ott: item.ott, titleId: item.titleId)
       : MirrorWidgetLinks.detail(ott: item.ott, titleId: item.titleId)
 
-    ZStack {
-      backdropLayer
-
-      // Dark cinema scrim for guaranteed text legibility over any artwork
-      LinearGradient(
-        gradient: Gradient(stops: [
-          .init(color: MirrorTheme.background.opacity(0.28), location: 0.0),
-          .init(color: MirrorTheme.background.opacity(0.62), location: 0.45),
-          .init(color: MirrorTheme.background.opacity(0.95), location: 1.0),
-        ]),
-        startPoint: .top,
-        endPoint: .bottom
-      )
-
-      VStack(alignment: .leading, spacing: 0) {
-        // Top metadata badges
-        HStack(spacing: 6) {
-          MirrorOttPill(ott: item.ott, compact: family == .systemSmall)
-          if item.isOffline {
-            MirrorOfflineBadge()
-          }
-          Spacer(minLength: 4)
-          if family == .systemMedium && !item.metaLabel.isEmpty {
-            Text(item.metaLabel)
-              .font(.system(size: 10, weight: .medium))
-              .foregroundColor(MirrorTheme.inkPrimary.opacity(0.84))
-              .lineLimit(1)
-          }
+    VStack(alignment: .leading, spacing: 0) {
+      // Top metadata badges
+      HStack(spacing: 6) {
+        MirrorOttPill(ott: item.ott, compact: family == .systemSmall)
+        if item.isOffline {
+          MirrorOfflineBadge()
         }
-
-        Spacer(minLength: 8)
-
-        if item.isUpNext {
-          Text("UP NEXT")
-            .font(.system(size: 9, weight: .bold))
-            .tracking(0.8)
-            .foregroundColor(MirrorTheme.background)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(MirrorTheme.amber)
-            .clipShape(Capsule())
-            .padding(.bottom, 4)
+        Spacer(minLength: 4)
+        if family == .systemMedium && !item.metaLabel.isEmpty {
+          Text(item.metaLabel)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundColor(MirrorTheme.inkPrimary.opacity(0.84))
+            .lineLimit(1)
         }
+      }
 
-        if family == .systemMedium {
-          HStack(alignment: .bottom, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-              Text(item.title)
-                .font(.system(size: 15, weight: .bold))
-                .foregroundColor(MirrorTheme.inkPrimary)
-                .lineLimit(1)
-              Text(item.subtitle)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(item.isUpNext ? MirrorTheme.amber : MirrorTheme.inkSecondary)
-                .lineLimit(1)
-            }
-            Spacer(minLength: 6)
-            Link(destination: MirrorWidgetLinks.resume(ott: item.ott, titleId: item.titleId)) {
-              HStack(spacing: 5) {
-                Image(systemName: "play.fill")
-                  .font(.system(size: 10, weight: .bold))
-                Text(item.ctaLabel)
-                  .font(.system(size: 11, weight: .bold))
-                  .lineLimit(1)
-              }
-              .foregroundColor(MirrorTheme.background)
-              .padding(.horizontal, 11)
-              .padding(.vertical, 7)
-              .background(MirrorTheme.amber)
-              .clipShape(Capsule())
-            }
-          }
-        } else {
+      Spacer(minLength: 8)
+
+      if item.isUpNext {
+        Text("UP NEXT")
+          .font(.system(size: 9, weight: .bold))
+          .tracking(0.8)
+          .foregroundColor(MirrorTheme.background)
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
+          .background(MirrorTheme.amber)
+          .clipShape(Capsule())
+          .padding(.bottom, 4)
+      }
+
+      if family == .systemMedium {
+        HStack(alignment: .bottom, spacing: 10) {
           VStack(alignment: .leading, spacing: 3) {
             Text(item.title)
-              .font(.system(size: 14, weight: .bold))
+              .font(.system(size: 15, weight: .bold))
               .foregroundColor(MirrorTheme.inkPrimary)
-              .lineLimit(2)
+              .lineLimit(1)
             Text(item.subtitle)
-              .font(.system(size: 10, weight: .medium))
+              .font(.system(size: 11, weight: .medium))
               .foregroundColor(item.isUpNext ? MirrorTheme.amber : MirrorTheme.inkSecondary)
               .lineLimit(1)
           }
+          Spacer(minLength: 6)
+          Link(destination: MirrorWidgetLinks.resume(ott: item.ott, titleId: item.titleId)) {
+            HStack(spacing: 5) {
+              Image(systemName: "play.fill")
+                .font(.system(size: 10, weight: .bold))
+              Text(item.ctaLabel)
+                .font(.system(size: 11, weight: .bold))
+                .lineLimit(1)
+            }
+            .foregroundColor(MirrorTheme.background)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(MirrorTheme.amber)
+            .clipShape(Capsule())
+          }
         }
-
-        if item.showProgress {
-          MirrorProgressBar(percent: item.progressPercent)
-            .padding(.top, 7)
+      } else {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(item.title)
+            .font(.system(size: 14, weight: .bold))
+            .foregroundColor(MirrorTheme.inkPrimary)
+            .lineLimit(2)
+          Text(item.subtitle)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundColor(item.isUpNext ? MirrorTheme.amber : MirrorTheme.inkSecondary)
+            .lineLimit(1)
         }
       }
-      .padding(family == .systemSmall ? 12 : 14)
+
+      if item.showProgress {
+        MirrorProgressBar(percent: item.progressPercent)
+          .padding(.top, 7)
+      }
     }
+    .mirrorWidgetPadding(family == .systemSmall ? 12 : 14)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     .widgetURL(tapURL)
   }
 
@@ -202,9 +203,8 @@ struct ContinueWatchingWidgetView: View {
         .foregroundColor(MirrorTheme.inkSecondary)
         .lineLimit(2)
     }
-    .padding(14)
+    .mirrorWidgetPadding(14)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    .background(MirrorTheme.surface)
     .widgetURL(MirrorWidgetLinks.tab("home"))
   }
 }
@@ -219,6 +219,5 @@ struct ContinueWatchingWidget: Widget {
     .configurationDisplayName("Continue Watching")
     .description("Resume your latest movie or jump into the next episode.")
     .supportedFamilies([.systemSmall, .systemMedium])
-    .mirrorContentMarginsDisabled()
   }
 }

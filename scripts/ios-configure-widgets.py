@@ -301,12 +301,12 @@ def _build_widget_target_block(
         f'        MARKETING_VERSION: "{marketing_version}"',
         f'        CURRENT_PROJECT_VERSION: "{build_version}"',
         f"        CODE_SIGN_ENTITLEMENTS: {WIDGET_TARGET_NAME}/{WIDGET_ENTITLEMENTS_FILENAME}",
+        "        CODE_SIGN_STYLE: Automatic",
         "        APPLICATION_EXTENSION_API_ONLY: YES",
         "        GENERATE_INFOPLIST_FILE: NO",
         "        SKIP_INSTALL: YES",
         "        ENABLE_BITCODE: NO",
-        "        ARCHS: [arm64]",
-        "        VALID_ARCHS: arm64",
+        '        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"]',
     ]
     if development_team:
         block.append(f"        DEVELOPMENT_TEAM: {development_team}")

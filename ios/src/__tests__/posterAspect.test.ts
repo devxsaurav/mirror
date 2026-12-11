@@ -6,12 +6,19 @@ describe("poster aspect ratio helpers", () => {
     expect(isPortraitPosterUrl("https://imgcdn.kim/poster/v/81234567.jpg")).toBe(true);
     expect(isPortraitPosterUrl("https://imgcdn.kim/hs/v/166/1260000123.jpg")).toBe(true);
     expect(isPortraitPosterUrl("https://imgcdn.kim/pv/v/B09ABC123.jpg")).toBe(true);
-    // Proxied URL wrapping a vertical poster URL
+    // Proxied URL wrapping a vertical poster URL (URL-encoded and base64url Mirror proxy format)
     expect(
       isPortraitPosterUrl(
         "http://127.0.0.1:41234/img?u=https%3A%2F%2Fimgcdn.kim%2Fhs%2Fv%2F166%2F99.jpg",
       ),
     ).toBe(true);
+    const toBase64Url = (value: string) =>
+      btoa(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    const portraitB64 = toBase64Url("https://imgcdn.kim/hs/v/166/99.jpg");
+    expect(isPortraitPosterUrl(`http://127.0.0.1:41234/img?u=${portraitB64}`)).toBe(true);
+
+    const landscapeB64 = toBase64Url("https://imgcdn.kim/poster/341/99.jpg");
+    expect(isPortraitPosterUrl(`http://127.0.0.1:41234/img?u=${landscapeB64}`)).toBe(false);
   });
 
   it("treats Netflix, Prime, Hotstar landscape URLs and TMDB backdrops as landscape", () => {

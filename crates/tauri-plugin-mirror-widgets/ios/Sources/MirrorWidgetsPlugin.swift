@@ -63,16 +63,16 @@ final class MirrorWidgetsPlugin: Plugin {
   private func resolveAppGroupContainerURL() -> URL? {
     var candidates: [String] = []
 
+    if let bundleId = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !bundleId.isEmpty {
+      candidates.append("group.\(bundleId)")
+    }
+
     if let configured = Bundle.main.object(forInfoDictionaryKey: "MirrorAppGroupIdentifier") as? String {
       let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
       if !trimmed.isEmpty && !trimmed.contains("$(") {
         candidates.append(trimmed)
       }
-    }
-
-    if let bundleId = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
-       !bundleId.isEmpty {
-      candidates.append("group.\(bundleId)")
     }
 
     candidates.append(Self.defaultAppGroupId)

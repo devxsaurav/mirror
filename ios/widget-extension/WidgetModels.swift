@@ -284,14 +284,15 @@ extension View {
       self.background(background())
     }
   }
-}
 
-extension WidgetConfiguration {
-  func mirrorContentMarginsDisabled() -> some WidgetConfiguration {
+  /// Applies outer widget padding on iOS 15–16 while relying on iOS 17+'s native widget
+  /// container margins so content is never double-inset.
+  @ViewBuilder
+  func mirrorWidgetPadding(_ length: CGFloat) -> some View {
     if #available(iOS 17.0, *) {
-      return self.contentMarginsDisabled()
+      self
     } else {
-      return self
+      self.padding(length)
     }
   }
 }

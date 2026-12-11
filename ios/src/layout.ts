@@ -105,6 +105,22 @@ export function computeOtpViewportLayout(
 
 const PORTRAIT_POSTER_PATH_RE = /(?:^|\/)(?:poster|hs|pv)\/v\//i;
 
+function decodeProxyUrlParam(rawParam: string): string {
+  const trimmed = rawParam.trim();
+  if (!trimmed || trimmed.includes("/") || typeof atob !== "function") return trimmed;
+  try {
+    const normalized = trimmed.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), "=");
+    const decoded = atob(padded);
+    if (decoded.startsWith("http://") || decoded.startsWith("https://") || decoded.startsWith("/")) {
+      return decoded;
+    }
+  } catch {
+    // Not valid base64url — keep original parameter.
+  }
+  return trimmed;
+}
+
 /**
  * Returns true only when a CDN poster URL explicitly uses a portrait/vertical path
  * (e.g. Netflix `/poster/v/`, Hotstar `/hs/v/166/`, Prime `/pv/v/`).
@@ -120,7 +136,7 @@ export function isPortraitPosterUrl(url: string): boolean {
   try {
     const parsed = new URL(raw);
     const proxied = parsed.searchParams.get("u");
-    candidate = proxied ?? parsed.pathname;
+    candidate = proxied ? decodeProxyUrlParam(proxied) : parsed.pathname;
   } catch {
     // Relative or template URL — test raw string directly.
   }

@@ -482,7 +482,13 @@ jobs:
           pnpm -r test
 
       - name: Run iOS Rust crate unit tests
-        run: cargo test -p tauri-plugin-mirror-player -p mirror-ios
+        run: cargo test -p tauri-plugin-mirror-player -p tauri-plugin-mirror-widgets -p mirror-ios
+
+      - name: Test iOS widget XcodeGen configuration script
+        run: python3 -m unittest scripts/test_ios_configure_widgets.py
+
+      - name: Ensure xcodegen is installed
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: Build unsigned iOS IPA
         env:
