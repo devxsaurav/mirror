@@ -81,7 +81,9 @@ pnpm --filter mirror-ios build
 
 if [ ! -d "$GEN_APPLE_DIR" ]; then
   echo "==> Generating Xcode project via 'tauri ios init --ci'..."
-  (cd "$IOS_DIR" && pnpm tauri ios init --ci)
+  # cargo-mobile2 requires a non-empty team ID during project generation even when
+  # xcodebuild builds unsigned with CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="".
+  (cd "$IOS_DIR" && APPLE_DEVELOPMENT_TEAM="${APPLE_DEVELOPMENT_TEAM:-0000000000}" pnpm tauri ios init --ci)
 fi
 
 XCODEPROJ="$(find "$GEN_APPLE_DIR" -maxdepth 1 -name '*.xcodeproj' | head -n 1)"

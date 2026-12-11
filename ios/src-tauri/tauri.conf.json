@@ -30,7 +30,6 @@
       "icons/icon.png"
     ],
     "iOS": {
-      "developmentTeam": "",
       "minimumSystemVersion": "15.0",
       "infoPlist": "Info.ios.plist",
       "frameworks": ["AVKit", "AVFoundation", "MediaPlayer"]
