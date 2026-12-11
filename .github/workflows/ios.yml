@@ -1,8 +1,8 @@
-name: Build iOS (Simulator Check)
+name: Build iOS (Simulator & Test IPA)
 
 on:
   push:
-    branches: [main]
+    branches: [main, "ios-test/**"]
     paths:
       - "ios/**"
       - "crates/**"
@@ -72,3 +72,45 @@ jobs:
 
       - name: Build Mirror iOS for Simulator (aarch64-apple-ios-sim)
         run: ./scripts/ios-build.sh --simulator
+
+  build-ios-test-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Setup Rust with iOS device target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build unsigned test IPA (aarch64-apple-ios)
+        run: ./scripts/ios-build.sh --release --output-dir ios/build
+
+      - name: Upload unsigned test IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mirror-ios-unsigned-ipa
+          path: ios/build/Mirror-unsigned.ipa
+          retention-days: 14
+          if-no-files-found: error
