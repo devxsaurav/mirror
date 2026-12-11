@@ -109,6 +109,7 @@ impl OsMediaControls {
         let apply = |controls: &Mutex<Option<MediaControls>>| {
             if let Ok(mut guard) = controls.lock() {
                 if let Some(ctrl) = guard.as_mut() {
+                    #[cfg(target_os = "macos")]
                     let _ = ctrl.set_metadata(MediaMetadata::default());
                     let _ = ctrl.set_playback(MediaPlayback::Stopped);
                 }

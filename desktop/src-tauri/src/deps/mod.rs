@@ -295,6 +295,43 @@ fn has_winget() -> bool {
     false
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub fn find_brew() -> Option<PathBuf> {
+    let path_var = std::env::var("PATH").ok();
+    let extra_dirs = macos_extra_search_dirs(dirs::home_dir().as_deref());
+    probe_binary(&["brew"], &[], path_var.as_deref(), ':', &extra_dirs, &[])
+}
+
+#[cfg(target_os = "macos")]
+fn has_brew() -> bool {
+    find_brew().is_some()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn has_brew() -> bool {
+    false
+}
+
+/// Builds a self-contained shell script opened in macOS Terminal.app to run
+/// `<brew_path> install ffmpeg` without blocking Mirror's UI thread.
+#[cfg(any(target_os = "macos", test))]
+pub fn build_macos_brew_install_script(brew_path: &Path) -> String {
+    let escaped = brew_path.to_string_lossy().replace('\'', "'\\''");
+    format!(
+        "#!/bin/sh\n\
+         echo \"Installing ffmpeg via Homebrew...\"\n\
+         '{escaped}' install ffmpeg\n\
+         status=$?\n\
+         echo \"\"\n\
+         if [ \"$status\" -eq 0 ]; then\n\
+           echo \"ffmpeg is installed. Return to Mirror and click Recheck.\"\n\
+         else\n\
+           echo \"Homebrew exited with status $status.\"\n\
+         fi\n\
+         rm -f \"$0\" 2>/dev/null || true\n"
+    )
+}
+
 pub fn inspect_dependencies() -> DependencyStatus {
     let ffmpeg = find_ffmpeg();
     let mpv = find_mpv();
@@ -305,7 +342,7 @@ pub fn inspect_dependencies() -> DependencyStatus {
         mpv_available: mpv.is_some(),
         mpv_path: mpv.map(|p| p.to_string_lossy().to_string()),
         embedded_codecs_ready: check_embedded_codecs_ready(),
-        can_auto_install_ffmpeg: cfg!(target_os = "windows"),
+        can_auto_install_ffmpeg: cfg!(target_os = "windows") || has_brew(),
         can_auto_install_mpv: cfg!(target_os = "windows") && has_winget(),
         managed_bin_dir: managed_bin_dir().to_string_lossy().to_string(),
     }
@@ -429,10 +466,42 @@ pub async fn install_ffmpeg(
     _app: &AppHandle,
     _client: &NetMirrorClient,
 ) -> Result<DependencyStatus, String> {
+    use std::os::unix::fs::PermissionsExt;
+
     if find_ffmpeg().is_some() {
         return Ok(inspect_dependencies());
     }
-    Err("Install ffmpeg with Homebrew (`brew install ffmpeg`), then click Recheck.".to_string())
+    let Some(brew_path) = find_brew() else {
+        return Err(
+            "Homebrew was not found. Install Homebrew from brew.sh, run `brew install ffmpeg`, then click Recheck."
+                .to_string(),
+        );
+    };
+
+    let script_path = std::env::temp_dir().join(format!(
+        "mirror-install-ffmpeg-{}.command",
+        std::process::id()
+    ));
+    let script = build_macos_brew_install_script(&brew_path);
+    std::fs::write(&script_path, script)
+        .map_err(|e| format!("Failed to prepare Terminal installer script: {e}"))?;
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("Failed to mark Terminal installer script executable: {e}"))?;
+
+    let status = std::process::Command::new("/usr/bin/open")
+        .args(["-a", "Terminal"])
+        .arg(&script_path)
+        .status()
+        .map_err(|e| format!("Failed to open Terminal for Homebrew install: {e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&script_path);
+        return Err(
+            "Could not launch Terminal. Run `brew install ffmpeg` manually, then click Recheck."
+                .to_string(),
+        );
+    }
+
+    Ok(inspect_dependencies())
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -654,6 +723,22 @@ mod tests {
         );
         assert!(missing.is_none());
 
+        // Homebrew binary (`brew`) is discovered from /opt/homebrew/bin under minimal PATH
+        let arm_brew = brew_arm_bin.join("brew");
+        std::fs::write(&arm_brew, b"").unwrap();
+        let found_brew = probe_binary(&["brew"], &[], Some(&minimal_path), ':', &extra_dirs, &[]);
+        assert_eq!(found_brew, Some(arm_brew));
+
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_build_macos_brew_install_script_escapes_path() {
+        let normal = build_macos_brew_install_script(Path::new("/opt/homebrew/bin/brew"));
+        assert!(normal.starts_with("#!/bin/sh\n"));
+        assert!(normal.contains("'/opt/homebrew/bin/brew' install ffmpeg"));
+
+        let quoted = build_macos_brew_install_script(Path::new("/Users/o'malley/brew"));
+        assert!(quoted.contains("'/Users/o'\\''malley/brew' install ffmpeg"));
     }
 }

@@ -7,8 +7,9 @@ use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
 pub use mirror_core::updater::{
-    build_update_http_client, check_for_updates_for, is_newer_version, sanitize_update_filename,
-    InstalledUpdate, LinuxInstallKind, UpdateDownloadProgress, UpdateInfo,
+    build_update_http_client, check_for_updates_for, check_for_updates_for_install,
+    is_newer_version, sanitize_update_filename, InstalledUpdate, LinuxInstallKind,
+    MacosInstallKind, UpdateDownloadProgress, UpdateInfo,
 };
 
 #[derive(Debug, Default)]
@@ -74,21 +75,23 @@ fn detect_linux_install_kind() -> (LinuxInstallKind, Option<PathBuf>) {
 
 pub async fn check_for_updates(current_version: &str) -> Result<UpdateInfo, String> {
     let (linux_kind, _) = detect_linux_install_kind();
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut info = check_for_updates_for(
+    #[cfg(target_os = "macos")]
+    let macos_kind = if detect_writable_macos_bundle().is_some() {
+        MacosInstallKind::WritableBundle
+    } else {
+        MacosInstallKind::ManualOnly
+    };
+    #[cfg(not(target_os = "macos"))]
+    let macos_kind = MacosInstallKind::WritableBundle;
+
+    check_for_updates_for_install(
         current_version,
         std::env::consts::OS,
         std::env::consts::ARCH,
         linux_kind,
+        macos_kind,
     )
-    .await?;
-    #[cfg(target_os = "macos")]
-    {
-        if info.can_install_in_place && detect_writable_macos_bundle().is_none() {
-            info.can_install_in_place = false;
-        }
-    }
-    Ok(info)
+    .await
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -98,6 +101,18 @@ pub struct BundleSwapPaths {
     pub target_bundle: PathBuf,
     pub staged_bundle: PathBuf,
     pub backup_bundle: PathBuf,
+}
+
+/// Returns true when the bundle path is inside macOS Gatekeeper's read-only AppTranslocation
+/// mount (`/private/var/folders/.../T/AppTranslocation/<UUID>/d/Mirror.app`).
+#[cfg(any(target_os = "macos", test))]
+pub fn is_macos_app_translocated(path: &Path) -> bool {
+    path.components().any(|c| {
+        c.as_os_str()
+            .to_str()
+            .map(|s| s.eq_ignore_ascii_case("AppTranslocation"))
+            .unwrap_or(false)
+    })
 }
 
 /// Resolves the enclosing `.app` bundle path from an executable inside
@@ -258,6 +273,14 @@ fn find_app_bundle_recursive(root: &Path) -> Option<PathBuf> {
 /// `swap.backup_bundle` if replacing the target fails.
 #[cfg(any(target_os = "macos", test))]
 pub fn swap_app_bundle_dirs(swap: &BundleSwapPaths) -> Result<(), String> {
+    swap_app_bundle_dirs_with(swap, |from, to| std::fs::rename(from, to))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn swap_app_bundle_dirs_with<F>(swap: &BundleSwapPaths, mut rename_fn: F) -> Result<(), String>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
     if !swap.staged_bundle.is_dir() {
         return Err("Staged macOS .app bundle does not exist".to_string());
     }
@@ -267,7 +290,7 @@ pub fn swap_app_bundle_dirs(swap: &BundleSwapPaths) -> Result<(), String> {
 
     let had_target = swap.target_bundle.exists();
     if had_target {
-        std::fs::rename(&swap.target_bundle, &swap.backup_bundle).map_err(|e| {
+        rename_fn(&swap.target_bundle, &swap.backup_bundle).map_err(|e| {
             format!(
                 "Failed to move existing bundle '{}' aside: {e}",
                 swap.target_bundle.display()
@@ -275,7 +298,7 @@ pub fn swap_app_bundle_dirs(swap: &BundleSwapPaths) -> Result<(), String> {
         })?;
     }
 
-    if let Err(e) = std::fs::rename(&swap.staged_bundle, &swap.target_bundle) {
+    if let Err(e) = rename_fn(&swap.staged_bundle, &swap.target_bundle) {
         if had_target {
             let _ = std::fs::rename(&swap.backup_bundle, &swap.target_bundle);
         }
@@ -296,7 +319,16 @@ pub fn swap_app_bundle_dirs(swap: &BundleSwapPaths) -> Result<(), String> {
 fn detect_writable_macos_bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let canonical = exe.canonicalize().unwrap_or(exe);
+    if is_macos_app_translocated(&canonical) {
+        return None;
+    }
     let bundle = macos_app_bundle_from_exe(&canonical)?;
+    if std::fs::metadata(&bundle)
+        .map(|m| m.permissions().readonly())
+        .unwrap_or(true)
+    {
+        return None;
+    }
     let parent = bundle.parent()?;
     if dir_is_writable(parent) {
         Some(bundle)
@@ -310,12 +342,20 @@ fn extract_macos_app_bundle(asset_path: &Path, work_dir: &Path) -> Result<PathBu
     std::fs::create_dir_all(work_dir)
         .map_err(|e| format!("Failed to create temporary extraction directory: {e}"))?;
 
-    let status = std::process::Command::new("tar")
+    let status = std::process::Command::new("/usr/bin/tar")
         .arg("-xzf")
         .arg(asset_path)
         .arg("-C")
         .arg(work_dir)
         .status()
+        .or_else(|_| {
+            std::process::Command::new("tar")
+                .arg("-xzf")
+                .arg(asset_path)
+                .arg("-C")
+                .arg(work_dir)
+                .status()
+        })
         .map_err(|e| format!("Failed to run tar: {e}"))?;
     if !status.success() {
         return Err("Failed to extract macOS release archive".to_string());
@@ -339,19 +379,28 @@ fn stage_and_replace_macos_bundle(
     }
 
     // Use `ditto` to preserve symlinks, bundle metadata, and permissions cleanly across volumes.
-    let copied = std::process::Command::new("/usr/bin/ditto")
+    let ditto_ok = std::process::Command::new("/usr/bin/ditto")
         .arg(extracted_app)
         .arg(&swap.staged_bundle)
         .status()
         .map(|s| s.success())
-        .unwrap_or(false)
-        || std::process::Command::new("cp")
-            .arg("-R")
+        .unwrap_or(false);
+
+    let copied = if ditto_ok {
+        true
+    } else {
+        // Clean any partial directory created by ditto so `cp -pR` doesn't nest Mirror.app inside it.
+        if swap.staged_bundle.exists() {
+            let _ = std::fs::remove_dir_all(&swap.staged_bundle);
+        }
+        std::process::Command::new("/bin/cp")
+            .arg("-pR")
             .arg(extracted_app)
             .arg(&swap.staged_bundle)
             .status()
             .map(|s| s.success())
-            .unwrap_or(false);
+            .unwrap_or(false)
+    };
 
     if !copied {
         let _ = std::fs::remove_dir_all(&swap.staged_bundle);
@@ -363,6 +412,11 @@ fn stage_and_replace_macos_bundle(
         .args(["-dr", "com.apple.quarantine"])
         .arg(&swap.staged_bundle)
         .status();
+
+    if let Err(e) = verify_macos_app_bundle(&swap.staged_bundle) {
+        let _ = std::fs::remove_dir_all(&swap.staged_bundle);
+        return Err(e);
+    }
 
     swap_app_bundle_dirs(&swap)
 }
@@ -635,14 +689,17 @@ pub async fn download_and_install_update(
         }
     }
 
-    file.flush()
-        .await
-        .map_err(|e| format!("Failed to flush update file: {e}"))?;
+    if let Err(e) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(format!("Failed to flush update file: {e}"));
+    }
     drop(file);
 
-    tokio::fs::rename(&part_path, &final_asset_path)
-        .await
-        .map_err(|e| format!("Failed to finalize downloaded update: {e}"))?;
+    if let Err(e) = tokio::fs::rename(&part_path, &final_asset_path).await {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(format!("Failed to finalize downloaded update: {e}"));
+    }
 
     let _ = app.emit(
         "update-download-progress",
@@ -1038,7 +1095,7 @@ pub fn restart_to_apply_update(
         std::process::Command::new("/bin/sh")
             .args([
                 "-c",
-                "pid=\"$1\"; app=\"$2\"; i=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$i\" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; open -n \"$app\"",
+                "pid=\"$1\"; app=\"$2\"; i=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$i\" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; /usr/bin/open -n \"$app\"",
                 "--",
                 &pid,
                 &app_path,
@@ -1223,6 +1280,60 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(target.join("Contents/version.txt")).unwrap(),
             "new"
+        );
+        assert!(!swap.staged_bundle.exists());
+        assert!(!swap.backup_bundle.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_is_macos_app_translocated() {
+        assert!(is_macos_app_translocated(Path::new(
+            "/private/var/folders/ab/cd/T/AppTranslocation/1234-5678/d/Mirror.app/Contents/MacOS/net-mirror-rust"
+        )));
+        assert!(!is_macos_app_translocated(Path::new(
+            "/Applications/Mirror.app/Contents/MacOS/net-mirror-rust"
+        )));
+        assert!(!is_macos_app_translocated(Path::new(
+            "/Users/alice/Applications/Mirror.app/Contents/MacOS/net-mirror-rust"
+        )));
+    }
+
+    #[test]
+    fn test_swap_app_bundle_dirs_rolls_back_on_swap_failure() {
+        let base = std::env::temp_dir().join(format!(
+            "mirror-macos-rollback-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let target = base.join("Mirror.app");
+        let swap = compute_bundle_swap_paths(&target, 77).unwrap();
+
+        std::fs::create_dir_all(target.join("Contents")).unwrap();
+        std::fs::write(target.join("Contents/version.txt"), b"old").unwrap();
+
+        std::fs::create_dir_all(swap.staged_bundle.join("Contents")).unwrap();
+        std::fs::write(swap.staged_bundle.join("Contents/version.txt"), b"new").unwrap();
+
+        let mut call_idx = 0usize;
+        let res = swap_app_bundle_dirs_with(&swap, |from, to| {
+            call_idx += 1;
+            if call_idx == 1 {
+                std::fs::rename(from, to)
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated swap failure",
+                ))
+            }
+        });
+
+        assert!(res.is_err());
+        // Original bundle must be restored intact, and staged/backup cleaned up
+        assert_eq!(
+            std::fs::read_to_string(target.join("Contents/version.txt")).unwrap(),
+            "old"
         );
         assert!(!swap.staged_bundle.exists());
         assert!(!swap.backup_bundle.exists());

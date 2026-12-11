@@ -1017,6 +1017,7 @@ fn build_macos_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::W
         .separator()
         .close_window()
         .build()?;
+    let _ = window_menu.set_as_windows_menu_for_nsapp();
 
     MenuBuilder::new(app)
         .items(&[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu])
