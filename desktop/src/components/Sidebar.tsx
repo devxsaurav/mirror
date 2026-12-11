@@ -29,6 +29,8 @@ export interface MpvLiveStatus {
 interface SidebarProps {
   active: NavTab;
   collapsed: boolean;
+  isMac?: boolean;
+  isFullscreen?: boolean;
   isOffline: boolean;
   offlineReadyCount: number;
   onRetryOnline: () => void;
@@ -53,6 +55,8 @@ const IS_MAC =
 export const Sidebar = memo(function Sidebar({
   active,
   collapsed,
+  isMac = IS_MAC,
+  isFullscreen = false,
   isOffline,
   offlineReadyCount,
   onRetryOnline,
@@ -94,14 +98,35 @@ export const Sidebar = memo(function Sidebar({
     collapsed ? "sidebar-label-closed" : "sidebar-label-open"
   }`;
 
+  const macInset = isMac && !isFullscreen;
+  const railPadX = isMac ? "px-[18px]" : "px-3";
+
   return (
     <aside
       className={`sidebar-rail ${
-        collapsed ? "w-[64px]" : "w-[216px]"
+        isMac
+          ? collapsed
+            ? "w-[76px]"
+            : "w-[224px]"
+          : collapsed
+            ? "w-[64px]"
+            : "w-[216px]"
       } shrink-0 h-full bg-[#0b0b0e] border-r border-white/[0.06] flex flex-col select-none`}
     >
-      {/* Brand header — fixed height & fixed 40px left icon anchor (12px + 40px + 12px = 64px) */}
-      <div className="h-14 px-3 flex items-center shrink-0">
+      {/* macOS overlay title bar traffic-light safe area + drag handle */}
+      {macInset && (
+        <div
+          data-tauri-drag-region
+          className="h-9 w-full shrink-0"
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Brand header — fixed height & fixed 40px left icon anchor */}
+      <div
+        data-tauri-drag-region={isMac ? true : undefined}
+        className={`h-14 ${railPadX} flex items-center shrink-0`}
+      >
         <div className="flex items-center min-w-0">
           <div className="w-10 h-10 flex items-center justify-center shrink-0">
             <MirrorLogo size={27} />
@@ -116,11 +141,11 @@ export const Sidebar = memo(function Sidebar({
       </div>
 
       {/* Quick search trigger — icon stays locked in the 40px column */}
-      <div className="px-3 mb-3.5 shrink-0">
+      <div className={`${railPadX} mb-3.5 shrink-0`}>
         <button
           type="button"
           onClick={onOpenSearch}
-          title={IS_MAC ? "Quick search (⌘K)" : "Quick search (Ctrl+K)"}
+          title={isMac ? "Quick search (⌘K)" : "Quick search (Ctrl+K)"}
           className="input-shell btn-press group w-full h-9 rounded-lg text-[#858593] hover:text-[#d4d4dc] flex items-center overflow-hidden cursor-pointer"
         >
           <span className="w-10 h-full flex items-center justify-center shrink-0">
@@ -132,14 +157,14 @@ export const Sidebar = memo(function Sidebar({
           >
             <span>Search</span>
             <kbd className="px-1 py-0.5 rounded bg-white/[0.04] font-mono-num text-[10px] text-[#858593]">
-              {IS_MAC ? "⌘K" : "Ctrl K"}
+              {isMac ? "⌘K" : "Ctrl K"}
             </kbd>
           </span>
         </button>
       </div>
 
       {/* Primary navigation — every icon stays pixel-locked during collapse/expand */}
-      <nav className="px-3 flex-1 space-y-0.5">
+      <nav className={`${railPadX} flex-1 space-y-0.5`}>
         {items.map((item) => {
           const Icon = item.icon;
           const isActive = active === item.id;
@@ -224,7 +249,7 @@ export const Sidebar = memo(function Sidebar({
       )}
 
       {/* Bottom footer — Offline pill + Settings + Collapse toggle share the exact same 40px icon column */}
-      <div className="p-3 border-t border-white/[0.06] space-y-0.5 shrink-0">
+      <div className={`${railPadX} py-3 border-t border-white/[0.06] space-y-0.5 shrink-0`}>
         {isOffline && (
           <button
             type="button"
@@ -252,8 +277,8 @@ export const Sidebar = memo(function Sidebar({
           onClick={onOpenTvRemote}
           title={
             activeTv
-              ? `${activeTv.name} (${tvReachable ? "Connected" : "Offline"}) · ${IS_MAC ? "⌘T" : "Ctrl+T"}`
-              : `TV Remote (${IS_MAC ? "⌘T" : "Ctrl+T"})`
+              ? `${activeTv.name} (${tvReachable ? "Connected" : "Offline"}) · ${isMac ? "⌘T" : "Ctrl+T"}`
+              : `TV Remote (${isMac ? "⌘T" : "Ctrl+T"})`
           }
           className={`btn-press relative w-full h-9 rounded-lg flex items-center overflow-hidden text-[13px] font-medium cursor-pointer ${
             activeTv
@@ -321,7 +346,7 @@ export const Sidebar = memo(function Sidebar({
               </span>
             ) : (
               <kbd className="font-mono-num text-[10px] text-[#858593] shrink-0">
-                {IS_MAC ? "⌘T" : "Ctrl T"}
+                {isMac ? "⌘T" : "Ctrl T"}
               </kbd>
             )}
           </span>
@@ -330,7 +355,15 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           onClick={() => onSelect("settings")}
-          title={collapsed ? "Settings" : undefined}
+          title={
+            collapsed
+              ? isMac
+                ? "Settings (⌘,)"
+                : "Settings"
+              : isMac
+                ? "Settings (⌘,)"
+                : undefined
+          }
           className={`btn-press relative w-full h-9 rounded-lg flex items-center overflow-hidden text-[13px] font-medium cursor-pointer ${
             active === "settings"
               ? "bg-white/[0.08] text-[#f4f4f6]"
@@ -372,8 +405,8 @@ export const Sidebar = memo(function Sidebar({
           onClick={onToggleCollapse}
           title={
             collapsed
-              ? `Expand sidebar (${IS_MAC ? "⌘B" : "Ctrl+B"})`
-              : `Collapse sidebar (${IS_MAC ? "⌘B" : "Ctrl+B"})`
+              ? `Expand sidebar (${isMac ? "⌘B" : "Ctrl+B"})`
+              : `Collapse sidebar (${isMac ? "⌘B" : "Ctrl+B"})`
           }
           className="btn-press w-full h-9 rounded-lg flex items-center overflow-hidden text-[12.5px] font-medium text-[#858593] hover:text-[#d4d4dc] hover:bg-white/[0.035] cursor-pointer"
         >
@@ -390,7 +423,7 @@ export const Sidebar = memo(function Sidebar({
           >
             <span>Collapse</span>
             <kbd className="font-mono-num text-[10px] text-[#858593]">
-              {IS_MAC ? "⌘B" : "Ctrl B"}
+              {isMac ? "⌘B" : "Ctrl B"}
             </kbd>
           </span>
         </button>

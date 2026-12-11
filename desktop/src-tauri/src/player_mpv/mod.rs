@@ -100,8 +100,16 @@ impl MpvManager {
         req: MpvLaunchRequest,
     ) -> Result<(), String> {
         let bin = Self::find_binary().ok_or_else(|| {
-            "mpv was not found on PATH. Install mpv or switch to the embedded player in Settings."
-                .to_string()
+            #[cfg(target_os = "macos")]
+            {
+                "mpv was not found. Install mpv via Homebrew (`brew install mpv`) or switch to the embedded player in Settings."
+                    .to_string()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                "mpv was not found on PATH. Install mpv or switch to the embedded player in Settings."
+                    .to_string()
+            }
         })?;
 
         self.stop().await;
@@ -109,7 +117,11 @@ impl MpvManager {
         let id = Uuid::new_v4().to_string();
         #[cfg(windows)]
         let ipc_path = format!(r"\\.\pipe\netmirror-mpv-{id}");
-        #[cfg(not(windows))]
+        // macOS `std::env::temp_dir()` is `/var/folders/.../T/` (~49 bytes), which combined with
+        // a full UUID can exceed macOS's 104-byte `sun_path` limit; use a short `/tmp` socket path.
+        #[cfg(target_os = "macos")]
+        let ipc_path = format!("/tmp/nm-mpv-{}.sock", &id[..12]);
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         let ipc_path = std::env::temp_dir()
             .join(format!("netmirror-mpv-{id}.sock"))
             .to_string_lossy()

@@ -1,14 +1,18 @@
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
 use tauri::{AppHandle, Emitter};
 
 pub struct OsMediaControls {
-    controls: Mutex<Option<MediaControls>>,
+    controls: Arc<Mutex<Option<MediaControls>>>,
+    #[cfg(target_os = "macos")]
+    app: AppHandle,
 }
 
 impl OsMediaControls {
     pub fn init(app: AppHandle) -> Self {
+        // Windows SMTC requires an HWND; macOS (MPNowPlayingInfoCenter/MPRemoteCommandCenter)
+        // and Linux (MPRIS D-Bus) do not use a window handle.
         #[cfg(target_os = "windows")]
         let hwnd = {
             use tauri::Manager;
@@ -53,38 +57,75 @@ impl OsMediaControls {
         };
 
         Self {
-            controls: Mutex::new(controls),
+            controls: Arc::new(Mutex::new(controls)),
+            #[cfg(target_os = "macos")]
+            app,
         }
     }
 
     pub fn update(&self, title: &str, subtitle: &str, playing: bool) {
-        if let Ok(mut guard) = self.controls.lock() {
-            if let Some(ctrl) = guard.as_mut() {
-                let _ = ctrl.set_metadata(MediaMetadata {
-                    title: Some(title),
-                    album: if subtitle.is_empty() {
-                        Some("Mirror")
+        let apply = |controls: &Mutex<Option<MediaControls>>,
+                     title: &str,
+                     subtitle: &str,
+                     playing: bool| {
+            if let Ok(mut guard) = controls.lock() {
+                if let Some(ctrl) = guard.as_mut() {
+                    let _ = ctrl.set_metadata(MediaMetadata {
+                        title: Some(title),
+                        album: if subtitle.is_empty() {
+                            Some("Mirror")
+                        } else {
+                            Some(subtitle)
+                        },
+                        artist: Some("Mirror"),
+                        ..Default::default()
+                    });
+                    let playback = if playing {
+                        MediaPlayback::Playing { progress: None }
                     } else {
-                        Some(subtitle)
-                    },
-                    artist: Some("Mirror"),
-                    ..Default::default()
-                });
-                let playback = if playing {
-                    MediaPlayback::Playing { progress: None }
-                } else {
-                    MediaPlayback::Paused { progress: None }
-                };
-                let _ = ctrl.set_playback(playback);
+                        MediaPlayback::Paused { progress: None }
+                    };
+                    let _ = ctrl.set_playback(playback);
+                }
             }
+        };
+
+        #[cfg(target_os = "macos")]
+        {
+            let controls = Arc::clone(&self.controls);
+            let title = title.to_string();
+            let subtitle = subtitle.to_string();
+            let _ = self.app.run_on_main_thread(move || {
+                apply(&controls, &title, &subtitle, playing);
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            apply(&self.controls, title, subtitle, playing);
         }
     }
 
     pub fn clear(&self) {
-        if let Ok(mut guard) = self.controls.lock() {
-            if let Some(ctrl) = guard.as_mut() {
-                let _ = ctrl.set_playback(MediaPlayback::Stopped);
+        let apply = |controls: &Mutex<Option<MediaControls>>| {
+            if let Ok(mut guard) = controls.lock() {
+                if let Some(ctrl) = guard.as_mut() {
+                    #[cfg(target_os = "macos")]
+                    let _ = ctrl.set_metadata(MediaMetadata::default());
+                    let _ = ctrl.set_playback(MediaPlayback::Stopped);
+                }
             }
+        };
+
+        #[cfg(target_os = "macos")]
+        {
+            let controls = Arc::clone(&self.controls);
+            let _ = self.app.run_on_main_thread(move || {
+                apply(&controls);
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            apply(&self.controls);
         }
     }
 }

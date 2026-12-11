@@ -971,6 +971,59 @@ async fn cast_sync_token(state: State<'_, AppState>) -> Result<(), String> {
     state.cast.sync_token_to_tv().await
 }
 
+#[cfg(target_os = "macos")]
+fn build_macos_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{AboutMetadataBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+
+    let about_meta = AboutMetadataBuilder::new()
+        .name(Some("Mirror"))
+        .version(Some(env!("CARGO_PKG_VERSION")))
+        .build();
+    let settings_item = MenuItemBuilder::with_id("open-settings", "Settings…")
+        .accelerator("CmdOrCtrl+,")
+        .build(app)?;
+
+    let app_menu = SubmenuBuilder::new(app, "Mirror")
+        .about(Some(about_meta))
+        .separator()
+        .item(&settings_item)
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+
+    let file_menu = SubmenuBuilder::new(app, "File").close_window().build()?;
+
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+
+    let view_menu = SubmenuBuilder::new(app, "View").fullscreen().build()?;
+
+    let window_menu = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .maximize()
+        .separator()
+        .close_window()
+        .build()?;
+    let _ = window_menu.set_as_windows_menu_for_nsapp();
+
+    MenuBuilder::new(app)
+        .items(&[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu])
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -980,123 +1033,154 @@ pub fn run() {
         )
         .init();
 
-    tauri::Builder::default()
-        .setup(|app| {
-            let data_dir = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("netmirror-desktop"));
-            let cache_dir = app
-                .path()
-                .app_cache_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("netmirror-cache"));
-            let default_download_dir = app
-                .path()
-                .video_dir()
-                .ok()
-                .or_else(|| app.path().download_dir().ok())
-                .unwrap_or_else(|| data_dir.clone())
-                .join("Mirror");
+    let builder = tauri::Builder::default().setup(|app| {
+        #[cfg(target_os = "macos")]
+        {
+            let menu = build_macos_menu(app.handle())?;
+            app.set_menu(menu)?;
+        }
+        let data_dir = app
+            .path()
+            .app_data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("netmirror-desktop"));
+        let cache_dir = app
+            .path()
+            .app_cache_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("netmirror-cache"));
+        let default_download_dir = app
+            .path()
+            .video_dir()
+            .ok()
+            .or_else(|| app.path().download_dir().ok())
+            .unwrap_or_else(|| data_dir.clone())
+            .join("Mirror");
 
-            let db = Arc::new(
-                AppDb::open(&data_dir.join("netmirror.db"))
-                    .expect("failed to open sqlite database")
-                    .with_default_download_dir(default_download_dir.to_string_lossy().to_string()),
+        let db = Arc::new(
+            AppDb::open(&data_dir.join("netmirror.db"))
+                .expect("failed to open sqlite database")
+                .with_default_download_dir(default_download_dir.to_string_lossy().to_string()),
+        );
+        let initial_api_cfg = db.get_settings().map(|s| s.api_config).unwrap_or_default();
+        let client = Arc::new(NetMirrorClient::with_api_config(initial_api_cfg));
+        let images = Arc::new(ImageCache::new(
+            cache_dir.join("images"),
+            client.stream_client().clone(),
+        ));
+
+        let mut proxy_cfg = ProxyConfig::default().with_allowed_origins([
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ]);
+        if let Ok(dev_host) = std::env::var("TAURI_DEV_HOST") {
+            proxy_cfg = proxy_cfg.with_dev_host(&dev_host);
+        }
+
+        let event_sink: Arc<dyn EventSink> = Arc::new(TauriEventSink::new(app.handle().clone()));
+        let recommender = Arc::new(Recommender::new(
+            Arc::clone(&client),
+            Arc::clone(&db),
+            &data_dir,
+        ));
+
+        let (proxy, cast) = tauri::async_runtime::block_on(async {
+            let proxy = start_proxy_server_with_config(
+                Arc::clone(&client),
+                Arc::clone(&db),
+                Arc::clone(&images),
+                proxy_cfg,
+            )
+            .await
+            .expect("failed to start local proxy server");
+
+            let cast = DesktopCastManager::new(
+                Arc::clone(&db),
+                Some(Arc::clone(&event_sink)),
+                Some(Arc::clone(&recommender)),
+                Arc::new(DesktopDeviceNameProvider),
             );
-            let initial_api_cfg = db.get_settings().map(|s| s.api_config).unwrap_or_default();
-            let client = Arc::new(NetMirrorClient::with_api_config(initial_api_cfg));
-            let images = Arc::new(ImageCache::new(
-                cache_dir.join("images"),
-                client.stream_client().clone(),
-            ));
+            (proxy, cast)
+        });
 
-            let mut proxy_cfg = ProxyConfig::default().with_allowed_origins([
-                "tauri://localhost",
-                "http://tauri.localhost",
-                "https://tauri.localhost",
-            ]);
-            if let Ok(dev_host) = std::env::var("TAURI_DEV_HOST") {
-                proxy_cfg = proxy_cfg.with_dev_host(&dev_host);
+        #[cfg(desktop)]
+        let remuxer: Arc<dyn Remuxer> = Arc::new(FfmpegRemuxer);
+        #[cfg(not(desktop))]
+        let remuxer: Arc<dyn Remuxer> = Arc::new(mirror_core::downloader::NoRemuxHlsRemuxer);
+
+        let downloader = Arc::new(DownloadManager::new(
+            Arc::clone(&db),
+            Arc::clone(&client),
+            proxy.clone(),
+            remuxer,
+            Arc::clone(&event_sink),
+        ));
+
+        #[cfg(desktop)]
+        let mpv = Arc::new(MpvManager::new());
+        #[cfg(desktop)]
+        let media_controls = Arc::new(OsMediaControls::init(app.handle().clone()));
+
+        // Warm image cache stats & prune expired SQLite cache rows off the startup critical path
+        let images_warm = Arc::clone(&images);
+        let db_prune = Arc::clone(&db);
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = images_warm.stats();
+            let _ = db_prune.prune_expired_catalog_cache();
+        });
+
+        // Watch live desktop theme & Liquid Glass state on Linux (no-op on Windows/macOS)
+        theme::spawn_theme_watcher(app.handle().clone());
+
+        let pending_update = Arc::new(updater::PendingUpdateState::default());
+
+        app.manage(AppState {
+            client,
+            db,
+            images,
+            proxy,
+            #[cfg(desktop)]
+            mpv,
+            downloader,
+            #[cfg(desktop)]
+            media_controls,
+            recommender,
+            pending_update,
+            cast,
+            event_sink,
+            prefetch_inflight: Arc::new(Mutex::new(HashSet::new())),
+            up_next_inflight: Arc::new(Mutex::new(HashSet::new())),
+        });
+
+        Ok(())
+    });
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .on_menu_event(|app, event| {
+            use tauri::Emitter;
+            if event.id() == "open-settings" {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.unminimize();
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+                let _ = app.emit("open-settings", ());
             }
-
-            let event_sink: Arc<dyn EventSink> =
-                Arc::new(TauriEventSink::new(app.handle().clone()));
-            let recommender = Arc::new(Recommender::new(
-                Arc::clone(&client),
-                Arc::clone(&db),
-                &data_dir,
-            ));
-
-            let (proxy, cast) = tauri::async_runtime::block_on(async {
-                let proxy = start_proxy_server_with_config(
-                    Arc::clone(&client),
-                    Arc::clone(&db),
-                    Arc::clone(&images),
-                    proxy_cfg,
-                )
-                .await
-                .expect("failed to start local proxy server");
-
-                let cast = DesktopCastManager::new(
-                    Arc::clone(&db),
-                    Some(Arc::clone(&event_sink)),
-                    Some(Arc::clone(&recommender)),
-                    Arc::new(DesktopDeviceNameProvider),
-                );
-                (proxy, cast)
-            });
-
-            #[cfg(desktop)]
-            let remuxer: Arc<dyn Remuxer> = Arc::new(FfmpegRemuxer);
-            #[cfg(not(desktop))]
-            let remuxer: Arc<dyn Remuxer> = Arc::new(mirror_core::downloader::NoRemuxHlsRemuxer);
-
-            let downloader = Arc::new(DownloadManager::new(
-                Arc::clone(&db),
-                Arc::clone(&client),
-                proxy.clone(),
-                remuxer,
-                Arc::clone(&event_sink),
-            ));
-
-            #[cfg(desktop)]
-            let mpv = Arc::new(MpvManager::new());
-            #[cfg(desktop)]
-            let media_controls = Arc::new(OsMediaControls::init(app.handle().clone()));
-
-            // Warm image cache stats & prune expired SQLite cache rows off the startup critical path
-            let images_warm = Arc::clone(&images);
-            let db_prune = Arc::clone(&db);
-            tauri::async_runtime::spawn_blocking(move || {
-                let _ = images_warm.stats();
-                let _ = db_prune.prune_expired_catalog_cache();
-            });
-
-            // Watch live desktop theme & Liquid Glass state on Linux (no-op on Windows/macOS)
-            theme::spawn_theme_watcher(app.handle().clone());
-
-            let pending_update = Arc::new(updater::PendingUpdateState::default());
-
-            app.manage(AppState {
-                client,
-                db,
-                images,
-                proxy,
-                #[cfg(desktop)]
-                mpv,
-                downloader,
-                #[cfg(desktop)]
-                media_controls,
-                recommender,
-                pending_update,
-                cast,
-                event_sink,
-                prefetch_inflight: Arc::new(Mutex::new(HashSet::new())),
-                up_next_inflight: Arc::new(Mutex::new(HashSet::new())),
-            });
-
-            Ok(())
         })
+        .on_window_event(|window, event| {
+            use tauri::Emitter;
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    // Standard macOS behavior: Cmd+W / close button hides the window
+                    // while keeping the app alive in the Dock for instant reopen.
+                    api.prevent_close();
+                    let _ = window.emit("window-hidden", ());
+                    let _ = window.hide();
+                }
+            }
+        });
+
+    builder
         .invoke_handler(tauri::generate_handler![
             get_bootstrap,
             get_home,
@@ -1174,6 +1258,21 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building NetMirror desktop application")
         .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = &event
+            {
+                if !has_visible_windows {
+                    if let Some(win) = app_handle.get_webview_window("main") {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                }
+            }
+
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     state.cast.flush_active_progress();

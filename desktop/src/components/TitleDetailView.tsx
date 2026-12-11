@@ -39,6 +39,10 @@ import { DetailFacts, GenrePills, MediaImage, OttBadge, Select } from "@mirror/u
 import { isCastStatusActive } from "./CastMiniBar";
 import { MoreLikeThisSection } from "./MoreLikeThisSection";
 
+const IS_MAC =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
 function pickInitialSeasonId(
   seasons: Season[],
   progress: Record<string, WatchProgress>,
@@ -642,7 +646,10 @@ export function TitleDetailView({
         <div className="absolute inset-0 bg-gradient-to-r from-[#08080a] via-[#08080a]/80 to-[#08080a]/20" />
         <div className="absolute inset-0 bg-gradient-to-t from-[#08080a] via-[#08080a]/30 to-[#08080a]/45" />
 
-        <div className="relative z-10 px-8 pt-5">
+        <div
+          data-tauri-drag-region={IS_MAC ? true : undefined}
+          className="relative z-10 px-8 pt-5"
+        >
           <button
             type="button"
             onClick={onBack}

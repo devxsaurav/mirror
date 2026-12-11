@@ -32,6 +32,7 @@ import {
   useDesktopEvents,
   useDesktopShortcuts,
   useOsMediaMirror,
+  useWindowFullscreen,
   useWindowZoom,
   writeSavedSidebarCollapsed,
 } from "./hooks/useDesktopShell";
@@ -170,8 +171,23 @@ export function App() {
     };
   }, []);
 
+  const isMac =
+    boot?.dependencies.platform === "macos" ||
+    (!boot &&
+      typeof navigator !== "undefined" &&
+      /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent));
+  const isWindowFullscreen = useWindowFullscreen(isMac);
+
+  const handleOpenSettingsTab = useCallback(() => {
+    setSearchOpen(false);
+    useCastStore.getState().closeCastDrawer();
+    setActivePlayback(null);
+    closeDetail();
+    setNav("settings");
+  }, [closeDetail]);
+
   const { zoom, applyZoom } = useWindowZoom(showToast);
-  useDesktopEvents(showToast, setMpvStatus);
+  useDesktopEvents(showToast, setMpvStatus, handleOpenSettingsTab);
   useOsMediaMirror(Boolean(activePlayback), castSnapshot);
 
   const refreshLibraryAndDownloads = useCallback(async () => {
@@ -339,6 +355,7 @@ export function App() {
       else store.openCastDrawer(null);
     },
     onToggleSidebar: handleToggleSidebar,
+    onOpenSettings: handleOpenSettingsTab,
     onSelectOtt: setOtt,
     onCloseDetail: closeDetail,
     onSetNav: setNav,
@@ -643,16 +660,23 @@ export function App() {
   }, [showToast]);
 
   const handleInstallFfmpeg = useCallback(async () => {
-    useSettingsStore
-      .getState()
-      .setDepProgress({ tool: "ffmpeg", stage: "Preparing…", progress: 2 });
+    const mac = boot?.dependencies.platform === "macos";
+    if (!mac) {
+      useSettingsStore
+        .getState()
+        .setDepProgress({ tool: "ffmpeg", stage: "Preparing…", progress: 2 });
+    }
     try {
-      await useSettingsStore.getState().installFfmpeg();
-      showToast("ffmpeg installed — offline downloads are ready");
+      const next = await useSettingsStore.getState().installFfmpeg();
+      if (next.ffmpegAvailable) {
+        showToast("ffmpeg installed — offline downloads are ready");
+      } else if (next.platform === "macos") {
+        showToast("Opened Terminal to run brew install ffmpeg — click Recheck when done");
+      }
     } catch (e) {
       showToast(String(e));
     }
-  }, [showToast]);
+  }, [boot?.dependencies.platform, showToast]);
 
   const handleInstallMpv = useCallback(async () => {
     useSettingsStore
@@ -933,6 +957,8 @@ export function App() {
       <Sidebar
         active={nav}
         collapsed={sidebarCollapsed}
+        isMac={isMac}
+        isFullscreen={isWindowFullscreen}
         isOffline={isOffline}
         offlineReadyCount={offlineReadyCount}
         onRetryOnline={handleRetryOnline}
@@ -1054,8 +1080,11 @@ export function App() {
                 proxyBaseUrl={proxyBaseUrl}
                 ffmpegAvailable={boot?.ffmpegAvailable ?? false}
                 canAutoInstallFfmpeg={boot?.dependencies.canAutoInstallFfmpeg ?? false}
+                platform={boot?.dependencies.platform}
                 depProgress={depProgress}
                 onInstallFfmpeg={handleInstallFfmpeg}
+                onRecheckDeps={handleRecheckDeps}
+                onToast={showToast}
                 isOffline={isOffline}
                 checkingOnline={checkingOnline}
                 onRetryOnline={() => recheckConnectivity(false)}

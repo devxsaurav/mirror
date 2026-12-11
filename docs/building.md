@@ -43,6 +43,18 @@ Optional runtime tools on `PATH`:
 - PowerShell 7 (`pwsh`) if using `pnpm tauri:build:win` to bundle static `ffmpeg.exe`
 - Optional: `mpv` on `PATH` for the external `mpv` playback engine
 
+#### macOS System Dependencies
+
+- macOS 11 (Big Sur) or later
+- Xcode Command Line Tools (`xcode-select --install`)
+- Both Apple Silicon and Intel Rust targets for universal bundles:
+  ```bash
+  rustup target add aarch64-apple-darwin x86_64-apple-darwin
+  ```
+- Optional runtime tools via Homebrew (detected from `/opt/homebrew/bin`, `/usr/local/bin`, `/Applications/mpv.app`, and `PATH`):
+  - `brew install ffmpeg` — required for offline MP4 downloads
+  - `brew install mpv` — optional external hardware-accelerated player
+
 ### Development
 
 Run all dependency installation and workspace checks from the **repository root**:
@@ -84,6 +96,14 @@ pnpm --filter net-mirror-rust tauri:build:win
 ```
 
 `pnpm --filter net-mirror-rust tauri:build:win` downloads the official static `ffmpeg.exe` into `desktop/src-tauri/bin/ffmpeg.exe` (gitignored) and builds with `desktop/src-tauri/tauri.windows.bundle.json`.
+
+**macOS (Universal DMG & `.app`, ad-hoc signed):**
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+pnpm --filter net-mirror-rust tauri build --target universal-apple-darwin
+```
+
+Tauri automatically merges `desktop/src-tauri/tauri.macos.conf.json` (minimum macOS 11.0, ad-hoc signing identity `"-"`, `Entitlements.plist`, `Info.plist`, and overlay title bar). First launch on another Mac requires right-click → **Open** (or `xattr -dr com.apple.quarantine /Applications/Mirror.app`).
 
 ---
 
@@ -142,7 +162,7 @@ cd android-app
 ## CI & Automated GitHub Releases
 
 GitHub Actions workflows in [`.github/workflows/`](../.github/workflows/) automatically test, build, and publish releases:
-- [`desktop.yml`](../.github/workflows/desktop.yml) — Workspace Rust & TypeScript checks (`cargo test --workspace`, `pnpm -r typecheck`, `pnpm -r test`) + Linux & Windows Tauri bundles on changes under `desktop/`, `crates/`, or `packages/`
+- [`desktop.yml`](../.github/workflows/desktop.yml) — Workspace Rust & TypeScript checks (`cargo test --workspace`, `pnpm -r typecheck`, `pnpm -r test`), macOS `aarch64-apple-darwin` compilation check, and Linux & Windows Tauri bundles on changes under `desktop/`, `crates/`, or `packages/`
 - [`android.yml`](../.github/workflows/android.yml) — Gradle unit tests + debug APKs on changes under `android-app/`
 - [`release.yml`](../.github/workflows/release.yml) — Tag-routed release pipeline that builds only the targeted client(s), computes `SHA256SUMS.txt`, publishes the GitHub Release, and updates the per-client `updates.json` manifest on the `releases-meta` branch.
 
@@ -152,7 +172,7 @@ Clients version and release independently using scoped Git tags (LAN casting neg
 
 | Tag Pattern | Clients Built | GitHub "Latest" |
 | :--- | :--- | :--- |
-| `desktop-vX.Y.Z` | Desktop (Linux & Windows) | No (`make_latest: false`) |
+| `desktop-vX.Y.Z` | Desktop (Linux, Windows & macOS) | No (`make_latest: false`) |
 | `android-vX.Y.Z` | Android Mobile (`:app`) | No (`make_latest: false`) |
 | `tv-vX.Y.Z` | Android TV (`:app-tv`) | No (`make_latest: false`) |
 | `vX.Y.Z` | All 3 clients (unified release) | Yes (`make_latest: true`) |
