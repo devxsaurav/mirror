@@ -59,15 +59,35 @@ impl Default for ApiConfig {
 }
 
 impl ApiConfig {
-    /// Trims whitespace, falls back to compiled defaults for blank fields,
-    /// and ensures `base_url` ends with a trailing `/`.
+    /// Trims whitespace, validates URLs and headers, falls back to compiled defaults
+    /// for blank/invalid fields, strips query/fragment from `base_url`, and ensures
+    /// `base_url` ends with a trailing `/`.
     pub fn normalized(&self) -> Self {
-        let mut base_url = self.base_url.trim().to_string();
-        if base_url.is_empty() {
-            base_url = DEFAULT_BASE_URL.to_string();
-        } else if !base_url.ends_with('/') {
-            base_url.push('/');
-        }
+        let base_url = {
+            let trimmed = self.base_url.trim();
+            let has_triple_slash = trimmed.to_ascii_lowercase().starts_with("http:///")
+                || trimmed.to_ascii_lowercase().starts_with("https:///");
+            if has_triple_slash {
+                DEFAULT_BASE_URL.to_string()
+            } else {
+                Url::parse(trimmed)
+                    .ok()
+                    .filter(|u| {
+                        matches!(u.scheme(), "http" | "https")
+                            && u.host_str().is_some_and(|h| !h.is_empty())
+                    })
+                    .map(|mut u| {
+                        u.set_query(None);
+                        u.set_fragment(None);
+                        let mut s = u.to_string();
+                        if !s.ends_with('/') {
+                            s.push('/');
+                        }
+                        s
+                    })
+                    .unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
+            }
+        };
         let requested_with = {
             let v = self.requested_with.trim();
             if v.is_empty() {
@@ -86,7 +106,7 @@ impl ApiConfig {
         };
         let stream_referer = {
             let v = self.stream_referer.trim();
-            if v.is_empty() {
+            if v.is_empty() || HeaderValue::from_str(v).is_err() {
                 STREAM_REFERER.to_string()
             } else {
                 v.to_string()
@@ -782,5 +802,42 @@ mod tests {
         client.update_api_config(cfg.clone());
         assert_eq!(client.api_config(), cfg);
         assert_eq!(client.stream_referer(), "https://ref.example.com");
+    }
+
+    #[test]
+    fn test_api_config_normalized_rejects_invalid_urls_and_headers() {
+        // Strips query/fragment and ensures trailing slash
+        let with_qf = ApiConfig {
+            base_url: "https://mirror.example.com/api?foo=1#frag".into(),
+            stream_referer: "https://ref.example.com".into(),
+            ..ApiConfig::default()
+        }
+        .normalized();
+        assert_eq!(with_qf.base_url, "https://mirror.example.com/api/");
+        assert_eq!(with_qf.stream_referer, "https://ref.example.com");
+
+        // Rejects non-http(s) schemes, malformed URLs, missing host, and invalid header values
+        for bad_url in [
+            "ftp://mirror.example.com/api",
+            "javascript:alert(1)",
+            "not a url",
+            "http:///no-host",
+            "https:///no-host",
+            "   ",
+        ] {
+            let cfg = ApiConfig {
+                base_url: bad_url.into(),
+                ..ApiConfig::default()
+            }
+            .normalized();
+            assert_eq!(cfg.base_url, DEFAULT_BASE_URL, "bad_url={bad_url}");
+        }
+
+        let bad_ref = ApiConfig {
+            stream_referer: "https://evil.example\r\nX-Injected: 1".into(),
+            ..ApiConfig::default()
+        }
+        .normalized();
+        assert_eq!(bad_ref.stream_referer, STREAM_REFERER);
     }
 }

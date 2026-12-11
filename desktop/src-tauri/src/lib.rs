@@ -173,6 +173,11 @@ fn build_token_status(db: &AppDb) -> TokenStatus {
 }
 
 #[tauri::command]
+fn platform_capabilities() -> mirror_core::capabilities::PlatformCapabilities {
+    mirror_core::capabilities::PlatformCapabilities::desktop()
+}
+
+#[tauri::command]
 async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapInfo, String> {
     let settings = state.db.get_settings().map_err(|e| e.to_string())?;
     let images = Arc::clone(&state.images);
@@ -814,14 +819,9 @@ async fn download_app_update(
     latest_version: String,
     download_url: String,
     file_name: String,
+    expected_sha256: Option<String>,
 ) -> Result<updater::InstalledUpdate, String> {
-    let base_dir = app
-        .path()
-        .app_cache_dir()
-        .ok()
-        .or_else(|| app.path().download_dir().ok())
-        .unwrap_or_else(std::env::temp_dir)
-        .join("updates");
+    let base_dir = updater::resolve_updates_dir(&app);
     updater::download_and_install_update(
         &app,
         &state.pending_update,
@@ -829,6 +829,7 @@ async fn download_app_update(
         &latest_version,
         &download_url,
         &file_name,
+        expected_sha256.as_deref(),
         base_dir,
     )
     .await
@@ -840,8 +841,66 @@ async fn restart_app_for_update(app: AppHandle, state: State<'_, AppState>) -> R
 }
 
 #[tauri::command]
-async fn open_downloaded_update(file_path: String, open_folder: bool) -> Result<(), String> {
-    updater::open_downloaded_update(&file_path, open_folder)
+async fn open_downloaded_update(
+    app: AppHandle,
+    file_path: String,
+    open_folder: bool,
+) -> Result<(), String> {
+    let updates_dir = updater::resolve_updates_dir(&app);
+    updater::open_downloaded_update(&updates_dir, &file_path, open_folder)
+}
+
+pub fn validate_external_https_url(raw: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|e| format!("Invalid external URL: {e}"))?;
+    if !parsed.scheme().eq_ignore_ascii_case("https") {
+        return Err("Only https:// external URLs are allowed".to_string());
+    }
+    if parsed.host_str().is_none() {
+        return Err("External URL is missing a host".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Refusing external URL containing embedded credentials".to_string());
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+async fn open_external_url(url: String) -> Result<(), String> {
+    let parsed = validate_external_https_url(&url)?;
+    let target = parsed.as_str();
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", target])
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = target;
+        Err("Opening external URLs is not supported on this platform".to_string())
+    }
 }
 
 #[tauri::command]
@@ -1182,6 +1241,7 @@ pub fn run() {
 
     builder
         .invoke_handler(tauri::generate_handler![
+            platform_capabilities,
             get_bootstrap,
             get_home,
             search_catalog,
@@ -1236,6 +1296,7 @@ pub fn run() {
             download_app_update,
             restart_app_for_update,
             open_downloaded_update,
+            open_external_url,
             cast_get_state,
             cast_start_discovery,
             cast_stop_discovery,
@@ -1283,4 +1344,21 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_external_https_url() {
+        assert!(validate_external_https_url(
+            "https://github.com/devxsaurav/mirror/releases/tag/v0.3.4"
+        )
+        .is_ok());
+        assert!(validate_external_https_url("http://github.com/devxsaurav/mirror").is_err());
+        assert!(validate_external_https_url("file:///etc/passwd").is_err());
+        assert!(validate_external_https_url("javascript:alert(1)").is_err());
+        assert!(validate_external_https_url("https://user:pass@github.com/").is_err());
+    }
 }

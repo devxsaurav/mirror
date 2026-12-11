@@ -124,7 +124,7 @@ export const Sidebar = memo(function Sidebar({
 
       {/* Brand header — fixed height & fixed 40px left icon anchor */}
       <div
-        data-tauri-drag-region={isMac ? true : undefined}
+        data-tauri-drag-region={macInset ? true : undefined}
         className={`h-14 ${railPadX} flex items-center shrink-0`}
       >
         <div className="flex items-center min-w-0">
@@ -145,6 +145,7 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           onClick={onOpenSearch}
+          aria-label="Quick search"
           title={isMac ? "Quick search (⌘K)" : "Quick search (Ctrl+K)"}
           className="input-shell btn-press group w-full h-9 rounded-lg text-[#858593] hover:text-[#d4d4dc] flex items-center overflow-hidden cursor-pointer"
         >
@@ -173,6 +174,8 @@ export const Sidebar = memo(function Sidebar({
               key={item.id}
               type="button"
               onClick={() => onSelect(item.id)}
+              aria-label={item.label}
+              aria-current={isActive ? "page" : undefined}
               title={collapsed ? item.label : undefined}
               className={`btn-press relative w-full h-9 rounded-lg flex items-center overflow-hidden text-[13px] font-medium cursor-pointer ${
                 isActive
@@ -254,6 +257,7 @@ export const Sidebar = memo(function Sidebar({
           <button
             type="button"
             onClick={onRetryOnline}
+            aria-label="Offline — retry connection"
             title="Offline — click to retry connection"
             className="btn-press w-full h-9 rounded-lg flex items-center overflow-hidden text-[12.5px] font-medium bg-amber-500/10 hover:bg-amber-500/18 text-amber-200 cursor-pointer mb-1"
           >
@@ -275,6 +279,11 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           onClick={onOpenTvRemote}
+          aria-label={
+            activeTv
+              ? `TV Remote: ${activeTv.name} (${tvReachable ? "Connected" : "Offline"})`
+              : "TV Remote"
+          }
           title={
             activeTv
               ? `${activeTv.name} (${tvReachable ? "Connected" : "Offline"}) · ${isMac ? "⌘T" : "Ctrl+T"}`
@@ -355,6 +364,8 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           onClick={() => onSelect("settings")}
+          aria-label="Settings"
+          aria-current={active === "settings" ? "page" : undefined}
           title={
             collapsed
               ? isMac
@@ -403,6 +414,7 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           onClick={onToggleCollapse}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           title={
             collapsed
               ? `Expand sidebar (${isMac ? "⌘B" : "Ctrl+B"})`

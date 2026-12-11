@@ -346,17 +346,23 @@ export function useDesktopShortcuts(params: {
     onSetNav,
   } = params;
 
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const wheelDeltaAccumRef = useRef(0);
+  const lastWheelEventAtRef = useRef(0);
+  const lastWheelZoomAtRef = useRef(0);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey) {
         if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") {
           e.preventDefault();
-          applyZoom(zoom + 0.1);
+          applyZoom(zoomRef.current + 0.1);
           return;
         }
         if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") {
           e.preventDefault();
-          applyZoom(zoom - 0.1);
+          applyZoom(zoomRef.current - 0.1);
           return;
         }
         if (e.key === "0" || e.code === "Numpad0") {
@@ -364,22 +370,22 @@ export function useDesktopShortcuts(params: {
           applyZoom(1);
           return;
         }
-        if (!activePlaybackOpen && e.key.toLowerCase() === "k") {
+        if (!activePlaybackOpen && !otpOpen && e.key.toLowerCase() === "k") {
           e.preventDefault();
           onToggleSearch();
           return;
         }
-        if (!activePlaybackOpen && e.key.toLowerCase() === "t") {
+        if ((!activePlaybackOpen || castDrawerOpen) && !otpOpen && e.key.toLowerCase() === "t") {
           e.preventDefault();
           onToggleCastDrawer();
           return;
         }
-        if (!activePlaybackOpen && e.key.toLowerCase() === "b") {
+        if (!activePlaybackOpen && !otpOpen && e.key.toLowerCase() === "b") {
           e.preventDefault();
           onToggleSidebar();
           return;
         }
-        if (e.key === "," && onOpenSettings) {
+        if (!otpOpen && e.key === "," && onOpenSettings) {
           e.preventDefault();
           onOpenSettings();
           return;
@@ -416,9 +422,36 @@ export function useDesktopShortcuts(params: {
     };
 
     const onWheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        applyZoom(zoom + (e.deltaY < 0 ? 0.1 : -0.1));
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const rawDelta =
+        e.deltaMode === 1
+          ? e.deltaY * 32
+          : e.deltaMode === 2
+            ? e.deltaY * 240
+            : e.deltaY;
+      if (rawDelta === 0) return;
+
+      const now = Date.now();
+      if (
+        now - lastWheelEventAtRef.current > 350 ||
+        (wheelDeltaAccumRef.current !== 0 &&
+          Math.sign(wheelDeltaAccumRef.current) !== Math.sign(rawDelta))
+      ) {
+        wheelDeltaAccumRef.current = 0;
+      }
+      lastWheelEventAtRef.current = now;
+      wheelDeltaAccumRef.current += rawDelta;
+
+      const STEP_THRESHOLD = 40;
+      if (
+        Math.abs(wheelDeltaAccumRef.current) >= STEP_THRESHOLD &&
+        now - lastWheelZoomAtRef.current >= 80
+      ) {
+        const dir = wheelDeltaAccumRef.current < 0 ? 1 : -1;
+        wheelDeltaAccumRef.current = 0;
+        lastWheelZoomAtRef.current = now;
+        applyZoom(zoomRef.current + dir * 0.1);
       }
     };
 
@@ -434,7 +467,6 @@ export function useDesktopShortcuts(params: {
     searchOpen,
     otpOpen,
     hasDetailTarget,
-    zoom,
     applyZoom,
     onToggleSearch,
     onOpenSearch,

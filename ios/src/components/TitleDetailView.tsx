@@ -82,6 +82,7 @@ export function TitleDetailView({
   const [error, setError] = useState<string | null>(null);
   const [inWatchlist, setInWatchlist] = useState(false);
   const [seriesCta, setSeriesCta] = useState<SeriesPrimaryCta | null>(null);
+  const [backdropFailed, setBackdropFailed] = useState(false);
   const seasonReqRef = useRef(0);
 
   const downloadsEnabled = canStartDownloads(capabilities, false);
@@ -98,10 +99,18 @@ export function TitleDetailView({
 
   useEffect(() => {
     let cancelled = false;
+    seasonReqRef.current += 1;
     setLoading(true);
     setError(null);
     setBundle(null);
     setSeriesCta(null);
+    setEpisodes([]);
+    setSelectedSeasonId("");
+    setNextPage(null);
+    setProgressMap({});
+    setLoadingSeason(false);
+    setInWatchlist(false);
+    setBackdropFailed(false);
 
     api
       .getTitle(ott, titleId)
@@ -122,15 +131,18 @@ export function TitleDetailView({
             setEpisodes(res.detail.episodes.items);
             setNextPage(res.detail.episodes.nextPage);
           } else if (initSeasonId) {
+            const initReqId = ++seasonReqRef.current;
             setLoadingSeason(true);
             try {
               const page = await api.getSeason(ott, initSeasonId, 1);
-              if (!cancelled) {
+              if (!cancelled && seasonReqRef.current === initReqId) {
                 setEpisodes(page.items);
                 setNextPage(page.nextPage);
               }
             } finally {
-              if (!cancelled) setLoadingSeason(false);
+              if (!cancelled && seasonReqRef.current === initReqId) {
+                setLoadingSeason(false);
+              }
             }
           }
         } else {
@@ -148,6 +160,7 @@ export function TitleDetailView({
 
     return () => {
       cancelled = true;
+      seasonReqRef.current += 1;
     };
   }, [ott, titleId]);
 
@@ -199,6 +212,8 @@ export function TitleDetailView({
 
   const handleSelectSeason = async (seasonId: string) => {
     setSelectedSeasonId(seasonId);
+    setEpisodes([]);
+    setNextPage(null);
     const reqId = ++seasonReqRef.current;
     setLoadingSeason(true);
     try {
@@ -208,7 +223,9 @@ export function TitleDetailView({
         setNextPage(page.nextPage);
       }
     } catch (e) {
-      onToast(`Failed to load season: ${String(e)}`);
+      if (seasonReqRef.current === reqId) {
+        onToast(`Failed to load season: ${String(e)}`);
+      }
     } finally {
       if (seasonReqRef.current === reqId) setLoadingSeason(false);
     }
@@ -225,7 +242,9 @@ export function TitleDetailView({
         setNextPage(page.nextPage);
       }
     } catch (e) {
-      onToast(`Failed to load more episodes: ${String(e)}`);
+      if (seasonReqRef.current === reqId) {
+        onToast(`Failed to load more episodes: ${String(e)}`);
+      }
     } finally {
       if (seasonReqRef.current === reqId) setLoadingSeason(false);
     }
@@ -313,7 +332,7 @@ export function TitleDetailView({
           ? {
               contentId: nextEp.id,
               seasonId: selectedSeasonId,
-              epLabel: `S${selectedSeason?.number || seriesCta.seasonNum} E${nextEp.num}`,
+              epLabel: `S${selectedSeason?.number || seriesCta.seasonNum} E${nextEp.num || idx + 2}`,
               epTitle: nextEp.title,
             }
           : undefined,
@@ -386,24 +405,44 @@ export function TitleDetailView({
       updatedAt: Math.floor(Date.now() / 1000),
     };
     setProgressMap((prev) => ({ ...prev, [ep.id]: updated }));
-    await api.saveProgress(updated);
-    onProgressChanged();
+    try {
+      await api.saveProgress(updated);
+      onProgressChanged();
+    } catch (e) {
+      setProgressMap((prev) => {
+        const reverted = { ...prev };
+        if (existing) {
+          reverted[ep.id] = existing;
+        } else {
+          delete reverted[ep.id];
+        }
+        return reverted;
+      });
+      onToast(`Failed to update watched status: ${String(e)}`);
+    }
   };
 
   const handleToggleWatchlist = async () => {
-    const added = await api.toggleWatchlist({
-      ott,
-      titleId: detail.id,
-      kind: detail.type,
-      title: detail.title,
-      year: detail.year,
-      poster: detail.poster,
-      backdrop: detail.backdrop,
-      addedAt: Math.floor(Date.now() / 1000),
-    });
-    setInWatchlist(added);
-    onWatchlistChanged();
-    onToast(added ? "Added to Watchlist" : "Removed from Watchlist");
+    const prev = inWatchlist;
+    setInWatchlist(!prev);
+    try {
+      const added = await api.toggleWatchlist({
+        ott,
+        titleId: detail.id,
+        kind: detail.type,
+        title: detail.title,
+        year: detail.year,
+        poster: detail.poster,
+        backdrop: detail.backdrop,
+        addedAt: Math.floor(Date.now() / 1000),
+      });
+      setInWatchlist(added);
+      onWatchlistChanged();
+      onToast(added ? "Added to Watchlist" : "Removed from Watchlist");
+    } catch (e) {
+      setInWatchlist(prev);
+      onToast(`Failed to update Watchlist: ${String(e)}`);
+    }
   };
 
   const queueDownload = (contentId: string, epLabel: string, runtimeStr: string) => {
@@ -450,15 +489,20 @@ export function TitleDetailView({
 
       <div className="flex-1 overflow-y-auto scroll-touch pb-12">
         <div className="relative h-[220px] sm:h-[260px] w-full overflow-hidden bg-[#0c0c10]">
-          <img
-            src={proxyImg(proxyBaseUrl, detail.backdrop || detail.poster)}
-            alt={detail.title}
-            className="w-full h-full object-cover object-top"
-          />
+          {!backdropFailed && (detail.backdrop || detail.poster) ? (
+            <img
+              src={proxyImg(proxyBaseUrl, detail.backdrop || detail.poster)}
+              alt={detail.title}
+              onError={() => setBackdropFailed(true)}
+              className="w-full h-full object-cover object-top"
+            />
+          ) : (
+            <div className="w-full h-full bg-gradient-to-br from-[#1b1b24] via-[#111115] to-[#08080a]" />
+          )}
           <div className="absolute inset-0 bg-gradient-to-t from-[#08080a] via-[#08080a]/45 to-transparent" />
         </div>
 
-        <div className="px-4 sm:px-6 -mt-12 relative z-10 space-y-5">
+        <div className="px-4 sm:px-6 -mt-12 relative space-y-5">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <OttBadge ott={ott} />
@@ -564,6 +608,7 @@ export function TitleDetailView({
                       <button
                         key={s.id}
                         type="button"
+                        aria-pressed={s.id === selectedSeasonId}
                         onClick={() => void handleSelectSeason(s.id)}
                         className={`btn-press min-h-[44px] px-3.5 rounded-lg text-[13px] font-medium cursor-pointer ${
                           s.id === selectedSeasonId
@@ -599,61 +644,62 @@ export function TitleDetailView({
                     const epNum = ep.num || idx + 1;
 
                     return (
-                      <div key={ep.id} className="p-3 flex items-center gap-3">
+                      <div
+                        key={ep.id}
+                        className="p-3 flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3"
+                      >
                         <button
                           type="button"
                           onClick={() => handlePlayEpisode(ep, idx)}
-                          className="relative w-[112px] sm:w-[144px] aspect-video shrink-0 rounded-lg overflow-hidden border border-white/[0.08] cursor-pointer"
+                          className="flex-1 min-w-0 min-h-[44px] flex items-center gap-3 text-left cursor-pointer"
                         >
-                          <MediaImage
-                            proxyBaseUrl={proxyBaseUrl}
-                            src={ep.still || detail.backdrop || detail.poster}
-                            alt={ep.title}
-                            fallbackLabel={`E${epNum}`}
-                          />
-                          <span className="absolute inset-0 bg-black/25 flex items-center justify-center">
-                            <span className="h-8 w-8 rounded-full bg-black/70 text-white flex items-center justify-center">
-                              <Play className="h-3.5 w-3.5 fill-current translate-x-[0.5px]" />
+                          <div className="relative w-[112px] sm:w-[144px] aspect-video shrink-0 rounded-lg overflow-hidden border border-white/[0.08]">
+                            <MediaImage
+                              proxyBaseUrl={proxyBaseUrl}
+                              src={ep.still || detail.backdrop || detail.poster}
+                              alt=""
+                              fallbackLabel={`E${epNum}`}
+                            />
+                            <span className="absolute inset-0 bg-black/25 flex items-center justify-center">
+                              <span className="h-8 w-8 rounded-full bg-black/70 text-white flex items-center justify-center">
+                                <Play className="h-3.5 w-3.5 fill-current translate-x-[0.5px]" />
+                              </span>
                             </span>
-                          </span>
-                          {pct > 0 && (
-                            <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20">
-                              <div className="h-full bg-[#e5a93b]" style={{ width: `${pct}%` }} />
+                            {pct > 0 && (
+                              <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20">
+                                <div className="h-full bg-[#e5a93b]" style={{ width: `${pct}%` }} />
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <div className="flex items-start gap-1.5">
+                              <span className="font-mono-num text-[11.5px] text-[#9b9ba8] shrink-0 mt-0.5">
+                                E{String(epNum).padStart(2, "0")}
+                              </span>
+                              <span className="text-[14px] font-medium text-[#f4f4f6] line-clamp-2 sm:truncate">
+                                {ep.title || `Episode ${epNum}`}
+                              </span>
                             </div>
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handlePlayEpisode(ep, idx)}
-                          className="flex-1 min-w-0 text-left space-y-1 cursor-pointer"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-mono-num text-[11.5px] text-[#9b9ba8]">
-                              E{String(epNum).padStart(2, "0")}
-                            </span>
-                            <span className="text-[14px] font-medium text-[#f4f4f6] truncate">
-                              {ep.title || `Episode ${epNum}`}
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[#838391]">
-                            {ep.runtime && <span className="font-mono-num">{ep.runtime}</span>}
-                            {watched && (
-                              <span className="inline-flex items-center gap-0.5 text-emerald-300">
-                                <Check className="h-3 w-3" />
-                                Watched
-                              </span>
-                            )}
-                            {isOffline && (
-                              <span className="inline-flex items-center gap-0.5 text-[#d4d4dc]">
-                                <HardDrive className="h-3 w-3" />
-                                Offline
-                              </span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[#838391]">
+                              {ep.runtime && <span className="font-mono-num">{ep.runtime}</span>}
+                              {watched && (
+                                <span className="inline-flex items-center gap-0.5 text-emerald-300">
+                                  <Check className="h-3 w-3" />
+                                  Watched
+                                </span>
+                              )}
+                              {isOffline && (
+                                <span className="inline-flex items-center gap-0.5 text-[#d4d4dc]">
+                                  <HardDrive className="h-3 w-3" />
+                                  Offline
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </button>
 
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center justify-end gap-1.5 sm:gap-1 shrink-0 pt-1 sm:pt-0 border-t border-white/[0.05] sm:border-t-0">
                           <button
                             type="button"
                             onClick={() => void handleToggleWatched(ep, idx)}

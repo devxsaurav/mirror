@@ -51,6 +51,37 @@ export interface NativeTextMappingResult {
   currentVisibleIndex: number;
   selectedIndex: number;
   autoSelected: boolean;
+  matchedPreferred: boolean;
+}
+
+export const EXTERNAL_SUBTITLE_TRACK_LABEL = "External subtitle";
+
+/** Determines whether native HLS track auto-selection should lock after a sync pass. */
+export function shouldLockNativeAutoSelect(params: {
+  matchedPreferred: boolean;
+  metadataLoaded: boolean;
+  trackCount: number;
+}): boolean {
+  return params.trackCount > 0 && (params.matchedPreferred || params.metadataLoaded);
+}
+
+/** Classifies a playback stall timeout into a loading timeout error vs a codec decode error. */
+export function classifyStallTimeout(params: {
+  engineKind: PlaybackEngineKind;
+  manifestParsed: boolean;
+  fragLoaded: boolean;
+  lastHlsError: string;
+  decodeErrorMessage: string;
+  mpvSuffix: string;
+}): string {
+  const timedOutBeforeReady =
+    (params.engineKind === "hls.js" && (!params.manifestParsed || !params.fragLoaded)) ||
+    (params.engineKind === "native-hls" && !params.manifestParsed);
+  if (timedOutBeforeReady) {
+    const detail = params.lastHlsError ? ` (${params.lastHlsError})` : "";
+    return `Stream timed out while loading${detail}. Check your connection, retry, verify your session,${params.mpvSuffix}`;
+  }
+  return params.decodeErrorMessage;
 }
 
 export type NativeErrorProbeAction =
@@ -102,11 +133,12 @@ export function mapNativeAudioTracks(
   };
 }
 
-/** Maps native `<video>.textTracks` (filtering to subtitles/captions) and resolves auto-selection. */
+/** Maps native `<video>.textTracks` (filtering to subtitles/captions and ignoring external tracks) and resolves auto-selection. */
 export function mapNativeTextTracks(
   rawTracks: ArrayLike<NativeTextTrackLike> | null | undefined,
   preferredSub: string,
   shouldAutoSelect: boolean,
+  excludedTrack?: NativeTextTrackLike | null,
 ): NativeTextMappingResult {
   if (!rawTracks || rawTracks.length === 0) {
     return {
@@ -115,6 +147,7 @@ export function mapNativeTextTracks(
       currentVisibleIndex: -1,
       selectedIndex: -1,
       autoSelected: false,
+      matchedPreferred: false,
     };
   }
   const tracks: TrackOption[] = [];
@@ -124,6 +157,12 @@ export function mapNativeTextTracks(
   for (let i = 0; i < rawTracks.length; i++) {
     const t = rawTracks[i];
     if (t.kind !== "subtitles" && t.kind !== "captions") continue;
+    if (
+      (excludedTrack && t === excludedTrack) ||
+      t.label === EXTERNAL_SUBTITLE_TRACK_LABEL
+    ) {
+      continue;
+    }
     const logicalId = tracks.length;
     rawIndices.push(i);
     tracks.push({
@@ -145,6 +184,7 @@ export function mapNativeTextTracks(
         currentVisibleIndex,
         selectedIndex: -1,
         autoSelected: true,
+        matchedPreferred: false,
       };
     }
     const match = tracks.find((s) => matchesLanguage(s.lang, s.name, preferredSub));
@@ -154,6 +194,7 @@ export function mapNativeTextTracks(
       currentVisibleIndex,
       selectedIndex: match ? match.id : -1,
       autoSelected: true,
+      matchedPreferred: Boolean(match),
     };
   }
 
@@ -163,6 +204,7 @@ export function mapNativeTextTracks(
     currentVisibleIndex,
     selectedIndex: currentVisibleIndex,
     autoSelected: false,
+    matchedPreferred: false,
   };
 }
 
@@ -262,6 +304,12 @@ export function usePlaybackEngine({
   const recoveredOnceRef = useRef(false);
   const lastRecoveryAtRef = useRef(0);
   const nativeSubTrackIndicesRef = useRef<number[]>([]);
+  const preferredAudioRef = useRef<string>("");
+  const preferredSubRef = useRef<string>("off");
+  const audioLockedByUserRef = useRef(false);
+  const subLockedByUserRef = useRef(false);
+  const externalSubUrlRef = useRef<string | null>(externalSubUrl);
+  externalSubUrlRef.current = externalSubUrl;
 
   const [audioTracks, setAudioTracks] = useState<TrackOption[]>([]);
   const [activeAudio, setActiveAudio] = useState<number>(-1);
@@ -285,6 +333,12 @@ export function usePlaybackEngine({
     setAutoLevelHeight(0);
     nativeSubTrackIndicesRef.current = [];
     recoveredOnceRef.current = false;
+    preferredAudioRef.current =
+      target.trackPref?.audioLang || settings.defaultAudioLang || "";
+    preferredSubRef.current =
+      target.trackPref?.subLang ?? settings.defaultSubLang ?? "off";
+    audioLockedByUserRef.current = false;
+    subLockedByUserRef.current = false;
     clearStallTimer();
 
     let manifestParsed = false;
@@ -308,24 +362,23 @@ export function usePlaybackEngine({
       stallTimerRef.current = setTimeout(() => {
         stallTimerRef.current = null;
         if (disposed || fatalErrorShown || video.readyState >= 2) return;
+        const msg = classifyStallTimeout({
+          engineKind: engineKindRef.current,
+          manifestParsed,
+          fragLoaded,
+          lastHlsError,
+          decodeErrorMessage,
+          mpvSuffix,
+        });
+        showFatalError(msg);
         if (hlsRef.current) {
           hlsRef.current.stopLoad();
-        }
-        if (engineKindRef.current === "hls.js" && (!manifestParsed || !fragLoaded)) {
-          const detail = lastHlsError ? ` (${lastHlsError})` : "";
-          showFatalError(
-            `Stream timed out while loading${detail}. Check your connection, retry, verify your session,${mpvSuffix}`,
-          );
-        } else {
-          showFatalError(decodeErrorMessage);
+        } else if (engineKindRef.current === "native-hls") {
+          video.removeAttribute("src");
+          video.load();
         }
       }, timeoutMs);
     };
-
-    const preferredAudio =
-      target.trackPref?.audioLang || settings.defaultAudioLang || "";
-    const preferredSub =
-      target.trackPref?.subLang ?? settings.defaultSubLang ?? "off";
 
     const startAutoplay = () => {
       attemptVideoAutoplay(video)
@@ -415,8 +468,9 @@ export function usePlaybackEngine({
         }));
         setAudioTracks(list);
 
-        if (preferredAudio && list.length > 0) {
-          const match = list.find((a) => matchesLanguage(a.lang, a.name, preferredAudio));
+        const prefAudio = preferredAudioRef.current;
+        if (prefAudio && list.length > 0) {
+          const match = list.find((a) => matchesLanguage(a.lang, a.name, prefAudio));
           if (match) {
             hls.audioTrack = match.id;
             setActiveAudio(match.id);
@@ -439,12 +493,19 @@ export function usePlaybackEngine({
         }));
         setSubTracks(list);
 
-        const prefLower = preferredSub.trim().toLowerCase();
+        if (externalSubUrlRef.current) {
+          hls.subtitleTrack = -1;
+          setActiveSub(-1);
+          return;
+        }
+
+        const prefSub = preferredSubRef.current;
+        const prefLower = prefSub.trim().toLowerCase();
         if (!prefLower || prefLower === "off") {
           hls.subtitleTrack = -1;
           setActiveSub(-1);
         } else {
-          const match = list.find((s) => matchesLanguage(s.lang, s.name, preferredSub));
+          const match = list.find((s) => matchesLanguage(s.lang, s.name, prefSub));
           if (match) {
             hls.subtitleTrack = match.id;
             setActiveSub(match.id);
@@ -522,21 +583,28 @@ export function usePlaybackEngine({
     const mountNativeHls = (initialUrl: string) => {
       engineKindRef.current = "native-hls";
       let activeMasterUrl = initialUrl;
+      let metadataLoaded = false;
       let audioAutoSelected = false;
       let subAutoSelected = false;
 
       const syncNativeAudioTracks = () => {
         const listObj = video.audioTracks;
         if (!listObj || listObj.length === 0) return;
-        const mapped = mapNativeAudioTracks(
-          listObj,
-          preferredAudio,
-          !audioAutoSelected,
-        );
+        const canAutoSelect = !audioAutoSelected && !audioLockedByUserRef.current;
+        const prefAudio = preferredAudioRef.current;
+        const mapped = mapNativeAudioTracks(listObj, prefAudio, canAutoSelect);
         setAudioTracks(mapped.tracks);
 
-        if (!audioAutoSelected && preferredAudio && mapped.tracks.length > 0) {
-          audioAutoSelected = true;
+        if (canAutoSelect && mapped.tracks.length > 0) {
+          if (
+            shouldLockNativeAutoSelect({
+              matchedPreferred: mapped.matchedPreferred,
+              metadataLoaded,
+              trackCount: mapped.tracks.length,
+            })
+          ) {
+            audioAutoSelected = true;
+          }
           if (mapped.matchedPreferred) {
             for (let i = 0; i < listObj.length; i++) {
               listObj[i].enabled = i === mapped.selectedIndex;
@@ -550,7 +618,21 @@ export function usePlaybackEngine({
 
       const syncNativeTextTracks = () => {
         const listObj = video.textTracks;
-        const mapped = mapNativeTextTracks(listObj, preferredSub, !subAutoSelected);
+        const externalTrackEl = video.querySelector(
+          'track[data-mirror-external="true"]',
+        ) as HTMLTrackElement | null;
+        const excludedTrack = externalTrackEl?.track ?? null;
+        const canAutoSelect =
+          !subAutoSelected &&
+          !subLockedByUserRef.current &&
+          !externalSubUrlRef.current;
+        const prefSub = preferredSubRef.current;
+        const mapped = mapNativeTextTracks(
+          listObj,
+          prefSub,
+          canAutoSelect,
+          excludedTrack,
+        );
         for (const rawIdx of mapped.rawIndices) {
           if (listObj[rawIdx].mode === "showing") {
             listObj[rawIdx].mode = "hidden";
@@ -559,8 +641,26 @@ export function usePlaybackEngine({
         nativeSubTrackIndicesRef.current = mapped.rawIndices;
         setSubTracks(mapped.tracks);
 
+        if (externalSubUrlRef.current) {
+          for (const rawIdx of mapped.rawIndices) {
+            if (listObj[rawIdx].mode !== "disabled") {
+              listObj[rawIdx].mode = "disabled";
+            }
+          }
+          setActiveSub(-1);
+          return;
+        }
+
         if (mapped.autoSelected) {
-          subAutoSelected = true;
+          if (
+            shouldLockNativeAutoSelect({
+              matchedPreferred: mapped.matchedPreferred,
+              metadataLoaded,
+              trackCount: mapped.tracks.length,
+            })
+          ) {
+            subAutoSelected = true;
+          }
           for (let k = 0; k < mapped.rawIndices.length; k++) {
             listObj[mapped.rawIndices[k]].mode =
               k === mapped.selectedIndex ? "hidden" : "disabled";
@@ -571,7 +671,7 @@ export function usePlaybackEngine({
           }
           return;
         }
-        if (mapped.tracks.length > 0 && mapped.currentVisibleIndex >= 0) {
+        if (mapped.tracks.length > 0) {
           setActiveSub(mapped.currentVisibleIndex);
         }
       };
@@ -582,6 +682,7 @@ export function usePlaybackEngine({
       const onLoadedMetadata = () => {
         manifestParsed = true;
         fragLoaded = true;
+        metadataLoaded = true;
         const dur =
           Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
         if (dur > 0) durationRef.current = dur;
@@ -627,6 +728,13 @@ export function usePlaybackEngine({
                 if (disposed) return;
                 activeMasterUrl = fresh.proxyMasterUrl;
                 pendingSeekSec = resumeAt;
+                manifestParsed = false;
+                fragLoaded = false;
+                metadataLoaded = false;
+                audioAutoSelected = false;
+                subAutoSelected = false;
+                audioLockedByUserRef.current = false;
+                subLockedByUserRef.current = false;
                 video.src = activeMasterUrl;
                 video.load();
                 startAutoplay();
@@ -759,9 +867,11 @@ export function usePlaybackEngine({
           }
         }
       }
+      audioLockedByUserRef.current = true;
       setActiveAudio(id);
       const chosen = audioTracks.find((a) => a.id === id);
       if (chosen) {
+        preferredAudioRef.current = chosen.lang || chosen.name;
         api
           .saveTrackPref({
             ott: target.ott,
@@ -795,9 +905,11 @@ export function usePlaybackEngine({
           }
         }
       }
+      subLockedByUserRef.current = true;
       setActiveSub(id);
       if (id >= 0) lastSubTrackRef.current = id;
       const chosen = id === -1 ? null : subTracks.find((s) => s.id === id);
+      preferredSubRef.current = chosen ? chosen.lang || chosen.name : "off";
       api
         .saveTrackPref({
           ott: target.ott,

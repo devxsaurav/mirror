@@ -33,10 +33,44 @@ const INITIAL_STATE = {
   whatsNewVersion: null as string | null,
 };
 
+function parseSemverTuple(raw: string): [number, number, number, number, string] | null {
+  const cleaned = raw.trim().replace(/^(?:desktop|android|tv|ios)-/i, "").replace(/^v/i, "");
+  if (!cleaned) return null;
+  const [withoutBuild] = cleaned.split("+", 1);
+  const dashIdx = withoutBuild.indexOf("-");
+  const core = dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild;
+  const pre = dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1) : "";
+  const parts = core.split(".");
+  if (parts.length === 0 || parts.length > 3) return null;
+  if (parts.some((p) => !/^\d+$/.test(p))) return null;
+  const nums = parts.map((p) => Number(p));
+  if (nums.some((n) => !Number.isSafeInteger(n) || n < 0)) return null;
+  return [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0, pre ? 0 : 1, pre];
+}
+
+function isNewerSemver(candidate: string, baseline: string): boolean {
+  const a = parseSemverTuple(candidate);
+  const b = parseSemverTuple(baseline);
+  if (!a || !b) return candidate.trim() !== baseline.trim();
+  for (let i = 0; i < 4; i += 1) {
+    if (a[i] !== b[i]) return (a[i] as number) > (b[i] as number);
+  }
+  return a[4] > b[4];
+}
+
 export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   ...INITIAL_STATE,
 
-  setUpdateProgress: (updateProgress) => set({ updateProgress }),
+  setUpdateProgress: (updateProgress) =>
+    set((state) => {
+      if (updateProgress === null) return { updateProgress: null };
+      if (updateProgress.stage === "ready") {
+        // Keep progress active ("Finishing…") while downloadUpdate() is still in flight;
+        // ignore late "ready" events that arrive after downloadUpdate() already cleared progress.
+        return { updateProgress: state.updateProgress ? updateProgress : null };
+      }
+      return { updateProgress };
+    }),
 
   setWhatsNewVersion: (whatsNewVersion) => set({ whatsNewVersion }),
 
@@ -47,11 +81,27 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
     set({ checkingUpdate: true, ...(silent ? {} : { updateError: null }) });
     try {
       const info = await api.checkForUpdates();
-      set((state) => ({
-        updateInfo: info,
-        checkingUpdate: false,
-        updateBannerDismissed: info.updateAvailable ? false : state.updateBannerDismissed,
-      }));
+      set((state) => {
+        const shouldClearInstalled =
+          !info.updateAvailable ||
+          (state.installedUpdate !== null &&
+            isNewerSemver(info.latestVersion, state.installedUpdate.version));
+        const hasNewerVersion =
+          !state.updateInfo ||
+          (info.latestVersion !== state.updateInfo.latestVersion &&
+            isNewerSemver(info.latestVersion, state.updateInfo.latestVersion));
+        const nextBannerDismissed = !info.updateAvailable
+          ? state.updateBannerDismissed
+          : !silent || hasNewerVersion
+            ? false
+            : state.updateBannerDismissed;
+        return {
+          updateInfo: info,
+          checkingUpdate: false,
+          installedUpdate: shouldClearInstalled ? null : state.installedUpdate,
+          updateBannerDismissed: nextBannerDismissed,
+        };
+      });
       return info;
     } catch (e) {
       set({
@@ -63,6 +113,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   },
 
   downloadUpdate: async (infoOverride, apiOverride) => {
+    if (get().updateProgress !== null) return null;
     const info = infoOverride ?? get().updateInfo;
     if (!info?.assetUrl || !info.assetName) return null;
     const api = apiOverride ?? getMirrorApi();
@@ -81,6 +132,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
         info.latestVersion,
         info.assetUrl,
         info.assetName,
+        info.assetSha256 ?? null,
       );
       set({ installedUpdate: installed, updateProgress: null });
       return installed;

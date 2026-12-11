@@ -69,13 +69,37 @@ pub(crate) fn parse_native_event_with_context(
     }
 }
 
+pub(crate) fn dispatch_event_in_order<F>(
+    handler_slot: &Arc<Mutex<Option<PlayerEventHandler>>>,
+    active_context: &Arc<Mutex<Option<PlaybackProgressContext>>>,
+    event: PlayerEvent,
+    emit: F,
+) where
+    F: FnOnce(&PlayerEvent),
+{
+    if let PlayerEvent::Closed { ref context, .. } = event {
+        if let Ok(mut guard) = active_context.lock() {
+            if context.is_none() || guard.as_ref() == context.as_ref() {
+                *guard = None;
+            }
+        }
+    }
+
+    let handler = handler_slot.lock().ok().and_then(|g| g.clone());
+    if let Some(cb) = handler {
+        cb(&event);
+    }
+
+    emit(&event);
+}
+
 pub(crate) fn emit_and_notify<R: Runtime>(
     app: &AppHandle<R>,
     handler_slot: &Arc<Mutex<Option<PlayerEventHandler>>>,
     active_context: &Arc<Mutex<Option<PlaybackProgressContext>>>,
     event: PlayerEvent,
 ) {
-    match &event {
+    dispatch_event_in_order(handler_slot, active_context, event, |ev| match ev {
         PlayerEvent::Progress { event: payload, .. } => {
             let _ = app.emit(EVENT_PLAYER_PROGRESS, payload);
         }
@@ -88,18 +112,7 @@ pub(crate) fn emit_and_notify<R: Runtime>(
         PlayerEvent::Closed { event: payload, .. } => {
             let _ = app.emit(EVENT_PLAYER_CLOSED, payload);
         }
-    }
-
-    let handler = handler_slot.lock().ok().and_then(|g| g.clone());
-    if let Some(cb) = handler {
-        cb(&event);
-    }
-
-    if matches!(event, PlayerEvent::Closed { .. }) {
-        if let Ok(mut guard) = active_context.lock() {
-            *guard = None;
-        }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -328,5 +341,133 @@ mod tests {
             serde_json::to_string(&Error::InvalidRequest("bad url".into())).unwrap(),
             r#""bad url""#
         );
+    }
+
+    #[test]
+    fn dispatch_event_in_order_runs_handler_before_emit_and_protects_newer_context() {
+        let ctx_a = sample_context();
+        let mut ctx_b = sample_context();
+        ctx_b.content_id = "ep-2".into();
+
+        let active_context = Arc::new(Mutex::new(Some(ctx_a.clone())));
+        let log: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_for_handler = Arc::clone(&log);
+
+        let handler_slot: Arc<Mutex<Option<PlayerEventHandler>>> = Arc::new(Mutex::new(Some(
+            Arc::new(move |_ev| {
+                log_for_handler.lock().unwrap().push("handler");
+            }),
+        )));
+
+        let closed_a = PlayerEvent::Closed {
+            context: Some(ctx_a.clone()),
+            event: PlayerClosedEvent {
+                position_ms: 45_000,
+                duration_ms: 120_000,
+            },
+        };
+        dispatch_event_in_order(&handler_slot, &active_context, closed_a, |_ev| {
+            log.lock().unwrap().push("emit");
+        });
+
+        assert_eq!(*log.lock().unwrap(), vec!["handler", "emit"]);
+        assert_eq!(*active_context.lock().unwrap(), None);
+
+        // Stale Closed(A) must not clear newly opened session B.
+        *active_context.lock().unwrap() = Some(ctx_b.clone());
+        let stale_closed_a = PlayerEvent::Closed {
+            context: Some(ctx_a),
+            event: PlayerClosedEvent {
+                position_ms: 45_000,
+                duration_ms: 120_000,
+            },
+        };
+        dispatch_event_in_order(&handler_slot, &active_context, stale_closed_a, |_ev| {});
+        assert_eq!(*active_context.lock().unwrap(), Some(ctx_b));
+    }
+
+    #[tokio::test]
+    async fn unbounded_channel_pipeline_runs_handler_inside_tokio_in_fifo_order() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<PlayerEvent>();
+        let active_context = Arc::new(Mutex::new(Some(sample_context())));
+        let order: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let order_for_handler = Arc::clone(&order);
+
+        let handler_slot: Arc<Mutex<Option<PlayerEventHandler>>> = Arc::new(Mutex::new(Some(
+            Arc::new(move |ev| {
+                let tag = match ev {
+                    PlayerEvent::Progress { .. } => "progress",
+                    PlayerEvent::Ended { .. } => "ended",
+                    PlayerEvent::Closed { .. } => "closed",
+                    PlayerEvent::Error { .. } => "error",
+                };
+                order_for_handler
+                    .lock()
+                    .unwrap()
+                    .push(format!("handler:{tag}"));
+                // Verify tokio::spawn works safely inside the worker task.
+                let spawned_handle = tokio::spawn(async move { tag });
+                drop(spawned_handle);
+            }),
+        )));
+
+        let worker_order = Arc::clone(&order);
+        let worker_ctx = Arc::clone(&active_context);
+        let worker = tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                let emit_order = Arc::clone(&worker_order);
+                dispatch_event_in_order(&handler_slot, &worker_ctx, ev, |e| {
+                    let tag = match e {
+                        PlayerEvent::Progress { .. } => "progress",
+                        PlayerEvent::Ended { .. } => "ended",
+                        PlayerEvent::Closed { .. } => "closed",
+                        PlayerEvent::Error { .. } => "error",
+                    };
+                    emit_order.lock().unwrap().push(format!("emit:{tag}"));
+                });
+            }
+        });
+
+        // Simulate iOS main thread (non-Tokio thread) sending parsed native events.
+        let sender_ctx = Arc::clone(&active_context);
+        std::thread::spawn(move || {
+            let p = parse_native_event_with_context(
+                "progress",
+                r#"{"positionMs":60000,"durationMs":60000,"playing":false,"reason":"ended"}"#,
+                &sender_ctx,
+            )
+            .unwrap();
+            let e = parse_native_event_with_context(
+                "ended",
+                r#"{"positionMs":60000,"durationMs":60000}"#,
+                &sender_ctx,
+            )
+            .unwrap();
+            let c = parse_native_event_with_context(
+                "closed",
+                r#"{"positionMs":60000,"durationMs":60000}"#,
+                &sender_ctx,
+            )
+            .unwrap();
+            tx.send(p).unwrap();
+            tx.send(e).unwrap();
+            tx.send(c).unwrap();
+        })
+        .join()
+        .unwrap();
+
+        worker.await.unwrap();
+        assert_eq!(
+            *order.lock().unwrap(),
+            vec![
+                "handler:progress",
+                "emit:progress",
+                "handler:ended",
+                "emit:ended",
+                "handler:closed",
+                "emit:closed",
+            ]
+        );
+        assert_eq!(*active_context.lock().unwrap(), None);
     }
 }

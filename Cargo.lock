@@ -2397,15 +2397,18 @@ dependencies = [
  "chrono",
  "dirs",
  "futures-util",
+ "hex",
  "mirror-core",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "souvlaki",
  "tauri",
  "tauri-build",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 
@@ -3985,6 +3988,7 @@ dependencies = [
  "tauri",
  "tauri-plugin",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 

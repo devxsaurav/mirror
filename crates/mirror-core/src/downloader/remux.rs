@@ -115,6 +115,54 @@ impl Remuxer for NoRemuxHlsRemuxer {
                 ControlSignal::Run => {}
             }
 
+            let video_m3u8 = build_local_media_playlist(&video_segments);
+            let has_audio = !audio_segments.is_empty();
+            let audio_m3u8 = if has_audio {
+                Some(build_local_media_playlist(&audio_segments))
+            } else {
+                None
+            };
+            let master_m3u8 = build_local_master_playlist(has_audio, &audio_lang);
+
+            // Build playlists inside stage_dir first so same-filesystem finalization can
+            // atomically rename the entire directory without a mid-move pause window.
+            if let Err(e) = tokio::fs::write(stage_dir.join("video.m3u8"), &video_m3u8).await {
+                return RemuxOutcome::Failed(format!("failed writing video.m3u8: {e}"));
+            }
+            if let Some(ref audio_text) = audio_m3u8 {
+                if let Err(e) = tokio::fs::write(stage_dir.join("audio.m3u8"), audio_text).await {
+                    return RemuxOutcome::Failed(format!("failed writing audio.m3u8: {e}"));
+                }
+            }
+            if let Err(e) = tokio::fs::write(stage_dir.join("master.m3u8"), &master_m3u8).await {
+                return RemuxOutcome::Failed(format!("failed writing master.m3u8: {e}"));
+            }
+
+            match *ctrl_rx.borrow() {
+                ControlSignal::Pause => return RemuxOutcome::Paused,
+                ControlSignal::Cancel => return RemuxOutcome::Cancelled,
+                ControlSignal::Run => {}
+            }
+
+            let master_path = output_dir.join("master.m3u8");
+            if !output_dir.exists() {
+                if let Some(parent) = output_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    if let Err(e) = tokio::fs::create_dir_all(parent).await {
+                        return RemuxOutcome::Failed(format!(
+                            "failed creating HLS parent folder: {e}"
+                        ));
+                    }
+                }
+                if tokio::fs::rename(&stage_dir, &output_dir).await.is_ok() {
+                    return RemuxOutcome::Completed {
+                        final_path: master_path,
+                    };
+                }
+            }
+
+            // Fallback / resume merge path (output_dir already exists or cross-device move):
+            // move remaining segments into output_dir, skipping any already present, and write
+            // master.m3u8 last so partial folders are never mistaken for finalized downloads.
             if let Err(e) = tokio::fs::create_dir_all(&output_dir).await {
                 return RemuxOutcome::Failed(format!("failed creating HLS output folder: {e}"));
             }
@@ -127,7 +175,10 @@ impl Remuxer for NoRemuxHlsRemuxer {
                 }
                 let src = stage_dir.join(name);
                 let dst = output_dir.join(name);
-                if dst.is_file() {
+                if tokio::fs::metadata(&dst)
+                    .await
+                    .is_ok_and(|m| m.is_file() && m.len() > 0)
+                {
                     continue;
                 }
                 if tokio::fs::rename(&src, &dst).await.is_err() {
@@ -140,22 +191,15 @@ impl Remuxer for NoRemuxHlsRemuxer {
                 }
             }
 
-            let video_m3u8 = build_local_media_playlist(&video_segments);
-            if let Err(e) = tokio::fs::write(output_dir.join("video.m3u8"), video_m3u8).await {
+            if let Err(e) = tokio::fs::write(output_dir.join("video.m3u8"), &video_m3u8).await {
                 return RemuxOutcome::Failed(format!("failed writing video.m3u8: {e}"));
             }
-
-            let has_audio = !audio_segments.is_empty();
-            if has_audio {
-                let audio_m3u8 = build_local_media_playlist(&audio_segments);
-                if let Err(e) = tokio::fs::write(output_dir.join("audio.m3u8"), audio_m3u8).await {
+            if let Some(ref audio_text) = audio_m3u8 {
+                if let Err(e) = tokio::fs::write(output_dir.join("audio.m3u8"), audio_text).await {
                     return RemuxOutcome::Failed(format!("failed writing audio.m3u8: {e}"));
                 }
             }
-
-            let master_m3u8 = build_local_master_playlist(has_audio, &audio_lang);
-            let master_path = output_dir.join("master.m3u8");
-            if let Err(e) = tokio::fs::write(&master_path, master_m3u8).await {
+            if let Err(e) = tokio::fs::write(&master_path, &master_m3u8).await {
                 return RemuxOutcome::Failed(format!("failed writing master.m3u8: {e}"));
             }
 

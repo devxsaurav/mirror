@@ -777,40 +777,62 @@ async fn run_widget_sync(
     let (snapshot, artwork_refs) =
         build_widget_snapshot(&history, &bookmarks, &downloads, Utc::now().timestamp());
 
-    let mut active_artwork_files = Vec::with_capacity(artwork_refs.len());
-    let mut artwork_transfers = Vec::with_capacity(artwork_refs.len());
+    let active_artwork_files: Vec<String> = artwork_refs
+        .iter()
+        .map(|art| art.file_name.clone())
+        .collect();
 
-    for art in artwork_refs {
-        active_artwork_files.push(art.file_name.clone());
+    // Warm uncached artworks concurrently under bounded concurrency and a bounded overall timeout
+    // so `sync_lock` is never blocked by sequential fetches.
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut warm_tasks = tokio::task::JoinSet::new();
+    for art in &artwork_refs {
         let hex_key = image_cache_hex_key(&art.url);
         let bin_path = images_dir.join(format!("{hex_key}.bin"));
+        let url = art.url.clone();
+        let images = Arc::clone(images);
+        let images_dir = images_dir.clone();
+        let semaphore = Arc::clone(&semaphore);
 
-        let has_disk_file = tokio::fs::metadata(&bin_path)
-            .await
-            .map(|m| m.is_file() && m.len() > 0)
-            .unwrap_or(false);
-
-        if !has_disk_file {
-            if let Ok(Ok((bytes, _ct))) = tokio::time::timeout(
-                Duration::from_secs(8),
-                images.get_or_fetch(&art.url, false),
-            )
-            .await
+        warm_tasks.spawn(async move {
+            let has_disk_file = tokio::fs::metadata(&bin_path)
+                .await
+                .map(|m| m.is_file() && m.len() > 0)
+                .unwrap_or(false);
+            if has_disk_file {
+                return;
+            }
+            let Ok(_permit) = semaphore.acquire_owned().await else {
+                return;
+            };
+            if let Ok(Ok((bytes, _ct))) =
+                tokio::time::timeout(Duration::from_secs(6), images.get_or_fetch(&url, false)).await
             {
                 let exists_now = tokio::fs::metadata(&bin_path)
                     .await
                     .map(|m| m.is_file() && m.len() > 0)
                     .unwrap_or(false);
                 if !exists_now && !bytes.is_empty() {
-                    let _ = tokio::fs::create_dir_all(images_dir).await;
+                    let _ = tokio::fs::create_dir_all(&images_dir).await;
                     let tmp = bin_path.with_extension("wtmp");
                     if tokio::fs::write(&tmp, &bytes).await.is_ok() {
                         let _ = tokio::fs::rename(&tmp, &bin_path).await;
                     }
                 }
             }
-        }
+        });
+    }
 
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while warm_tasks.join_next().await.is_some() {}
+    })
+    .await;
+    warm_tasks.abort_all();
+
+    let mut artwork_transfers = Vec::with_capacity(artwork_refs.len());
+    for art in artwork_refs {
+        let hex_key = image_cache_hex_key(&art.url);
+        let bin_path = images_dir.join(format!("{hex_key}.bin"));
         let ready = tokio::fs::metadata(&bin_path)
             .await
             .map(|m| m.is_file() && m.len() > 0)
@@ -825,11 +847,12 @@ async fn run_widget_sync(
 
     let snapshot_json = serde_json::to_string(&snapshot).map_err(|e| e.to_string())?;
     app.mirror_widgets()
-        .sync_snapshot(SyncWidgetsRequest {
+        .sync_snapshot_async(SyncWidgetsRequest {
             snapshot_json,
             artwork: artwork_transfers,
             active_artwork_files,
         })
+        .await
         .map_err(|e| e.to_string())?;
 
     if let Ok(mut prev) = last_signature.lock() {

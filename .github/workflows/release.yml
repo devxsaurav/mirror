@@ -140,6 +140,24 @@ jobs:
         with:
           workspaces: .
 
+      - name: Verify desktop package versions match release tag
+        env:
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const expected = process.env.EXPECTED_VERSION;
+            const cargo = fs.readFileSync("desktop/src-tauri/Cargo.toml", "utf8");
+            const pkgBlock = cargo.split(/^\[/m).find((s) => s.startsWith("package]")) || "";
+            const cargoMatch = pkgBlock.match(/^version\s*=\s*"([^"]+)"/m);
+            const cargoVer = cargoMatch ? cargoMatch[1] : "";
+            const tauriVer = JSON.parse(fs.readFileSync("desktop/src-tauri/tauri.conf.json", "utf8")).version;
+            if (cargoVer !== expected || tauriVer !== expected) {
+              console.error(`Version mismatch: tag=${expected}, Cargo.toml=${cargoVer}, tauri.conf.json=${tauriVer}`);
+              process.exit(1);
+            }
+          '
+
       - name: Install Linux Tauri dependencies
         run: |
           sudo apt-get update
@@ -211,6 +229,25 @@ jobs:
         with:
           workspaces: .
 
+      - name: Verify desktop package versions match release tag
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          @'
+          const fs = require("fs");
+          const expected = process.env.EXPECTED_VERSION;
+          const cargo = fs.readFileSync("desktop/src-tauri/Cargo.toml", "utf8");
+          const pkgBlock = cargo.split(/^\[/m).find((s) => s.startsWith("package]")) || "";
+          const cargoMatch = pkgBlock.match(/^version\s*=\s*"([^"]+)"/m);
+          const cargoVer = cargoMatch ? cargoMatch[1] : "";
+          const tauriVer = JSON.parse(fs.readFileSync("desktop/src-tauri/tauri.conf.json", "utf8")).version;
+          if (cargoVer !== expected || tauriVer !== expected) {
+            console.error(`Version mismatch: tag=${expected}, Cargo.toml=${cargoVer}, tauri.conf.json=${tauriVer}`);
+            process.exit(1);
+          }
+          '@ | node
+
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
@@ -274,6 +311,24 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
+
+      - name: Verify desktop package versions match release tag
+        env:
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const expected = process.env.EXPECTED_VERSION;
+            const cargo = fs.readFileSync("desktop/src-tauri/Cargo.toml", "utf8");
+            const pkgBlock = cargo.split(/^\[/m).find((s) => s.startsWith("package]")) || "";
+            const cargoMatch = pkgBlock.match(/^version\s*=\s*"([^"]+)"/m);
+            const cargoVer = cargoMatch ? cargoMatch[1] : "";
+            const tauriVer = JSON.parse(fs.readFileSync("desktop/src-tauri/tauri.conf.json", "utf8")).version;
+            if (cargoVer !== expected || tauriVer !== expected) {
+              console.error(`Version mismatch: tag=${expected}, Cargo.toml=${cargoVer}, tauri.conf.json=${tauriVer}`);
+              process.exit(1);
+            }
+          '
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
@@ -473,6 +528,24 @@ jobs:
         with:
           workspaces: .
 
+      - name: Verify iOS package versions match release tag
+        env:
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const expected = process.env.EXPECTED_VERSION;
+            const cargo = fs.readFileSync("ios/src-tauri/Cargo.toml", "utf8");
+            const pkgBlock = cargo.split(/^\[/m).find((s) => s.startsWith("package]")) || "";
+            const cargoMatch = pkgBlock.match(/^version\s*=\s*"([^"]+)"/m);
+            const cargoVer = cargoMatch ? cargoMatch[1] : "";
+            const tauriVer = JSON.parse(fs.readFileSync("ios/src-tauri/tauri.conf.json", "utf8")).version;
+            if (cargoVer !== expected || tauriVer !== expected) {
+              console.error(`Version mismatch: tag=${expected}, Cargo.toml=${cargoVer}, tauri.conf.json=${tauriVer}`);
+              process.exit(1);
+            }
+          '
+
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
@@ -482,7 +555,9 @@ jobs:
           pnpm -r test
 
       - name: Run iOS Rust crate unit tests
-        run: cargo test -p tauri-plugin-mirror-player -p tauri-plugin-mirror-widgets -p mirror-ios
+        run: |
+          cargo test -p mirror-core --no-default-features
+          cargo test -p tauri-plugin-mirror-player -p tauri-plugin-mirror-widgets -p mirror-ios
 
       - name: Test iOS widget XcodeGen configuration script
         run: python3 -m unittest scripts/test_ios_configure_widgets.py
@@ -500,6 +575,7 @@ jobs:
         with:
           name: release-ios
           path: ios/release-out/Mirror-v*-ios-unsigned.ipa
+          if-no-files-found: error
 
   publish-release:
     needs: [plan, build-desktop-linux, build-desktop-windows, build-desktop-macos, build-android-mobile, build-android-tv, build-ios]
@@ -579,14 +655,35 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
-      - name: Fetch published release metadata
+      - name: Test manifest update script
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
+      - name: Fetch published release metadata and SHA256SUMS
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
+          set -euo pipefail
           gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > release.json
+          HAS_SHA256SUMS="$(python3 -c 'import json; d = json.load(open("release.json", encoding="utf-8")); print("true" if any(a.get("name") == "SHA256SUMS.txt" for a in d.get("assets") or []) else "false")')"
+          if [ "$HAS_SHA256SUMS" = "true" ]; then
+            downloaded="false"
+            for attempt in 1 2 3; do
+              rm -f SHA256SUMS.txt
+              if gh release download "$TAG" --pattern "SHA256SUMS.txt" --output SHA256SUMS.txt && [ -s SHA256SUMS.txt ]; then
+                downloaded="true"
+                break
+              fi
+              echo "Attempt ${attempt}/3 to download SHA256SUMS.txt failed; retrying..." >&2
+              sleep "$((attempt * 3))"
+            done
+            if [ "$downloaded" != "true" ]; then
+              echo "::error::SHA256SUMS.txt is listed on release ${TAG} but could not be downloaded or was empty." >&2
+              exit 1
+            fi
+          fi
 
-      - name: Update updates.json on releases-meta branch
+      - name: Update updates.json and altstore-source.json on releases-meta branch
         env:
           TAG: ${{ needs.plan.outputs.tag }}
           VERSION: ${{ needs.plan.outputs.version }}
@@ -600,17 +697,27 @@ jobs:
             git -C "$META_DIR" remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git"
           }
 
-          python3 .github/scripts/update_manifest.py \
-            --manifest "$META_DIR/updates.json" \
-            --release-json release.json \
-            --clients "$CLIENTS" \
+          MANIFEST_ARGS=(
+            --manifest "$META_DIR/updates.json"
+            --release-json release.json
+            --clients "$CLIENTS"
             --version "$VERSION"
+            --altstore-source "$META_DIR/altstore-source.json"
+          )
+          if [ -s SHA256SUMS.txt ]; then
+            MANIFEST_ARGS+=(--sha256sums SHA256SUMS.txt)
+          fi
+
+          python3 .github/scripts/update_manifest.py "${MANIFEST_ARGS[@]}"
 
           git -C "$META_DIR" config user.name "github-actions[bot]"
           git -C "$META_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git -C "$META_DIR" add updates.json
+          if [ -f "$META_DIR/altstore-source.json" ]; then
+            git -C "$META_DIR" add altstore-source.json
+          fi
           if git -C "$META_DIR" diff --cached --quiet; then
-            echo "updates.json unchanged; nothing to push."
+            echo "Release metadata unchanged; nothing to push."
           else
             git -C "$META_DIR" commit -m "chore(release): update manifest for ${TAG}"
             git -C "$META_DIR" push origin releases-meta

@@ -175,6 +175,7 @@ export interface UpdateInfo {
   assetName: string | null;
   assetUrl: string | null;
   assetSize: number | null;
+  assetSha256?: string | null;
   canInstallInPlace: boolean;
 }
 
@@ -215,12 +216,14 @@ export interface Slide {
   logo: string;
   desc: string;
   rating: string;
+  title?: string;
 }
 
 export interface Poster {
   id: string;
   ott: Ott;
   poster: string;
+  title?: string;
 }
 
 export interface Row {

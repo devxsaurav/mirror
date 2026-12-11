@@ -42,7 +42,7 @@ export function AppShell({
             </span>
           </div>
 
-          <nav aria-label="Primary" className="flex-1 px-2.5 py-3 space-y-1">
+          <nav aria-label="Primary" className="flex-1 overflow-y-auto px-2.5 py-3 space-y-1">
             {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
               const active = activeTab === id;
               return (
@@ -84,11 +84,11 @@ export function AppShell({
         </aside>
 
         <main className="flex-1 min-w-0 h-full flex overflow-hidden pr-safe">
-          <div className={splitDetail ? "w-[48%] min-w-[340px] border-r border-white/[0.065] h-full overflow-hidden" : "flex-1 min-w-0 h-full overflow-hidden"}>
+          <div className={splitDetail ? "w-[48%] min-w-0 border-r border-white/[0.065] h-full overflow-hidden" : "flex-1 min-w-0 h-full overflow-hidden"}>
             {children}
           </div>
           {splitDetail && (
-            <div className="flex-1 min-w-[360px] h-full overflow-hidden bg-[#08080a]">
+            <div className="flex-1 min-w-0 h-full overflow-hidden bg-[#08080a]">
               {splitDetail}
             </div>
           )}

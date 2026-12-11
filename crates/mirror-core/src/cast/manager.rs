@@ -1782,7 +1782,11 @@ impl DesktopCastManager {
                 String::new()
             };
             let updated_at_sec = normalize_epoch_seconds(item.updated_at);
-            let completed = item.series_finished || (dur_sec > 60.0 && (pos_sec / dur_sec) >= 0.92);
+            let completed = item.series_finished
+                || crate::tracks::is_completed_ms(
+                    item.position_ms.max(0),
+                    item.duration_ms.max(0),
+                );
             let title_text = if item.title.trim().is_empty() {
                 "Watched on TV".to_string()
             } else {

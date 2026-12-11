@@ -188,13 +188,19 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private var preferredAudioLang: String?
   private var preferredSubLang: String?
 
+  private static let maxPresentationRetries = 6
+
   private var hasActiveSession = false
   private var didStartInitialSeek = false
   private var didFinishInitialSeek = false
+  private var didPlayToEnd = false
+  private var lastEndedPositionMs: Int64 = 0
+  private var lastEndedDurationMs: Int64 = 0
   private var didEmitClosed = false
   private var didEmitNoToken = false
   private var isClosingProgrammatically = false
   private var isRestoringFromPiP = false
+  private var pendingOpenGeneration: UInt64 = 0
 
   deinit {
     removeObserversAndTasks()
@@ -215,7 +221,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
         return
       }
 
-      self.presentPlayer(args: args, url: url, invoke: invoke)
+      self.pendingOpenGeneration &+= 1
+      let generation = self.pendingOpenGeneration
+      self.presentPlayer(args: args, url: url, invoke: invoke, generation: generation)
     }
   }
 
@@ -225,13 +233,14 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
         invoke.resolve()
         return
       }
+      self.pendingOpenGeneration &+= 1
       self.closeActivePlayer(emitEvents: true, animated: true) {
         invoke.resolve()
       }
     }
   }
 
-  private func presentPlayer(args: OpenPlayerArgs, url: URL, invoke: Invoke) {
+  private func presentPlayer(args: OpenPlayerArgs, url: URL, invoke: Invoke, generation: UInt64) {
     // Clean up any prior playback session first without emitting a stale closed event.
     if hasActiveSession || playerVC != nil || player != nil {
       closeActivePlayer(emitEvents: false, animated: false) { [weak self] in
@@ -239,10 +248,10 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
           invoke.reject("Player plugin unavailable")
           return
         }
-        self.presentFreshPlayer(args: args, url: url, invoke: invoke)
+        self.presentFreshPlayer(args: args, url: url, invoke: invoke, generation: generation)
       }
     } else {
-      presentFreshPlayer(args: args, url: url, invoke: invoke)
+      presentFreshPlayer(args: args, url: url, invoke: invoke, generation: generation)
     }
   }
 
@@ -263,9 +272,59 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     return top
   }
 
-  private func presentFreshPlayer(args: OpenPlayerArgs, url: URL, invoke: Invoke) {
+  private func presentFreshPlayer(
+    args: OpenPlayerArgs,
+    url: URL,
+    invoke: Invoke,
+    generation: UInt64,
+    attempt: Int = 0
+  ) {
+    guard generation == pendingOpenGeneration else {
+      invoke.reject("Playback launch superseded")
+      return
+    }
     guard let presenter = resolvePresentingViewController(from: invoke) else {
       invoke.reject("No presenting view controller available")
+      return
+    }
+
+    if presenter.presentedViewController != nil || presenter.isBeingDismissed || presenter.isBeingPresented {
+      guard attempt < Self.maxPresentationRetries else {
+        invoke.reject("Presenting view controller is busy with another transition")
+        return
+      }
+
+      var didRetry = false
+      let scheduleRetry = { [weak self] in
+        guard !didRetry else { return }
+        didRetry = true
+        DispatchQueue.main.async {
+          guard let self = self else {
+            invoke.reject("Player plugin unavailable")
+            return
+          }
+          self.presentFreshPlayer(
+            args: args,
+            url: url,
+            invoke: invoke,
+            generation: generation,
+            attempt: attempt + 1
+          )
+        }
+      }
+
+      if let coordinator = presenter.transitionCoordinator ?? presenter.presentedViewController?.transitionCoordinator {
+        _ = coordinator.animate(alongsideTransition: nil) { _ in
+          scheduleRetry()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+          scheduleRetry()
+        }
+      } else {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+          scheduleRetry()
+        }
+      }
       return
     }
 
@@ -280,6 +339,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     hasActiveSession = true
     didStartInitialSeek = false
     didFinishInitialSeek = false
+    didPlayToEnd = false
+    lastEndedPositionMs = 0
+    lastEndedDurationMs = 0
     didEmitClosed = false
     didEmitNoToken = false
     isClosingProgrammatically = false
@@ -337,7 +399,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       DispatchQueue.main.async {
         guard let self = self, self.player === avPlayer else { return }
         self.updateNowPlayingInfo()
-        if avPlayer.timeControlStatus == .paused && self.didFinishInitialSeek {
+        if avPlayer.timeControlStatus == .paused && self.didFinishInitialSeek && !self.didPlayToEnd {
           self.emitProgress(reason: "pause")
         }
       }
@@ -347,7 +409,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak player] _ in
       guard let self = self, let player = player, self.player === player else { return }
       self.updateNowPlayingInfo()
-      if player.timeControlStatus == .playing {
+      if player.timeControlStatus == .playing && self.didFinishInitialSeek {
         self.emitProgress(reason: "periodic")
       }
     }
@@ -361,6 +423,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       guard let self = self, let item = item, self.playerItem === item else { return }
       let (posMs, durMs) = self.currentPositionAndDurationMs()
       let finalPos = durMs > 0 ? max(posMs, durMs) : posMs
+      self.didPlayToEnd = true
+      self.lastEndedPositionMs = finalPos
+      self.lastEndedDurationMs = durMs
       self.emitProgress(reason: "ended", positionOverrideMs: finalPos, durationOverrideMs: durMs)
       try? self.trigger("ended", data: EndedPayload(positionMs: finalPos, durationMs: durMs))
     }
@@ -397,7 +462,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     ) { [weak self] _ in
       guard let self = self, self.hasActiveSession, self.player != nil else { return }
       self.updateNowPlayingInfo()
-      if self.didFinishInitialSeek {
+      if self.didFinishInitialSeek && !self.didPlayToEnd {
         self.emitProgress(reason: "background")
       }
     }
@@ -437,7 +502,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     switch rawCode {
     case 401, -12937, NSURLErrorUserAuthenticationRequired:
       return 401
-    case 403, -12938:
+    case 403, -12660:
       return 403
     default:
       return nil
@@ -578,8 +643,27 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     let vc = playerVC
     teardownPlayerResources()
     if let vc = vc, vc.presentingViewController != nil {
-      vc.dismiss(animated: animated) {
-        completion()
+      if vc.isBeingDismissed {
+        if let coordinator = vc.transitionCoordinator {
+          var didComplete = false
+          let finish = {
+            guard !didComplete else { return }
+            didComplete = true
+            completion()
+          }
+          _ = coordinator.animate(alongsideTransition: nil) { _ in
+            finish()
+          }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            finish()
+          }
+        } else {
+          completion()
+        }
+      } else {
+        vc.dismiss(animated: animated) {
+          completion()
+        }
       }
     } else {
       completion()
@@ -590,6 +674,18 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     guard !didEmitClosed else { return }
     didEmitClosed = true
     let (posMs, durMs) = currentPositionAndDurationMs()
+    if !didFinishInitialSeek {
+      try? trigger("closed", data: ClosedPayload(positionMs: 0, durationMs: durMs))
+      return
+    }
+    if didPlayToEnd {
+      let effectiveDurMs = durMs > 0 ? durMs : lastEndedDurationMs
+      let finalEndPosMs = effectiveDurMs > 0
+        ? max(posMs, lastEndedPositionMs, effectiveDurMs)
+        : max(posMs, lastEndedPositionMs)
+      try? trigger("closed", data: ClosedPayload(positionMs: finalEndPosMs, durationMs: effectiveDurMs))
+      return
+    }
     emitProgress(reason: "close", positionOverrideMs: posMs, durationOverrideMs: durMs)
     try? trigger("closed", data: ClosedPayload(positionMs: posMs, durationMs: durMs))
   }
@@ -616,6 +712,11 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
   private func teardownPlayerResources() {
     hasActiveSession = false
+    didStartInitialSeek = false
+    didFinishInitialSeek = false
+    didPlayToEnd = false
+    lastEndedPositionMs = 0
+    lastEndedDurationMs = 0
     isRestoringFromPiP = false
     cachedArtwork = nil
 

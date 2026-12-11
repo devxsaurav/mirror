@@ -10,6 +10,7 @@ export interface PosterCardProps {
   onSelect: (ott: Ott, id: string) => void;
   onPrefetch?: (ott: Ott, id: string) => void;
   className?: string;
+  ariaLabel?: string;
 }
 
 export const PosterCard = memo(function PosterCard({
@@ -19,10 +20,14 @@ export const PosterCard = memo(function PosterCard({
   onSelect,
   onPrefetch,
   className = "",
+  ariaLabel,
 }: PosterCardProps) {
+  const label = ariaLabel ?? (item.title?.trim() || `${item.ott.toUpperCase()} title`);
+
   return (
     <button
       type="button"
+      aria-label={label}
       onMouseEnter={() => onPrefetch?.(item.ott, item.id)}
       onClick={() => onSelect(item.ott, item.id)}
       className={`card-tile btn-press relative shrink-0 rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer ${

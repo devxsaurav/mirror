@@ -41,6 +41,8 @@ interface DiscoverViewProps {
   downloads: DownloadRecord[];
   isOffline: boolean;
   checkingOnline: boolean;
+  isMac?: boolean;
+  isWindowFullscreen?: boolean;
   activeTv: SavedTvDevice | null;
   tvReachable: boolean;
   onMarkOffline: () => void;
@@ -59,6 +61,8 @@ const IS_MAC =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 
+const prefetchTitle = (o: Ott, id: string) => api.prefetchTitle(o, id);
+
 const OTT_TABS: { id: Ott; label: string }[] = [
   { id: "nf", label: "Netflix" },
   { id: "pv", label: "Prime Video" },
@@ -75,6 +79,8 @@ export function DiscoverView({
   downloads,
   isOffline,
   checkingOnline,
+  isMac = IS_MAC,
+  isWindowFullscreen = false,
   activeTv,
   tvReachable,
   onMarkOffline,
@@ -198,14 +204,14 @@ export function DiscoverView({
     >
       {/* Minimal sticky OTT switcher & search bar — zero backdrop-blur for 60fps WebKitGTK */}
       <header
-        data-tauri-drag-region={IS_MAC ? true : undefined}
-        className={`sticky top-0 z-30 px-8 h-16 flex items-center justify-between gap-4 transition-colors duration-150 ${
+        data-tauri-drag-region={isMac && !isWindowFullscreen ? true : undefined}
+        className={`sticky top-0 z-30 px-5 sm:px-8 h-16 flex items-center justify-between gap-3 sm:gap-4 transition-colors duration-150 ${
           scrolled
             ? "surface-bar border-b border-white/[0.065]"
             : "bg-gradient-to-b from-[#08080a]/85 via-[#08080a]/30 to-transparent border-b border-transparent"
         }`}
       >
-        <div className="inline-flex items-center p-1 rounded-lg bg-[#111115]/95 border border-white/[0.07]">
+        <div className="inline-flex items-center p-1 rounded-lg bg-[#111115]/95 border border-white/[0.07] shrink-0">
           {OTT_TABS.map((tab) => {
             const active = tab.id === ott;
             return (
@@ -213,7 +219,7 @@ export function DiscoverView({
                 key={tab.id}
                 type="button"
                 onClick={() => onChangeOtt(tab.id)}
-                className={`btn-press h-7.5 px-3.5 rounded-md text-[13px] font-medium cursor-pointer ${
+                className={`btn-press h-7.5 px-2.5 sm:px-3.5 rounded-md text-[12.5px] sm:text-[13px] font-medium cursor-pointer ${
                   active
                     ? "bg-[#f4f4f6] text-[#08080a]"
                     : "text-[#8e8e9c] hover:text-[#f4f4f6]"
@@ -228,15 +234,16 @@ export function DiscoverView({
         <button
           type="button"
           onClick={onOpenSearch}
-          title={IS_MAC ? "Search titles (⌘K)" : "Search titles (Ctrl+K)"}
-          className="input-shell btn-press group h-9 w-56 sm:w-68 px-3 rounded-lg flex items-center gap-2.5 text-left cursor-pointer"
+          title={isMac ? "Search titles (⌘K)" : "Search titles (Ctrl+K)"}
+          aria-label="Search movies and shows"
+          className="input-shell btn-press group h-9 min-w-0 flex-1 max-w-[272px] sm:flex-none sm:w-68 px-2.5 sm:px-3 rounded-lg flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer"
         >
           <Search className="h-3.5 w-3.5 text-[#858593] group-hover:text-[#d4d4dc] transition-colors duration-150 shrink-0" />
-          <span className="flex-1 text-[12.5px] text-[#787886] group-hover:text-[#c8c8d2] transition-colors duration-150 truncate">
+          <span className="flex-1 min-w-0 text-[12.5px] text-[#858593] group-hover:text-[#c8c8d2] transition-colors duration-150 truncate">
             Search movies & shows…
           </span>
-          <kbd className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] font-mono-num text-[10px] text-[#858593] shrink-0">
-            {IS_MAC ? "⌘K" : "Ctrl K"}
+          <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] font-mono-num text-[10px] text-[#858593] shrink-0">
+            {isMac ? "⌘K" : "Ctrl K"}
           </kbd>
         </button>
       </header>
@@ -396,7 +403,7 @@ export function DiscoverView({
                       <p className="text-[13px] font-medium text-[#f4f4f6] truncate">
                         {d.title}
                       </p>
-                      <p className="text-[11.5px] font-mono-num text-[#7a7a88] truncate">
+                      <p className="text-[11.5px] font-mono-num text-[#858593] truncate">
                         {d.epLabel ? `${d.epLabel} · ` : ""}
                         {formatBytes(d.bytesWritten)}
                       </p>
@@ -490,7 +497,7 @@ export function DiscoverView({
                         <p className="text-[13px] font-medium text-[#f4f4f6] truncate">
                           {item.title}
                         </p>
-                        <p className="text-[11.5px] text-[#7a7a88] truncate">
+                        <p className="text-[11.5px] text-[#858593] truncate">
                           {subtitleLabel}
                           {remaining ? (
                             <span className="font-mono-num">
@@ -589,7 +596,7 @@ export function DiscoverView({
               row={row}
               proxyBaseUrl={proxyBaseUrl}
               onOpenTitle={onOpenTitle}
-              onPrefetchTitle={(o, id) => api.prefetchTitle(o, id)}
+              onPrefetchTitle={prefetchTitle}
             />
           ))
         )}
@@ -627,7 +634,7 @@ const PersonalizedRail = memo(function PersonalizedRail({
             {shelf.title}
           </h2>
           {shelf.subtitle && (
-            <span className="text-[12px] text-[#7a7a88] truncate">
+            <span className="text-[12px] text-[#858593] truncate">
               {shelf.subtitle}
             </span>
           )}
@@ -701,7 +708,7 @@ const PersonalizedRail = memo(function PersonalizedRail({
                   )}
                 </div>
                 {item.reasons.length > 0 && (
-                  <p className="text-[11.5px] text-[#7a7a88] truncate">
+                  <p className="text-[11.5px] text-[#858593] truncate">
                     {item.reasons.slice(0, 2).join(" · ")}
                   </p>
                 )}

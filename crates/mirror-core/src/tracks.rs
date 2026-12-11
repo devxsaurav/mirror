@@ -34,27 +34,27 @@ pub fn normalize_lang_code(raw: Option<&str>) -> String {
         .unwrap_or("");
 
     match first {
-        "eng" => "en".to_string(),
-        "hin" => "hi".to_string(),
-        "tam" => "ta".to_string(),
-        "tel" => "te".to_string(),
-        "kan" => "kn".to_string(),
-        "mal" => "ml".to_string(),
-        "ben" => "bn".to_string(),
-        "mar" => "mr".to_string(),
-        "guj" => "gu".to_string(),
-        "pan" => "pa".to_string(),
-        "urd" => "ur".to_string(),
-        "kor" => "ko".to_string(),
-        "jpn" => "ja".to_string(),
-        "spa" => "es".to_string(),
-        "fra" | "fre" => "fr".to_string(),
-        "deu" | "ger" => "de".to_string(),
-        "ita" => "it".to_string(),
-        "por" => "pt".to_string(),
-        "rus" => "ru".to_string(),
-        "ara" => "ar".to_string(),
-        "zho" | "chi" => "zh".to_string(),
+        "eng" | "english" => "en".to_string(),
+        "hin" | "hindi" => "hi".to_string(),
+        "tam" | "tamil" => "ta".to_string(),
+        "tel" | "telugu" => "te".to_string(),
+        "kan" | "kannada" => "kn".to_string(),
+        "mal" | "malayalam" => "ml".to_string(),
+        "ben" | "bengali" => "bn".to_string(),
+        "mar" | "marathi" => "mr".to_string(),
+        "guj" | "gujarati" => "gu".to_string(),
+        "pan" | "punjabi" => "pa".to_string(),
+        "urd" | "urdu" => "ur".to_string(),
+        "kor" | "korean" => "ko".to_string(),
+        "jpn" | "japanese" => "ja".to_string(),
+        "spa" | "spanish" => "es".to_string(),
+        "fra" | "fre" | "french" => "fr".to_string(),
+        "deu" | "ger" | "german" => "de".to_string(),
+        "ita" | "italian" => "it".to_string(),
+        "por" | "portuguese" => "pt".to_string(),
+        "rus" | "russian" => "ru".to_string(),
+        "ara" | "arabic" => "ar".to_string(),
+        "zho" | "chi" | "chinese" => "zh".to_string(),
         other => other.to_string(),
     }
 }
@@ -128,13 +128,28 @@ pub fn matches_language(
             return true;
         }
     }
+    if !track_norm.is_empty() && track_norm != "und" && !pref_norm.is_empty() {
+        return false;
+    }
     if let Some(label) = track_label {
         let cleaned_lower = clean_track_label(Some(label), None).to_ascii_lowercase();
-        if cleaned_lower.contains(&pref_lower) || label.to_ascii_lowercase().contains(&pref_lower) {
-            return true;
-        }
+        let label_lower = label.to_ascii_lowercase();
         if let Some(display) = language_display_name(&pref_norm) {
-            if cleaned_lower.contains(&display.to_ascii_lowercase()) {
+            let display_lower = display.to_ascii_lowercase();
+            if cleaned_lower.contains(&display_lower) || label_lower.contains(&display_lower) {
+                return true;
+            }
+        }
+        if pref_lower.len() > 3 {
+            if cleaned_lower.contains(&pref_lower) || label_lower.contains(&pref_lower) {
+                return true;
+            }
+        } else {
+            let has_token = |text: &str| {
+                text.split(|c: char| !c.is_alphanumeric())
+                    .any(|tok| !tok.is_empty() && (tok == pref_lower || tok == pref_norm))
+            };
+            if has_token(&cleaned_lower) || has_token(&label_lower) {
                 return true;
             }
         }
@@ -270,6 +285,35 @@ mod tests {
         assert!(matches_language(Some("fre"), Some("French"), "fr"));
         assert!(!matches_language(Some("eng"), Some("English"), "hi"));
         assert!(!matches_language(Some("eng"), Some("English"), "   "));
+    }
+
+    #[test]
+    fn test_matches_language_prevents_short_code_false_positives() {
+        // Explicit mismatched language tags must not fall back to label substrings
+        assert!(!matches_language(Some("ben"), Some("Bengali"), "en"));
+        assert!(!matches_language(Some("fre"), Some("French"), "en"));
+        assert!(!matches_language(Some("mar"), Some("Marathi"), "hi"));
+        assert!(!matches_language(Some("zho"), Some("Chinese"), "hi"));
+        assert!(!matches_language(Some("jpn"), Some("Japanese"), "es"));
+        assert!(!matches_language(Some("por"), Some("Portuguese"), "es"));
+
+        // Absent or undetermined language tags must not match short codes inside unrelated words
+        assert!(!matches_language(None, Some("Bengali"), "en"));
+        assert!(!matches_language(Some("und"), Some("French"), "en"));
+        assert!(!matches_language(None, Some("Marathi"), "hi"));
+        assert!(!matches_language(Some("und"), Some("Chinese"), "hi"));
+        assert!(!matches_language(None, Some("Japanese"), "es"));
+        assert!(!matches_language(Some("und"), Some("Portuguese"), "es"));
+
+        // Legitimate matches still pass
+        assert!(matches_language(Some("eng"), Some("1. English"), "en"));
+        assert!(matches_language(Some("en-US"), Some("1. English"), "en"));
+        assert!(matches_language(Some("en"), Some("1. English"), "en-US"));
+        assert!(matches_language(None, Some("1. English"), "en"));
+        assert!(matches_language(Some("und"), Some("[EN] Audio"), "en"));
+        assert!(matches_language(Some("hin"), Some("2. Hindi"), "Hindi"));
+        assert!(matches_language(None, Some("2. Hindi"), "Hindi"));
+        assert!(matches_language(Some("spa"), Some("3. Spanish"), "Spanish"));
     }
 
     #[test]

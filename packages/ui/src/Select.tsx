@@ -15,6 +15,7 @@ export interface SelectProps {
   ariaLabel?: string;
   minWidth?: number;
   align?: "left" | "right";
+  optionHeight?: number;
   className?: string;
 }
 
@@ -26,6 +27,7 @@ export function Select({
   ariaLabel,
   minWidth = 156,
   align = "right",
+  optionHeight,
   className = "",
 }: SelectProps) {
   const [open, setOpen] = useState(false);
@@ -43,12 +45,18 @@ export function Select({
   const openMenu = () => {
     if (triggerRef.current && typeof window !== "undefined") {
       const rect = triggerRef.current.getBoundingClientRect();
-      const estimatedHeight = Math.min(264, options.length * 36 + 16);
+      const rowHeight =
+        optionHeight ??
+        (typeof window.matchMedia === "function" &&
+        window.matchMedia("(pointer: coarse)").matches
+          ? 44
+          : 40);
+      const estimatedHeight = Math.min(264, options.length * rowHeight + 16);
       const spaceBelow = window.innerHeight - rect.bottom - 12;
       const spaceAbove = rect.top - 12;
       setOpenUp(spaceBelow < estimatedHeight && spaceAbove > spaceBelow);
     }
-    setActiveIdx(selectedIdx >= 0 ? selectedIdx : 0);
+    setActiveIdx(selectedIdx >= 0 ? selectedIdx : options.length > 0 ? 0 : -1);
     setOpen(true);
   };
 
@@ -127,6 +135,10 @@ export function Select({
     }
   };
 
+  const getOptionId = (idx: number) => `${listboxId}-option-${idx}`;
+  const activeOptionId =
+    open && activeIdx >= 0 && activeIdx < options.length ? getOptionId(activeIdx) : undefined;
+
   return (
     <div
       ref={rootRef}
@@ -142,11 +154,12 @@ export function Select({
         aria-expanded={open}
         aria-haspopup="listbox"
         aria-controls={listboxId}
+        aria-activedescendant={activeOptionId}
         onClick={() => (open ? closeMenu(false) : openMenu())}
-        className={`btn-press w-full h-8.5 px-3 rounded-lg bg-[#08080c] border text-[12.5px] font-medium flex items-center justify-between gap-2.5 cursor-pointer outline-none transition-colors ${
+        className={`btn-press w-full h-8.5 px-3 rounded-lg bg-[#0c0c10] text-[#f4f4f6] border text-[12.5px] font-medium flex items-center justify-between gap-2.5 cursor-pointer transition-colors focus-visible:ring-2 focus-visible:ring-[#f4f4f6]/70 ${
           open
-            ? "border-white/[0.24] bg-[#0e0e14] text-[#f4f4f6]"
-            : "border-white/[0.09] hover:border-white/[0.17] hover:bg-[#0d0d12] text-[#e8e8f0]"
+            ? "border-white/[0.24] bg-[#111115]"
+            : "border-white/[0.1] [@media(hover:hover)]:hover:border-white/[0.17] [@media(hover:hover)]:hover:bg-[#111115]"
         }`}
       >
         <span className="truncate">{selected ? selected.label : placeholder}</span>
@@ -162,7 +175,7 @@ export function Select({
           id={listboxId}
           ref={listRef}
           role="listbox"
-          className={`animate-popover absolute z-50 w-full min-w-[176px] max-h-[260px] overflow-y-auto rounded-xl surface-popover p-1 space-y-0.5 ${
+          className={`animate-popover absolute z-50 w-full min-w-[176px] max-h-[260px] overflow-y-auto overscroll-contain scroll-touch rounded-xl surface-popover p-1 space-y-0.5 ${
             align === "right" ? "right-0" : "left-0"
           } ${
             openUp
@@ -176,6 +189,7 @@ export function Select({
             return (
               <button
                 key={opt.value}
+                id={getOptionId(idx)}
                 type="button"
                 role="option"
                 aria-selected={isSelected}
@@ -189,7 +203,7 @@ export function Select({
                     ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
                     : isActive
                       ? "bg-white/[0.06] text-[#f4f4f6]"
-                      : "text-[#b8b8c6] hover:bg-white/[0.05] hover:text-[#f4f4f6]"
+                      : "text-[#c8c8d2] [@media(hover:hover)]:hover:bg-white/[0.05] [@media(hover:hover)]:hover:text-[#f4f4f6]"
                 }`}
               >
                 <span className="truncate flex items-center gap-2 min-w-0">

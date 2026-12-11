@@ -1,6 +1,12 @@
 import type { ReactNode } from "react";
 import { Check, CheckCircle2, Circle, HardDrive, Loader2, Play } from "lucide-react";
-import type { Episode, Season, WatchProgress } from "@mirror/client";
+import {
+  isWatchProgressCompleted,
+  resolveWatchProgressMs,
+  type Episode,
+  type Season,
+  type WatchProgress,
+} from "@mirror/client";
 import { MediaImage } from "./MediaImage.tsx";
 import { Select } from "./Select.tsx";
 
@@ -97,10 +103,14 @@ export function EpisodeList({
         <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.07] overflow-hidden">
           {episodes.map((ep, idx) => {
             const epProg = progressMap[ep.id];
+            const { positionMs, durationMs } = epProg
+              ? resolveWatchProgressMs(epProg)
+              : { positionMs: 0, durationMs: 0 };
             const pct =
-              epProg && epProg.durationSec > 0
-                ? Math.min(100, (epProg.positionSec / epProg.durationSec) * 100)
+              durationMs > 0
+                ? Math.max(0, Math.min(100, (positionMs / durationMs) * 100))
                 : 0;
+            const isWatched = epProg ? isWatchProgressCompleted(epProg) : false;
             const isOffline = offlineEpisodeIds?.has(ep.id) ?? false;
             return (
               <div
@@ -142,7 +152,7 @@ export function EpisodeList({
                     <span className="text-[14px] font-medium text-[#f4f4f6] truncate">
                       {ep.title || `Episode ${ep.num || idx + 1}`}
                     </span>
-                    {epProg?.completed && (
+                    {isWatched && (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] bg-emerald-500/15 text-emerald-300 shrink-0">
                         <Check className="h-3 w-3" />
                         Watched
@@ -171,11 +181,12 @@ export function EpisodeList({
                   {onToggleWatched && (
                     <button
                       type="button"
-                      title={epProg?.completed ? "Mark as unwatched" : "Mark as watched"}
+                      title={isWatched ? "Mark as unwatched" : "Mark as watched"}
+                      aria-label={isWatched ? "Mark as unwatched" : "Mark as watched"}
                       onClick={() => onToggleWatched(ep, idx)}
                       className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.08] text-[#858593] hover:text-emerald-300 flex items-center justify-center cursor-pointer"
                     >
-                      {epProg?.completed ? (
+                      {isWatched ? (
                         <CheckCircle2 className="h-4 w-4 text-emerald-400" />
                       ) : (
                         <Circle className="h-4 w-4" />

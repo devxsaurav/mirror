@@ -13,6 +13,43 @@ from typing import Any
 
 TV_APK_TOKEN = re.compile(r"(?:^|[-_.])tv(?=[-_.])", re.IGNORECASE)
 SCOPE_PREFIX = re.compile(r"^(?:desktop|android|tv|ios)-", re.IGNORECASE)
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+ALTSTORE_SOURCE_URL = (
+    "https://raw.githubusercontent.com/devxsaurav/mirror/releases-meta/altstore-source.json"
+)
+ALTSTORE_ICON_URL = (
+    "https://raw.githubusercontent.com/devxsaurav/mirror/main/ios/src-tauri/icons/128x128@2x.png"
+)
+IOS_BUNDLE_ID = "com.netmirror.ios"
+IOS_MIN_OS_VERSION = "15.0"
+
+
+def parse_sha256sums(raw_text: str) -> dict[str, str]:
+    """Parse standard sha256sum output into a {filename: lowercase_sha256} map."""
+    result: dict[str, str] = {}
+    for line in raw_text.splitlines():
+        trimmed = line.strip()
+        if not trimmed or trimmed.startswith("#"):
+            continue
+        parts = trimmed.split(None, 1)
+        if len(parts) != 2:
+            continue
+        digest, file_part = parts[0].strip(), parts[1].strip()
+        if not SHA256_RE.match(digest):
+            continue
+        if file_part.startswith("*"):
+            file_part = file_part[1:]
+        if file_part.startswith("./"):
+            file_part = file_part[2:]
+        if not file_part:
+            continue
+        lower_digest = digest.lower()
+        result[file_part] = lower_digest
+        basename = pathlib.PurePosixPath(file_part).name
+        if basename and basename not in result:
+            result[basename] = lower_digest
+    return result
 
 
 def parse_semver(raw: str) -> tuple[int, int, int, int, str] | None:
@@ -43,7 +80,11 @@ def is_older_version(candidate: str, existing: str) -> bool:
     return cand < curr
 
 
-def filter_assets_for_client(assets: list[dict[str, Any]], client: str) -> list[dict[str, Any]]:
+def filter_assets_for_client(
+    assets: list[dict[str, Any]],
+    client: str,
+    sha256_map: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
     selected: list[dict[str, Any]] = []
     for asset in assets:
         name = str(asset.get("name", "")).strip()
@@ -72,7 +113,11 @@ def filter_assets_for_client(assets: list[dict[str, Any]], client: str) -> list[
                 continue
         else:
             continue
-        selected.append({"name": name, "url": url, "size": size})
+        entry: dict[str, Any] = {"name": name, "url": url, "size": size}
+        digest = (sha256_map or {}).get(name)
+        if digest and SHA256_RE.match(digest):
+            entry["sha256"] = digest.lower()
+        selected.append(entry)
     return selected
 
 
@@ -109,15 +154,15 @@ def build_desktop_platforms(assets: list[dict[str, Any]]) -> dict[str, dict[str,
 
     darwin_arm = pick((".app.tar.gz", ".dmg"), arch="aarch64")
     if darwin_arm:
-        platforms["darwin-aarch64"] = darwin_arm
+        platforms["darwin-aarch64"] = dict(darwin_arm)
 
     darwin_x64 = pick((".app.tar.gz", ".dmg"), arch="x86_64")
     if darwin_x64:
-        platforms["darwin-x86_64"] = darwin_x64
+        platforms["darwin-x86_64"] = dict(darwin_x64)
 
     darwin_univ = pick((".app.tar.gz", ".dmg"), require_universal=True)
     if darwin_univ:
-        platforms["darwin-universal"] = darwin_univ
+        platforms["darwin-universal"] = dict(darwin_univ)
 
     return platforms
 
@@ -129,6 +174,7 @@ def merge_manifest(
     version: str,
     *,
     force: bool = False,
+    sha256_map: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     manifest: dict[str, Any] = {
         "schemaVersion": 1,
@@ -155,13 +201,27 @@ def merge_manifest(
                 )
                 continue
 
-        client_assets = filter_assets_for_client(raw_assets, client)
+        client_assets = filter_assets_for_client(raw_assets, client, sha256_map=sha256_map)
         if not client_assets:
             print(
                 f"Skipping {client}: release {tag or clean_version} has no matching assets",
                 file=sys.stderr,
             )
             continue
+
+        platforms: dict[str, dict[str, Any]] = {}
+        entry_assets = client_assets
+        if client == "desktop":
+            platforms = build_desktop_platforms(client_assets)
+            # Shipped v0.3.3 Linux clients read only `clients.desktop.assets`, do not
+            # exclude `.app.tar.gz`, and treat "universal" as matching all CPU arches.
+            # Keep `.app.tar.gz` only in `platforms["darwin-*"]` so older Linux clients
+            # never pick the macOS app tarball over Linux assets.
+            entry_assets = [
+                a
+                for a in client_assets
+                if not str(a.get("name", "")).lower().endswith(".app.tar.gz")
+            ]
 
         entry: dict[str, Any] = {
             "version": clean_version,
@@ -170,18 +230,108 @@ def merge_manifest(
             "releaseNotes": release_notes,
             "releaseUrl": release_url,
             "publishedAt": published_at,
-            "assets": client_assets,
+            "assets": entry_assets,
         }
-        if client == "desktop":
-            platforms = build_desktop_platforms(client_assets)
-            if platforms:
-                entry["platforms"] = platforms
+        if platforms:
+            entry["platforms"] = platforms
         manifest["clients"][client] = entry
 
     return manifest
 
 
-def main() -> int:
+def _version_sort_key(entry: dict[str, Any]) -> tuple[int, tuple[int, int, int, int, str], str]:
+    ver = str(entry.get("version") or "").strip()
+    parsed = parse_semver(ver)
+    if parsed is not None:
+        return (1, parsed, ver)
+    return (0, (0, 0, 0, 0, ""), ver)
+
+
+def merge_altstore_source(
+    existing: dict[str, Any] | None,
+    release: dict[str, Any],
+    version: str,
+    sha256_map: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Create or merge an AltStore 2.0 / SideStore source JSON entry for the iOS IPA asset."""
+    raw_assets = release.get("assets") or []
+    ios_assets = filter_assets_for_client(raw_assets, "ios", sha256_map=sha256_map)
+    if not ios_assets:
+        return None
+
+    ipa = ios_assets[0]
+    clean_version = SCOPE_PREFIX.sub("", version.strip()).lstrip("vV")
+    release_name = str(release.get("name") or "").strip() or f"Mirror iOS v{clean_version}"
+    release_notes = str(release.get("body") or "").strip() or release_name
+    published_at = str(release.get("published_at") or "").strip() or dt.datetime.now(
+        dt.timezone.utc
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    new_version_entry: dict[str, Any] = {
+        "version": clean_version,
+        "date": published_at,
+        "localizedDescription": release_notes,
+        "downloadURL": ipa["url"],
+        "size": int(ipa["size"]),
+        "minOSVersion": IOS_MIN_OS_VERSION,
+    }
+    if "sha256" in ipa:
+        new_version_entry["sha256"] = ipa["sha256"]
+
+    existing_versions: list[dict[str, Any]] = []
+    if isinstance(existing, dict):
+        apps = existing.get("apps")
+        if isinstance(apps, list):
+            for app in apps:
+                if isinstance(app, dict) and app.get("bundleIdentifier") == IOS_BUNDLE_ID:
+                    vers = app.get("versions")
+                    if isinstance(vers, list):
+                        existing_versions = [dict(v) for v in vers if isinstance(v, dict)]
+                    break
+
+    by_version: dict[str, dict[str, Any]] = {}
+    for entry in existing_versions:
+        ver_key = str(entry.get("version") or "").strip()
+        if ver_key:
+            by_version[ver_key] = entry
+    by_version[clean_version] = new_version_entry
+
+    sorted_versions = sorted(by_version.values(), key=_version_sort_key, reverse=True)
+
+    return {
+        "name": "Mirror",
+        "subtitle": "Streaming client for iOS & iPadOS",
+        "description": (
+            "Official AltStore & SideStore update source for Mirror on iOS and iPadOS "
+            "with native AVPlayer, Picture-in-Picture, AirPlay, and offline HLS downloads."
+        ),
+        "identifier": "com.netmirror.ios.source",
+        "sourceURL": ALTSTORE_SOURCE_URL,
+        "apps": [
+            {
+                "name": "Mirror",
+                "bundleIdentifier": IOS_BUNDLE_ID,
+                "developerName": "devxsaurav",
+                "subtitle": "Cinematic streaming client with native AVPlayer & offline HLS",
+                "localizedDescription": (
+                    "Mirror is an open-source streaming client for iOS and iPadOS featuring "
+                    "native AVPlayer playback, Picture-in-Picture, AirPlay, offline HLS downloads, "
+                    "and Home Screen widgets."
+                ),
+                "iconURL": ALTSTORE_ICON_URL,
+                "tintColor": "#E5A93B",
+                "appPermissions": {
+                    "entitlements": ["com.apple.security.application-groups"],
+                    "privacy": {},
+                },
+                "versions": sorted_versions,
+            }
+        ],
+        "news": [],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, help="Path to updates.json")
     parser.add_argument("--release-json", required=True, help="Path to GitHub Release API JSON")
@@ -192,11 +342,21 @@ def main() -> int:
     )
     parser.add_argument("--version", required=True, help="SemVer version string (e.g. 0.3.4)")
     parser.add_argument(
+        "--sha256sums",
+        default=None,
+        help="Optional path to SHA256SUMS.txt to attach sha256 digests to manifest assets",
+    )
+    parser.add_argument(
+        "--altstore-source",
+        default=None,
+        help="Optional path to altstore-source.json to generate/merge when ios is released",
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Overwrite even if manifest already has a newer version",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     manifest_path = pathlib.Path(args.manifest)
     if manifest_path.is_file():
@@ -212,9 +372,37 @@ def main() -> int:
         print(f"Unknown client(s): {', '.join(unknown)}", file=sys.stderr)
         return 1
 
-    updated = merge_manifest(existing, release, clients, args.version, force=args.force)
+    sha256_map: dict[str, str] = {}
+    if args.sha256sums:
+        sums_path = pathlib.Path(args.sha256sums)
+        if sums_path.is_file():
+            sha256_map = parse_sha256sums(sums_path.read_text(encoding="utf-8"))
+
+    updated = merge_manifest(
+        existing,
+        release,
+        clients,
+        args.version,
+        force=args.force,
+        sha256_map=sha256_map,
+    )
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
+
+    if args.altstore_source and "ios" in clients:
+        altstore_path = pathlib.Path(args.altstore_source)
+        existing_altstore: dict[str, Any] | None = None
+        if altstore_path.is_file():
+            existing_altstore = json.loads(altstore_path.read_text(encoding="utf-8"))
+        merged_altstore = merge_altstore_source(
+            existing_altstore, release, args.version, sha256_map=sha256_map
+        )
+        if merged_altstore is not None:
+            altstore_path.parent.mkdir(parents=True, exist_ok=True)
+            altstore_path.write_text(
+                json.dumps(merged_altstore, indent=2) + "\n", encoding="utf-8"
+            )
+
     return 0
 
 

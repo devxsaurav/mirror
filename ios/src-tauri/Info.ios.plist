@@ -45,6 +45,11 @@
   <true/>
   <key>MirrorAppGroupIdentifier</key>
   <string>group.$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+  <key>LSApplicationQueriesSchemes</key>
+  <array>
+    <string>sidestore</string>
+    <string>altstore</string>
+  </array>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

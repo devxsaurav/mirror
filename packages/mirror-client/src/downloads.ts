@@ -1,4 +1,4 @@
-import { isWatchProgressCompleted } from "./resume.ts";
+import { isWatchProgressCompleted, resolveWatchProgressMs } from "./resume.ts";
 import type { ActivePlaybackTarget, DownloadRecord, WatchProgress } from "./types.ts";
 
 /** Returns true when a paused or failed download needs OTP verification to resume. */
@@ -99,7 +99,10 @@ export function buildOfflinePlaybackTarget(
     epTitle: prog?.epTitle ?? "",
     poster: record.poster,
     backdrop: prog?.backdrop || record.poster,
-    startSec: prog && !isWatchProgressCompleted(prog) ? prog.positionSec : 0,
+    startSec:
+      prog && !isWatchProgressCompleted(prog)
+        ? resolveWatchProgressMs(prog).positionMs / 1000
+        : 0,
     offlineDownloadId: record.id,
     nextEpisode,
   };

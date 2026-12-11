@@ -15,9 +15,9 @@
 > **Important:** All catalog, metadata, and streaming APIs accessed by Mirror are **third-party services** that we do not own, host, operate, or control. **We are not responsible for those APIs**, their uptime, their content, or any changes or outages on the upstream providers.
 >
 > **What we built:** This repository contains **only the client software**:
-> 1. The **UI frontend** (React / TypeScript desktop interface & Jetpack Compose Android interface)
-> 2. The **Rust desktop application** (`desktop/`)
-> 3. The **Android APK** (`android-app/`)
+> 1. The **UI frontends** (React / TypeScript desktop & iOS interfaces, and Jetpack Compose Android / Android TV interfaces)
+> 2. The **Rust desktop & iOS applications** (`desktop/`, `ios/`, and shared `crates/`)
+> 3. The **Android & Android TV APKs** (`android-app/`)
 >
 > Mirror does not host, mirror, or distribute any media files or backend APIs. It is published strictly as an independent, open-source client for educational and personal use. Users are solely responsible for complying with applicable laws and terms of service in their jurisdiction.
 
@@ -34,7 +34,7 @@ Pre-built binaries for **Linux**, **Windows**, **macOS**, **Android**, and **iOS
 | **macOS** | `*_universal.dmg` (macOS 11+, Apple Silicon &amp; Intel), `*_universal.app.tar.gz` (in-app updater) |
 | **Android (Mobile)** | `Mirror-*-android.apk` (Android 7.0+ / API 24+) |
 | **Android TV** | `Mirror-*-tv.apk` (Android TV 7.0+ / API 24+, lean & R8-optimized, no downloads) |
-| **iOS / iPadOS (Sideload)** | `Mirror-*-ios-unsigned.ipa` (iOS 15.0+, sign via AltStore, SideStore, or Sideloadly) |
+| **iOS / iPadOS (Sideload)** | `Mirror-*-ios-unsigned.ipa` (iOS 15.0+, sign via AltStore, SideStore, or Sideloadly; live `altstore-source.json` feed) |
 
 ### Installing on macOS
 
@@ -52,7 +52,7 @@ Pre-built binaries for **Linux**, **Windows**, **macOS**, **Android**, and **iOS
    ```
 
 ### Built-In Update Checker
-**Mirror Desktop**, **Mirror Android (Mobile)**, and **Mirror Android TV** check [GitHub Releases](https://github.com/devxsaurav/mirror/releases) for newer versions and let you download updates directly inside the app (and launch the installer / Android package installer). You can toggle **Auto-check for updates** off at any time in **Settings → Updates** and still trigger manual checks whenever you like.
+**Mirror Desktop**, **Mirror Android (Mobile)**, **Mirror Android TV**, and **Mirror iOS / iPadOS** read the per-client `updates.json` manifest (with SHA-256 asset digests from `SHA256SUMS.txt`) and fall back to [GitHub Releases](https://github.com/devxsaurav/mirror/releases). Desktop and Android download and install updates in-app, while iOS hands off one-tap updates to SideStore / AltStore (or subscribes to the live `altstore-source.json` feed). You can toggle **Auto-check for updates** off at any time in **Settings → Updates** and still trigger manual checks whenever you like.
 
 ---
 
@@ -63,22 +63,22 @@ Pre-built binaries for **Linux**, **Windows**, **macOS**, **Android**, and **iOS
 | **Mirror Desktop** | [`desktop/`](desktop/) | Tauri v2, Rust (`axum`, `rusqlite`, `reqwest`, `souvlaki`, `mdns-sd`), React 19, TypeScript, Tailwind CSS v4, `hls.js`, optional `mpv`, LAN TV Remote | Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS, MSI), macOS 11+ (Universal DMG & `.app.tar.gz`) |
 | **Mirror Android** | [`android-app/app/`](android-app/app/) | Kotlin, Jetpack Compose (Material 3), Media3 / ExoPlayer, OkHttp, Coil, SQLite, LAN Cast Client | Android 7.0+ (API 24+, Target SDK 36) |
 | **Mirror Android TV** | [`android-app/app-tv/`](android-app/app-tv/) | Kotlin, Compose 10-foot TV UI, Media3 (`SurfaceView` + low-RAM profile), LAN Cast Receiver, R8-minified | Android TV 7.0+ (API 24+, Target SDK 36) |
-| **Mirror iOS / iPadOS** | [`ios/`](ios/) | Tauri v2, Rust (`mirror-core` without cast), React 19, TypeScript, Tailwind CSS v4, native `AVPlayer` plugin | iOS / iPadOS 15.0+ (unsigned `.ipa` sideload) |
+| **Mirror iOS / iPadOS** | [`ios/`](ios/) | Tauri v2, Rust (`mirror-core` without cast), React 19, TypeScript, Tailwind CSS v4, native `AVPlayer` (`tauri-plugin-mirror-player`) & WidgetKit (`tauri-plugin-mirror-widgets`) plugins | iOS / iPadOS 15.0+ (unsigned `.ipa` sideload + `altstore-source.json` feed) |
 
 ## Repository Structure
 
 ```text
 mirror/
-├── crates/                # Shared Rust core (`mirror-core`) & iOS player plugin
+├── crates/                # Shared Rust core (`mirror-core`), iOS AVPlayer plugin (`tauri-plugin-mirror-player`), & WidgetKit bridge (`tauri-plugin-mirror-widgets`)
 ├── packages/              # Shared TypeScript client (`@mirror/client`) & UI (`@mirror/ui`)
 ├── desktop/               # Rust + Tauri v2 desktop app (Linux, Windows & macOS)
-├── ios/                   # Rust + Tauri v2 iOS / iPadOS sideload app (AVPlayer)
+├── ios/                   # Rust + Tauri v2 iOS / iPadOS sideload app (AVPlayer + WidgetKit extension)
 ├── android-app/           # Native Kotlin + Jetpack Compose Android app
 ├── docs/
 │   ├── architecture.md    # Client architecture, HLS handling, storage, and downloads
 │   ├── building.md        # Detailed build, test, and release packaging guide
 │   └── api.md             # Third-party NetMirror TV HTTP API technical reference
-├── .github/workflows/     # CI & automated GitHub Release workflows (Desktop & Android)
+├── .github/workflows/     # CI & automated GitHub Release workflows (Desktop, Android, & iOS)
 ├── CONTRIBUTING.md        # Contribution & testing guidelines
 └── LICENSE                # MIT License
 ```
@@ -97,11 +97,11 @@ mirror/
 | TV Remote & Zero-Cloud LAN Cast | Yes (Controller: mDNS/UDP/subnet, PIN/link, `Ctrl+T`, Mini-Bar, Handoff) | Yes (Controller: QR/deep-link/PIN, mDNS/UDP/subnet, Mini-Remote, Handoff) | Yes (Receiver: `:8787` HTTP + `:8788` UDP, QR/PIN pairing) | — (compiled out in v1) |
 | External native player engine | Optional `mpv` IPC (Unix socket on Linux/macOS / Named Pipe on Windows) | — | — | Native `AVPlayer` |
 | Picture-in-Picture / Mini-Player | Native PiP on macOS + Always-on-top Mini-Player (`P`) | System Picture-in-Picture | — | System PiP + AirPlay + Background Audio |
-| Home screen widgets | — | Continue Watching, Quick Bar & Up Next/Watchlist widgets | — | — |
+| Home screen widgets | — | Continue Watching, Quick Bar & Up Next/Watchlist widgets | — | Continue Watching, Quick Bar & Up Next/Watchlist widgets (WidgetKit + `mirror://` deep links) |
 | Offline downloads | Background queue via `ffmpeg` remux (MP4) | Parallel segment downloader + lossless Media3 MP4 export to `Movies/Mirror` | Intentionally omitted (keeps TV APK & storage lean) | Local HLS segment folders (no `ffmpeg`, played via local proxy) |
 | Up Next auto-play countdown | Yes | Yes (10s countdown) | Yes | Yes (8s countdown) |
 | OS media controls | Linux MPRIS + Windows SMTC + macOS Now Playing | Android Media3 / system controls | Android TV D-pad & media keys | iOS Control Center / Lock Screen Now Playing |
-| GitHub Releases auto-updater (toggleable) | Yes (background in-place update / OS installer) | Yes (checks, downloads & installs APK) | Yes (checks, downloads & installs TV APK) | — (update via AltStore / SideStore / Sideloadly) |
+| GitHub Releases auto-updater (toggleable) | Yes (background in-place update / OS installer, SHA-256 verified) | Yes (checks, downloads & installs APK) | Yes (checks, downloads & installs TV APK) | Yes (in-app checker + one-tap SideStore / AltStore handoff & `altstore-source.json` feed) |
 | Smart genre-strict recommendations | Yes (keyless Cinemeta/Wikipedia/Wikidata + inline Refine tuner) | Catalog "More Like This" | Catalog "More Like This" | Catalog "More Like This" |
 | Optional TMDB metadata enrichment | Yes (bring your own key in Settings) | — | — | — |
 
@@ -109,19 +109,20 @@ mirror/
 
 ### Desktop (`desktop/`)
 
-Prerequisites: Rust stable toolchain, Node.js 20+, `pnpm`, and platform Tauri dependencies (see [`docs/building.md`](docs/building.md)).
+Prerequisites: Rust stable toolchain, Node.js 20+ (v22 recommended), `pnpm` v10, and platform Tauri dependencies (see [`docs/building.md`](docs/building.md)). Run commands from the **repository root**:
 
 ```bash
-cd desktop
-pnpm install --config.strict-dep-builds=false
-pnpm tauri dev
+pnpm install
+pnpm --filter net-mirror-rust tauri dev
 ```
 
-Run tests and build a release bundle:
+Run workspace tests and build a release bundle:
 
 ```bash
-cargo test --manifest-path desktop/src-tauri/Cargo.toml
-cd desktop && pnpm tauri build
+pnpm -r typecheck
+pnpm -r test
+cargo test --workspace
+pnpm --filter net-mirror-rust tauri build
 ```
 
 ### Android (`android-app/`)
@@ -139,8 +140,8 @@ Debug APKs are written to `android-app/app/build/outputs/apk/debug/app-debug.apk
 ## Documentation
 
 - **[Changelog](CHANGELOG.md)** — Detailed release history and what's new in each version.
-- **[Architecture Overview](docs/architecture.md)** — How Desktop, Android Mobile, and Android TV handle the NetMirror API, disguised HLS segments, LAN Cast, local persistence, downloads, and recommendations.
-- **[Building & Packaging](docs/building.md)** — Full setup instructions for Linux, Windows, macOS, Android, and publishing GitHub Releases.
+- **[Architecture Overview](docs/architecture.md)** — How Desktop, iOS / iPadOS, Android Mobile, and Android TV handle the NetMirror API, disguised HLS segments, LAN Cast, local persistence, downloads, widgets, and recommendations.
+- **[Building & Packaging](docs/building.md)** — Full setup instructions for Linux, Windows, macOS, iOS, Android, and publishing GitHub Releases.
 - **[API Reference](docs/api.md)** — Technical specification of the third-party NetMirror TV `/newtv/*.php` endpoints, headers, OTP flow, and HLS stream quirks.
 - **[Desktop README](desktop/README.md)** — Desktop-specific details and commands.
 - **[Android README](android-app/README.md)** — Android-specific details and controls.

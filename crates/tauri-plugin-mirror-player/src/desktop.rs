@@ -44,11 +44,19 @@ impl<R: Runtime> MirrorPlayer<R> {
         Err(Error::Unsupported)
     }
 
+    pub async fn open_async(&self, req: OpenPlayerRequest) -> Result<()> {
+        self.open(req)
+    }
+
     pub fn close(&self) -> Result<()> {
         if let Ok(mut guard) = self.active_context.lock() {
             *guard = None;
         }
         Ok(())
+    }
+
+    pub async fn close_async(&self) -> Result<()> {
+        self.close()
     }
 
     pub fn dispatch_event(&self, event: PlayerEvent) {

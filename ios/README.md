@@ -9,8 +9,20 @@ Tauri v2 + Rust (`mirror-core`) + React streaming client for **iOS & iPadOS 15.0
 
 ---
 
-## Sideloading Installation
+## Sideloading Installation & One-Tap Updates
 
+### Recommended: Subscribe to the Mirror AltStore / SideStore Source
+Mirror publishes a live AltStore 2.0 / SideStore source feed updated automatically on every iOS release:
+
+```text
+https://raw.githubusercontent.com/devxsaurav/mirror/releases-meta/altstore-source.json
+```
+
+- **From inside Mirror:** Open **Settings → Updates → One-Tap Sideload Source** and tap **Add to SideStore** or **Add to AltStore**.
+- **Manually:** Add the URL above in **SideStore / AltStore → Sources → `+`** to receive automatic update alerts and one-tap upgrades directly inside your sideloader.
+- **In-app update notifications:** Mirror automatically checks GitHub Releases on startup (toggleable under **Settings → Updates**). When a new version is published, tap **SideStore** (`sidestore://install?url=...`), **AltStore** (`altstore://install?url=...`), or **Download IPA** (Safari fallback).
+
+### Manual Installation from GitHub Releases
 Download the latest `Mirror-v*-ios-unsigned.ipa` from [GitHub Releases](https://github.com/devxsaurav/mirror/releases) and sign + install it with your preferred sideloading tool:
 
 ### Option 1: AltStore
@@ -73,7 +85,7 @@ Mirror registers the `mirror://` custom URL scheme so tapping any widget opens o
 ## v1 Limitations
 
 - **No LAN Cast / TV Remote:** Compiled out of the iOS binary (`mirror-core` built with `default-features = false`, omitting `mdns-sd` and `if-addrs`) and hidden in the UI via `platform_capabilities`.
-- **No In-App Auto-Updater:** Sideloaded iOS apps cannot self-install IPAs; update by downloading the new `.ipa` from GitHub Releases and installing over your existing app in AltStore / SideStore / Sideloadly.
+- **Sideload Update Handoff (No Silent Self-Install):** iOS sandboxing prevents sideloaded apps from replacing themselves in place; instead, Mirror checks for new iOS releases in-app and hands off one-tap updates to SideStore (`sidestore://install`), AltStore (`altstore://install`), or Safari (`.ipa` download), alongside the official `altstore-source.json` feed.
 - **No `ffmpeg` / MP4 Export:** Offline downloads are stored as local HLS segment folders rather than remuxed `.mp4` files. Encrypted (`#EXT-X-KEY`) or fMP4 (`#EXT-X-MAP`) streams cannot fall back to ffmpeg remuxing on iOS.
 - **No `mpv` Engine:** Uses Apple's native `AVPlayer` exclusively.
 

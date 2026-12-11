@@ -11,6 +11,7 @@ import {
   useDownloadsStore,
   useLibraryStore,
   useSettingsStore,
+  useUpdaterStore,
   type ActivePlaybackTarget,
   type AppSettings,
   type DownloadRecord,
@@ -21,7 +22,7 @@ import {
   type Ott,
   type TokenStatus,
 } from "@mirror/client";
-import { SplashScreen } from "@mirror/ui";
+import { MirrorLogo, SplashScreen } from "@mirror/ui";
 import { api, takePendingWidgetAction } from "./api";
 import { AppShell } from "./components/AppShell";
 import { DownloadsView } from "./components/DownloadsView";
@@ -30,11 +31,13 @@ import { OtpModal } from "./components/OtpModal";
 import { SearchView } from "./components/SearchView";
 import { SettingsView } from "./components/SettingsView";
 import { TitleDetailView } from "./components/TitleDetailView";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { UpNextBanner } from "./components/UpNextBanner";
 import {
   buildPlayNativeRequest,
   getPosterGridColumns,
   isRegularWidth,
+  isSplitDetailWidth,
   resolveNextEpisodeAfterEnd,
   type MobileTab,
 } from "./layout";
@@ -57,9 +60,19 @@ const DEFAULT_SETTINGS: AppSettings = {
   downloadDir: "",
   smartRecommendations: false,
   personalizeRecommendations: true,
-  autoUpdate: false,
+  autoUpdate: true,
   apiConfig: { ...DEFAULT_API_CONFIG },
 };
+
+function buildOfflineByContentKey(downloads: DownloadRecord[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const d of downloads) {
+    if (d.status === "completed" && d.fileExists) {
+      map.set(`${d.ott}:${d.contentId}`, d.id);
+    }
+  }
+  return map;
+}
 
 export function App() {
   const boot = useSettingsStore((s) => s.boot);
@@ -86,26 +99,42 @@ export function App() {
   const tokenStatus = useAuthStore((s) => s.tokenStatus);
   const otpOpen = useAuthStore((s) => s.otpOpen);
 
+  const updateInfo = useUpdaterStore((s) => s.updateInfo);
+  const checkingUpdate = useUpdaterStore((s) => s.checkingUpdate);
+  const updateError = useUpdaterStore((s) => s.updateError);
+  const updateBannerDismissed = useUpdaterStore((s) => s.updateBannerDismissed);
+
   const [activeTab, setActiveTab] = useState<MobileTab>("home");
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== "undefined" ? window.innerWidth : 390,
-  );
+  const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== "undefined" ? window.innerWidth : 390,
+    height: typeof window !== "undefined" ? window.innerHeight : 844,
+  }));
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
   const [upNextTarget, setUpNextTarget] = useState<ActivePlaybackTarget | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const activePlaybackRef = useRef<ActivePlaybackTarget | null>(null);
+  const lastPlaybackTargetRef = useRef<ActivePlaybackTarget | null>(null);
   const pendingUpNextSourceRef = useRef<ActivePlaybackTarget | null>(null);
   const lastPositionMsRef = useRef<number>(0);
   const handlingNoTokenRef = useRef<boolean>(false);
+  const downloadsLoadedRef = useRef<boolean>(false);
+  const downloadsLoadPromiseRef = useRef<Promise<void> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const widgetDeduperRef = useRef(createWidgetActionDeduper());
   const activeTabRef = useRef<MobileTab>(activeTab);
   activeTabRef.current = activeTab;
 
-  const isRegular = isRegularWidth(viewportWidth);
-  const isRegularRef = useRef<boolean>(isRegular);
-  isRegularRef.current = isRegular;
-  const searchColumns = getPosterGridColumns(viewportWidth, Boolean(detailTarget));
+  const isRegular = isRegularWidth(viewport.width, viewport.height);
+  const isSplitDetail = isSplitDetailWidth(viewport.width, viewport.height);
+  const isSplitDetailRef = useRef<boolean>(isSplitDetail);
+  isSplitDetailRef.current = isSplitDetail;
+  const searchColumns = getPosterGridColumns(
+    viewport.width,
+    isSplitDetail && Boolean(detailTarget),
+    viewport.height,
+  );
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -117,47 +146,98 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
+    const onResize = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
     window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
     return () => {
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
 
+  const ensureDownloadsLoaded = useCallback(async () => {
+    if (downloadsLoadedRef.current) return;
+    if (!downloadsLoadPromiseRef.current) {
+      downloadsLoadPromiseRef.current = useDownloadsStore
+        .getState()
+        .loadDownloads(api)
+        .then(() => {
+          downloadsLoadedRef.current = true;
+        })
+        .catch(() => {
+          // Allow retry on next playback/widget trigger if initial load fails
+        })
+        .finally(() => {
+          downloadsLoadPromiseRef.current = null;
+        });
+    }
+    await downloadsLoadPromiseRef.current;
+  }, []);
+
+  const handleCheckUpdates = useCallback(
+    async (silent = false) => {
+      const info = await useUpdaterStore.getState().checkForUpdates(silent, api);
+      if (info) {
+        if (info.updateAvailable && !silent) {
+          showToast(`Mirror v${info.latestVersion} available`);
+        } else if (!info.updateAvailable && !silent) {
+          showToast(`Mirror v${info.currentVersion} is up to date`);
+        }
+      } else if (!silent) {
+        const err = useUpdaterStore.getState().updateError;
+        if (err) showToast(`Update check failed: ${err}`);
+      }
+    },
+    [showToast],
+  );
+
+  const handleOpenExternalUrl = useCallback(
+    async (url: string, fallbackMessage?: string) => {
+      try {
+        await api.openExternalUrl(url);
+      } catch (e) {
+        showToast(fallbackMessage || `Could not open link: ${String(e)}`);
+      }
+    },
+    [showToast],
+  );
+
   // Bootstrap stores and capabilities
   useEffect(() => {
     let cancelled = false;
+    setBootError(null);
     Promise.all([api.getBootstrap(), useSettingsStore.getState().loadCapabilities(api)])
       .then(([info]) => {
         if (cancelled) return;
+        setBootError(null);
         useSettingsStore.getState().applyBootstrap(info);
         useAuthStore.getState().setTokenStatus(info.tokenStatus);
         void useCatalogStore.getState().loadHome(useCatalogStore.getState().ott, false, api);
         void useLibraryStore.getState().refreshLibrary(api);
-        void useDownloadsStore.getState().loadDownloads(api);
+        void ensureDownloadsLoaded();
         if (info.settings.smartRecommendations) {
           void useCatalogStore.getState().loadDiscoverShelves(api);
         }
+        if (
+          info.settings.autoUpdate &&
+          (typeof navigator === "undefined" || navigator.onLine)
+        ) {
+          void handleCheckUpdates(true);
+        }
       })
       .catch((e) => {
-        if (!cancelled) showToast(`Startup failed: ${String(e)}`);
+        if (!cancelled) {
+          setBootError(String(e));
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [showToast]);
-
-  const offlineByContentKey = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const d of downloads) {
-      if (d.status === "completed" && d.fileExists) {
-        map.set(`${d.ott}:${d.contentId}`, d.id);
-      }
-    }
-    return map;
-  }, [downloads]);
+  }, [bootAttempt, ensureDownloadsLoaded, handleCheckUpdates]);
 
   const launchNativePlayback = useCallback(
     async (rawTarget: ActivePlaybackTarget) => {
@@ -166,14 +246,20 @@ export function App() {
       pendingUpNextSourceRef.current = null;
       handlingNoTokenRef.current = false;
 
+      if (!rawTarget.offlineDownloadId && !downloadsLoadedRef.current) {
+        await ensureDownloadsLoaded();
+      }
+
+      const offlineMap = buildOfflineByContentKey(useDownloadsStore.getState().downloads);
       const effectiveOfflineId =
         rawTarget.offlineDownloadId ??
-        offlineByContentKey.get(`${rawTarget.ott}:${rawTarget.contentId}`);
+        offlineMap.get(`${rawTarget.ott}:${rawTarget.contentId}`);
       const target: ActivePlaybackTarget = effectiveOfflineId
         ? { ...rawTarget, offlineDownloadId: effectiveOfflineId }
         : rawTarget;
 
       activePlaybackRef.current = target;
+      lastPlaybackTargetRef.current = target;
       lastPositionMsRef.current = Math.round((target.startSec || 0) * 1000);
 
       try {
@@ -188,15 +274,20 @@ export function App() {
           });
           return;
         }
+        lastPlaybackTargetRef.current = null;
         showToast(`Playback failed: ${msg}`);
       }
     },
-    [offlineByContentKey, showToast],
+    [ensureDownloadsLoaded, showToast],
   );
 
   const handlePlayHeroNow = useCallback(
     async (targetOtt: Ott, id: string) => {
       try {
+        if (!downloadsLoadedRef.current) {
+          await ensureDownloadsLoaded();
+        }
+        const offlineMap = buildOfflineByContentKey(useDownloadsStore.getState().downloads);
         const bundle = await api.getTitle(targetOtt, id);
         const { detail } = bundle;
         if (detail.type === "movie") {
@@ -213,7 +304,7 @@ export function App() {
             poster: detail.poster,
             backdrop: detail.backdrop || detail.poster,
             startSec,
-            offlineDownloadId: offlineByContentKey.get(`${targetOtt}:${detail.id}`),
+            offlineDownloadId: offlineMap.get(`${targetOtt}:${detail.id}`),
             trackPref: bundle.trackPref,
             skipRange: bundle.skipRange,
           });
@@ -249,7 +340,7 @@ export function App() {
             poster: detail.poster,
             backdrop: cta.stillUrl || detail.backdrop || detail.poster,
             startSec: cta.startPositionMs / 1000,
-            offlineDownloadId: offlineByContentKey.get(`${targetOtt}:${cta.contentId}`),
+            offlineDownloadId: offlineMap.get(`${targetOtt}:${cta.contentId}`),
             trackPref: bundle.trackPref,
             skipRange: bundle.skipRange,
           });
@@ -260,7 +351,7 @@ export function App() {
         showToast(`Failed to start playback: ${String(e)}`);
       }
     },
-    [launchNativePlayback, offlineByContentKey, openDetail, showToast],
+    [ensureDownloadsLoaded, launchNativePlayback, openDetail, showToast],
   );
 
   // Handle cold-start and warm-start iOS Home Screen Widget deep-link actions
@@ -270,18 +361,19 @@ export function App() {
       if (!envelope) return;
       if (!widgetDeduperRef.current.claim(envelope.id)) return;
       void executeWidgetAction(envelope.action, {
-        isRegular: () => isRegularRef.current,
+        isRegular: () => isSplitDetailRef.current,
         getActiveTab: () => activeTabRef.current,
         setActiveTab,
         openDetail,
         closeDetail,
         getContinueWatching: () => useLibraryStore.getState().continueWatching,
         refreshLibrary: () => useLibraryStore.getState().refreshLibrary(api),
+        ensureDownloadsLoaded,
         launchNativePlayback,
         playHeroNow: handlePlayHeroNow,
       });
     },
-    [closeDetail, handlePlayHeroNow, launchNativePlayback, openDetail],
+    [closeDetail, ensureDownloadsLoaded, handlePlayHeroNow, launchNativePlayback, openDetail],
   );
 
   const handleWidgetEnvelopeRef = useRef(handleWidgetEnvelope);
@@ -322,7 +414,7 @@ export function App() {
     };
   }, [bootReady]);
 
-  // Subscribe to core + native player events (including NO_TOKEN recovery & Up Next)
+  // Subscribe to core + native player events once on mount (including NO_TOKEN recovery & Up Next)
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
     let disposed = false;
@@ -330,7 +422,7 @@ export function App() {
     const triggerNoTokenRecovery = () => {
       if (handlingNoTokenRef.current) return;
       handlingNoTokenRef.current = true;
-      const resumeTarget = activePlaybackRef.current;
+      const resumeTarget = activePlaybackRef.current ?? lastPlaybackTargetRef.current;
       const resumeSec = Math.max(0, lastPositionMsRef.current / 1000);
       void api.closeNativePlayer().catch(() => {});
       useAuthStore.getState().openOtp(
@@ -354,7 +446,8 @@ export function App() {
           const pending = pendingUpNextSourceRef.current;
           if (pending) {
             const cw = useLibraryStore.getState().continueWatching;
-            const next = resolveNextEpisodeAfterEnd(pending, cw, offlineByContentKey);
+            const offlineMap = buildOfflineByContentKey(useDownloadsStore.getState().downloads);
+            const next = resolveNextEpisodeAfterEnd(pending, cw, offlineMap);
             if (next) {
               pendingUpNextSourceRef.current = null;
               setUpNextTarget(next);
@@ -377,13 +470,15 @@ export function App() {
           }
         }),
         api.listen<unknown>(MIRROR_EVENTS.NATIVE_PLAYER_ENDED, async () => {
-          const finished = activePlaybackRef.current;
+          const finished = activePlaybackRef.current ?? lastPlaybackTargetRef.current;
+          lastPlaybackTargetRef.current = null;
           await api.closeNativePlayer().catch(() => {});
           await useLibraryStore.getState().refreshLibrary(api);
           useLibraryStore.getState().bumpProgressSync();
           if (finished) {
             const cw = useLibraryStore.getState().continueWatching;
-            const next = resolveNextEpisodeAfterEnd(finished, cw, offlineByContentKey);
+            const offlineMap = buildOfflineByContentKey(useDownloadsStore.getState().downloads);
+            const next = resolveNextEpisodeAfterEnd(finished, cw, offlineMap);
             if (next) {
               pendingUpNextSourceRef.current = null;
               setUpNextTarget(next);
@@ -415,7 +510,7 @@ export function App() {
       disposed = true;
       unlisteners.forEach((u) => u());
     };
-  }, [launchNativePlayback, offlineByContentKey, showToast]);
+  }, [launchNativePlayback, showToast]);
 
   const handleSelectOtt = useCallback(
     (nextOtt: Ott) => {
@@ -444,12 +539,74 @@ export function App() {
     [showToast],
   );
 
+  const handlePauseDownload = useCallback(
+    async (id: string) => {
+      try {
+        await useDownloadsStore.getState().pauseDownload(id, api);
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [showToast],
+  );
+
+  const handleResumeDownload = useCallback(
+    async (id: string) => {
+      try {
+        await useDownloadsStore.getState().resumeDownload(id, api);
+      } catch (err) {
+        if (String(err).includes("NO_TOKEN")) {
+          useAuthStore.getState().openOtp(() => {
+            void useDownloadsStore
+              .getState()
+              .resumeDownload(id, api)
+              .catch((retryErr) => {
+                showToast(String(retryErr));
+              });
+          });
+        } else {
+          showToast(String(err));
+        }
+      }
+    },
+    [showToast],
+  );
+
+  const handleCancelDownload = useCallback(
+    async (id: string) => {
+      try {
+        await useDownloadsStore.getState().cancelDownload(id, api);
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [showToast],
+  );
+
+  const handleDeleteDownload = useCallback(
+    async (id: string) => {
+      try {
+        await useDownloadsStore.getState().deleteDownload(id, true, api);
+        showToast("Download deleted");
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [showToast],
+  );
+
   const handleOtpSuccess = useCallback(
     (status: TokenStatus) => {
       const pending = useAuthStore.getState().completeOtp(status);
       handlingNoTokenRef.current = false;
       showToast("Playback verified");
-      void useDownloadsStore.getState().loadDownloads(api);
+      void useDownloadsStore
+        .getState()
+        .loadDownloads(api)
+        .then(() => {
+          downloadsLoadedRef.current = true;
+        })
+        .catch(() => {});
       if (pending) pending();
     },
     [showToast],
@@ -458,6 +615,30 @@ export function App() {
   const downloadsSummary = useMemo(() => computeDownloadsSummary(downloads), [downloads]);
 
   if (!boot) {
+    if (bootError) {
+      return (
+        <div className="h-full w-full flex flex-col items-center justify-center bg-[#08080a] text-[#f4f4f6] px-6 text-center pt-safe pb-safe pl-safe pr-safe">
+          <div className="w-full max-w-[340px] rounded-2xl bg-[#111115] border border-white/[0.08] p-6 flex flex-col items-center gap-4">
+            <MirrorLogo className="h-10 w-10" />
+            <div className="space-y-1.5">
+              <h1 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
+                Couldn’t start Mirror
+              </h1>
+              <p className="text-[13px] text-[#9b9ba8] break-words leading-relaxed">
+                {bootError}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBootAttempt((n) => n + 1)}
+              className="btn-press w-full min-h-[44px] px-5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[14px] font-semibold cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      );
+    }
     return <SplashScreen ready={false} status="Starting Mirror…" />;
   }
 
@@ -474,20 +655,8 @@ export function App() {
       onOpenTitle={openDetail}
       onPlay={(t) => void launchNativePlayback(t)}
       onEnqueueDownload={handleEnqueueDownload}
-      onPauseDownload={(id) => useDownloadsStore.getState().pauseDownload(id, api)}
-      onResumeDownload={async (id) => {
-        try {
-          await useDownloadsStore.getState().resumeDownload(id, api);
-        } catch (err) {
-          if (String(err).includes("NO_TOKEN")) {
-            useAuthStore.getState().openOtp(() => {
-              void useDownloadsStore.getState().resumeDownload(id, api);
-            });
-          } else {
-            showToast(String(err));
-          }
-        }
-      }}
+      onPauseDownload={handlePauseDownload}
+      onResumeDownload={handleResumeDownload}
       onWatchlistChanged={() => void useLibraryStore.getState().refreshLibrary(api)}
       onProgressChanged={() => {
         useLibraryStore.getState().bumpProgressSync();
@@ -497,11 +666,7 @@ export function App() {
     />
   ) : null;
 
-  const activeView = (() => {
-    if (!isRegular && detailNode) {
-      return detailNode;
-    }
-
+  const tabView = (() => {
     switch (activeTab) {
       case "home":
         return (
@@ -521,13 +686,20 @@ export function App() {
                 useCatalogStore.getState().loadHome(ott, true, api),
                 useLibraryStore.getState().refreshLibrary(api),
               ]);
+              const refreshErr = useCatalogStore.getState().homeError;
+              if (refreshErr && useCatalogStore.getState().homes[ott]) {
+                showToast(`Refresh failed: ${refreshErr}`);
+              }
             }}
             onOpenTitle={openDetail}
             onPrefetchTitle={(o, id) => void api.prefetchTitle(o, id)}
             onPlayTarget={(t) => void launchNativePlayback(t)}
             onPlayHeroNow={handlePlayHeroNow}
             onRemoveContinueWatching={(o, id) =>
-              void useLibraryStore.getState().removeContinueWatching(o, id, api)
+              void useLibraryStore
+                .getState()
+                .removeContinueWatching(o, id, api)
+                .catch((err) => showToast(`Could not remove title: ${String(err)}`))
             }
           />
         );
@@ -546,28 +718,10 @@ export function App() {
             continueWatching={continueWatching}
             proxyBaseUrl={boot.proxyBaseUrl}
             onPlayOffline={(t) => void launchNativePlayback(t)}
-            onPause={(id) => void useDownloadsStore.getState().pauseDownload(id, api)}
-            onResume={(id) =>
-              void useDownloadsStore
-                .getState()
-                .resumeDownload(id, api)
-                .catch((e) => {
-                  if (String(e).includes("NO_TOKEN")) {
-                    useAuthStore.getState().openOtp(() => {
-                      void useDownloadsStore.getState().resumeDownload(id, api);
-                    });
-                  } else {
-                    showToast(String(e));
-                  }
-                })
-            }
-            onCancel={(id) => void useDownloadsStore.getState().cancelDownload(id, api)}
-            onDelete={(id) =>
-              void useDownloadsStore
-                .getState()
-                .deleteDownload(id, true, api)
-                .then(() => showToast("Download deleted"))
-            }
+            onPause={(id) => void handlePauseDownload(id)}
+            onResume={(id) => void handleResumeDownload(id)}
+            onCancel={(id) => void handleCancelDownload(id)}
+            onDelete={(id) => void handleDeleteDownload(id)}
             onOpenOtp={() => useAuthStore.getState().openOtp(null)}
           />
         );
@@ -580,12 +734,21 @@ export function App() {
             tokenStatus={tokenStatus}
             cacheStats={cacheStats}
             downloadsBytes={downloadsSummary.totalBytes}
+            updateInfo={updateInfo}
+            checkingUpdate={checkingUpdate}
+            updateError={updateError}
+            onCheckUpdates={() => void handleCheckUpdates(false)}
+            onOpenExternalUrl={(url, fallback) => void handleOpenExternalUrl(url, fallback)}
             onSaveSettings={async (next) => {
               await useSettingsStore.getState().saveSettings(next, api);
             }}
             onClearCaches={async () => {
-              await useSettingsStore.getState().clearCaches(api);
-              showToast("Caches cleared");
+              try {
+                await useSettingsStore.getState().clearCaches(api);
+                showToast("Caches cleared");
+              } catch (err) {
+                showToast(`Could not clear caches: ${String(err)}`);
+              }
             }}
             onOpenOtp={() => useAuthStore.getState().openOtp(null)}
             onToast={showToast}
@@ -594,28 +757,59 @@ export function App() {
     }
   })();
 
+  const overlayDetail = !isSplitDetail ? detailNode : null;
+
   return (
     <>
       <AppShell
         activeTab={activeTab}
         onSelectTab={(tab) => {
           setActiveTab(tab);
-          if (!isRegular) closeDetail();
+          if (!isSplitDetail) closeDetail();
         }}
         isRegular={isRegular}
         activeDownloadsCount={downloadsSummary.activeQueue.length}
         hasToken={tokenStatus.hasToken}
         onOpenOtp={() => useAuthStore.getState().openOtp(null)}
-        splitDetail={isRegular ? detailNode : undefined}
+        splitDetail={isSplitDetail ? detailNode : undefined}
       >
-        {activeView}
+        <div className="relative h-full w-full overflow-hidden">
+          <div
+            className={
+              overlayDetail ? "h-full w-full invisible pointer-events-none" : "h-full w-full"
+            }
+            aria-hidden={Boolean(overlayDetail) || undefined}
+            inert={Boolean(overlayDetail) || undefined}
+          >
+            {tabView}
+          </div>
+          {overlayDetail && (
+            <div className="absolute inset-0 z-10 bg-[#08080a] overflow-hidden">
+              {overlayDetail}
+            </div>
+          )}
+        </div>
       </AppShell>
+
+      {!upNextTarget &&
+        activeTab !== "settings" &&
+        updateInfo?.updateAvailable &&
+        !updateBannerDismissed && (
+          <UpdateBanner
+            updateInfo={updateInfo}
+            isRegular={isRegular}
+            onOpenExternalUrl={(url, fallback) => void handleOpenExternalUrl(url, fallback)}
+            onDismiss={() => useUpdaterStore.getState().dismissBanner()}
+          />
+        )}
 
       {upNextTarget && (
         <UpNextBanner
+          key={`${upNextTarget.ott}:${upNextTarget.contentId}`}
           nextTarget={upNextTarget}
           proxyBaseUrl={boot.proxyBaseUrl}
           autoNext={settings.autoNext}
+          isRegular={isRegular}
           onPlayNow={(t) => void launchNativePlayback(t)}
           onDismiss={() => {
             pendingUpNextSourceRef.current = null;
@@ -628,18 +822,21 @@ export function App() {
         open={otpOpen}
         onClose={() => {
           handlingNoTokenRef.current = false;
+          lastPlaybackTargetRef.current = null;
           useAuthStore.getState().closeOtp();
         }}
         onSuccess={handleOtpSuccess}
       />
 
       {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="animate-toast fixed left-1/2 bottom-[calc(72px+env(safe-area-inset-bottom,0px))] md:bottom-6 z-50 px-4 py-2.5 rounded-full bg-[#1a1a22] border border-white/[0.14] text-[13px] text-[#f4f4f6] shadow-xl max-w-[90vw] truncate"
-        >
-          {toast}
+        <div className="fixed inset-x-0 top-[calc(env(safe-area-inset-top,0px)+12px)] z-50 pl-[calc(env(safe-area-inset-left,0px)+16px)] pr-[calc(env(safe-area-inset-right,0px)+16px)] flex justify-center pointer-events-none">
+          <div
+            role="status"
+            aria-live="polite"
+            className="animate-popover pointer-events-auto px-4 py-2.5 rounded-2xl bg-[#1a1a22] border border-white/[0.14] text-[13px] text-[#f4f4f6] shadow-xl max-w-[440px] text-center"
+          >
+            <span className="line-clamp-2">{toast}</span>
+          </div>
         </div>
       )}
     </>

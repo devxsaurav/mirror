@@ -51,12 +51,17 @@ type DrawerRoute =
 
 type TrackTab = "audio" | "subtitles" | "quality";
 
+const IS_MAC =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
 interface TvRemoteDrawerProps {
   open: boolean;
   snapshot: CastSnapshot;
   proxyBaseUrl: string;
   pendingPlay: CastPlayRequest | null;
   initialError: string | null;
+  isMac?: boolean;
   onClearInitialError: () => void;
   onNeedDesktopOtp: (queuedCast: CastPlayRequest | null) => void;
   onPlaySent: (tvName: string) => void;
@@ -87,6 +92,7 @@ export function TvRemoteDrawer({
   proxyBaseUrl,
   pendingPlay,
   initialError,
+  isMac = IS_MAC,
   onClearInitialError,
   onNeedDesktopOtp,
   onPlaySent,
@@ -235,10 +241,6 @@ export function TvRemoteDrawer({
       }
 
       if (e.ctrlKey || e.metaKey) {
-        if (e.key.toLowerCase() === "t") {
-          e.preventDefault();
-          onClose();
-        }
         return;
       }
 
@@ -320,7 +322,9 @@ export function TvRemoteDrawer({
         aria-label="TV Remote"
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="animate-drawer w-full max-w-[404px] h-full bg-[#111115] border-l border-white/[0.08] shadow-2xl flex flex-col overflow-hidden outline-none"
+        className={`animate-drawer w-full max-w-[404px] h-full bg-[#111115] border-l border-white/[0.08] shadow-2xl flex flex-col overflow-hidden outline-none ${
+          isMac ? "max-[480px]:pt-9" : ""
+        }`}
       >
         {/* Drawer top bar */}
         <div className="h-14 px-5 border-b border-white/[0.065] flex items-center justify-between gap-3 shrink-0">
@@ -334,7 +338,7 @@ export function TvRemoteDrawer({
             type="button"
             aria-label="Close TV Remote"
             onClick={onClose}
-            className="btn-press h-7.5 w-7.5 rounded-lg hover:bg-white/[0.08] text-[#787886] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+            className="btn-press h-7.5 w-7.5 rounded-lg hover:bg-white/[0.08] text-[#858593] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -1360,7 +1364,7 @@ function DevicePickerView({
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-1.5 text-[11.5px] text-[#787886] mt-0.5">
+                      <div className="flex items-center gap-1.5 text-[11.5px] text-[#858593] mt-0.5">
                         <span
                           className={`h-1.5 w-1.5 rounded-full shrink-0 ${
                             isOnline ? "bg-emerald-400" : "bg-[#5c5c69]"
@@ -1726,7 +1730,7 @@ function PinEntryView({
           <div className="text-[13px] font-semibold text-[#f4f4f6] truncate">
             {displayName}
           </div>
-          <div className="font-mono-num text-[11px] text-[#787886] truncate">
+          <div className="font-mono-num text-[11px] text-[#858593] truncate">
             {target.host}
           </div>
         </div>

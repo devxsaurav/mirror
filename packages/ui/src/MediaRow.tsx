@@ -44,7 +44,7 @@ export const MediaRow = memo(function MediaRow({
         <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6] truncate">
           {row.title}
         </h2>
-        <div className="flex items-center gap-1 opacity-0 group-hover/rail:opacity-100 transition-opacity duration-150">
+        <div className="hidden [@media(hover:hover)_and_(pointer:fine)]:flex items-center gap-1 opacity-0 group-hover/rail:opacity-100 group-focus-within/rail:opacity-100 transition-opacity duration-150">
           <button
             type="button"
             onClick={() => scrollBy(-1)}

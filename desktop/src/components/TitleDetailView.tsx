@@ -101,6 +101,8 @@ interface TitleDetailViewProps {
   downloads: DownloadRecord[];
   mpvAvailable: boolean;
   ffmpegAvailable: boolean;
+  isMac?: boolean;
+  isWindowFullscreen?: boolean;
   activeTv: SavedTvDevice | null;
   tvReachable: boolean;
   activeCastStatus: CastPlaybackStatus;
@@ -129,6 +131,8 @@ export function TitleDetailView({
   downloads,
   mpvAvailable,
   ffmpegAvailable,
+  isMac = IS_MAC,
+  isWindowFullscreen = false,
   activeTv,
   tvReachable,
   activeCastStatus,
@@ -344,11 +348,26 @@ export function TitleDetailView({
       };
     }, [downloads, detailOtt, detailId]);
 
+  const showDragRegion = isMac && !isWindowFullscreen;
+
   if (loading) {
     return (
-      <div className="h-full overflow-hidden">
+      <div className="h-full overflow-hidden relative">
+        <div
+          data-tauri-drag-region={showDragRegion ? true : undefined}
+          className="absolute top-0 inset-x-0 z-20 h-14 px-6 sm:px-8 flex items-center"
+        >
+          <button
+            type="button"
+            onClick={onBack}
+            className="btn-press h-8.5 px-3 rounded-lg bg-[#111115]/90 hover:bg-[#1a1a22] border border-white/[0.1] text-[13px] text-[#e4e4ec] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Back</span>
+          </button>
+        </div>
         <div className="h-[440px] w-full skeleton-shimmer" />
-        <div className="px-8 pt-6 space-y-3">
+        <div className="px-6 sm:px-8 pt-6 space-y-3">
           {[0, 1, 2].map((i) => (
             <div
               key={i}
@@ -362,17 +381,24 @@ export function TitleDetailView({
 
   if (error || !bundle) {
     return (
-      <div className="h-full p-8 space-y-4">
-        <button
-          type="button"
-          onClick={onBack}
-          className="btn-press h-9 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[13px] text-[#e4e4ec] inline-flex items-center gap-1.5 cursor-pointer"
+      <div className="h-full overflow-y-auto">
+        <div
+          data-tauri-drag-region={showDragRegion ? true : undefined}
+          className="sticky top-0 z-20 h-14 px-6 sm:px-8 flex items-center bg-[#08080a]/92 backdrop-blur-md border-b border-white/[0.065]"
         >
-          <ArrowLeft className="h-4 w-4" />
-          <span>Back</span>
-        </button>
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[13.5px] text-rose-200">
-          {error || "Title could not be loaded."}
+          <button
+            type="button"
+            onClick={onBack}
+            className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[13px] text-[#e4e4ec] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Back</span>
+          </button>
+        </div>
+        <div className="px-6 sm:px-8 pt-6">
+          <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[13.5px] text-rose-200">
+            {error || "Title could not be loaded."}
+          </div>
         </div>
       </div>
     );
@@ -633,8 +659,22 @@ export function TitleDetailView({
 
   return (
     <div className="h-full overflow-y-auto pb-20">
+      <div
+        data-tauri-drag-region={showDragRegion ? true : undefined}
+        className="sticky top-0 z-30 h-14 px-6 sm:px-8 flex items-center bg-gradient-to-b from-[#08080a]/88 via-[#08080a]/45 to-transparent"
+      >
+        <button
+          type="button"
+          onClick={onBack}
+          className="btn-press h-8.5 px-3 rounded-lg bg-[#111115]/90 hover:bg-[#1a1a22] border border-white/[0.1] text-[13px] text-[#e4e4ec] inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>Back</span>
+        </button>
+      </div>
+
       {/* Full-bleed theatrical backdrop */}
-      <div className="hero-spotlight relative min-h-[460px] flex flex-col justify-between overflow-hidden">
+      <div className="hero-spotlight relative -mt-14 pt-14 min-h-[460px] flex flex-col justify-end overflow-hidden">
         {detail.backdrop && (
           <img
             src={proxyImg(proxyBaseUrl, detail.backdrop)}
@@ -646,32 +686,18 @@ export function TitleDetailView({
         <div className="absolute inset-0 bg-gradient-to-r from-[#08080a] via-[#08080a]/80 to-[#08080a]/20" />
         <div className="absolute inset-0 bg-gradient-to-t from-[#08080a] via-[#08080a]/30 to-[#08080a]/45" />
 
-        <div
-          data-tauri-drag-region={IS_MAC ? true : undefined}
-          className="relative z-10 px-8 pt-5"
-        >
-          <button
-            type="button"
-            onClick={onBack}
-            className="btn-press h-8.5 px-3 rounded-lg bg-[#111115]/90 hover:bg-[#1a1a22] border border-white/[0.1] text-[13px] text-[#e4e4ec] inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Back</span>
-          </button>
-        </div>
-
-        <div className="relative z-10 px-8 pb-8 pt-20 grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_310px] gap-8 items-end">
+        <div className="relative z-10 px-6 sm:px-8 pb-8 pt-20 grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_310px] gap-8 items-end">
           <div className="space-y-4 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-[12px]">
               <OttBadge ott={detail.ott} />
               {displayRating && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#e5a93b]/15 border border-[#e5a93b]/30 text-[#f3ca74] font-mono-num">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#e5a93b]/15 border border-[#e5a93b]/30 text-[#f3ca74] font-mono-num tabular-nums">
                   <Star className="h-3 w-3 fill-current" />
                   {displayRating}
                 </span>
               )}
               {detail.year && (
-                <span className="font-mono-num text-[#c8c8d2]">{detail.year}</span>
+                <span className="font-mono-num tabular-nums text-[#c8c8d2]">{detail.year}</span>
               )}
               {detail.rating && (
                 <span className="px-1.5 py-0.5 rounded bg-white/[0.08] font-mono-num text-[11px] text-[#e4e4ec]">
@@ -679,10 +705,10 @@ export function TitleDetailView({
                 </span>
               )}
               {detail.runtime && (
-                <span className="font-mono-num text-[#9b9ba8]">{detail.runtime}</span>
+                <span className="font-mono-num tabular-nums text-[#9b9ba8]">{detail.runtime}</span>
               )}
               {detail.quality && (
-                <span className="px-1.5 py-0.5 rounded border border-white/[0.15] font-mono-num text-[10.5px] text-[#c8c8d2]">
+                <span className="px-1.5 py-0.5 rounded border border-white/[0.15] font-mono-num tabular-nums text-[10.5px] text-[#c8c8d2]">
                   {detail.quality}
                 </span>
               )}
@@ -751,7 +777,7 @@ export function TitleDetailView({
                             style={{ width: `${Math.max(4, pct)}%` }}
                           />
                           <div className="relative flex items-center gap-2 pl-3.5 pr-1.5">
-                            <span className="font-mono-num text-[12.5px] font-medium text-[#f4f4f6]">
+                            <span className="font-mono-num tabular-nums text-[12.5px] font-medium text-[#f4f4f6]">
                               {isPaused
                                 ? `Paused · ${pct}%`
                                 : activeDl.status === "queued"
@@ -763,6 +789,7 @@ export function TitleDetailView({
                             <button
                               type="button"
                               title={isPaused ? "Resume download" : "Pause download"}
+                              aria-label={isPaused ? "Resume download" : "Pause download"}
                               onClick={() =>
                                 isPaused
                                   ? onResumeDownload(activeDl.id)
@@ -779,6 +806,7 @@ export function TitleDetailView({
                             <button
                               type="button"
                               title="Cancel download"
+                              aria-label="Cancel download"
                               onClick={() => onCancelDownload(activeDl.id)}
                               className="btn-press h-7 w-7 rounded-md bg-white/[0.06] hover:bg-rose-500/25 text-[#9b9ba8] hover:text-rose-200 flex items-center justify-center cursor-pointer"
                             >
@@ -833,7 +861,7 @@ export function TitleDetailView({
                             style={{ width: `${Math.max(4, avgPct)}%` }}
                           />
                           <div className="relative flex items-center gap-2 pl-3.5 pr-1.5">
-                            <span className="font-mono-num text-[12.5px] font-medium text-[#f4f4f6]">
+                            <span className="font-mono-num tabular-nums text-[12.5px] font-medium text-[#f4f4f6]">
                               {allPaused
                                 ? `Paused · ${showActiveDownloads.length} ep${showActiveDownloads.length > 1 ? "s" : ""}`
                                 : `Downloading ${showActiveDownloads.length} ep${showActiveDownloads.length > 1 ? "s" : ""} · ${avgPct}%`}
@@ -841,6 +869,7 @@ export function TitleDetailView({
                             <button
                               type="button"
                               title={allPaused ? "Resume all" : "Pause all"}
+                              aria-label={allPaused ? "Resume all downloads" : "Pause all downloads"}
                               onClick={() => {
                                 if (allPaused) {
                                   showActiveDownloads.forEach((d) => onResumeDownload(d.id));
@@ -859,6 +888,7 @@ export function TitleDetailView({
                             <button
                               type="button"
                               title="Cancel all downloads for this show"
+                              aria-label="Cancel all downloads for this show"
                               onClick={() =>
                                 showActiveDownloads.forEach((d) => onCancelDownload(d.id))
                               }
@@ -961,6 +991,13 @@ export function TitleDetailView({
                   href={`https://www.youtube.com/watch?v=${meta.trailerKey}`}
                   target="_blank"
                   rel="noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    const url = `https://www.youtube.com/watch?v=${meta.trailerKey}`;
+                    api
+                      .openExternalUrl(url)
+                      .catch((err) => onToast(`Could not open link: ${String(err)}`));
+                  }}
                   className="btn-press h-10 px-4 rounded-lg bg-[#121217]/90 hover:bg-[#1a1a22] border border-white/[0.1] text-[13px] font-medium text-[#d4d4dc] inline-flex items-center gap-2"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
@@ -985,7 +1022,7 @@ export function TitleDetailView({
       </div>
 
       {/* Body sections */}
-      <div className="px-8 pt-4 space-y-10">
+      <div className="px-6 sm:px-8 pt-4 space-y-10">
         {detail.type === "series" && (
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.065] pb-3">
@@ -993,7 +1030,7 @@ export function TitleDetailView({
                 <h2 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
                   Episodes
                 </h2>
-                <span className="font-mono-num text-[12px] text-[#858593]">
+                <span className="font-mono-num tabular-nums text-[12px] text-[#858593]">
                   {episodes.length}
                 </span>
               </div>
@@ -1074,12 +1111,13 @@ export function TitleDetailView({
                   return (
                     <div
                       key={ep.id}
-                      className="card-tile flex items-center gap-4 p-3.5 hover:bg-white/[0.025] transition-colors"
+                      className="card-tile flex flex-wrap sm:flex-nowrap items-center gap-3 sm:gap-4 p-3.5 hover:bg-white/[0.025] transition-colors"
                     >
                       <button
                         type="button"
                         onClick={() => onPlay(epTarget, false)}
-                        className="relative w-[176px] aspect-video shrink-0 rounded-lg overflow-hidden border border-white/[0.08] cursor-pointer"
+                        aria-label={`Play ${epTarget.epLabel}${ep.title ? ` ${ep.title}` : ""}`}
+                        className="relative w-32 sm:w-[176px] aspect-video shrink-0 rounded-lg overflow-hidden border border-white/[0.08] cursor-pointer"
                       >
                         <MediaImage
                           proxyBaseUrl={proxyBaseUrl}
@@ -1107,8 +1145,8 @@ export function TitleDetailView({
                         onClick={() => onPlay(epTarget, false)}
                         className="flex-1 min-w-0 text-left space-y-1 cursor-pointer"
                       >
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono-num text-[11.5px] text-[#9b9ba8]">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-mono-num tabular-nums text-[11.5px] text-[#9b9ba8] shrink-0">
                             E{String(ep.num || idx + 1).padStart(2, "0")}
                           </span>
                           <span className="text-[14px] font-medium text-[#f4f4f6] truncate">
@@ -1134,15 +1172,20 @@ export function TitleDetailView({
                         )}
                       </button>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0 sm:ml-auto">
                         {ep.runtime && (
-                          <span className="font-mono-num text-[11.5px] text-[#858593] mr-2">
+                          <span className="font-mono-num tabular-nums text-[11.5px] text-[#858593] mr-2">
                             {ep.runtime}
                           </span>
                         )}
                         <button
                           type="button"
                           title={epProg?.completed ? "Mark as unwatched" : "Mark as watched"}
+                          aria-label={
+                            epProg?.completed
+                              ? `Mark ${epTarget.epLabel} as unwatched`
+                              : `Mark ${epTarget.epLabel} as watched`
+                          }
                           onClick={() => handleToggleEpisodeWatched(ep, idx)}
                           className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.08] text-[#858593] hover:text-emerald-300 flex items-center justify-center cursor-pointer"
                         >
@@ -1166,7 +1209,7 @@ export function TitleDetailView({
                                     style={{ width: `${Math.max(4, epPct)}%` }}
                                   />
                                   <div className="relative flex items-center gap-1 pl-2.5 pr-1">
-                                    <span className="font-mono-num text-[11px] text-[#e4e4ec] min-w-[44px]">
+                                    <span className="font-mono-num tabular-nums text-[11px] text-[#e4e4ec] min-w-[44px]">
                                       {isPaused
                                         ? `Paused`
                                         : epDl.status === "queued"
@@ -1178,6 +1221,11 @@ export function TitleDetailView({
                                     <button
                                       type="button"
                                       title={isPaused ? "Resume download" : "Pause download"}
+                                      aria-label={
+                                        isPaused
+                                          ? `Resume ${epTarget.epLabel} download`
+                                          : `Pause ${epTarget.epLabel} download`
+                                      }
                                       onClick={() =>
                                         isPaused
                                           ? onResumeDownload(epDl.id)
@@ -1194,6 +1242,7 @@ export function TitleDetailView({
                                     <button
                                       type="button"
                                       title="Cancel download"
+                                      aria-label={`Cancel ${epTarget.epLabel} download`}
                                       onClick={() => onCancelDownload(epDl.id)}
                                       className="btn-press h-6 w-6 rounded hover:bg-rose-500/25 text-[#8a8a98] hover:text-rose-200 flex items-center justify-center cursor-pointer"
                                     >
@@ -1207,6 +1256,7 @@ export function TitleDetailView({
                               <button
                                 type="button"
                                 title="Download episode"
+                                aria-label={`Download ${epTarget.epLabel}`}
                                 onClick={() =>
                                   onEnqueueDownload({
                                     ott: detail.ott,
@@ -1230,17 +1280,18 @@ export function TitleDetailView({
                             isCastStatusActive(activeCastStatus.state) &&
                             activeCastStatus.contentId === ep.id;
                           const epCasting = castingContentId === ep.id;
+                          const castTitle =
+                            epPlayingOnTv && activeTv
+                              ? `Playing on ${activeTv.name} — open TV Remote`
+                              : activeTv
+                                ? `Cast episode to ${activeTv.name}`
+                                : "Cast episode to Mirror TV";
                           return (
                             <button
                               type="button"
                               disabled={epCasting}
-                              title={
-                                epPlayingOnTv && activeTv
-                                  ? `Playing on ${activeTv.name} — open TV Remote`
-                                  : activeTv
-                                    ? `Cast episode to ${activeTv.name}`
-                                    : "Cast episode to Mirror TV"
-                              }
+                              title={castTitle}
+                              aria-label={castTitle}
                               onClick={() =>
                                 epPlayingOnTv ? onOpenTvRemote() : onCastToTv(epTarget)
                               }
@@ -1264,6 +1315,7 @@ export function TitleDetailView({
                           <button
                             type="button"
                             title="Open episode in mpv"
+                            aria-label={`Open ${epTarget.epLabel} in mpv`}
                             onClick={() => onPlay(epTarget, true)}
                             className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.08] text-[#8a8a98] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer"
                           >

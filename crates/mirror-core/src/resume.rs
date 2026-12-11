@@ -534,6 +534,13 @@ pub async fn resolve_next_episode_from_source(
         pages_fetched += 1;
     }
 
+    let found_last_episode = !loaded.is_empty()
+        && ((!last_content_id.is_empty() && loaded.iter().any(|e| e.id == last_content_id))
+            || (last_episode_num > 0 && loaded.iter().any(|e| e.num == last_episode_num)));
+    if !found_last_episode {
+        return NextEpisodeResolution::Unknown;
+    }
+
     let Some(next_season) = ordered_seasons.get(current_season_idx + 1) else {
         return NextEpisodeResolution::SeriesFinished;
     };
@@ -2102,5 +2109,65 @@ mod tests {
         assert_eq!(cta_next.label, "Play S2 · E1");
         assert_eq!(cta_next.content_id, "s2_e1");
         assert_eq!(cta_next.start_position_ms, 0);
+    }
+
+    #[tokio::test]
+    async fn test_resolve_next_episode_unknown_when_season_empty_or_missing_last_episode() {
+        let mut source = MockEpisodeSource::sample_show();
+
+        // 1. Empty episode list in S1 must NOT advance to S2
+        if let Some(detail) = source.titles.get_mut(&("nf".into(), "show1".into())) {
+            detail.episodes = Some(EpisodePage {
+                items: Vec::new(),
+                next_page: None,
+            });
+        }
+        assert_eq!(
+            resolve_next_episode_from_source(&source, Ott::Nf, "show1", "s1", 1, "s1_e2", 2).await,
+            NextEpisodeResolution::Unknown
+        );
+
+        // 2. Empty episode list in final season S2 must NOT report SeriesFinished
+        source.seasons.insert(
+            ("nf".into(), "s2".into(), 1),
+            EpisodePage {
+                items: Vec::new(),
+                next_page: None,
+            },
+        );
+        assert_eq!(
+            resolve_next_episode_from_source(&source, Ott::Nf, "show1", "s2", 2, "s2_e1", 1).await,
+            NextEpisodeResolution::Unknown
+        );
+
+        // 3. Non-empty episode list that does NOT contain last_content_id or last_episode_num
+        //    must return Unknown rather than jumping seasons or marking SeriesFinished
+        let normal_source = MockEpisodeSource::sample_show();
+        assert_eq!(
+            resolve_next_episode_from_source(
+                &normal_source,
+                Ott::Nf,
+                "show1",
+                "s1",
+                1,
+                "unknown_ep_id",
+                99,
+            )
+            .await,
+            NextEpisodeResolution::Unknown
+        );
+        assert_eq!(
+            resolve_next_episode_from_source(
+                &normal_source,
+                Ott::Nf,
+                "show1",
+                "s2",
+                2,
+                "unknown_ep_id",
+                99,
+            )
+            .await,
+            NextEpisodeResolution::Unknown
+        );
     }
 }

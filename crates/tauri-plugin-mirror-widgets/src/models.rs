@@ -21,3 +21,11 @@ pub struct SyncWidgetsRequest {
     #[serde(default)]
     pub active_artwork_files: Vec<String>,
 }
+
+/// Payload passed across the Tauri mobile plugin bridge to open an external URL
+/// (`https://`, `sidestore://`, or `altstore://`) natively via `UIApplication.shared.open`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenExternalUrlRequest {
+    pub url: String,
+}

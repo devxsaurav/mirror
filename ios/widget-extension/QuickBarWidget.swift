@@ -33,61 +33,73 @@ struct QuickBarWidgetView: View {
   let entry: QuickBarEntry
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        HStack(spacing: 5) {
-          Circle()
-            .fill(MirrorTheme.amber)
-            .frame(width: 6, height: 6)
-          Text("MIRROR")
-            .font(.system(size: 10, weight: .bold))
-            .tracking(1.3)
-            .foregroundColor(MirrorTheme.inkPrimary.opacity(0.9))
+    MirrorRenderingModeReader { isAccented in
+      VStack(alignment: .leading, spacing: 10) {
+        HStack {
+          HStack(spacing: 5) {
+            Circle()
+              .fill(MirrorTheme.amber)
+              .frame(width: 6, height: 6)
+            Text("MIRROR")
+              .font(.system(size: 10, weight: .bold))
+              .tracking(1.3)
+              .foregroundColor(MirrorTheme.inkPrimary.opacity(0.9))
+          }
+          Spacer()
+          Text("Quick Launch")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundColor(MirrorTheme.inkSecondary)
         }
-        Spacer()
-        Text("Quick Launch")
-          .font(.system(size: 10, weight: .medium))
-          .foregroundColor(MirrorTheme.inkSecondary)
+
+        HStack(spacing: 6) {
+          quickTile(
+            destination: MirrorWidgetLinks.tab("search"),
+            icon: "magnifyingglass",
+            label: "Search",
+            accessibilityLabel: "Search",
+            highlighted: false,
+            isAccented: isAccented,
+            badge: nil
+          )
+
+          quickTile(
+            destination: entry.state.hasContinueWatching
+              ? MirrorWidgetLinks.resumeLatest()
+              : MirrorWidgetLinks.tab("home"),
+            icon: "play.fill",
+            label: "Resume",
+            accessibilityLabel: entry.state.hasContinueWatching ? "Resume watching" : "Resume, open Home",
+            highlighted: entry.state.hasContinueWatching,
+            isAccented: isAccented,
+            badge: nil
+          )
+
+          quickTile(
+            destination: MirrorWidgetLinks.tab("downloads"),
+            icon: "arrow.down.circle.fill",
+            label: "Downloads",
+            accessibilityLabel: entry.state.completedDownloadCount > 0
+              ? "Downloads, \(entry.state.completedDownloadCount) available offline"
+              : "Downloads",
+            highlighted: false,
+            isAccented: isAccented,
+            badge: entry.state.completedDownloadCount > 0 ? entry.state.downloadBadgeLabel : nil
+          )
+
+          quickTile(
+            destination: MirrorWidgetLinks.tab("home"),
+            icon: "house.fill",
+            label: "Home",
+            accessibilityLabel: "Home",
+            highlighted: false,
+            isAccented: isAccented,
+            badge: nil
+          )
+        }
       }
-
-      HStack(spacing: 8) {
-        quickTile(
-          destination: MirrorWidgetLinks.tab("search"),
-          icon: "magnifyingglass",
-          label: "Search",
-          highlighted: false,
-          badge: nil
-        )
-
-        quickTile(
-          destination: entry.state.hasContinueWatching
-            ? MirrorWidgetLinks.resumeLatest()
-            : MirrorWidgetLinks.tab("home"),
-          icon: "play.fill",
-          label: "Resume",
-          highlighted: entry.state.hasContinueWatching,
-          badge: nil
-        )
-
-        quickTile(
-          destination: MirrorWidgetLinks.tab("downloads"),
-          icon: "arrow.down.circle.fill",
-          label: "Downloads",
-          highlighted: false,
-          badge: entry.state.completedDownloadCount > 0 ? entry.state.downloadBadgeLabel : nil
-        )
-
-        quickTile(
-          destination: MirrorWidgetLinks.tab("home"),
-          icon: "house.fill",
-          label: "Home",
-          highlighted: false,
-          badge: nil
-        )
-      }
+      .mirrorWidgetPadding(14)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    .mirrorWidgetPadding(14)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
     .mirrorWidgetBackground {
       MirrorTheme.background
     }
@@ -98,41 +110,63 @@ struct QuickBarWidgetView: View {
     destination: URL,
     icon: String,
     label: String,
+    accessibilityLabel: String,
     highlighted: Bool,
+    isAccented: Bool,
     badge: String?
   ) -> some View {
-    Link(destination: destination) {
+    let iconColor: Color = highlighted
+      ? (isAccented ? MirrorTheme.inkPrimary : MirrorTheme.background)
+      : MirrorTheme.inkPrimary
+    let labelColor: Color = highlighted
+      ? (isAccented ? MirrorTheme.inkPrimary : MirrorTheme.background)
+      : MirrorTheme.inkSecondary
+    let fillColor: Color = highlighted
+      ? (isAccented ? Color.white.opacity(0.14) : MirrorTheme.amber)
+      : MirrorTheme.surface
+    let borderColor: Color = highlighted
+      ? (isAccented ? MirrorTheme.inkPrimary.opacity(0.55) : MirrorTheme.amber.opacity(0.6))
+      : MirrorTheme.border
+
+    return Link(destination: destination) {
       ZStack(alignment: .topTrailing) {
-        VStack(spacing: 6) {
+        VStack(spacing: 5) {
           Image(systemName: icon)
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundColor(highlighted ? MirrorTheme.background : MirrorTheme.inkPrimary)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundColor(iconColor)
           Text(label)
             .font(.system(size: 10, weight: .semibold))
-            .foregroundColor(highlighted ? MirrorTheme.background : MirrorTheme.inkSecondary)
+            .foregroundColor(labelColor)
             .lineLimit(1)
+            .minimumScaleFactor(0.78)
+            .padding(.horizontal, 3)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.vertical, 10)
-        .background(highlighted ? MirrorTheme.amber : MirrorTheme.surface)
+        .padding(.vertical, 8)
+        .background(fillColor)
         .overlay(
           RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .stroke(highlighted ? MirrorTheme.amber.opacity(0.6) : MirrorTheme.border, lineWidth: 1)
+            .stroke(borderColor, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
         if let badge = badge, !badge.isEmpty {
           Text(badge)
-            .font(.system(size: 9, weight: .bold))
-            .foregroundColor(MirrorTheme.background)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(MirrorTheme.amber)
+            .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+            .foregroundColor(isAccented ? MirrorTheme.inkPrimary : MirrorTheme.background)
+            .padding(.horizontal, 4.5)
+            .padding(.vertical, 1.5)
+            .background(isAccented ? Color.white.opacity(0.18) : MirrorTheme.amber)
+            .overlay(
+              Capsule()
+                .stroke(isAccented ? MirrorTheme.inkPrimary.opacity(0.55) : Color.clear, lineWidth: 0.75)
+            )
             .clipShape(Capsule())
-            .padding(5)
+            .padding(4)
         }
       }
     }
+    .accessibilityLabel(accessibilityLabel)
   }
 }
 

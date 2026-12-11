@@ -12,6 +12,8 @@ const IS_MAC =
 interface WatchlistViewProps {
   items: WatchlistItem[];
   proxyBaseUrl: string;
+  isMac?: boolean;
+  isWindowFullscreen?: boolean;
   onOpenTitle: (ott: Ott, id: string) => void;
   onRemove: (item: WatchlistItem) => void;
   onGoDiscover: () => void;
@@ -20,6 +22,8 @@ interface WatchlistViewProps {
 export function WatchlistView({
   items,
   proxyBaseUrl,
+  isMac = IS_MAC,
+  isWindowFullscreen = false,
   onOpenTitle,
   onRemove,
   onGoDiscover,
@@ -30,10 +34,10 @@ export function WatchlistView({
     filter === "all" ? items : items.filter((i) => i.ott === filter);
 
   return (
-    <div className="h-full overflow-y-auto px-8 py-6 space-y-6">
+    <div className="h-full overflow-y-auto">
       <div
-        data-tauri-drag-region={IS_MAC ? true : undefined}
-        className="flex flex-wrap items-center justify-between gap-4"
+        data-tauri-drag-region={isMac && !isWindowFullscreen ? true : undefined}
+        className="sticky top-0 z-20 bg-[#08080a]/92 backdrop-blur-md border-b border-white/[0.065] px-6 sm:px-8 pt-6 pb-4 flex flex-wrap items-center justify-between gap-4"
       >
         <div className="flex items-baseline gap-2.5">
           <h1 className="font-display text-[22px] font-semibold text-[#f4f4f6]">
@@ -68,6 +72,8 @@ export function WatchlistView({
           ))}
         </div>
       </div>
+
+      <div className="px-6 sm:px-8 pt-6 pb-10">
 
       {filtered.length === 0 ? (
         <div className="py-24 flex flex-col items-center gap-3 text-center">
@@ -138,6 +144,7 @@ export function WatchlistView({
               <button
                 type="button"
                 title="Remove from watchlist"
+                aria-label={`Remove ${item.title} from watchlist`}
                 onClick={() => onRemove(item)}
                 className="card-overlay absolute top-2 right-2 h-7 w-7 rounded-md bg-[#08080a]/90 text-[#9b9ba8] hover:text-rose-300 flex items-center justify-center cursor-pointer"
               >
@@ -147,6 +154,7 @@ export function WatchlistView({
           ))}
         </div>
       )}
+      </div>
     </div>
   );
 }

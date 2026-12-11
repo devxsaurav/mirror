@@ -18,21 +18,57 @@ export const HeroSpotlight = memo(function HeroSpotlight({
 }: HeroSpotlightProps) {
   const [slideIdx, setSlideIdx] = useState(0);
   const [startingPlayId, setStartingPlayId] = useState<string | null>(null);
+  const [isHovered, setIsHovered] = useState(false);
+  const [isFocused, setIsFocused] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false,
+  );
 
   useEffect(() => {
     setSlideIdx(0);
   }, [slides]);
 
   useEffect(() => {
-    if (slides.length <= 1) return;
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setPrefersReducedMotion(mql.matches);
+    const onChange = (e: MediaQueryListEvent) => setPrefersReducedMotion(e.matches);
+    mql.addEventListener?.("change", onChange);
+    return () => mql.removeEventListener?.("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (
+      slides.length <= 1 ||
+      isHovered ||
+      isFocused ||
+      startingPlayId !== null ||
+      prefersReducedMotion
+    ) {
+      return;
+    }
     const t = setInterval(() => {
       setSlideIdx((i) => (i + 1) % slides.length);
     }, 9000);
     return () => clearInterval(t);
-  }, [slides]);
+  }, [slides, isHovered, isFocused, startingPlayId, prefersReducedMotion]);
 
   const activeSlide = slides[slideIdx] ?? slides[0];
+  const activeSlideKey = activeSlide
+    ? `${activeSlide.ott}:${activeSlide.id}:${activeSlide.logo}`
+    : "";
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [activeSlideKey]);
+
   if (!activeSlide) return null;
+
+  const slideTitle = activeSlide.title?.trim() || "Featured title";
+  const resolvedLogo = activeSlide.logo ? proxyImg(proxyBaseUrl, activeSlide.logo) : "";
 
   const stepSlide = (dir: number) => {
     if (slides.length <= 1) return;
@@ -40,7 +76,17 @@ export const HeroSpotlight = memo(function HeroSpotlight({
   };
 
   return (
-    <section className="hero-spotlight relative h-[480px] w-full overflow-hidden bg-[#0c0c10]">
+    <section
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      onFocus={() => setIsFocused(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsFocused(false);
+        }
+      }}
+      className="hero-spotlight relative h-[480px] w-full overflow-hidden bg-[#0c0c10]"
+    >
       <img
         key={activeSlide.id}
         src={proxyImg(proxyBaseUrl, activeSlide.img)}
@@ -64,13 +110,18 @@ export const HeroSpotlight = memo(function HeroSpotlight({
           )}
         </div>
 
-        {activeSlide.logo ? (
+        {resolvedLogo && !logoFailed ? (
           <img
-            src={proxyImg(proxyBaseUrl, activeSlide.logo)}
-            alt=""
+            src={resolvedLogo}
+            alt={slideTitle}
+            onError={() => setLogoFailed(true)}
             className="max-h-20 max-w-[340px] object-contain object-left"
           />
-        ) : null}
+        ) : (
+          <h1 className="font-display text-[32px] sm:text-[38px] font-bold leading-[1.08] text-[#f4f4f6] tracking-tight line-clamp-2">
+            {slideTitle}
+          </h1>
+        )}
 
         {activeSlide.desc && (
           <p className="text-[14px] leading-[1.6] text-[#c8c8d2] line-clamp-3 max-w-[54ch]">

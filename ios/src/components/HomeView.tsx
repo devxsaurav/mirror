@@ -15,7 +15,7 @@ import {
   type WatchProgress,
 } from "@mirror/client";
 import { MediaImage, MediaRow, MirrorLogo, OttBadge, PosterCard } from "@mirror/ui";
-import { isVerticalMediaRow } from "../layout";
+import { isPortraitPosterUrl, isVerticalMediaRow } from "../layout";
 
 interface HomeViewProps {
   ott: Ott;
@@ -62,13 +62,21 @@ export function HomeView({
 }: HomeViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
+  const touchStartXRef = useRef<number | null>(null);
+  const touchIgnoredRef = useRef<boolean>(false);
   const [pullOffset, setPullOffset] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [heroIdx, setHeroIdx] = useState(0);
-  const [startingHero, setStartingHero] = useState(false);
+  const [startingHeroId, setStartingHeroId] = useState<string | null>(null);
+  const [failedHeroImgKey, setFailedHeroImgKey] = useState<string | null>(null);
+  const [failedHeroLogoKey, setFailedHeroLogoKey] = useState<string | null>(null);
 
   const slides = home?.slider ?? [];
   const activeSlide = slides[heroIdx % Math.max(1, slides.length)] ?? slides[0];
+  const activeSlideKey = activeSlide ? `${activeSlide.ott}:${activeSlide.id}` : null;
+  const isStartingActiveHero = activeSlideKey !== null && startingHeroId === activeSlideKey;
+  const activeSlideOttLabel =
+    OTT_TABS.find((t) => t.id === activeSlide?.ott)?.label ?? "Featured";
 
   const triggerRefresh = async () => {
     if (refreshing) return;
@@ -82,30 +90,63 @@ export function HomeView({
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    if ((scrollRef.current?.scrollTop ?? 0) <= 0 && e.touches.length === 1) {
+    const target = e.target as HTMLElement | null;
+    const insideHorizontalCarousel = Boolean(target?.closest(".overflow-x-auto"));
+    if (
+      !insideHorizontalCarousel &&
+      (scrollRef.current?.scrollTop ?? 0) <= 0 &&
+      e.touches.length === 1
+    ) {
       touchStartYRef.current = e.touches[0].clientY;
+      touchStartXRef.current = e.touches[0].clientX;
+      touchIgnoredRef.current = false;
     } else {
       touchStartYRef.current = null;
+      touchStartXRef.current = null;
+      touchIgnoredRef.current = true;
     }
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (touchStartYRef.current === null || refreshing) return;
-    const delta = e.touches[0].clientY - touchStartYRef.current;
-    if (delta > 0 && (scrollRef.current?.scrollTop ?? 0) <= 0) {
-      setPullOffset(Math.min(72, delta * 0.45));
+    if (
+      touchIgnoredRef.current ||
+      touchStartYRef.current === null ||
+      touchStartXRef.current === null ||
+      refreshing ||
+      e.touches.length !== 1
+    ) {
+      return;
+    }
+    const deltaY = e.touches[0].clientY - touchStartYRef.current;
+    const deltaX = e.touches[0].clientX - touchStartXRef.current;
+    if (Math.abs(deltaX) > Math.abs(deltaY)) {
+      touchIgnoredRef.current = true;
+      setPullOffset(0);
+      return;
+    }
+    if (deltaY > 0 && (scrollRef.current?.scrollTop ?? 0) <= 0) {
+      setPullOffset(Math.min(72, deltaY * 0.45));
     } else {
       setPullOffset(0);
     }
   };
 
   const handleTouchEnd = () => {
-    if (pullOffset >= 52 && !refreshing) {
+    if (!touchIgnoredRef.current && pullOffset >= 52 && !refreshing) {
       void triggerRefresh();
     } else {
       setPullOffset(0);
     }
     touchStartYRef.current = null;
+    touchStartXRef.current = null;
+    touchIgnoredRef.current = false;
+  };
+
+  const handleTouchCancel = () => {
+    setPullOffset(0);
+    touchStartYRef.current = null;
+    touchStartXRef.current = null;
+    touchIgnoredRef.current = false;
   };
 
   return (
@@ -115,7 +156,9 @@ export function HomeView({
           {!isRegular && (
             <div className="flex items-center gap-2 shrink-0">
               <MirrorLogo className="h-6 w-6" />
-              <span className="font-display text-[16px] font-semibold tracking-tight">Mirror</span>
+              <span className="hidden sm:inline font-display text-[16px] font-semibold tracking-tight">
+                Mirror
+              </span>
             </div>
           )}
 
@@ -136,7 +179,7 @@ export function HomeView({
                     setHeroIdx(0);
                     onSelectOtt(tab.id);
                   }}
-                  className={`btn-press flex-1 min-h-[44px] px-2.5 rounded-lg text-[13px] font-medium cursor-pointer ${
+                  className={`btn-press flex-1 min-h-[44px] px-2.5 rounded-lg text-[13px] font-medium whitespace-nowrap cursor-pointer ${
                     active ? "bg-[#f4f4f6] text-[#08080a] font-semibold" : "text-[#9b9ba8]"
                   }`}
                 >
@@ -151,7 +194,7 @@ export function HomeView({
             onClick={() => void triggerRefresh()}
             disabled={refreshing}
             aria-label="Refresh catalog"
-            className="btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.05] text-[#d4d4dc] flex items-center justify-center cursor-pointer disabled:opacity-50"
+            className="btn-press shrink-0 min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.05] text-[#d4d4dc] flex items-center justify-center cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
           </button>
@@ -163,6 +206,7 @@ export function HomeView({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
         className="flex-1 overflow-y-auto scroll-touch"
       >
         {(pullOffset > 6 || refreshing) && (
@@ -175,15 +219,39 @@ export function HomeView({
           </div>
         )}
 
+        {error && home && (
+          <div
+            role="alert"
+            className="mx-4 sm:mx-6 mt-3 rounded-xl bg-rose-500/10 border border-rose-400/25 px-3.5 py-2.5 flex items-center justify-between gap-3"
+          >
+            <span className="text-[12.5px] text-rose-200 line-clamp-2 min-w-0">
+              Refresh failed: {error}
+            </span>
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => void triggerRefresh()}
+              className="btn-press shrink-0 min-h-[36px] px-3 rounded-lg bg-white/[0.1] text-[12px] font-semibold text-[#f4f4f6] cursor-pointer disabled:opacity-50"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
         {activeSlide && (
           <section className="relative h-[340px] sm:h-[380px] w-full overflow-hidden bg-[#0c0c10]">
-            <img
-              key={activeSlide.id}
-              src={proxyImg(proxyBaseUrl, activeSlide.img)}
-              alt=""
-              decoding="async"
-              className="animate-hero-img w-full h-full object-cover object-[50%_20%]"
-            />
+            {activeSlide.img && failedHeroImgKey !== activeSlideKey ? (
+              <img
+                key={activeSlideKey}
+                src={proxyImg(proxyBaseUrl, activeSlide.img)}
+                alt=""
+                decoding="async"
+                onError={() => setFailedHeroImgKey(activeSlideKey)}
+                className="animate-hero-img w-full h-full object-cover object-[50%_20%]"
+              />
+            ) : (
+              <div className="w-full h-full bg-gradient-to-br from-[#1b1b24] via-[#111115] to-[#08080a]" />
+            )}
             <div className="absolute inset-0 bg-gradient-to-t from-[#08080a] via-[#08080a]/45 to-[#08080a]/25" />
 
             <div className="absolute inset-x-0 bottom-0 p-4 sm:p-6 flex flex-col gap-3">
@@ -196,13 +264,19 @@ export function HomeView({
                 )}
               </div>
 
-              {activeSlide.logo ? (
+              {activeSlide.logo && failedHeroLogoKey !== activeSlideKey ? (
                 <img
+                  key={`logo-${activeSlideKey}`}
                   src={proxyImg(proxyBaseUrl, activeSlide.logo)}
-                  alt=""
+                  alt={`${activeSlideOttLabel} featured spotlight`}
+                  onError={() => setFailedHeroLogoKey(activeSlideKey)}
                   className="max-h-14 max-w-[260px] object-contain object-left"
                 />
-              ) : null}
+              ) : (
+                <h1 className="font-display text-[22px] sm:text-[26px] font-semibold tracking-tight text-[#f4f4f6]">
+                  {activeSlideOttLabel} Spotlight
+                </h1>
+              )}
 
               {activeSlide.desc && (
                 <p className="text-[13px] leading-[1.5] text-[#c8c8d2] line-clamp-2 max-w-[54ch]">
@@ -213,23 +287,24 @@ export function HomeView({
               <div className="flex items-center gap-2.5 pt-0.5">
                 <button
                   type="button"
-                  disabled={startingHero}
+                  disabled={startingHeroId !== null}
                   onClick={async () => {
-                    setStartingHero(true);
+                    const key = `${activeSlide.ott}:${activeSlide.id}`;
+                    setStartingHeroId(key);
                     try {
                       await onPlayHeroNow(activeSlide.ott, activeSlide.id);
                     } finally {
-                      setStartingHero(false);
+                      setStartingHeroId((curr) => (curr === key ? null : curr));
                     }
                   }}
                   className="btn-press min-h-[44px] px-5 rounded-xl bg-[#f4f4f6] text-[#08080a] font-semibold text-[14px] flex items-center gap-2 cursor-pointer disabled:opacity-60"
                 >
-                  {startingHero ? (
+                  {isStartingActiveHero ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
                     <Play className="h-4 w-4 fill-current" />
                   )}
-                  <span>{startingHero ? "Starting…" : "Watch now"}</span>
+                  <span>{isStartingActiveHero ? "Starting…" : "Watch now"}</span>
                 </button>
                 <button
                   type="button"
@@ -405,6 +480,7 @@ export function HomeView({
                     key={`${item.ott}-${item.id}`}
                     item={{ id: item.id, ott: item.ott, poster: item.poster }}
                     proxyBaseUrl={proxyBaseUrl}
+                    vertical={isPortraitPosterUrl(item.poster)}
                     onSelect={onOpenTitle}
                     onPrefetch={onPrefetchTitle}
                   />

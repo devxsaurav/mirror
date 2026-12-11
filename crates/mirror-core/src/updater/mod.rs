@@ -23,6 +23,8 @@ pub struct UpdateInfo {
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
     pub asset_size: Option<u64>,
+    #[serde(default)]
+    pub asset_sha256: Option<String>,
     pub can_install_in_place: bool,
 }
 
@@ -88,6 +90,8 @@ struct UpdateManifest {
 struct UpdateManifestClients {
     #[serde(default)]
     desktop: Option<ManifestClientRelease>,
+    #[serde(default)]
+    ios: Option<ManifestClientRelease>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,6 +121,8 @@ struct ManifestAsset {
     url: String,
     #[serde(default)]
     size: u64,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,7 +148,7 @@ pub enum MacosInstallKind {
 
 pub fn version_from_tag(tag: &str) -> String {
     let trimmed = tag.trim();
-    let without_scope = ["desktop-", "android-", "tv-"]
+    let without_scope = ["desktop-", "android-", "tv-", "ios-"]
         .iter()
         .find_map(|prefix| {
             if trimmed.len() >= prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
@@ -161,10 +167,177 @@ pub fn is_desktop_release_tag(tag: &str) -> bool {
     if let Some(rest) = lower.strip_prefix("desktop-") {
         return parse_semver(rest).is_some();
     }
-    if lower.starts_with("android-") || lower.starts_with("tv-") {
+    if lower.starts_with("android-") || lower.starts_with("tv-") || lower.starts_with("ios-") {
         return false;
     }
     parse_semver(&lower).is_some()
+}
+
+pub fn is_ios_release_tag(tag: &str) -> bool {
+    let lower = tag.trim().to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("ios-") {
+        return parse_semver(rest).is_some();
+    }
+    if lower.starts_with("desktop-") || lower.starts_with("android-") || lower.starts_with("tv-") {
+        return false;
+    }
+    parse_semver(&lower).is_some()
+}
+
+/// Validates and normalizes an optional 64-character lowercase hexadecimal SHA-256 digest.
+pub fn normalize_sha256(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(trimmed.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Parses a standard `sha256sum` (`SHA256SUMS.txt`) file and returns the lowercase hex SHA-256
+/// digest for `asset_name`, if present and well-formed.
+pub fn parse_sha256sums_for_asset(sums_text: &str, asset_name: &str) -> Option<String> {
+    let target = asset_name.trim();
+    if target.is_empty() {
+        return None;
+    }
+    for line in sums_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(hash_raw) = parts.next() else {
+            continue;
+        };
+        let Some(rest) = parts.next() else {
+            continue;
+        };
+        let Some(hash) = normalize_sha256(Some(hash_raw)) else {
+            continue;
+        };
+        let mut file_part = rest.trim();
+        if let Some(stripped) = file_part.strip_prefix('*') {
+            file_part = stripped;
+        }
+        if let Some(stripped) = file_part.strip_prefix("./") {
+            file_part = stripped;
+        }
+        let matches_exact = file_part == target;
+        let matches_basename = Path::new(file_part)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|n| n == target)
+            .unwrap_or(false);
+        if matches_exact || matches_basename {
+            return Some(hash);
+        }
+    }
+    None
+}
+
+fn parse_and_validate_https_host(url: &str) -> Result<(reqwest::Url, String), String> {
+    let parsed =
+        reqwest::Url::parse(url.trim()).map_err(|e| format!("Invalid update download URL: {e}"))?;
+    if !parsed.scheme().eq_ignore_ascii_case("https") {
+        return Err("Refusing non-HTTPS update URL".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Refusing update URL containing embedded credentials".to_string());
+    }
+    if let Some(port) = parsed.port() {
+        if port != 443 {
+            return Err(format!("Refusing update URL with non-standard port {port}"));
+        }
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Update download URL is missing a host".to_string())?
+        .to_ascii_lowercase();
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return Err(format!("Refusing update URL with invalid host '{host}'"));
+    }
+    Ok((parsed, host))
+}
+
+/// Validates that an initial update download URL uses HTTPS and points strictly to this
+/// repository on `github.com/<repo>/releases/...` or `raw.githubusercontent.com/<repo>/...`.
+pub fn validate_update_download_url(url: &str) -> Result<(), String> {
+    let (parsed, host) = parse_and_validate_https_host(url)?;
+    let path_lower = parsed.path().to_ascii_lowercase();
+    let repo_prefix = format!("/{}/", GITHUB_REPO.to_ascii_lowercase());
+    let repo_releases_prefix = format!("/{}/releases/", GITHUB_REPO.to_ascii_lowercase());
+    let allowed = match host.as_str() {
+        "github.com" => path_lower.starts_with(&repo_releases_prefix),
+        "raw.githubusercontent.com" => path_lower.starts_with(&repo_prefix),
+        _ => false,
+    };
+    if !allowed {
+        return Err(format!(
+            "Refusing update download from untrusted URL host/path '{host}'"
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a redirect hop target during an update download. In addition to the initial
+/// repository hosts, allows GitHub's release asset CDN hosts over HTTPS on port 443.
+pub fn validate_update_redirect_url(url: &str) -> Result<(), String> {
+    let (parsed, host) = parse_and_validate_https_host(url)?;
+    let path_lower = parsed.path().to_ascii_lowercase();
+    let repo_prefix = format!("/{}/", GITHUB_REPO.to_ascii_lowercase());
+    let repo_releases_prefix = format!("/{}/releases/", GITHUB_REPO.to_ascii_lowercase());
+    let allowed = match host.as_str() {
+        "github.com" => path_lower.starts_with(&repo_releases_prefix),
+        "raw.githubusercontent.com" => path_lower.starts_with(&repo_prefix),
+        "objects.githubusercontent.com"
+        | "release-assets.githubusercontent.com"
+        | "github-releases.githubusercontent.com" => true,
+        _ => false,
+    };
+    if !allowed {
+        return Err(format!(
+            "Refusing update redirect to untrusted URL host/path '{host}'"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_update_release_url(url: &str) -> Result<(), String> {
+    let (parsed, host) = parse_and_validate_https_host(url)?;
+    let path_lower = parsed.path().to_ascii_lowercase();
+    let repo_releases_exact = format!("/{}/releases", GITHUB_REPO.to_ascii_lowercase());
+    let repo_releases_prefix = format!("{repo_releases_exact}/");
+    if host == "github.com"
+        && (path_lower == repo_releases_exact || path_lower.starts_with(&repo_releases_prefix))
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "Refusing untrusted release URL host/path '{host}'"
+        ))
+    }
+}
+
+fn sanitize_update_info_urls(info: &mut UpdateInfo) {
+    let trimmed_release = info.release_url.trim().to_string();
+    if validate_update_release_url(&trimmed_release).is_ok() {
+        info.release_url = trimmed_release;
+    } else {
+        info.release_url = format!("https://github.com/{GITHUB_REPO}/releases");
+    }
+    if let Some(raw_asset_url) = info.asset_url.take() {
+        let trimmed_asset = raw_asset_url.trim();
+        if validate_update_download_url(trimmed_asset).is_ok() {
+            info.asset_url = Some(trimmed_asset.to_string());
+        } else {
+            info.asset_name = None;
+            info.asset_size = None;
+            info.asset_sha256 = None;
+            info.can_install_in_place = false;
+            info.update_available = false;
+        }
+    }
 }
 
 pub fn parse_semver(raw: &str) -> Option<SemVer> {
@@ -202,6 +375,29 @@ pub fn parse_semver(raw: &str) -> Option<SemVer> {
     })
 }
 
+fn cmp_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut a_parts = a.split('.');
+    let mut b_parts = b.split('.');
+    loop {
+        match (a_parts.next(), b_parts.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(ap), Some(bp)) => {
+                let ord = match (ap.parse::<u64>(), bp.parse::<u64>()) {
+                    (Ok(an), Ok(bn)) => an.cmp(&bn),
+                    (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                    (Err(_), Err(_)) => ap.cmp(bp),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
 pub fn is_newer_version(latest: &str, current: &str) -> bool {
     let (Some(l), Some(c)) = (parse_semver(latest), parse_semver(current)) else {
         return false;
@@ -212,7 +408,7 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
         std::cmp::Ordering::Equal => match (&l.pre, &c.pre) {
             (None, Some(_)) => true,
             (Some(_), None) => false,
-            (Some(lp), Some(cp)) => lp > cp,
+            (Some(lp), Some(cp)) => cmp_prerelease(lp, cp) == std::cmp::Ordering::Greater,
             (None, None) => false,
         },
     }
@@ -270,7 +466,7 @@ pub fn select_asset_for_platform(
     )
 }
 
-pub fn select_asset_for_install(
+fn select_asset_for_install_arch(
     assets: &[GithubAsset],
     os: &str,
     arch: &str,
@@ -282,8 +478,9 @@ pub fn select_asset_for_install(
         .filter(|a| {
             let n = a.name.to_ascii_lowercase();
             let os_excluded = match os {
-                "linux" => n.ends_with(".app.tar.gz") || n.ends_with(".dmg"),
-                _ => false,
+                "linux" => n.ends_with(".app.tar.gz") || n.ends_with(".dmg") || n.ends_with(".ipa"),
+                "ios" => !n.ends_with(".ipa"),
+                _ => n.ends_with(".ipa"),
             };
             !os_excluded
                 && !n.ends_with(".apk")
@@ -305,6 +502,7 @@ pub fn select_asset_for_install(
             MacosInstallKind::WritableBundle => &[".app.tar.gz", ".dmg"],
             MacosInstallKind::ManualOnly => &[".dmg", ".app.tar.gz"],
         },
+        "ios" => &[".ipa"],
         _ => &[],
     };
 
@@ -317,6 +515,22 @@ pub fn select_asset_for_install(
         }
     }
     None
+}
+
+pub fn select_asset_for_install(
+    assets: &[GithubAsset],
+    os: &str,
+    arch: &str,
+    linux_kind: LinuxInstallKind,
+    macos_kind: MacosInstallKind,
+) -> Option<GithubAsset> {
+    if os == "windows" && arch == "aarch64" {
+        return select_asset_for_install_arch(assets, os, "aarch64", linux_kind, macos_kind)
+            .or_else(|| {
+                select_asset_for_install_arch(assets, os, "x86_64", linux_kind, macos_kind)
+            });
+    }
+    select_asset_for_install_arch(assets, os, arch, linux_kind, macos_kind)
 }
 
 pub fn can_install_in_place_for(
@@ -405,6 +619,7 @@ pub fn parse_release_into_update_info_for_install(
         asset_name,
         asset_url: selected.as_ref().map(|a| a.browser_download_url.clone()),
         asset_size: selected.as_ref().map(|a| a.size),
+        asset_sha256: None,
         can_install_in_place,
     }
 }
@@ -421,6 +636,7 @@ pub fn up_to_date_info(current_version: &str) -> UpdateInfo {
         asset_name: None,
         asset_url: None,
         asset_size: None,
+        asset_sha256: None,
         can_install_in_place: false,
     }
 }
@@ -442,16 +658,14 @@ pub fn parse_manifest_into_update_info(
     )
 }
 
-pub fn parse_manifest_into_update_info_for_install(
-    raw_json: &str,
+fn parse_manifest_client_release(
+    entry: ManifestClientRelease,
     current_version: &str,
     os: &str,
     arch: &str,
     linux_kind: LinuxInstallKind,
     macos_kind: MacosInstallKind,
 ) -> Option<UpdateInfo> {
-    let manifest: UpdateManifest = serde_json::from_str(raw_json).ok()?;
-    let entry = manifest.clients.desktop?;
     let raw_version = if !entry.version.trim().is_empty() {
         entry.version
     } else {
@@ -460,21 +674,30 @@ pub fn parse_manifest_into_update_info_for_install(
     let latest_version = version_from_tag(&raw_version);
     parse_semver(&latest_version)?;
     let mut merged_assets: Vec<GithubAsset> = Vec::new();
+    let mut sha256_by_name: HashMap<String, String> = HashMap::new();
     for key in platform_manifest_keys(os, arch) {
         if let Some(pa) = entry.platforms.get(&key) {
-            if !pa.name.trim().is_empty()
-                && !pa.url.trim().is_empty()
-                && !merged_assets.iter().any(|a| a.name == pa.name)
-            {
-                merged_assets.push(GithubAsset {
-                    name: pa.name.clone(),
-                    browser_download_url: pa.url.clone(),
-                    size: pa.size,
-                });
+            if !pa.name.trim().is_empty() && !pa.url.trim().is_empty() {
+                if let Some(hash) = normalize_sha256(pa.sha256.as_deref()) {
+                    sha256_by_name.entry(pa.name.clone()).or_insert(hash);
+                }
+                if !merged_assets.iter().any(|a| a.name == pa.name) {
+                    merged_assets.push(GithubAsset {
+                        name: pa.name.clone(),
+                        browser_download_url: pa.url.clone(),
+                        size: pa.size,
+                    });
+                }
             }
         }
     }
     for a in entry.assets {
+        if a.name.trim().is_empty() || a.url.trim().is_empty() {
+            continue;
+        }
+        if let Some(hash) = normalize_sha256(a.sha256.as_deref()) {
+            sha256_by_name.entry(a.name.clone()).or_insert(hash);
+        }
         if !merged_assets.iter().any(|existing| existing.name == a.name) {
             merged_assets.push(GithubAsset {
                 name: a.name,
@@ -493,14 +716,48 @@ pub fn parse_manifest_into_update_info_for_install(
         prerelease: false,
         assets: merged_assets,
     };
-    Some(parse_release_into_update_info_for_install(
+    let mut info = parse_release_into_update_info_for_install(
         release,
         current_version,
         os,
         arch,
         linux_kind,
         macos_kind,
-    ))
+    );
+    info.asset_sha256 = info
+        .asset_name
+        .as_deref()
+        .and_then(|name| sha256_by_name.get(name).cloned());
+    Some(info)
+}
+
+pub fn parse_manifest_into_update_info_for_install(
+    raw_json: &str,
+    current_version: &str,
+    os: &str,
+    arch: &str,
+    linux_kind: LinuxInstallKind,
+    macos_kind: MacosInstallKind,
+) -> Option<UpdateInfo> {
+    let manifest: UpdateManifest = serde_json::from_str(raw_json).ok()?;
+    let entry = manifest.clients.desktop?;
+    parse_manifest_client_release(entry, current_version, os, arch, linux_kind, macos_kind)
+}
+
+pub fn parse_manifest_into_ios_update_info(
+    raw_json: &str,
+    current_version: &str,
+) -> Option<UpdateInfo> {
+    let manifest: UpdateManifest = serde_json::from_str(raw_json).ok()?;
+    let entry = manifest.clients.ios?;
+    parse_manifest_client_release(
+        entry,
+        current_version,
+        "ios",
+        "aarch64",
+        LinuxInstallKind::SystemPackage,
+        MacosInstallKind::ManualOnly,
+    )
 }
 
 pub fn select_best_desktop_release(
@@ -520,14 +777,20 @@ pub fn select_best_desktop_release(
     )
 }
 
-pub fn select_best_desktop_release_for_install(
+fn find_sha256sums_asset_url(assets: &[GithubAsset]) -> Option<String> {
+    assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+        .map(|a| a.browser_download_url.clone())
+}
+
+fn select_best_desktop_release_entry(
     releases: Vec<GithubRelease>,
-    current_version: &str,
     os: &str,
     arch: &str,
     linux_kind: LinuxInstallKind,
     macos_kind: MacosInstallKind,
-) -> UpdateInfo {
+) -> Option<GithubRelease> {
     let mut best: Option<(String, GithubRelease)> = None;
     for release in releases {
         if release.draft || release.prerelease {
@@ -548,15 +811,71 @@ pub fn select_best_desktop_release_for_install(
             best = Some((ver, release));
         }
     }
+    best.map(|(_, r)| r)
+}
 
-    match best {
-        Some((_, release)) => parse_release_into_update_info_for_install(
+pub fn select_best_desktop_release_for_install(
+    releases: Vec<GithubRelease>,
+    current_version: &str,
+    os: &str,
+    arch: &str,
+    linux_kind: LinuxInstallKind,
+    macos_kind: MacosInstallKind,
+) -> UpdateInfo {
+    match select_best_desktop_release_entry(releases, os, arch, linux_kind, macos_kind) {
+        Some(release) => parse_release_into_update_info_for_install(
             release,
             current_version,
             os,
             arch,
             linux_kind,
             macos_kind,
+        ),
+        None => up_to_date_info(current_version),
+    }
+}
+
+fn select_best_ios_release_entry(releases: Vec<GithubRelease>) -> Option<GithubRelease> {
+    let mut best: Option<(String, GithubRelease)> = None;
+    for release in releases {
+        if release.draft || release.prerelease {
+            continue;
+        }
+        if !is_ios_release_tag(&release.tag_name) {
+            continue;
+        }
+        if select_asset_for_install(
+            &release.assets,
+            "ios",
+            "aarch64",
+            LinuxInstallKind::SystemPackage,
+            MacosInstallKind::ManualOnly,
+        )
+        .is_none()
+        {
+            continue;
+        }
+        let ver = version_from_tag(&release.tag_name);
+        let replace = match &best {
+            None => true,
+            Some((best_ver, _)) => is_newer_version(&ver, best_ver),
+        };
+        if replace {
+            best = Some((ver, release));
+        }
+    }
+    best.map(|(_, r)| r)
+}
+
+pub fn select_best_ios_release(releases: Vec<GithubRelease>, current_version: &str) -> UpdateInfo {
+    match select_best_ios_release_entry(releases) {
+        Some(release) => parse_release_into_update_info_for_install(
+            release,
+            current_version,
+            "ios",
+            "aarch64",
+            LinuxInstallKind::SystemPackage,
+            MacosInstallKind::ManualOnly,
         ),
         None => up_to_date_info(current_version),
     }
@@ -577,13 +896,32 @@ pub fn sanitize_update_filename(name: &str) -> Result<String, String> {
     Ok(base.to_string())
 }
 
-pub fn build_update_http_client(current_version: &str) -> Result<reqwest::Client, String> {
+const METADATA_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_SHA256SUMS_BYTES: usize = 256 * 1024;
+const MAX_UPDATE_REDIRECTS: usize = 10;
+
+fn build_update_http_client_with_ua(user_agent: &str) -> Result<reqwest::Client, String> {
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_UPDATE_REDIRECTS {
+            return attempt.error("Too many redirects during update request");
+        }
+        match validate_update_redirect_url(attempt.url().as_str()) {
+            Ok(()) => attempt.follow(),
+            Err(msg) => attempt.error(msg),
+        }
+    });
+
     reqwest::Client::builder()
-        .user_agent(format!("Mirror-Desktop/{current_version}"))
+        .user_agent(user_agent)
+        .redirect(redirect_policy)
         .connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(60 * 15))
         .build()
         .map_err(|e| format!("Failed to initialize HTTP client: {e}"))
+}
+
+pub fn build_update_http_client(current_version: &str) -> Result<reqwest::Client, String> {
+    build_update_http_client_with_ua(&format!("Mirror-Desktop/{current_version}"))
 }
 
 pub async fn check_for_updates_for(
@@ -602,6 +940,64 @@ pub async fn check_for_updates_for(
     .await
 }
 
+fn derive_sibling_sha256sums_url(asset_url: &str, asset_name: &str) -> Option<String> {
+    let suffix = format!("/{asset_name}");
+    let prefix = asset_url.strip_suffix(&suffix)?;
+    let candidate = format!("{prefix}/SHA256SUMS.txt");
+    if validate_update_download_url(&candidate).is_ok() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+async fn populate_sha256_best_effort(
+    client: &reqwest::Client,
+    info: &mut UpdateInfo,
+    explicit_sums_url: Option<&str>,
+) {
+    if !info.update_available || info.asset_sha256.is_some() {
+        return;
+    }
+    let Some(asset_name) = info.asset_name.as_deref() else {
+        return;
+    };
+    let derived_url = info
+        .asset_url
+        .as_deref()
+        .and_then(|u| derive_sibling_sha256sums_url(u, asset_name));
+    let Some(sums_url) = explicit_sums_url.or(derived_url.as_deref()) else {
+        return;
+    };
+    if validate_update_download_url(sums_url).is_err() {
+        return;
+    }
+    let fetched = tokio::time::timeout(Duration::from_secs(6), async {
+        let mut resp = client.get(sums_url).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        if resp
+            .content_length()
+            .is_some_and(|len| len > MAX_SHA256SUMS_BYTES as u64)
+        {
+            return None;
+        }
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(chunk) = resp.chunk().await.ok()? {
+            if buf.len().saturating_add(chunk.len()) > MAX_SHA256SUMS_BYTES {
+                return None;
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        String::from_utf8(buf).ok()
+    })
+    .await;
+    if let Ok(Some(text)) = fetched {
+        info.asset_sha256 = parse_sha256sums_for_asset(&text, asset_name);
+    }
+}
+
 pub async fn check_for_updates_for_install(
     current_version: &str,
     os: &str,
@@ -617,12 +1013,13 @@ pub async fn check_for_updates_for_install(
     if let Ok(resp) = client
         .get(&manifest_url)
         .header("Accept", "application/json")
+        .timeout(METADATA_REQUEST_TIMEOUT)
         .send()
         .await
     {
         if resp.status().is_success() {
             if let Ok(body) = resp.text().await {
-                if let Some(info) = parse_manifest_into_update_info_for_install(
+                if let Some(mut info) = parse_manifest_into_update_info_for_install(
                     &body,
                     current_version,
                     os,
@@ -630,6 +1027,8 @@ pub async fn check_for_updates_for_install(
                     linux_kind,
                     macos_kind,
                 ) {
+                    sanitize_update_info_urls(&mut info);
+                    populate_sha256_best_effort(&client, &mut info, None).await;
                     return Ok(info);
                 }
             }
@@ -641,6 +1040,7 @@ pub async fn check_for_updates_for_install(
         .get(&url)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
+        .timeout(METADATA_REQUEST_TIMEOUT)
         .send()
         .await
         .map_err(|e| format!("Could not reach GitHub Releases: {e}"))?;
@@ -661,14 +1061,91 @@ pub async fn check_for_updates_for_install(
         .await
         .map_err(|e| format!("Failed to parse GitHub Releases metadata: {e}"))?;
 
-    Ok(select_best_desktop_release_for_install(
-        releases,
+    let Some(best_release) =
+        select_best_desktop_release_entry(releases, os, arch, linux_kind, macos_kind)
+    else {
+        return Ok(up_to_date_info(current_version));
+    };
+    let sums_url = find_sha256sums_asset_url(&best_release.assets);
+    let mut info = parse_release_into_update_info_for_install(
+        best_release,
         current_version,
         os,
         arch,
         linux_kind,
         macos_kind,
-    ))
+    );
+    sanitize_update_info_urls(&mut info);
+    populate_sha256_best_effort(&client, &mut info, sums_url.as_deref()).await;
+    Ok(info)
+}
+
+pub async fn check_for_ios_updates(current_version: &str) -> Result<UpdateInfo, String> {
+    let client = build_update_http_client_with_ua(&format!("Mirror-iOS/{current_version}"))?;
+
+    let manifest_url = format!(
+        "https://raw.githubusercontent.com/{GITHUB_REPO}/{UPDATE_MANIFEST_BRANCH}/{UPDATE_MANIFEST_PATH}"
+    );
+    if let Ok(resp) = client
+        .get(&manifest_url)
+        .header("Accept", "application/json")
+        .timeout(METADATA_REQUEST_TIMEOUT)
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(body) = resp.text().await {
+                if let Some(mut info) = parse_manifest_into_ios_update_info(&body, current_version)
+                {
+                    sanitize_update_info_urls(&mut info);
+                    populate_sha256_best_effort(&client, &mut info, None).await;
+                    return Ok(info);
+                }
+            }
+        }
+    }
+
+    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30");
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .timeout(METADATA_REQUEST_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach GitHub Releases: {e}"))?;
+
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(up_to_date_info(current_version));
+    }
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "GitHub Releases returned HTTP {}",
+            resp.status().as_u16()
+        ));
+    }
+
+    let releases: Vec<GithubRelease> = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse GitHub Releases metadata: {e}"))?;
+
+    let Some(best_release) = select_best_ios_release_entry(releases) else {
+        return Ok(up_to_date_info(current_version));
+    };
+    let sums_url = find_sha256sums_asset_url(&best_release.assets);
+    let mut info = parse_release_into_update_info_for_install(
+        best_release,
+        current_version,
+        "ios",
+        "aarch64",
+        LinuxInstallKind::SystemPackage,
+        MacosInstallKind::ManualOnly,
+    );
+    sanitize_update_info_urls(&mut info);
+    populate_sha256_best_effort(&client, &mut info, sums_url.as_deref()).await;
+    Ok(info)
 }
 
 #[cfg(test)]
@@ -914,6 +1391,10 @@ mod tests {
             vec!["darwin-x86_64", "darwin-universal"]
         );
         assert_eq!(
+            platform_manifest_keys("windows", "aarch64"),
+            vec!["windows-aarch64", "windows-x86_64"]
+        );
+        assert_eq!(
             platform_manifest_keys("windows", "x86_64"),
             vec!["windows-x86_64"]
         );
@@ -1099,5 +1580,441 @@ mod tests {
             LinuxInstallKind::WritableBinary,
             Some("Mirror_0.3.4_universal.app.tar.gz")
         ));
+    }
+
+    #[test]
+    fn test_validate_update_download_url_allowlist() {
+        assert!(validate_update_download_url(
+            "https://github.com/devxsaurav/mirror/releases/download/v0.3.4/Mirror_0.3.4_universal.app.tar.gz"
+        )
+        .is_ok());
+        assert!(validate_update_download_url(
+            "https://raw.githubusercontent.com/devxsaurav/mirror/releases-meta/updates.json"
+        )
+        .is_ok());
+
+        // GitHub CDN hosts must be rejected as initial URLs (allowed only on redirect hops)
+        assert!(validate_update_download_url(
+            "https://objects.githubusercontent.com/github-production-release-asset-123/asset"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://release-assets.githubusercontent.com/some/path.dmg"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://github-releases.githubusercontent.com/some/path.exe"
+        )
+        .is_err());
+
+        // Foreign GitHub repos and wildcard subdomains rejected
+        assert!(validate_update_download_url(
+            "https://github.com/attacker/evil/releases/download/v1.0.0/Mirror.dmg"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://raw.githubusercontent.com/attacker/evil/main/Mirror.dmg"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://gist.githubusercontent.com/attacker/1/raw/Mirror.dmg"
+        )
+        .is_err());
+        assert!(validate_update_download_url(
+            "https://uploads.github.com/repos/devxsaurav/mirror/releases/assets"
+        )
+        .is_err());
+
+        // Non-HTTPS rejected
+        assert!(validate_update_download_url(
+            "http://github.com/devxsaurav/mirror/releases/download/v0.3.4/Mirror.dmg"
+        )
+        .is_err());
+        // Untrusted / lookalike hosts rejected
+        assert!(validate_update_download_url("https://evilgithub.com/Mirror.dmg").is_err());
+        assert!(validate_update_download_url("https://github.com.evil.com/Mirror.dmg").is_err());
+        assert!(validate_update_download_url("https://example.com/Mirror.dmg").is_err());
+        // Embedded credentials and non-443 ports rejected
+        assert!(validate_update_download_url(
+            "https://user:pass@github.com/devxsaurav/mirror/releases/download/v0.3.4/a.dmg"
+        )
+        .is_err());
+        assert!(validate_update_download_url("https://github.com:8443/a.dmg").is_err());
+    }
+
+    #[test]
+    fn test_validate_update_redirect_url_allowlist() {
+        assert!(validate_update_redirect_url(
+            "https://objects.githubusercontent.com/github-production-release-asset-123/asset"
+        )
+        .is_ok());
+        assert!(validate_update_redirect_url(
+            "https://release-assets.githubusercontent.com/some/path.dmg"
+        )
+        .is_ok());
+        assert!(validate_update_redirect_url(
+            "https://github-releases.githubusercontent.com/some/path.exe"
+        )
+        .is_ok());
+        assert!(validate_update_redirect_url(
+            "https://github.com/devxsaurav/mirror/releases/download/v0.3.4/Mirror.dmg"
+        )
+        .is_ok());
+        assert!(validate_update_redirect_url(
+            "https://raw.githubusercontent.com/devxsaurav/mirror/releases-meta/updates.json"
+        )
+        .is_ok());
+
+        // Non-HTTPS, non-443, embedded creds, and untrusted hosts rejected on redirects
+        assert!(validate_update_redirect_url(
+            "http://objects.githubusercontent.com/github-production-release-asset-123/asset"
+        )
+        .is_err());
+        assert!(validate_update_redirect_url(
+            "https://objects.githubusercontent.com:8443/asset"
+        )
+        .is_err());
+        assert!(validate_update_redirect_url(
+            "https://user:pass@objects.githubusercontent.com/asset"
+        )
+        .is_err());
+        assert!(validate_update_redirect_url("https://evil.example.com/asset").is_err());
+        assert!(validate_update_redirect_url(
+            "https://github.com/attacker/evil/releases/download/v1.0.0/Mirror.dmg"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_sanitize_update_info_urls_drops_untrusted_urls() {
+        let mut untrusted = UpdateInfo {
+            current_version: "0.3.0".into(),
+            latest_version: "0.4.0".into(),
+            update_available: true,
+            release_name: "v0.4.0".into(),
+            release_notes: String::new(),
+            release_url: "https://evil.example.com/releases".into(),
+            published_at: String::new(),
+            asset_name: Some("Mirror_0.4.0_x64-setup.exe".into()),
+            asset_url: Some("https://objects.githubusercontent.com/arbitrary/evil.exe".into()),
+            asset_size: Some(12345),
+            asset_sha256: Some("a".repeat(64)),
+            can_install_in_place: true,
+        };
+        sanitize_update_info_urls(&mut untrusted);
+        assert_eq!(
+            untrusted.release_url,
+            format!("https://github.com/{GITHUB_REPO}/releases")
+        );
+        assert!(!untrusted.update_available);
+        assert!(untrusted.asset_url.is_none());
+        assert!(untrusted.asset_name.is_none());
+        assert!(untrusted.asset_size.is_none());
+        assert!(untrusted.asset_sha256.is_none());
+        assert!(!untrusted.can_install_in_place);
+    }
+
+    #[test]
+    fn test_windows_arm64_prefers_arm64_and_falls_back_to_x64() {
+        let with_both = vec![
+            GithubAsset {
+                name: "Mirror_0.4.0_x64-setup.exe".into(),
+                browser_download_url: "https://github.com/devxsaurav/mirror/releases/download/v0.4.0/Mirror_0.4.0_x64-setup.exe".into(),
+                size: 35_000_000,
+            },
+            GithubAsset {
+                name: "Mirror_0.4.0_arm64-setup.exe".into(),
+                browser_download_url: "https://github.com/devxsaurav/mirror/releases/download/v0.4.0/Mirror_0.4.0_arm64-setup.exe".into(),
+                size: 34_000_000,
+            },
+        ];
+        let native = select_asset_for_platform(
+            &with_both,
+            "windows",
+            "aarch64",
+            LinuxInstallKind::SystemPackage,
+        )
+        .unwrap();
+        assert_eq!(native.name, "Mirror_0.4.0_arm64-setup.exe");
+
+        // When no ARM64 asset exists, Windows ARM64 falls back to x64
+        let x64_only = vec![with_both[0].clone()];
+        let fallback = select_asset_for_platform(
+            &x64_only,
+            "windows",
+            "aarch64",
+            LinuxInstallKind::SystemPackage,
+        )
+        .unwrap();
+        assert_eq!(fallback.name, "Mirror_0.4.0_x64-setup.exe");
+    }
+
+    #[test]
+    fn test_prerelease_numeric_semver_ordering() {
+        assert!(is_newer_version("1.0.0-beta.10", "1.0.0-beta.2"));
+        assert!(!is_newer_version("1.0.0-beta.2", "1.0.0-beta.10"));
+        assert!(is_newer_version("1.0.0-rc.12", "1.0.0-rc.3"));
+        assert!(is_newer_version("1.0.0-alpha.beta", "1.0.0-alpha.1"));
+        assert!(is_newer_version("1.0.0-alpha.1", "1.0.0-alpha"));
+        assert!(!is_newer_version("1.0.0-beta.2", "1.0.0-beta.2"));
+    }
+
+    #[test]
+    fn test_manifest_skips_blank_asset_entries() {
+        let json = r#"{
+            "schemaVersion": 1,
+            "clients": {
+                "desktop": {
+                    "version": "0.4.0",
+                    "tag": "desktop-v0.4.0",
+                    "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/desktop-v0.4.0",
+                    "assets": [
+                        { "name": "   ", "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.4.0/empty.exe", "size": 1 },
+                        { "name": "Mirror_0.4.0_x64-setup.exe", "url": "   ", "size": 1 },
+                        { "name": "Mirror_0.4.0_x64.msi", "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.4.0/Mirror_0.4.0_x64.msi", "size": 20000000 }
+                    ]
+                }
+            }
+        }"#;
+        let info = parse_manifest_into_update_info(
+            json,
+            "0.3.0",
+            "windows",
+            "x86_64",
+            LinuxInstallKind::SystemPackage,
+        )
+        .unwrap();
+        assert!(info.update_available);
+        assert_eq!(info.asset_name.as_deref(), Some("Mirror_0.4.0_x64.msi"));
+    }
+
+    #[test]
+    fn test_parse_sha256sums_for_asset() {
+        let valid_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let upper_hash = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789";
+        let sums = format!(
+            "# comment line\n\
+             {valid_hash}  Mirror_0.3.4_universal.app.tar.gz\n\
+             {upper_hash} *./Mirror-v0.1.1-ios-unsigned.ipa\n\
+             not-a-valid-hash  Mirror_0.3.4_x64-setup.exe\n"
+        );
+
+        assert_eq!(
+            parse_sha256sums_for_asset(&sums, "Mirror_0.3.4_universal.app.tar.gz").as_deref(),
+            Some(valid_hash)
+        );
+        assert_eq!(
+            parse_sha256sums_for_asset(&sums, "Mirror-v0.1.1-ios-unsigned.ipa").as_deref(),
+            Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+        );
+        assert_eq!(
+            parse_sha256sums_for_asset(&sums, "Mirror_0.3.4_x64-setup.exe"),
+            None
+        );
+        assert_eq!(parse_sha256sums_for_asset(&sums, "missing.dmg"), None);
+    }
+
+    #[test]
+    fn test_ios_tags_and_asset_selection() {
+        assert_eq!(version_from_tag("ios-v0.1.2"), "0.1.2");
+        assert!(is_ios_release_tag("ios-v0.1.2"));
+        assert!(is_ios_release_tag("v0.4.0"));
+        assert!(!is_ios_release_tag("desktop-v0.4.0"));
+        assert!(!is_ios_release_tag("android-v0.4.0"));
+        assert!(!is_ios_release_tag("tv-v0.4.0"));
+        assert!(!is_desktop_release_tag("ios-v0.1.2"));
+
+        let assets = vec![
+            GithubAsset {
+                name: "Mirror_0.4.0_universal.app.tar.gz".into(),
+                browser_download_url: "https://github.com/devxsaurav/mirror/releases/download/v0.4.0/Mirror_0.4.0_universal.app.tar.gz".into(),
+                size: 38_000_000,
+            },
+            GithubAsset {
+                name: "Mirror-v0.4.0-ios-unsigned.ipa".into(),
+                browser_download_url: "https://github.com/devxsaurav/mirror/releases/download/v0.4.0/Mirror-v0.4.0-ios-unsigned.ipa".into(),
+                size: 18_500_000,
+            },
+            GithubAsset {
+                name: "Mirror-v0.4.0-android.apk".into(),
+                browser_download_url: "https://github.com/devxsaurav/mirror/releases/download/v0.4.0/Mirror-v0.4.0-android.apk".into(),
+                size: 14_000_000,
+            },
+        ];
+
+        let ios_asset = select_asset_for_install(
+            &assets,
+            "ios",
+            "aarch64",
+            LinuxInstallKind::SystemPackage,
+            MacosInstallKind::ManualOnly,
+        )
+        .unwrap();
+        assert_eq!(ios_asset.name, "Mirror-v0.4.0-ios-unsigned.ipa");
+        assert!(!can_install_in_place_for_install(
+            "ios",
+            LinuxInstallKind::SystemPackage,
+            MacosInstallKind::ManualOnly,
+            Some(&ios_asset.name)
+        ));
+
+        // Non-iOS platforms must never select .ipa
+        let ipa_only = vec![assets[1].clone()];
+        assert!(select_asset_for_install(
+            &ipa_only,
+            "macos",
+            "aarch64",
+            LinuxInstallKind::SystemPackage,
+            MacosInstallKind::WritableBundle
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn test_manifest_parsing_sha256_and_ios_client() {
+        let mac_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let ios_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let json = format!(
+            r#"{{
+                "schemaVersion": 1,
+                "clients": {{
+                    "desktop": {{
+                        "version": "0.3.5",
+                        "tag": "desktop-v0.3.5",
+                        "releaseName": "Mirror Desktop v0.3.5",
+                        "releaseNotes": "macOS fix",
+                        "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/desktop-v0.3.5",
+                        "publishedAt": "2026-12-11T00:00:00Z",
+                        "assets": [
+                            {{
+                                "name": "Mirror_0.3.5_universal.app.tar.gz",
+                                "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.3.5/Mirror_0.3.5_universal.app.tar.gz",
+                                "size": 38000000,
+                                "sha256": "{mac_sha}"
+                            }}
+                        ],
+                        "platforms": {{
+                            "darwin-aarch64": {{
+                                "name": "Mirror_0.3.5_universal.app.tar.gz",
+                                "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.3.5/Mirror_0.3.5_universal.app.tar.gz",
+                                "size": 38000000,
+                                "sha256": "{mac_sha}"
+                            }}
+                        }}
+                    }},
+                    "ios": {{
+                        "version": "0.2.0",
+                        "tag": "ios-v0.2.0",
+                        "releaseName": "Mirror iOS v0.2.0",
+                        "releaseNotes": "Sideload updates",
+                        "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/ios-v0.2.0",
+                        "publishedAt": "2026-12-11T00:00:00Z",
+                        "assets": [
+                            {{
+                                "name": "Mirror-v0.2.0-ios-unsigned.ipa",
+                                "url": "https://github.com/devxsaurav/mirror/releases/download/ios-v0.2.0/Mirror-v0.2.0-ios-unsigned.ipa",
+                                "size": 19200000,
+                                "sha256": "{ios_sha}"
+                            }}
+                        ]
+                    }}
+                }}
+            }}"#
+        );
+
+        let mac = parse_manifest_into_update_info(
+            &json,
+            "0.3.3",
+            "macos",
+            "aarch64",
+            LinuxInstallKind::SystemPackage,
+        )
+        .unwrap();
+        assert!(mac.update_available);
+        assert_eq!(mac.asset_sha256.as_deref(), Some(mac_sha));
+
+        let ios = parse_manifest_into_ios_update_info(&json, "0.1.0").unwrap();
+        assert!(ios.update_available);
+        assert_eq!(ios.latest_version, "0.2.0");
+        assert_eq!(
+            ios.asset_name.as_deref(),
+            Some("Mirror-v0.2.0-ios-unsigned.ipa")
+        );
+        assert_eq!(ios.asset_sha256.as_deref(), Some(ios_sha));
+        assert!(!ios.can_install_in_place);
+
+        let ios_current = parse_manifest_into_ios_update_info(&json, "0.2.0").unwrap();
+        assert!(!ios_current.update_available);
+    }
+
+    #[test]
+    fn test_select_best_ios_release_filters_other_clients() {
+        let releases = vec![
+            GithubRelease {
+                tag_name: "desktop-v0.9.0".into(),
+                name: Some("Desktop".into()),
+                body: None,
+                html_url: "https://github.com/devxsaurav/mirror/releases/tag/desktop-v0.9.0".into(),
+                published_at: None,
+                draft: false,
+                prerelease: false,
+                assets: vec![GithubAsset {
+                    name: "Mirror-v0.9.0-ios-unsigned.ipa".into(),
+                    browser_download_url: "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.9.0/Mirror-v0.9.0-ios-unsigned.ipa".into(),
+                    size: 100,
+                }],
+            },
+            GithubRelease {
+                tag_name: "ios-v0.3.0".into(),
+                name: Some("Draft iOS".into()),
+                body: None,
+                html_url: "https://github.com/devxsaurav/mirror/releases/tag/ios-v0.3.0".into(),
+                published_at: None,
+                draft: true,
+                prerelease: false,
+                assets: vec![GithubAsset {
+                    name: "Mirror-v0.3.0-ios-unsigned.ipa".into(),
+                    browser_download_url: "https://github.com/devxsaurav/mirror/releases/download/ios-v0.3.0/Mirror-v0.3.0-ios-unsigned.ipa".into(),
+                    size: 100,
+                }],
+            },
+            GithubRelease {
+                tag_name: "ios-v0.2.1".into(),
+                name: Some("Mirror iOS v0.2.1".into()),
+                body: Some("One-tap sideload".into()),
+                html_url: "https://github.com/devxsaurav/mirror/releases/tag/ios-v0.2.1".into(),
+                published_at: Some("2026-12-11T00:00:00Z".into()),
+                draft: false,
+                prerelease: false,
+                assets: vec![GithubAsset {
+                    name: "Mirror-v0.2.1-ios-unsigned.ipa".into(),
+                    browser_download_url: "https://github.com/devxsaurav/mirror/releases/download/ios-v0.2.1/Mirror-v0.2.1-ios-unsigned.ipa".into(),
+                    size: 19_000_000,
+                }],
+            },
+            GithubRelease {
+                tag_name: "v0.2.0".into(),
+                name: Some("Mirror v0.2.0".into()),
+                body: None,
+                html_url: "https://github.com/devxsaurav/mirror/releases/tag/v0.2.0".into(),
+                published_at: None,
+                draft: false,
+                prerelease: false,
+                assets: vec![GithubAsset {
+                    name: "Mirror-v0.2.0-ios-unsigned.ipa".into(),
+                    browser_download_url: "https://github.com/devxsaurav/mirror/releases/download/v0.2.0/Mirror-v0.2.0-ios-unsigned.ipa".into(),
+                    size: 18_000_000,
+                }],
+            },
+        ];
+
+        let info = select_best_ios_release(releases, "0.1.0");
+        assert!(info.update_available);
+        assert_eq!(info.latest_version, "0.2.1");
+        assert_eq!(
+            info.asset_name.as_deref(),
+            Some("Mirror-v0.2.1-ios-unsigned.ipa")
+        );
+        assert!(!info.can_install_in_place);
     }
 }

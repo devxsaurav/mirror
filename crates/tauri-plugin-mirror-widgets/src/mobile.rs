@@ -2,8 +2,8 @@ use serde::de::DeserializeOwned;
 use tauri::plugin::{PluginApi, PluginHandle};
 use tauri::{AppHandle, Runtime};
 
-use crate::models::SyncWidgetsRequest;
-use crate::{validate_sync_request, Result};
+use crate::models::{OpenExternalUrlRequest, SyncWidgetsRequest};
+use crate::{validate_open_external_url_request, validate_sync_request, Result};
 
 #[cfg(target_os = "ios")]
 tauri::ios_plugin_binding!(init_plugin_mirror_widgets);
@@ -41,9 +41,44 @@ impl<R: Runtime> MirrorWidgets<R> {
         Ok(())
     }
 
+    pub async fn sync_snapshot_async(&self, req: SyncWidgetsRequest) -> Result<()> {
+        validate_sync_request(&req)?;
+        if let Some(handle) = &self.handle {
+            handle
+                .run_mobile_plugin_async::<()>("syncSnapshot", req)
+                .await?;
+        }
+        Ok(())
+    }
+
     pub fn reload_all(&self) -> Result<()> {
         if let Some(handle) = &self.handle {
             handle.run_mobile_plugin::<()>("reloadAll", ())?;
+        }
+        Ok(())
+    }
+
+    pub async fn reload_all_async(&self) -> Result<()> {
+        if let Some(handle) = &self.handle {
+            handle.run_mobile_plugin_async::<()>("reloadAll", ()).await?;
+        }
+        Ok(())
+    }
+
+    pub fn open_external_url(&self, req: OpenExternalUrlRequest) -> Result<()> {
+        validate_open_external_url_request(&req)?;
+        if let Some(handle) = &self.handle {
+            handle.run_mobile_plugin::<()>("openExternalUrl", req)?;
+        }
+        Ok(())
+    }
+
+    pub async fn open_external_url_async(&self, req: OpenExternalUrlRequest) -> Result<()> {
+        validate_open_external_url_request(&req)?;
+        if let Some(handle) = &self.handle {
+            handle
+                .run_mobile_plugin_async::<()>("openExternalUrl", req)
+                .await?;
         }
         Ok(())
     }

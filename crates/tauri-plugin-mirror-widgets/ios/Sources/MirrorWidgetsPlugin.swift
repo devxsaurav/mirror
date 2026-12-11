@@ -19,6 +19,10 @@ private struct SyncWidgetsArgs: Decodable {
   let activeArtworkFiles: [String]?
 }
 
+private struct OpenExternalUrlArgs: Decodable {
+  let url: String
+}
+
 final class MirrorWidgetsPlugin: Plugin {
   private static let defaultAppGroupId = "group.com.netmirror.ios"
   private static let maxArtworkPixelWidth: CGFloat = 640
@@ -41,12 +45,16 @@ final class MirrorWidgetsPlugin: Plugin {
         invoke.resolve()
         return
       }
-      self.persistSnapshot(
-        snapshotData: snapshotData,
-        artwork: args.artwork ?? [],
-        activeArtworkFiles: args.activeArtworkFiles ?? []
-      )
-      invoke.resolve()
+      do {
+        try self.persistSnapshot(
+          snapshotData: snapshotData,
+          artwork: args.artwork ?? [],
+          activeArtworkFiles: args.activeArtworkFiles ?? []
+        )
+        invoke.resolve()
+      } catch {
+        invoke.reject("Failed to persist widget snapshot: \(error.localizedDescription)")
+      }
     }
   }
 
@@ -57,11 +65,41 @@ final class MirrorWidgetsPlugin: Plugin {
     }
   }
 
+  @objc public func openExternalUrl(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(OpenExternalUrlArgs.self)
+    let trimmed = args.url.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let url = URL(string: trimmed),
+          let scheme = url.scheme?.lowercased(),
+          ["https", "sidestore", "altstore"].contains(scheme) else {
+      invoke.reject("Unsupported or invalid external URL")
+      return
+    }
+
+    DispatchQueue.main.async {
+      UIApplication.shared.open(url, options: [:]) { success in
+        if success {
+          invoke.resolve()
+        } else {
+          invoke.reject("Could not open \(scheme):// link — make sure the app is installed")
+        }
+      }
+    }
+  }
+
   /// Resolves the shared App Group container dynamically so both standard Xcode signing and
   /// AltStore / SideStore sideload re-signing (which appends a Team ID suffix to the bundle ID)
   /// resolve the active App Group container cleanly without crashing when unprovisioned.
   private func resolveAppGroupContainerURL() -> URL? {
     var candidates: [String] = []
+
+    if let altGroups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] {
+      for raw in altGroups {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && !trimmed.contains("$(") {
+          candidates.append(trimmed)
+        }
+      }
+    }
 
     if let bundleId = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
        !bundleId.isEmpty {
@@ -93,7 +131,7 @@ final class MirrorWidgetsPlugin: Plugin {
     snapshotData: Data,
     artwork: [WidgetArtworkTransferArgs],
     activeArtworkFiles: [String]
-  ) {
+  ) throws {
     guard let containerURL = resolveAppGroupContainerURL() else {
       NSLog("[MirrorWidgetsPlugin] No App Group container provisioned; skipping widget sync.")
       return
@@ -107,7 +145,7 @@ final class MirrorWidgetsPlugin: Plugin {
       try fm.createDirectory(at: artworkDir, withIntermediateDirectories: true)
     } catch {
       NSLog("[MirrorWidgetsPlugin] Failed to create widget directories: %@", error.localizedDescription)
-      return
+      throw error
     }
 
     var keepFiles = Set<String>()
@@ -120,6 +158,10 @@ final class MirrorWidgetsPlugin: Plugin {
       keepFiles.insert(item.fileName)
 
       let destURL = artworkDir.appendingPathComponent(item.fileName, isDirectory: false)
+      if fm.fileExists(atPath: destURL.path) {
+        continue
+      }
+
       let sourceURL = URL(fileURLWithPath: item.sourcePath)
       guard fm.fileExists(atPath: sourceURL.path) else { continue }
 
@@ -139,7 +181,7 @@ final class MirrorWidgetsPlugin: Plugin {
       try snapshotData.write(to: snapshotURL, options: [.atomic])
     } catch {
       NSLog("[MirrorWidgetsPlugin] Failed to write snapshot.json: %@", error.localizedDescription)
-      return
+      throw error
     }
 
     reloadWidgetTimelines()

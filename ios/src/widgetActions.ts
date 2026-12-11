@@ -121,6 +121,7 @@ export interface WidgetActionHandlers {
   closeDetail: () => void;
   getContinueWatching: () => WatchProgress[];
   refreshLibrary: () => Promise<void>;
+  ensureDownloadsLoaded?: () => Promise<void>;
   launchNativePlayback: (target: ActivePlaybackTarget) => Promise<void>;
   playHeroNow: (ott: Ott, titleId: string) => Promise<void>;
 }
@@ -148,6 +149,7 @@ export async function executeWidgetAction(
     }
 
     case "resumeItem": {
+      await handlers.ensureDownloadsLoaded?.();
       let matched = findContinueWatchingItem(
         handlers.getContinueWatching(),
         action.ott,
@@ -170,6 +172,7 @@ export async function executeWidgetAction(
     }
 
     case "resumeLatest": {
+      await handlers.ensureDownloadsLoaded?.();
       let list = handlers.getContinueWatching();
       if (list.length === 0) {
         await handlers.refreshLibrary();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { TokenStatus } from "@mirror/client";
 import { OtpModalContent } from "@mirror/ui";
 import { api } from "../api";
@@ -51,18 +51,25 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
   const viewportLayout = useOtpViewportLayout(open);
 
   const loadImage = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoadingImg(true);
     setError(null);
     try {
       const url = await api.getOtpImage();
-      setImgUrl(`${url}&t=${Date.now()}`);
+      if (loadSeqRef.current !== seq) return;
+      const sep = url.includes("?") ? "&" : "?";
+      setImgUrl(`${url}${sep}t=${Date.now()}`);
     } catch (e) {
+      if (loadSeqRef.current !== seq) return;
       setError(`Could not load verification image: ${String(e)}`);
     } finally {
-      setLoadingImg(false);
+      if (loadSeqRef.current === seq) {
+        setLoadingImg(false);
+      }
     }
   }, []);
 
@@ -71,7 +78,12 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
       setCode("");
       setError(null);
       void loadImage();
+    } else {
+      loadSeqRef.current += 1;
     }
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [open, loadImage]);
 
   useEffect(() => {
@@ -115,7 +127,7 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
           height: `${viewportLayout.heightPx}px`,
         }}
         className={`fixed inset-x-0 overflow-y-auto scroll-touch flex items-start justify-center pl-[calc(env(safe-area-inset-left,0px)+16px)] pr-[calc(env(safe-area-inset-right,0px)+16px)] pt-[calc(env(safe-area-inset-top,0px)+16px)] ${
-          viewportLayout.isCompact
+          viewportLayout.keyboardHeightPx > 0
             ? "pb-3"
             : "pb-[calc(env(safe-area-inset-bottom,0px)+16px)]"
         }`}

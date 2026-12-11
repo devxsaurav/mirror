@@ -615,7 +615,7 @@ function RefineMoreLikeThisSection({
           </div>
 
           {running && (
-            <span className="text-[12px] text-[#7a7a88] inline-flex items-center gap-1.5">
+            <span className="text-[12px] text-[#858593] inline-flex items-center gap-1.5">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               <span>Finding playable matches…</span>
             </span>
@@ -624,7 +624,7 @@ function RefineMoreLikeThisSection({
 
         {mode === "refine" && !panelOpen && response && (
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-[12px] text-[#7a7a88] truncate max-w-[420px]">
+            <span className="text-[12px] text-[#858593] truncate max-w-[420px]">
               {activeSummary.join(" · ")}
             </span>
             <button
@@ -677,7 +677,7 @@ function RefineMoreLikeThisSection({
                     className={`btn-press h-6.5 px-2.5 rounded-md text-[11.5px] font-medium cursor-pointer border ${
                       active
                         ? "bg-[#f4f4f6] text-[#08080a] border-[#f4f4f6]"
-                        : "bg-transparent hover:bg-white/[0.05] text-[#7a7a88] hover:text-[#d4d4dc] border-white/[0.08]"
+                        : "bg-transparent hover:bg-white/[0.05] text-[#858593] hover:text-[#d4d4dc] border-white/[0.08]"
                     }`}
                   >
                     {g}
@@ -718,7 +718,7 @@ function RefineMoreLikeThisSection({
                           className={`btn-press h-6.5 px-2.5 rounded-md text-[11.5px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                             active
                               ? opt.activeClass
-                              : "text-[#7a7a88] hover:text-[#d4d4dc] border border-transparent"
+                              : "text-[#858593] hover:text-[#d4d4dc] border border-transparent"
                           }`}
                         >
                           {opt.label}
@@ -823,7 +823,7 @@ function RefineMoreLikeThisSection({
                                 className={`btn-press h-6.5 px-2.5 rounded-md text-[11.5px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                                   active
                                     ? opt.activeClass
-                                    : "text-[#7a7a88] hover:text-[#d4d4dc] border border-transparent"
+                                    : "text-[#858593] hover:text-[#d4d4dc] border border-transparent"
                                 }`}
                               >
                                 {opt.label}

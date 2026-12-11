@@ -12,8 +12,14 @@ import {
 
 export type MobileTab = "home" | "search" | "downloads" | "settings";
 
-/** Regular-width threshold matching iPad split/sidebar ergonomics (768pt). */
+/** Regular-width threshold matching iPad sidebar ergonomics (768pt). */
 export const REGULAR_WIDTH_MIN_PX = 768;
+
+/** Minimum height for regular sidebar shell so landscape iPhones stay in compact layout. */
+export const REGULAR_HEIGHT_MIN_PX = 500;
+
+/** Minimum width for side-by-side split detail pane (iPad Landscape, 1024pt+). */
+export const SPLIT_DETAIL_WIDTH_MIN_PX = 1024;
 
 /** Sidebar width used by AppShell in regular (iPad) layout. */
 const REGULAR_SIDEBAR_WIDTH_PX = 224;
@@ -24,22 +30,44 @@ const OTP_CENTER_MIN_HEIGHT_PX = 560;
 /** Minimum viewport shrink (px) treated as an open iOS software keyboard. */
 const KEYBOARD_OPEN_THRESHOLD_PX = 100;
 
-/** Returns true when the viewport should render the iPad sidebar + split-pane shell. */
-export function isRegularWidth(widthPx: number): boolean {
-  return Number.isFinite(widthPx) && widthPx >= REGULAR_WIDTH_MIN_PX;
+/**
+ * Returns true when the viewport should render the iPad sidebar shell.
+ * Requires both width >= 768pt and height >= 500pt (when height is provided) so
+ * Face ID iPhones in landscape (812–932×375–430pt) stay in compact layout.
+ */
+export function isRegularWidth(widthPx: number, heightPx?: number): boolean {
+  if (!Number.isFinite(widthPx) || widthPx < REGULAR_WIDTH_MIN_PX) return false;
+  if (heightPx !== undefined) {
+    return Number.isFinite(heightPx) && heightPx >= REGULAR_HEIGHT_MIN_PX;
+  }
+  return true;
+}
+
+/**
+ * Returns true when the viewport has enough room for side-by-side split detail
+ * alongside the iPad sidebar (1024pt+ wide and >= 500pt tall).
+ * iPad Portrait (768–1023pt) pushes TitleDetailView full-screen instead.
+ */
+export function isSplitDetailWidth(widthPx: number, heightPx?: number): boolean {
+  return isRegularWidth(widthPx, heightPx) && widthPx >= SPLIT_DETAIL_WIDTH_MIN_PX;
 }
 
 /**
  * Responsive grid column count for 16:9 landscape poster grids (e.g. Search) across iPhone,
  * iPad (accounting for the 224pt sidebar), and iPad split-pane layouts.
  */
-export function getPosterGridColumns(widthPx: number, splitPaneOpen = false): number {
+export function getPosterGridColumns(
+  widthPx: number,
+  splitPaneOpen = false,
+  heightPx?: number,
+): number {
   const safeWidth = Number.isFinite(widthPx) && widthPx > 0 ? widthPx : 390;
-  const mainWidth = isRegularWidth(safeWidth)
+  const regular = isRegularWidth(safeWidth, heightPx);
+  const split = splitPaneOpen && isSplitDetailWidth(safeWidth, heightPx);
+  const mainWidth = regular
     ? Math.max(320, safeWidth - REGULAR_SIDEBAR_WIDTH_PX)
     : safeWidth;
-  const effective =
-    splitPaneOpen && isRegularWidth(safeWidth) ? Math.max(340, mainWidth * 0.48) : mainWidth;
+  const effective = split ? Math.max(340, mainWidth * 0.48) : mainWidth;
 
   if (effective >= 1120) return 5;
   if (effective >= 820) return 4;

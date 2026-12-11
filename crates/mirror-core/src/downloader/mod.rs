@@ -64,7 +64,8 @@ pub struct DownloadManager {
     remuxer: Arc<dyn Remuxer>,
     events: Arc<dyn EventSink>,
     semaphore: Arc<Semaphore>,
-    controls: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<ControlSignal>>>>,
+    next_generation: AtomicU64,
+    controls: Arc<Mutex<HashMap<String, (u64, tokio::sync::watch::Sender<ControlSignal>)>>>,
 }
 
 impl DownloadManager {
@@ -83,12 +84,40 @@ impl DownloadManager {
             remuxer,
             events,
             semaphore: Arc::new(Semaphore::new(CONCURRENT_DOWNLOADS)),
+            next_generation: AtomicU64::new(1),
             controls: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     fn emit_updated(&self, rec: &DownloadRecord) {
         emit_typed(self.events.as_ref(), "download-updated", rec);
+    }
+
+    fn persist_existing(&self, rec: &DownloadRecord) -> bool {
+        if self.db.update_download_if_exists(rec).unwrap_or(false) {
+            self.emit_updated(rec);
+            true
+        } else {
+            false
+        }
+    }
+
+    async fn is_current_gen(&self, id: &str, generation: u64) -> bool {
+        self.controls
+            .lock()
+            .await
+            .get(id)
+            .is_some_and(|(stored, _)| *stored == generation)
+    }
+
+    async fn claim_exit_gen(&self, id: &str, generation: u64) -> bool {
+        let mut guard = self.controls.lock().await;
+        if guard.get(id).is_some_and(|(stored, _)| *stored == generation) {
+            guard.remove(id);
+            true
+        } else {
+            false
+        }
     }
 
     pub async fn enqueue(
@@ -205,15 +234,14 @@ impl DownloadManager {
     }
 
     pub async fn pause(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        if let Some(tx) = self.controls.lock().await.get(id) {
+        if let Some((_, tx)) = self.controls.lock().await.get(id) {
             let _ = tx.send(ControlSignal::Pause);
         }
         if let Ok(Some(mut rec)) = self.db.get_download(id) {
             if rec.status == "queued" || rec.status == "downloading" {
                 rec.status = "paused".into();
                 rec.updated_at = Utc::now().timestamp();
-                let _ = self.db.upsert_download(&rec);
-                self.emit_updated(&rec);
+                self.persist_existing(&rec);
             }
         }
         Ok(())
@@ -245,7 +273,13 @@ impl DownloadManager {
         rec.status = "queued".into();
         rec.error.clear();
         rec.updated_at = Utc::now().timestamp();
-        self.db.upsert_download(&rec).map_err(|e| e.to_string())?;
+        if !self
+            .db
+            .update_download_if_exists(&rec)
+            .map_err(|e| e.to_string())?
+        {
+            return Err("Download not found".to_string());
+        }
         self.emit_updated(&rec);
 
         self.spawn_worker(rec.clone(), 3600.0).await;
@@ -263,15 +297,14 @@ impl DownloadManager {
             rec.status = "queued".into();
             rec.error.clear();
             rec.updated_at = Utc::now().timestamp();
-            if self.db.upsert_download(&rec).is_ok() {
-                self.emit_updated(&rec);
+            if self.persist_existing(&rec) {
                 self.spawn_worker(rec, 3600.0).await;
             }
         }
     }
 
     pub async fn cancel(&self, id: &str) {
-        if let Some(tx) = self.controls.lock().await.get(id) {
+        if let Some((_, tx)) = self.controls.lock().await.get(id) {
             let _ = tx.send(ControlSignal::Cancel);
         }
         if let Ok(Some(mut rec)) = self.db.get_download(id) {
@@ -281,8 +314,7 @@ impl DownloadManager {
                 cleanup_output_path(&rec.file_path).await;
                 rec.status = "cancelled".into();
                 rec.updated_at = Utc::now().timestamp();
-                let _ = self.db.upsert_download(&rec);
-                self.emit_updated(&rec);
+                self.persist_existing(&rec);
             }
         }
     }
@@ -300,11 +332,14 @@ impl DownloadManager {
     }
 
     async fn spawn_worker(self: &Arc<Self>, mut rec_task: DownloadRecord, dur_hint: f64) {
+        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let (ctrl_tx, mut ctrl_rx) = tokio::sync::watch::channel(ControlSignal::Run);
-        self.controls
-            .lock()
-            .await
-            .insert(rec_task.id.clone(), ctrl_tx);
+        {
+            let mut guard = self.controls.lock().await;
+            if let Some((_, old_tx)) = guard.insert(rec_task.id.clone(), (generation, ctrl_tx)) {
+                let _ = old_tx.send(ControlSignal::Pause);
+            }
+        }
 
         let mgr = Arc::clone(self);
         tokio::spawn(async move {
@@ -312,14 +347,15 @@ impl DownloadManager {
                 res = mgr.semaphore.acquire() => match res {
                     Ok(p) => p,
                     Err(_) => {
-                        mgr.controls.lock().await.remove(&rec_task.id);
+                        mgr.claim_exit_gen(&rec_task.id, generation).await;
                         return;
                     }
                 },
                 _ = wait_for_stop(&mut ctrl_rx) => {
                     let sig = *ctrl_rx.borrow();
-                    mgr.controls.lock().await.remove(&rec_task.id);
-                    finish_stopped(&mgr.db, mgr.events.as_ref(), &mut rec_task, sig).await;
+                    if mgr.claim_exit_gen(&rec_task.id, generation).await {
+                        finish_stopped(&mgr.db, mgr.events.as_ref(), &mut rec_task, sig).await;
+                    }
                     return;
                 }
             };
@@ -327,63 +363,81 @@ impl DownloadManager {
 
             let sig = *ctrl_rx.borrow();
             if sig != ControlSignal::Run {
-                mgr.controls.lock().await.remove(&rec_task.id);
-                finish_stopped(&mgr.db, mgr.events.as_ref(), &mut rec_task, sig).await;
+                if mgr.claim_exit_gen(&rec_task.id, generation).await {
+                    finish_stopped(&mgr.db, mgr.events.as_ref(), &mut rec_task, sig).await;
+                }
+                return;
+            }
+
+            if !mgr.is_current_gen(&rec_task.id, generation).await {
                 return;
             }
 
             if !mgr.remuxer.is_available() {
-                mgr.controls.lock().await.remove(&rec_task.id);
-                rec_task.status = "failed".into();
-                rec_task.error = mgr.remuxer.unavailable_error();
-                rec_task.updated_at = Utc::now().timestamp();
-                let _ = mgr.db.upsert_download(&rec_task);
-                mgr.emit_updated(&rec_task);
+                if mgr.claim_exit_gen(&rec_task.id, generation).await {
+                    rec_task.status = "failed".into();
+                    rec_task.error = mgr.remuxer.unavailable_error();
+                    rec_task.updated_at = Utc::now().timestamp();
+                    mgr.persist_existing(&rec_task);
+                }
                 return;
             }
 
             let Some(ott) = Ott::from_str_opt(&rec_task.ott) else {
-                mgr.controls.lock().await.remove(&rec_task.id);
+                mgr.claim_exit_gen(&rec_task.id, generation).await;
                 return;
             };
 
             rec_task.status = "downloading".into();
             rec_task.error.clear();
             rec_task.updated_at = Utc::now().timestamp();
-            let _ = mgr.db.upsert_download(&rec_task);
-            mgr.emit_updated(&rec_task);
+            if !mgr.persist_existing(&rec_task) {
+                mgr.claim_exit_gen(&rec_task.id, generation).await;
+                return;
+            }
 
             let token = match mgr.db.get_token().ok().flatten() {
                 Some(t) => t,
                 None => {
-                    mgr.controls.lock().await.remove(&rec_task.id);
-                    rec_task.status = "paused".into();
-                    rec_task.error = SESSION_EXPIRED_ERROR.into();
-                    rec_task.updated_at = Utc::now().timestamp();
-                    let _ = mgr.db.upsert_download(&rec_task);
-                    mgr.emit_updated(&rec_task);
+                    if mgr.claim_exit_gen(&rec_task.id, generation).await {
+                        rec_task.status = "paused".into();
+                        rec_task.error = SESSION_EXPIRED_ERROR.into();
+                        rec_task.updated_at = Utc::now().timestamp();
+                        mgr.persist_existing(&rec_task);
+                    }
                     return;
                 }
             };
 
-            let resolved = match mgr.client.resolve(ott, &rec_task.content_id, &token).await {
+            let resolve_res = tokio::select! {
+                res = mgr.client.resolve(ott, &rec_task.content_id, &token) => res,
+                _ = wait_for_stop(&mut ctrl_rx) => {
+                    let sig = *ctrl_rx.borrow();
+                    if mgr.claim_exit_gen(&rec_task.id, generation).await {
+                        finish_stopped(&mgr.db, mgr.events.as_ref(), &mut rec_task, sig).await;
+                    }
+                    return;
+                }
+            };
+
+            let resolved = match resolve_res {
                 Ok(r) => r,
                 Err(NetMirrorError::NoToken) => {
-                    mgr.controls.lock().await.remove(&rec_task.id);
-                    rec_task.status = "paused".into();
-                    rec_task.error = SESSION_EXPIRED_ERROR.into();
-                    rec_task.updated_at = Utc::now().timestamp();
-                    let _ = mgr.db.upsert_download(&rec_task);
-                    mgr.emit_updated(&rec_task);
+                    if mgr.claim_exit_gen(&rec_task.id, generation).await {
+                        rec_task.status = "paused".into();
+                        rec_task.error = SESSION_EXPIRED_ERROR.into();
+                        rec_task.updated_at = Utc::now().timestamp();
+                        mgr.persist_existing(&rec_task);
+                    }
                     return;
                 }
                 Err(e) => {
-                    mgr.controls.lock().await.remove(&rec_task.id);
-                    rec_task.status = "failed".into();
-                    rec_task.error = format!("Stream resolve failed: {e}");
-                    rec_task.updated_at = Utc::now().timestamp();
-                    let _ = mgr.db.upsert_download(&rec_task);
-                    mgr.emit_updated(&rec_task);
+                    if mgr.claim_exit_gen(&rec_task.id, generation).await {
+                        rec_task.status = "failed".into();
+                        rec_task.error = format!("Stream resolve failed: {e}");
+                        rec_task.updated_at = Utc::now().timestamp();
+                        mgr.persist_existing(&rec_task);
+                    }
                     return;
                 }
             };
@@ -399,7 +453,9 @@ impl DownloadManager {
             )
             .await;
 
-            mgr.controls.lock().await.remove(&rec_task.id);
+            if !mgr.claim_exit_gen(&rec_task.id, generation).await {
+                return;
+            }
 
             match outcome {
                 DownloadOutcome::Completed { final_path } => {
@@ -418,21 +474,20 @@ impl DownloadManager {
                     rec_task.file_exists = Path::new(&rec_task.file_path).exists();
                     rec_task.error.clear();
                     rec_task.updated_at = Utc::now().timestamp();
-                    let _ = mgr.db.upsert_download(&rec_task);
-                    mgr.emit_updated(&rec_task);
+                    if !mgr.persist_existing(&rec_task) {
+                        cleanup_output_path(&rec_task.file_path).await;
+                    }
                 }
                 DownloadOutcome::Paused => {
                     rec_task.status = "paused".into();
                     rec_task.updated_at = Utc::now().timestamp();
-                    let _ = mgr.db.upsert_download(&rec_task);
-                    mgr.emit_updated(&rec_task);
+                    mgr.persist_existing(&rec_task);
                 }
                 DownloadOutcome::SessionExpired => {
                     rec_task.status = "paused".into();
                     rec_task.error = SESSION_EXPIRED_ERROR.into();
                     rec_task.updated_at = Utc::now().timestamp();
-                    let _ = mgr.db.upsert_download(&rec_task);
-                    mgr.emit_updated(&rec_task);
+                    mgr.persist_existing(&rec_task);
                 }
                 DownloadOutcome::Cancelled => {
                     let stage = staging_dir_for(&rec_task.file_path, &rec_task.id);
@@ -440,16 +495,14 @@ impl DownloadManager {
                     cleanup_output_path(&rec_task.file_path).await;
                     rec_task.status = "cancelled".into();
                     rec_task.updated_at = Utc::now().timestamp();
-                    let _ = mgr.db.upsert_download(&rec_task);
-                    mgr.emit_updated(&rec_task);
+                    mgr.persist_existing(&rec_task);
                 }
                 DownloadOutcome::Failed(err) => {
                     cleanup_output_path(&rec_task.file_path).await;
                     rec_task.status = "failed".into();
                     rec_task.error = err;
                     rec_task.updated_at = Utc::now().timestamp();
-                    let _ = mgr.db.upsert_download(&rec_task);
-                    mgr.emit_updated(&rec_task);
+                    mgr.persist_existing(&rec_task);
                 }
             }
         });
@@ -533,8 +586,9 @@ async fn finish_stopped(
         ControlSignal::Pause => {
             rec.status = "paused".into();
             rec.updated_at = Utc::now().timestamp();
-            let _ = db.upsert_download(rec);
-            emit_typed(events, "download-updated", rec);
+            if db.update_download_if_exists(rec).unwrap_or(false) {
+                emit_typed(events, "download-updated", rec);
+            }
         }
         ControlSignal::Cancel => {
             let stage = staging_dir_for(&rec.file_path, &rec.id);
@@ -542,8 +596,9 @@ async fn finish_stopped(
             cleanup_output_path(&rec.file_path).await;
             rec.status = "cancelled".into();
             rec.updated_at = Utc::now().timestamp();
-            let _ = db.upsert_download(rec);
-            emit_typed(events, "download-updated", rec);
+            if db.update_download_if_exists(rec).unwrap_or(false) {
+                emit_typed(events, "download-updated", rec);
+            }
         }
         ControlSignal::Run => {}
     }
@@ -701,11 +756,21 @@ async fn resolve_segment_plan(
                             needs_fallback: true,
                         });
                     }
-                    parse_media_segments_with_durations(&atext, &afinal)
+                    let parsed = parse_media_segments_with_durations(&atext, &afinal);
+                    if parsed.is_empty() {
+                        return Err(DownloadOutcome::Failed(
+                            "No audio segments found in stream".into(),
+                        ));
+                    }
+                    parsed
                 }
                 Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
                 Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
-                Err(FetchErr::Other(_)) => Vec::new(),
+                Err(FetchErr::Other(e)) => {
+                    return Err(DownloadOutcome::Failed(format!(
+                        "Audio playlist fetch failed: {e}"
+                    )));
+                }
             }
         } else {
             Vec::new()
@@ -722,6 +787,54 @@ async fn resolve_segment_plan(
     Err(DownloadOutcome::SessionExpired)
 }
 
+fn merge_refreshed_segment_urls(
+    fresh_video: Vec<(f64, String)>,
+    fresh_audio: Vec<(f64, String)>,
+    expected_video_count: usize,
+    expected_audio_count: usize,
+) -> Result<Vec<String>, String> {
+    if fresh_video.len() < expected_video_count {
+        return Err(format!(
+            "Refreshed video playlist has {} segments, expected at least {}",
+            fresh_video.len(),
+            expected_video_count
+        ));
+    }
+    if fresh_audio.len() < expected_audio_count {
+        return Err(format!(
+            "Refreshed audio playlist has {} segments, expected at least {}",
+            fresh_audio.len(),
+            expected_audio_count
+        ));
+    }
+    let mut combined = Vec::with_capacity(expected_video_count + expected_audio_count);
+    combined.extend(
+        fresh_video
+            .into_iter()
+            .take(expected_video_count)
+            .map(|(_, u)| u),
+    );
+    combined.extend(
+        fresh_audio
+            .into_iter()
+            .take(expected_audio_count)
+            .map(|(_, u)| u),
+    );
+    Ok(combined)
+}
+
+fn hls_output_dir_for(file_path: &str) -> PathBuf {
+    let p = Path::new(file_path);
+    if p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u8"))
+    {
+        p.parent().unwrap_or_else(|| Path::new(".")).to_path_buf()
+    } else {
+        p.to_path_buf()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_parallel_hls_download(
     mgr: &Arc<DownloadManager>,
@@ -732,17 +845,23 @@ async fn run_parallel_hls_download(
     dur_hint: f64,
     ctrl_rx: &mut tokio::sync::watch::Receiver<ControlSignal>,
 ) -> DownloadOutcome {
-    let plan = match resolve_segment_plan(
-        mgr,
-        ott,
-        &rec_task.content_id,
-        &rec_task.audio_lang,
-        Some((master_url, referer)),
-    )
-    .await
-    {
-        Ok(p) => p,
-        Err(outcome) => return outcome,
+    let plan = tokio::select! {
+        res = resolve_segment_plan(
+            mgr,
+            ott,
+            &rec_task.content_id,
+            &rec_task.audio_lang,
+            Some((master_url, referer)),
+        ) => match res {
+            Ok(p) => p,
+            Err(outcome) => return outcome,
+        },
+        _ = wait_for_stop(ctrl_rx) => {
+            return match *ctrl_rx.borrow() {
+                ControlSignal::Cancel => DownloadOutcome::Cancelled,
+                _ => DownloadOutcome::Paused,
+            };
+        }
     };
 
     if plan.needs_fallback {
@@ -758,17 +877,22 @@ async fn run_parallel_hls_download(
 
         let db = Arc::clone(&mgr.db);
         let events = Arc::clone(&mgr.events);
+        let ctrl_for_cb = ctrl_rx.clone();
         let rec_snap = Arc::new(std::sync::Mutex::new(rec_task.clone()));
         let rec_for_cb = Arc::clone(&rec_snap);
         let on_progress: Arc<dyn Fn(f64, u64) + Send + Sync> = Arc::new(move |pct, bytes| {
+            if *ctrl_for_cb.borrow() != ControlSignal::Run {
+                return;
+            }
             if let Ok(mut r) = rec_for_cb.lock() {
                 r.progress = pct;
                 if bytes > 0 {
                     r.bytes_written = bytes;
                 }
                 r.updated_at = Utc::now().timestamp();
-                let _ = db.upsert_download(&r);
-                emit_typed(events.as_ref(), "download-updated", &*r);
+                if db.update_download_if_exists(&r).unwrap_or(false) {
+                    emit_typed(events.as_ref(), "download-updated", &*r);
+                }
             }
         });
 
@@ -797,15 +921,22 @@ async fn run_parallel_hls_download(
 
     let video_segs = plan.video_segs;
     let audio_segs = plan.audio_segs;
+    let expected_video_count = video_segs.len();
+    let expected_audio_count = audio_segs.len();
     let initial_referer = plan.referer;
 
     let stage_dir = staging_dir_for(&rec_task.file_path, &rec_task.id);
     if let Err(e) = tokio::fs::create_dir_all(&stage_dir).await {
         return DownloadOutcome::Failed(format!("failed to create staging folder: {e}"));
     }
+    let hls_output_dir = mgr
+        .remuxer
+        .output_is_hls_folder()
+        .then(|| hls_output_dir_for(&rec_task.file_path));
 
     struct SegJob {
         idx: usize,
+        name: String,
         dest: PathBuf,
     }
     let mut initial_urls = Vec::with_capacity(video_segs.len() + audio_segs.len());
@@ -816,18 +947,26 @@ async fn run_parallel_hls_download(
     for (idx, (dur, u)) in video_segs.into_iter().enumerate() {
         let name = format!("v_{idx:05}.ts");
         let dest = stage_dir.join(&name);
-        video_files.push((dur, name));
+        video_files.push((dur, name.clone()));
         let job_idx = initial_urls.len();
         initial_urls.push(u);
-        jobs.push(SegJob { idx: job_idx, dest });
+        jobs.push(SegJob {
+            idx: job_idx,
+            name,
+            dest,
+        });
     }
     for (idx, (dur, u)) in audio_segs.into_iter().enumerate() {
         let name = format!("a_{idx:05}.ts");
         let dest = stage_dir.join(&name);
-        audio_files.push((dur, name));
+        audio_files.push((dur, name.clone()));
         let job_idx = initial_urls.len();
         initial_urls.push(u);
-        jobs.push(SegJob { idx: job_idx, dest });
+        jobs.push(SegJob {
+            idx: job_idx,
+            name,
+            dest,
+        });
     }
 
     let total_segs = jobs.len().max(1);
@@ -838,10 +977,19 @@ async fn run_parallel_hls_download(
     let mut pending_jobs = Vec::with_capacity(jobs.len());
     for job in jobs {
         if let Ok(meta) = tokio::fs::metadata(&job.dest).await {
-            if meta.len() > 0 {
+            if meta.is_file() && meta.len() > 0 {
                 completed_segs.fetch_add(1, Ordering::Relaxed);
                 bytes_total.fetch_add(meta.len(), Ordering::Relaxed);
                 continue;
+            }
+        }
+        if let Some(ref out_dir) = hls_output_dir {
+            if let Ok(meta) = tokio::fs::metadata(out_dir.join(&job.name)).await {
+                if meta.is_file() && meta.len() > 0 {
+                    completed_segs.fetch_add(1, Ordering::Relaxed);
+                    bytes_total.fetch_add(meta.len(), Ordering::Relaxed);
+                    continue;
+                }
             }
         }
         pending_jobs.push(job);
@@ -853,8 +1001,9 @@ async fn run_parallel_hls_download(
         rec_task.progress = pct;
         rec_task.bytes_written = bytes_total.load(Ordering::Relaxed);
         rec_task.updated_at = Utc::now().timestamp();
-        let _ = mgr.db.upsert_download(rec_task);
-        mgr.emit_updated(rec_task);
+        if *ctrl_rx.borrow() == ControlSignal::Run {
+            mgr.persist_existing(rec_task);
+        }
     }
 
     let shared_urls = Arc::new(RwLock::new(initial_urls));
@@ -883,7 +1032,7 @@ async fn run_parallel_hls_download(
             let expired_flag = Arc::clone(&session_expired_flag);
             let content_id = content_id_owned.clone();
             let audio_lang = audio_lang_owned.clone();
-            let ctrl = ctrl_for_stream.clone();
+            let mut ctrl = ctrl_for_stream.clone();
             let completed = Arc::clone(&completed_segs);
             let bytes = Arc::clone(&bytes_total);
             let last_emit = Arc::clone(&last_emit);
@@ -906,7 +1055,7 @@ async fn run_parallel_hls_download(
                     if *ctrl.borrow() != ControlSignal::Run {
                         return;
                     }
-                    if expired_flag.load(Ordering::Relaxed) {
+                    if expired_flag.load(Ordering::Relaxed) || first_err.lock().await.is_some() {
                         return;
                     }
                     let epoch_before = epoch_arc.load(Ordering::Acquire);
@@ -933,8 +1082,11 @@ async fn run_parallel_hls_download(
                                 r.progress = pct;
                                 r.bytes_written = total_b;
                                 r.updated_at = Utc::now().timestamp();
-                                let _ = db.upsert_download(&r);
-                                emit_typed(events.as_ref(), "download-updated", &*r);
+                                if *ctrl.borrow() == ControlSignal::Run
+                                    && db.update_download_if_exists(&r).unwrap_or(false)
+                                {
+                                    emit_typed(events.as_ref(), "download-updated", &*r);
+                                }
                             }
                             return;
                         }
@@ -942,6 +1094,14 @@ async fn run_parallel_hls_download(
                             let mut refreshed = false;
                             {
                                 let _guard = ref_lock.lock().await;
+                                if *ctrl.borrow() != ControlSignal::Run {
+                                    return;
+                                }
+                                if expired_flag.load(Ordering::Acquire)
+                                    || first_err.lock().await.is_some()
+                                {
+                                    return;
+                                }
                                 if epoch_arc.load(Ordering::Acquire) != epoch_before {
                                     refreshed = true;
                                 } else if total_ref_arc.load(Ordering::Relaxed)
@@ -951,40 +1111,65 @@ async fn run_parallel_hls_download(
                                 {
                                     total_ref_arc.fetch_add(1, Ordering::Relaxed);
                                     consec_ref_arc.fetch_add(1, Ordering::Relaxed);
-                                    match resolve_segment_plan(
-                                        &mgr_c,
-                                        ott,
-                                        &content_id,
-                                        &audio_lang,
-                                        None,
-                                    )
-                                    .await
-                                    {
+                                    let refresh_res = tokio::select! {
+                                        res = resolve_segment_plan(
+                                            &mgr_c,
+                                            ott,
+                                            &content_id,
+                                            &audio_lang,
+                                            None,
+                                        ) => res,
+                                        _ = wait_for_stop(&mut ctrl) => return,
+                                    };
+                                    match refresh_res {
                                         Ok(fresh) if !fresh.needs_fallback => {
-                                            let mut combined = Vec::with_capacity(
-                                                fresh.video_segs.len() + fresh.audio_segs.len(),
-                                            );
-                                            combined.extend(
-                                                fresh.video_segs.into_iter().map(|(_, u)| u),
-                                            );
-                                            combined.extend(
-                                                fresh.audio_segs.into_iter().map(|(_, u)| u),
-                                            );
-                                            if !combined.is_empty() {
-                                                *urls_arc.write().await = combined;
+                                            match merge_refreshed_segment_urls(
+                                                fresh.video_segs,
+                                                fresh.audio_segs,
+                                                expected_video_count,
+                                                expected_audio_count,
+                                            ) {
+                                                Ok(combined) => {
+                                                    if !combined.is_empty() {
+                                                        *urls_arc.write().await = combined;
+                                                    }
+                                                    if !fresh.referer.is_empty() {
+                                                        *ref_arc.write().await = fresh.referer;
+                                                    }
+                                                    epoch_arc.fetch_add(1, Ordering::Release);
+                                                    refreshed = true;
+                                                }
+                                                Err(msg) => {
+                                                    let mut err_guard = first_err.lock().await;
+                                                    if err_guard.is_none() {
+                                                        *err_guard = Some(msg);
+                                                    }
+                                                    return;
+                                                }
                                             }
-                                            if !fresh.referer.is_empty() {
-                                                *ref_arc.write().await = fresh.referer;
+                                        }
+                                        Ok(_) => {
+                                            let mut err_guard = first_err.lock().await;
+                                            if err_guard.is_none() {
+                                                *err_guard = Some(
+                                                    "Stream switched to encrypted/fMP4 format during download"
+                                                        .into(),
+                                                );
                                             }
-                                            epoch_arc.fetch_add(1, Ordering::Release);
-                                            refreshed = true;
+                                            return;
                                         }
                                         Err(DownloadOutcome::SessionExpired) => {
                                             expired_flag.store(true, Ordering::Release);
                                             return;
                                         }
-                                        _ => {
-                                            expired_flag.store(true, Ordering::Release);
+                                        Err(DownloadOutcome::Failed(err)) => {
+                                            let mut err_guard = first_err.lock().await;
+                                            if err_guard.is_none() {
+                                                *err_guard = Some(err);
+                                            }
+                                            return;
+                                        }
+                                        Err(_) => {
                                             return;
                                         }
                                     }
@@ -1050,8 +1235,7 @@ async fn run_parallel_hls_download(
 
     rec_task.progress = 96.0;
     rec_task.updated_at = Utc::now().timestamp();
-    let _ = mgr.db.upsert_download(rec_task);
-    mgr.emit_updated(rec_task);
+    mgr.persist_existing(rec_task);
 
     let req = RemuxRequest {
         stage_dir: &stage_dir,
@@ -1207,6 +1391,201 @@ mod tests {
             }
             _ => panic!("expected Completed"),
         }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_merge_refreshed_segment_urls_validates_counts_and_alignment() {
+        // Exact match aligns video then audio
+        let merged = merge_refreshed_segment_urls(
+            vec![(6.0, "v0".into()), (6.0, "v1".into())],
+            vec![(6.0, "a0".into())],
+            2,
+            1,
+        )
+        .unwrap();
+        assert_eq!(merged, vec!["v0", "v1", "a0"]);
+
+        // Extra trailing segments in refreshed playlist preserve existing audio index alignment
+        let trimmed = merge_refreshed_segment_urls(
+            vec![(6.0, "v0".into()), (6.0, "v1".into()), (6.0, "v2".into())],
+            vec![(6.0, "a0".into()), (6.0, "a1".into())],
+            2,
+            1,
+        )
+        .unwrap();
+        assert_eq!(trimmed, vec!["v0", "v1", "a0"]);
+
+        // Fewer video or audio segments than existing plan fails loudly
+        assert!(merge_refreshed_segment_urls(
+            vec![(6.0, "v0".into())],
+            vec![(6.0, "a0".into())],
+            2,
+            1,
+        )
+        .is_err());
+        assert!(merge_refreshed_segment_urls(
+            vec![(6.0, "v0".into()), (6.0, "v1".into())],
+            vec![],
+            2,
+            1,
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn test_no_remux_hls_remuxer_resumes_from_partial_output_dir() {
+        let tmp = std::env::temp_dir().join(format!("mirror-noremux-resume-{}", Uuid::new_v4()));
+        let stage = tmp.join("stage");
+        let out_dir = tmp.join("out");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        // Simulate a prior partial move where v_00000.ts is already in out_dir while v_00001.ts
+        // and a_00000.ts remain in stage_dir.
+        std::fs::write(out_dir.join("v_00000.ts"), b"VIDEO0").unwrap();
+        std::fs::write(stage.join("v_00001.ts"), b"VIDEO1").unwrap();
+        std::fs::write(stage.join("a_00000.ts"), b"AUDIO0").unwrap();
+
+        let remuxer = NoRemuxHlsRemuxer;
+        let (_tx, mut rx) = tokio::sync::watch::channel(ControlSignal::Run);
+        let outcome = remuxer
+            .remux(
+                RemuxRequest {
+                    stage_dir: &stage,
+                    video_segments: &[(5.0, "v_00000.ts".into()), (5.0, "v_00001.ts".into())],
+                    audio_segments: &[(5.0, "a_00000.ts".into())],
+                    audio_lang: "en",
+                    output_path: &out_dir.join("master.m3u8"),
+                },
+                &mut rx,
+            )
+            .await;
+
+        match outcome {
+            RemuxOutcome::Completed { final_path } => {
+                assert_eq!(final_path, out_dir.join("master.m3u8"));
+                assert_eq!(std::fs::read(out_dir.join("v_00000.ts")).unwrap(), b"VIDEO0");
+                assert_eq!(std::fs::read(out_dir.join("v_00001.ts")).unwrap(), b"VIDEO1");
+                assert_eq!(std::fs::read(out_dir.join("a_00000.ts")).unwrap(), b"AUDIO0");
+                assert!(out_dir.join("video.m3u8").is_file());
+                assert!(out_dir.join("audio.m3u8").is_file());
+                assert!(out_dir.join("master.m3u8").is_file());
+            }
+            _ => panic!("expected Completed on resumed partial output dir"),
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_resolve_segment_plan_propagates_audio_playlist_failure() {
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        use axum::Router;
+
+        let app = Router::new()
+            .route(
+                "/master.m3u8",
+                get(|| async {
+                    "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"eng\",NAME=\"English\",DEFAULT=YES,URI=\"audio.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1200000,AUDIO=\"aac\",RESOLUTION=1920x1080\n\
+video.m3u8\n"
+                }),
+            )
+            .route(
+                "/video.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:5.0,\nv0.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route(
+                "/audio.m3u8",
+                get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "upstream error") }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("mirror-audio-err-{}", Uuid::new_v4()));
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let client = Arc::new(NetMirrorClient::with_base_url(format!(
+            "http://127.0.0.1:{port}/"
+        )));
+        let images = Arc::new(crate::cache::ImageCache::new(
+            tmp.join("imgs"),
+            client.stream_client().clone(),
+        ));
+        let proxy = crate::proxy::start_proxy_server(
+            Arc::clone(&client),
+            Arc::clone(&db),
+            images,
+        )
+        .await
+        .unwrap();
+        let events: Arc<dyn EventSink> = Arc::new(crate::events::NoopEventSink);
+        let mgr = Arc::new(DownloadManager::new(
+            db,
+            client,
+            proxy,
+            Arc::new(NoRemuxHlsRemuxer),
+            events,
+        ));
+
+        let master_url = format!("http://127.0.0.1:{port}/master.m3u8");
+        let res = resolve_segment_plan(
+            &mgr,
+            Ott::Nf,
+            "c1",
+            "en",
+            Some((&master_url, "https://net52.cc")),
+        )
+        .await;
+        assert!(matches!(res, Err(DownloadOutcome::Failed(ref msg)) if msg.contains("Audio playlist fetch failed")));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_claim_exit_gen_respects_worker_generation() {
+        let tmp = std::env::temp_dir().join(format!("mirror-gen-test-{}", Uuid::new_v4()));
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let client = Arc::new(NetMirrorClient::new());
+        let images = Arc::new(crate::cache::ImageCache::new(
+            tmp.join("imgs"),
+            client.stream_client().clone(),
+        ));
+        let proxy = crate::proxy::start_proxy_server(
+            Arc::clone(&client),
+            Arc::clone(&db),
+            images,
+        )
+        .await
+        .unwrap();
+        let events: Arc<dyn EventSink> = Arc::new(crate::events::NoopEventSink);
+        let mgr = Arc::new(DownloadManager::new(
+            db,
+            client,
+            proxy,
+            Arc::new(NoRemuxHlsRemuxer),
+            events,
+        ));
+
+        let (tx1, _rx1) = tokio::sync::watch::channel(ControlSignal::Run);
+        let (tx2, _rx2) = tokio::sync::watch::channel(ControlSignal::Run);
+        mgr.controls.lock().await.insert("dl-1".into(), (1, tx1));
+        mgr.controls.lock().await.insert("dl-1".into(), (2, tx2));
+
+        // Stale generation 1 must NOT remove generation 2's control entry
+        assert!(!mgr.claim_exit_gen("dl-1", 1).await);
+        assert!(mgr.is_current_gen("dl-1", 2).await);
+
+        // Current generation 2 claims and removes its control entry
+        assert!(mgr.claim_exit_gen("dl-1", 2).await);
+        assert!(!mgr.is_current_gen("dl-1", 2).await);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

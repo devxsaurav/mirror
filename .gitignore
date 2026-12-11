@@ -40,3 +40,7 @@ android-app/captures/
 *.dex
 *.jks
 *.keystore
+
+# Python
+__pycache__/
+*.py[cod]

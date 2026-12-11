@@ -77,84 +77,105 @@ struct ContinueWatchingWidgetView: View {
       ? MirrorWidgetLinks.resume(ott: item.ott, titleId: item.titleId)
       : MirrorWidgetLinks.detail(ott: item.ott, titleId: item.titleId)
 
-    VStack(alignment: .leading, spacing: 0) {
-      // Top metadata badges
-      HStack(spacing: 6) {
-        MirrorOttPill(ott: item.ott, compact: family == .systemSmall)
-        if item.isOffline {
-          MirrorOfflineBadge()
+    MirrorRenderingModeReader { isAccented in
+      VStack(alignment: .leading, spacing: 0) {
+        // Top metadata badges
+        HStack(spacing: 6) {
+          MirrorOttPill(ott: item.ott, compact: family == .systemSmall)
+          if item.isOffline {
+            MirrorOfflineBadge(iconOnly: family == .systemSmall)
+          }
+          Spacer(minLength: 4)
+          if family == .systemMedium && !item.metaLabel.isEmpty {
+            Text(item.metaLabel)
+              .font(.system(size: 10, weight: .medium).monospacedDigit())
+              .foregroundColor(MirrorTheme.inkPrimary.opacity(0.92))
+              .lineLimit(1)
+              .padding(.horizontal, 7)
+              .padding(.vertical, 3)
+              .background(MirrorTheme.background.opacity(0.72))
+              .overlay(
+                Capsule()
+                  .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
+              )
+              .clipShape(Capsule())
+          }
         }
-        Spacer(minLength: 4)
-        if family == .systemMedium && !item.metaLabel.isEmpty {
-          Text(item.metaLabel)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundColor(MirrorTheme.inkPrimary.opacity(0.84))
-            .lineLimit(1)
+
+        Spacer(minLength: 8)
+
+        if item.isUpNext {
+          Text("UP NEXT")
+            .font(.system(size: 9, weight: .bold))
+            .tracking(0.8)
+            .foregroundColor(isAccented ? MirrorTheme.inkPrimary : MirrorTheme.background)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(isAccented ? Color.white.opacity(0.14) : MirrorTheme.amber)
+            .overlay(
+              Capsule()
+                .stroke(isAccented ? MirrorTheme.inkPrimary.opacity(0.55) : Color.clear, lineWidth: 0.75)
+            )
+            .clipShape(Capsule())
+            .padding(.bottom, 4)
         }
-      }
 
-      Spacer(minLength: 8)
-
-      if item.isUpNext {
-        Text("UP NEXT")
-          .font(.system(size: 9, weight: .bold))
-          .tracking(0.8)
-          .foregroundColor(MirrorTheme.background)
-          .padding(.horizontal, 6)
-          .padding(.vertical, 2)
-          .background(MirrorTheme.amber)
-          .clipShape(Capsule())
-          .padding(.bottom, 4)
-      }
-
-      if family == .systemMedium {
-        HStack(alignment: .bottom, spacing: 10) {
+        if family == .systemMedium {
+          HStack(alignment: .bottom, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+              Text(item.title)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundColor(MirrorTheme.inkPrimary)
+                .lineLimit(1)
+              Text(item.subtitle)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(item.isUpNext ? MirrorTheme.amber : MirrorTheme.inkSecondary)
+                .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Link(destination: MirrorWidgetLinks.resume(ott: item.ott, titleId: item.titleId)) {
+              HStack(spacing: 5) {
+                Image(systemName: "play.fill")
+                  .font(.system(size: 10, weight: .bold))
+                Text(item.ctaLabel)
+                  .font(.system(size: 11, weight: .bold))
+                  .lineLimit(1)
+              }
+              .foregroundColor(isAccented ? MirrorTheme.inkPrimary : MirrorTheme.background)
+              .padding(.horizontal, 12)
+              .frame(minHeight: 32)
+              .background(isAccented ? Color.white.opacity(0.16) : MirrorTheme.amber)
+              .overlay(
+                Capsule()
+                  .stroke(isAccented ? MirrorTheme.inkPrimary.opacity(0.6) : Color.clear, lineWidth: 0.75)
+              )
+              .clipShape(Capsule())
+              .contentShape(Capsule())
+              .fixedSize(horizontal: true, vertical: false)
+            }
+            .accessibilityLabel("\(item.ctaLabel) \(item.title)")
+          }
+        } else {
           VStack(alignment: .leading, spacing: 3) {
             Text(item.title)
-              .font(.system(size: 15, weight: .bold))
+              .font(.system(size: 14, weight: .bold))
               .foregroundColor(MirrorTheme.inkPrimary)
-              .lineLimit(1)
+              .lineLimit(2)
             Text(item.subtitle)
-              .font(.system(size: 11, weight: .medium))
+              .font(.system(size: 10, weight: .medium))
               .foregroundColor(item.isUpNext ? MirrorTheme.amber : MirrorTheme.inkSecondary)
               .lineLimit(1)
           }
-          Spacer(minLength: 6)
-          Link(destination: MirrorWidgetLinks.resume(ott: item.ott, titleId: item.titleId)) {
-            HStack(spacing: 5) {
-              Image(systemName: "play.fill")
-                .font(.system(size: 10, weight: .bold))
-              Text(item.ctaLabel)
-                .font(.system(size: 11, weight: .bold))
-                .lineLimit(1)
-            }
-            .foregroundColor(MirrorTheme.background)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
-            .background(MirrorTheme.amber)
-            .clipShape(Capsule())
-          }
         }
-      } else {
-        VStack(alignment: .leading, spacing: 3) {
-          Text(item.title)
-            .font(.system(size: 14, weight: .bold))
-            .foregroundColor(MirrorTheme.inkPrimary)
-            .lineLimit(2)
-          Text(item.subtitle)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundColor(item.isUpNext ? MirrorTheme.amber : MirrorTheme.inkSecondary)
-            .lineLimit(1)
-        }
-      }
 
-      if item.showProgress {
-        MirrorProgressBar(percent: item.progressPercent)
-          .padding(.top, 7)
+        if item.showProgress {
+          MirrorProgressBar(percent: item.progressPercent)
+            .padding(.top, 7)
+        }
       }
+      .mirrorWidgetPadding(family == .systemSmall ? 12 : 14)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
-    .mirrorWidgetPadding(family == .systemSmall ? 12 : 14)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     .widgetURL(tapURL)
   }
 
@@ -164,6 +185,7 @@ struct ContinueWatchingWidgetView: View {
       GeometryReader { proxy in
         Image(uiImage: artwork)
           .resizable()
+          .mirrorAccentedDesaturated()
           .aspectRatio(contentMode: .fill)
           .frame(width: proxy.size.width, height: proxy.size.height)
           .clipped()

@@ -77,6 +77,25 @@ pub(crate) fn validate_sync_request(req: &SyncWidgetsRequest) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn validate_open_external_url_request(req: &OpenExternalUrlRequest) -> Result<()> {
+    let trimmed = req.url.trim();
+    if trimmed.is_empty() {
+        return Err(Error::InvalidRequest(
+            "external URL must not be empty".into(),
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let allowed = lower.starts_with("https://")
+        || lower.starts_with("sidestore://")
+        || lower.starts_with("altstore://");
+    if !allowed {
+        return Err(Error::InvalidRequest(
+            "only https://, sidestore://, and altstore:// URLs are allowed".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +178,23 @@ mod tests {
             assert!(traversal_err
                 .to_string()
                 .contains("invalid widget artwork file name"));
+
+            widgets
+                .open_external_url(OpenExternalUrlRequest {
+                    url: "sidestore://install?url=https%3A%2F%2Fgithub.com%2Fa.ipa".into(),
+                })
+                .expect("desktop open_external_url should accept sidestore://");
+            widgets
+                .open_external_url(OpenExternalUrlRequest {
+                    url: "altstore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fa.json"
+                        .into(),
+                })
+                .expect("desktop open_external_url should accept altstore://");
+            assert!(widgets
+                .open_external_url(OpenExternalUrlRequest {
+                    url: "javascript:alert(1)".into(),
+                })
+                .is_err());
         }
     }
 }

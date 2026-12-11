@@ -6,6 +6,7 @@ import {
   getOfflineHlsPlaybackUrl,
   getPosterGridColumns,
   isRegularWidth,
+  isSplitDetailWidth,
   resolveNextEpisodeAfterEnd,
 } from "../layout.ts";
 
@@ -39,13 +40,24 @@ const SAMPLE_TARGET: ActivePlaybackTarget = {
 };
 
 describe("iOS adaptive layout helpers", () => {
-  it("switches between iPhone compact layout and iPad regular sidebar layout at 768px", () => {
+  it("switches between iPhone compact layout and iPad regular sidebar layout at 768px and gates on height", () => {
     expect(isRegularWidth(390)).toBe(false);
     expect(isRegularWidth(430)).toBe(false);
     expect(isRegularWidth(767)).toBe(false);
     expect(isRegularWidth(768)).toBe(true);
     expect(isRegularWidth(1024)).toBe(true);
     expect(isRegularWidth(1366)).toBe(true);
+    // Landscape Face ID iPhones (812–932×375–430pt) stay compact so sidebar + split pane never clip
+    expect(isRegularWidth(844, 390)).toBe(false);
+    expect(isRegularWidth(932, 430)).toBe(false);
+    // iPad Portrait (768×1024) uses regular sidebar but pushes detail full-screen instead of splitting
+    expect(isRegularWidth(768, 1024)).toBe(true);
+    expect(isSplitDetailWidth(768, 1024)).toBe(false);
+    expect(isSplitDetailWidth(834, 1194)).toBe(false);
+    // iPad Landscape (1024×768+) enables side-by-side split detail
+    expect(isSplitDetailWidth(1024, 768)).toBe(true);
+    expect(isSplitDetailWidth(1366, 1024)).toBe(true);
+    expect(isSplitDetailWidth(932, 430)).toBe(false);
   });
 
   it("computes responsive 16:9 landscape poster grid columns for iPhone, iPad, and split-pane", () => {

@@ -7,6 +7,7 @@ interface UpNextBannerProps {
   nextTarget: ActivePlaybackTarget;
   proxyBaseUrl: string;
   autoNext: boolean;
+  isRegular?: boolean;
   onPlayNow: (target: ActivePlaybackTarget) => void;
   onDismiss: () => void;
 }
@@ -17,6 +18,7 @@ export function UpNextBanner({
   nextTarget,
   proxyBaseUrl,
   autoNext,
+  isRegular = false,
   onPlayNow,
   onDismiss,
 }: UpNextBannerProps) {
@@ -40,8 +42,18 @@ export function UpNextBanner({
   }, [autoNext, secondsLeft, nextTarget, onPlayNow]);
 
   return (
-    <div className="fixed inset-x-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px)+12px)] md:bottom-6 z-40 px-4 flex justify-center pointer-events-none">
-      <div className="pointer-events-auto surface-popover animate-modal w-full max-w-[460px] rounded-2xl p-3.5 flex items-center gap-3.5">
+    <div
+      className={`fixed inset-x-0 z-40 pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] flex justify-center pointer-events-none ${
+        isRegular
+          ? "bottom-[calc(16px+env(safe-area-inset-bottom,0px))]"
+          : "bottom-[calc(64px+env(safe-area-inset-bottom,0px)+12px)]"
+      }`}
+    >
+      <div
+        role="region"
+        aria-label="Up next"
+        className="pointer-events-auto surface-popover animate-modal w-full max-w-[460px] rounded-2xl p-3.5 flex items-center gap-3.5"
+      >
         <div className="w-20 aspect-video rounded-lg overflow-hidden shrink-0 border border-white/[0.08]">
           <MediaImage
             proxyBaseUrl={proxyBaseUrl}
@@ -52,7 +64,7 @@ export function UpNextBanner({
         </div>
 
         <div className="flex-1 min-w-0">
-          <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#e5a93b]">
+          <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#e5a93b] tabular-nums">
             {autoNext ? `Up next in ${secondsLeft}s` : "Up next"}
           </div>
           <div className="text-[14px] font-semibold text-[#f4f4f6] truncate">

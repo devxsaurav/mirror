@@ -42,6 +42,7 @@ use mirror_core::resume::{
     ResolveResumeRequest, ResolveSeriesCtaRequest, ResolvedPlaybackTarget, SeriesPrimaryCta,
 };
 use tauri_plugin_mirror_player::MirrorPlayerExt;
+use tauri_plugin_mirror_widgets::{MirrorWidgetsExt, OpenExternalUrlRequest};
 
 use crate::device_name::IosDeviceNameProvider;
 use crate::events_tauri::TauriEventSink;
@@ -541,7 +542,8 @@ async fn play_native(
     );
 
     app.mirror_player()
-        .open(open_req)
+        .open_async(open_req)
+        .await
         .map_err(|e| e.to_string())
 }
 
@@ -630,7 +632,10 @@ async fn get_watchlist(state: State<'_, AppState>) -> Result<Vec<WatchlistItem>,
 
 #[tauri::command]
 async fn toggle_watchlist(state: State<'_, AppState>, item: WatchlistItem) -> Result<bool, String> {
-    let added = state.db.toggle_watchlist(&item).map_err(|e| e.to_string())?;
+    let added = state
+        .db
+        .toggle_watchlist(&item)
+        .map_err(|e| e.to_string())?;
     state.widgets.trigger(false);
     Ok(added)
 }
@@ -849,6 +854,61 @@ async fn sync_widgets(state: State<'_, AppState>) -> Result<(), String> {
     state.widgets.sync_now(true).await
 }
 
+#[tauri::command]
+async fn check_for_updates() -> Result<mirror_core::updater::UpdateInfo, String> {
+    mirror_core::updater::check_for_ios_updates(env!("CARGO_PKG_VERSION")).await
+}
+
+/// Validates external URLs allowed to be handed off from Mirror iOS to Safari or a sideloader.
+pub fn validate_ios_external_url(raw: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|e| format!("Invalid external URL: {e}"))?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "https" | "sidestore" | "altstore") {
+        return Err(format!("Unsupported URL scheme '{scheme}'"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Refusing URL containing embedded credentials".to_string());
+    }
+    if scheme == "https" && parsed.host_str().is_none() {
+        return Err("HTTPS URL is missing a host".to_string());
+    }
+    if matches!(scheme.as_str(), "sidestore" | "altstore") {
+        let action = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        if !matches!(action.as_str(), "install" | "source") {
+            return Err(format!("Unsupported {scheme}:// action '{action}'"));
+        }
+        let target_param = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "url")
+            .map(|(_, v)| v.into_owned())
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| format!("Missing url parameter in {scheme}://{action} link"))?;
+        let nested = url::Url::parse(target_param.trim())
+            .map_err(|e| format!("Invalid nested URL in {scheme}://{action}: {e}"))?;
+        if !nested.scheme().eq_ignore_ascii_case("https")
+            || nested.host_str().is_none()
+            || !nested.username().is_empty()
+            || nested.password().is_some()
+        {
+            return Err(format!(
+                "Nested url parameter in {scheme}://{action} must be a valid https:// URL"
+            ));
+        }
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let parsed = validate_ios_external_url(&url)?;
+    app.mirror_widgets()
+        .open_external_url_async(OpenExternalUrlRequest {
+            url: parsed.to_string(),
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Rebases a previously stored iOS sandbox path (e.g. from before a 7-day sideload re-sign
 /// rotated `/Containers/Data/Application/<UUID>/`) onto the active container's `Downloads` folder.
 pub fn rebase_ios_container_path(stored: &str, current_download_dir: &Path) -> Option<String> {
@@ -1037,7 +1097,10 @@ pub fn run() {
                     widgets_hook.trigger(false);
                 }
                 if is_no_token_player_error(ev) {
-                    let _ = app_for_player.mirror_player().close();
+                    let app_close = app_for_player.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = app_close.mirror_player().close_async().await;
+                    });
                 }
             }));
 
@@ -1119,6 +1182,8 @@ pub fn run() {
             get_system_theme,
             take_pending_widget_action,
             sync_widgets,
+            check_for_updates,
+            open_external_url,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Mirror iOS application");
@@ -1228,5 +1293,39 @@ mod tests {
             make("d5", "failed"),
         ]);
         assert_eq!(ids, vec!["d1", "d2"]);
+    }
+
+    #[test]
+    fn validates_ios_external_url_schemes() {
+        assert!(validate_ios_external_url(
+            "https://github.com/devxsaurav/mirror/releases/tag/ios-v0.2.0"
+        )
+        .is_ok());
+        assert!(validate_ios_external_url(
+            "sidestore://install?url=https%3A%2F%2Fgithub.com%2Fdevxsaurav%2Fmirror%2Freleases%2Fdownload%2Fios-v0.2.0%2FMirror-v0.2.0-ios-unsigned.ipa"
+        )
+        .is_ok());
+        assert!(validate_ios_external_url(
+            "altstore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fdevxsaurav%2Fmirror%2Freleases-meta%2Faltstore-source.json"
+        )
+        .is_ok());
+
+        assert!(validate_ios_external_url("http://github.com/devxsaurav/mirror").is_err());
+        assert!(validate_ios_external_url("file:///etc/passwd").is_err());
+        assert!(validate_ios_external_url("javascript:alert(1)").is_err());
+        assert!(validate_ios_external_url("https://user:pass@github.com/a").is_err());
+        assert!(validate_ios_external_url("sidestore://").is_err());
+        assert!(
+            validate_ios_external_url("sidestore://unknown?url=https%3A%2F%2Fgithub.com%2Fa")
+                .is_err()
+        );
+        assert!(validate_ios_external_url("sidestore://install").is_err());
+        assert!(
+            validate_ios_external_url("sidestore://install?url=javascript%3Aalert(1)").is_err()
+        );
+        assert!(validate_ios_external_url(
+            "altstore://source?url=http%3A%2F%2Fexample.com%2Fa.json"
+        )
+        .is_err());
     }
 }

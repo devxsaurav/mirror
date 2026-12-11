@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyNativeErrorProbe,
+  classifyStallTimeout,
+  EXTERNAL_SUBTITLE_TRACK_LABEL,
   isNoTokenError,
   mapNativeAudioTracks,
   mapNativeTextTracks,
+  shouldLockNativeAutoSelect,
   type NativeAudioTrack,
   type NativeTextTrackLike,
 } from "../usePlaybackEngine";
@@ -104,8 +107,131 @@ describe("usePlaybackEngine pure helpers", () => {
 
       const res = mapNativeTextTracks(raw, "en", false);
       expect(res.autoSelected).toBe(false);
+      expect(res.matchedPreferred).toBe(false);
       expect(res.currentVisibleIndex).toBe(1);
       expect(res.selectedIndex).toBe(1);
+    });
+
+    it("ignores external subtitle tracks by reference or external label so preferredSub=off never disables them", () => {
+      const externalByFile: NativeTextTrackLike = {
+        kind: "subtitles",
+        label: "movie.en.srt",
+        language: "",
+        mode: "hidden",
+      };
+      const externalByLabel: NativeTextTrackLike = {
+        kind: "subtitles",
+        label: EXTERNAL_SUBTITLE_TRACK_LABEL,
+        language: "",
+        mode: "hidden",
+      };
+      const raw: NativeTextTrackLike[] = [
+        { kind: "subtitles", label: "1. English", language: "en", mode: "showing" },
+        externalByFile,
+        externalByLabel,
+      ];
+
+      const res = mapNativeTextTracks(raw, "off", true, externalByFile);
+      expect(res.tracks).toEqual([{ id: 0, name: "English", lang: "en" }]);
+      expect(res.rawIndices).toEqual([0]);
+      expect(res.selectedIndex).toBe(-1);
+      expect(res.matchedPreferred).toBe(false);
+    });
+
+    it("reports matchedPreferred=false until preferred language arrives on incremental addtrack", () => {
+      const firstTrack: NativeTextTrackLike[] = [
+        { kind: "subtitles", label: "1. Hindi", language: "hin", mode: "disabled" },
+      ];
+      const step1 = mapNativeTextTracks(firstTrack, "en", true);
+      expect(step1.matchedPreferred).toBe(false);
+      expect(step1.selectedIndex).toBe(-1);
+      expect(
+        shouldLockNativeAutoSelect({
+          matchedPreferred: step1.matchedPreferred,
+          metadataLoaded: false,
+          trackCount: step1.tracks.length,
+        }),
+      ).toBe(false);
+
+      const secondTrack: NativeTextTrackLike[] = [
+        ...firstTrack,
+        { kind: "subtitles", label: "2. English", language: "eng", mode: "disabled" },
+      ];
+      const step2 = mapNativeTextTracks(secondTrack, "en", true);
+      expect(step2.matchedPreferred).toBe(true);
+      expect(step2.selectedIndex).toBe(1);
+      expect(
+        shouldLockNativeAutoSelect({
+          matchedPreferred: step2.matchedPreferred,
+          metadataLoaded: false,
+          trackCount: step2.tracks.length,
+        }),
+      ).toBe(true);
+    });
+
+    it("locks auto-select after metadata settles when tracks exist without a preferred match", () => {
+      expect(
+        shouldLockNativeAutoSelect({
+          matchedPreferred: false,
+          metadataLoaded: true,
+          trackCount: 2,
+        }),
+      ).toBe(true);
+      expect(
+        shouldLockNativeAutoSelect({
+          matchedPreferred: false,
+          metadataLoaded: true,
+          trackCount: 0,
+        }),
+      ).toBe(false);
+    });
+  });
+
+  describe("classifyStallTimeout", () => {
+    const decodeErrorMessage = "Codec decode failed";
+    const mpvSuffix = " or open in mpv.";
+
+    it("returns loading timeout error for native-hls before manifestParsed", () => {
+      expect(
+        classifyStallTimeout({
+          engineKind: "native-hls",
+          manifestParsed: false,
+          fragLoaded: false,
+          lastHlsError: "",
+          decodeErrorMessage,
+          mpvSuffix,
+        }),
+      ).toBe(
+        "Stream timed out while loading. Check your connection, retry, verify your session, or open in mpv.",
+      );
+    });
+
+    it("returns decode error for native-hls once manifestParsed is true", () => {
+      expect(
+        classifyStallTimeout({
+          engineKind: "native-hls",
+          manifestParsed: true,
+          fragLoaded: true,
+          lastHlsError: "",
+          decodeErrorMessage,
+          mpvSuffix,
+        }),
+      ).toBe(decodeErrorMessage);
+    });
+
+    it("includes hls.js error detail when hls.js times out before fragLoaded", () => {
+      expect(
+        classifyStallTimeout({
+          engineKind: "hls.js",
+          manifestParsed: true,
+          fragLoaded: false,
+          lastHlsError: "fragLoadTimeOut",
+          decodeErrorMessage,
+          mpvSuffix,
+        }),
+      ).toBe(
+        "Stream timed out while loading (fragLoadTimeOut). Check your connection, retry, verify your session, or open in mpv.",
+      );
     });
   });
 

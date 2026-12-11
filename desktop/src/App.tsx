@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import {
   buildContinueWatchingTarget,
   DEFAULT_API_CONFIG,
@@ -144,6 +145,8 @@ export function App() {
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );
   const [checkingOnline, setCheckingOnline] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [retryingBoot, setRetryingBoot] = useState(false);
   const [restartPromptDismissed, setRestartPromptDismissed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [activePlayback, setActivePlayback] = useState<{
@@ -260,13 +263,30 @@ export function App() {
   const handleRestartLater = useCallback(() => {
     setRestartPromptDismissed(true);
     if (installedUpdate) {
-      showToast(
-        installedUpdate.mode === "installed"
-          ? `Mirror v${installedUpdate.version} will launch next time you open the app`
-          : `Mirror v${installedUpdate.version} will apply automatically when you close the app`,
-      );
+      if (installedUpdate.mode === "installed" && isMac) {
+        showToast(
+          `Mirror v${installedUpdate.version} is ready — closing the window hides Mirror in the Dock, so quit (⌘Q) and reopen to switch`,
+        );
+      } else {
+        showToast(
+          installedUpdate.mode === "installed"
+            ? `Mirror v${installedUpdate.version} will launch next time you open the app`
+            : `Mirror v${installedUpdate.version} will apply automatically when you close the app`,
+        );
+      }
     }
-  }, [installedUpdate, showToast]);
+  }, [installedUpdate, isMac, showToast]);
+
+  const handleOpenExternalUrl = useCallback(
+    async (url: string) => {
+      try {
+        await api.openExternalUrl(url);
+      } catch (e) {
+        showToast(`Could not open link: ${e}`);
+      }
+    },
+    [showToast],
+  );
 
   const handleOpenUpdate = useCallback(
     async (openFolder = false) => {
@@ -277,21 +297,31 @@ export function App() {
     [showToast],
   );
 
+  const runBootstrap = useCallback(async () => {
+    setRetryingBoot(true);
+    try {
+      const info = await api.getBootstrap();
+      setBootError(null);
+      useSettingsStore.getState().applyBootstrap(info);
+      useAuthStore.getState().setTokenStatus(info.tokenStatus);
+      if (
+        info.settings.autoUpdate &&
+        (typeof navigator === "undefined" || navigator.onLine)
+      ) {
+        handleCheckUpdates(true);
+      }
+    } catch (e) {
+      const msg = String(e) || "Failed to start Mirror backend.";
+      setBootError(msg);
+      showToast(`Startup failed: ${msg}`);
+    } finally {
+      setRetryingBoot(false);
+    }
+  }, [handleCheckUpdates, showToast]);
+
   // Boot sequence + online/offline probes
   useEffect(() => {
-    api
-      .getBootstrap()
-      .then((info) => {
-        useSettingsStore.getState().applyBootstrap(info);
-        useAuthStore.getState().setTokenStatus(info.tokenStatus);
-        if (
-          info.settings.autoUpdate &&
-          (typeof navigator === "undefined" || navigator.onLine)
-        ) {
-          handleCheckUpdates(true);
-        }
-      })
-      .catch((e) => showToast(`Startup failed: ${e}`));
+    void runBootstrap();
     refreshLibraryAndDownloads();
 
     if (typeof navigator !== "undefined" && !navigator.onLine) {
@@ -321,7 +351,7 @@ export function App() {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, [refreshLibraryAndDownloads, recheckConnectivity, handleCheckUpdates, showToast]);
+  }, [runBootstrap, refreshLibraryAndDownloads, recheckConnectivity]);
 
   const handleToggleSidebar = useCallback(() => {
     setSidebarCollapsed((prev) => {
@@ -944,7 +974,7 @@ export function App() {
   return (
     <div className="h-screen w-screen flex bg-[#08080a] text-[#f4f4f6] overflow-hidden">
       <SplashScreen
-        ready={boot !== null}
+        ready={boot !== null || Boolean(bootError)}
         status={
           boot === null
             ? "Starting cinema engine…"
@@ -953,6 +983,42 @@ export function App() {
               : "Ready"
         }
       />
+
+      {boot === null && bootError && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="Startup failed"
+          className="fixed inset-0 z-[75] bg-[#08080a] flex flex-col items-center justify-center p-6"
+        >
+          {isMac && !isWindowFullscreen && (
+            <div
+              data-tauri-drag-region
+              className="fixed top-0 inset-x-0 h-10"
+              aria-hidden="true"
+            />
+          )}
+          <div className="max-w-md w-full rounded-2xl bg-[#111115] border border-white/[0.08] p-6 space-y-4 text-center shadow-2xl">
+            <h1 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
+              Could not start Mirror
+            </h1>
+            <p className="text-[13px] leading-relaxed text-rose-200 break-words">
+              {bootError}
+            </p>
+            <div className="flex items-center justify-center pt-1">
+              <button
+                type="button"
+                disabled={retryingBoot}
+                onClick={() => void runBootstrap()}
+                className="btn-press h-9.5 px-5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${retryingBoot ? "animate-spin" : ""}`} />
+                <span>{retryingBoot ? "Retrying…" : "Retry"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <Sidebar
         active={nav}
@@ -996,6 +1062,8 @@ export function App() {
                 downloads={downloads}
                 isOffline={isOffline}
                 checkingOnline={checkingOnline}
+                isMac={isMac}
+                isWindowFullscreen={isWindowFullscreen}
                 activeTv={castSnapshot.activeTv}
                 tvReachable={castSnapshot.reachable}
                 onMarkOffline={handleMarkOffline}
@@ -1029,6 +1097,8 @@ export function App() {
                 downloads={downloads}
                 mpvAvailable={boot?.mpvAvailable ?? false}
                 ffmpegAvailable={boot?.ffmpegAvailable ?? false}
+                isMac={isMac}
+                isWindowFullscreen={isWindowFullscreen}
                 activeTv={castSnapshot.activeTv}
                 tvReachable={castSnapshot.reachable}
                 activeCastStatus={castSnapshot.status}
@@ -1055,13 +1125,20 @@ export function App() {
             </div>
           ) : nav === "search" ? (
             <div key={viewKey} className="h-full w-full animate-view">
-              <SearchView proxyBaseUrl={proxyBaseUrl} onOpenTitle={openDetail} />
+              <SearchView
+                proxyBaseUrl={proxyBaseUrl}
+                isMac={isMac}
+                isWindowFullscreen={isWindowFullscreen}
+                onOpenTitle={openDetail}
+              />
             </div>
           ) : nav === "watchlist" ? (
             <div key={viewKey} className="h-full w-full animate-view">
               <WatchlistView
                 items={watchlist}
                 proxyBaseUrl={proxyBaseUrl}
+                isMac={isMac}
+                isWindowFullscreen={isWindowFullscreen}
                 onOpenTitle={openDetail}
                 onRemove={async (item) => {
                   await useLibraryStore
@@ -1081,6 +1158,8 @@ export function App() {
                 ffmpegAvailable={boot?.ffmpegAvailable ?? false}
                 canAutoInstallFfmpeg={boot?.dependencies.canAutoInstallFfmpeg ?? false}
                 platform={boot?.dependencies.platform}
+                isMac={isMac}
+                isWindowFullscreen={isWindowFullscreen}
                 depProgress={depProgress}
                 onInstallFfmpeg={handleInstallFfmpeg}
                 onRecheckDeps={handleRecheckDeps}
@@ -1123,6 +1202,8 @@ export function App() {
                 activeTv={castSnapshot.activeTv}
                 tvReachable={castSnapshot.reachable}
                 savedTvCount={castSnapshot.savedTvs.length}
+                isMac={isMac}
+                isWindowFullscreen={isWindowFullscreen}
                 onOpenTvRemote={handleOpenTvRemote}
                 onCheckUpdates={() => handleCheckUpdates(false)}
                 onDownloadUpdate={handleDownloadUpdate}
@@ -1227,6 +1308,7 @@ export function App() {
         proxyBaseUrl={proxyBaseUrl}
         pendingPlay={pendingCastPlay}
         initialError={castDrawerError}
+        isMac={isMac}
         onClearInitialError={() => useCastStore.getState().setCastDrawerError(null)}
         onNeedDesktopOtp={(queuedCast) => {
           useCastStore.getState().closeCastDrawer();
@@ -1286,6 +1368,8 @@ export function App() {
         updateProgress={updateProgress}
         installedUpdate={installedUpdate}
         restartingForUpdate={restartingForUpdate}
+        updateError={updateError}
+        isMac={isMac}
         updateBannerDismissed={updateBannerDismissed}
         restartPromptDismissed={restartPromptDismissed}
         activePlayback={Boolean(activePlayback)}
@@ -1293,6 +1377,7 @@ export function App() {
         onDismissBanner={() => useUpdaterStore.getState().dismissBanner()}
         onDownloadUpdate={handleDownloadUpdate}
         onOpenUpdate={handleOpenUpdate}
+        onOpenExternalUrl={handleOpenExternalUrl}
         onRestartForUpdate={handleRestartForUpdate}
         onRestartLater={handleRestartLater}
       />

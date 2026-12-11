@@ -35,7 +35,7 @@ struct WatchlistProvider: TimelineProvider {
   private func loadEntry() -> WatchlistEntry {
     let snapshot = MirrorWidgetStore.loadSnapshot()
     var images: [String: UIImage] = [:]
-    for item in snapshot.watchlist.prefix(5) {
+    for item in snapshot.watchlist.prefix(4) {
       if let file = item.artworkFile,
          images[file] == nil,
          let img = MirrorWidgetStore.loadArtwork(fileName: file) {
@@ -51,26 +51,28 @@ struct WatchlistWidgetView: View {
   let entry: WatchlistEntry
 
   private var maxRows: Int {
-    family == .systemLarge ? 5 : 2
+    family == .systemLarge ? 4 : 2
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: family == .systemLarge ? 10 : 8) {
-      header
+    MirrorRenderingModeReader { isAccented in
+      VStack(alignment: .leading, spacing: family == .systemLarge ? 6 : 5) {
+        header
 
-      if entry.items.isEmpty {
-        emptyState
-      } else {
-        VStack(spacing: family == .systemLarge ? 8 : 7) {
-          ForEach(Array(entry.items.prefix(maxRows))) { item in
-            watchlistRow(item)
+        if entry.items.isEmpty {
+          emptyState
+        } else {
+          VStack(spacing: family == .systemLarge ? 6 : 5) {
+            ForEach(Array(entry.items.prefix(maxRows))) { item in
+              watchlistRow(item, isAccented: isAccented)
+            }
           }
+          Spacer(minLength: 0)
         }
-        Spacer(minLength: 0)
       }
+      .mirrorWidgetPadding(14)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
-    .mirrorWidgetPadding(14)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .mirrorWidgetBackground {
       MirrorTheme.background
     }
@@ -87,7 +89,7 @@ struct WatchlistWidgetView: View {
         Spacer()
         if !entry.items.isEmpty {
           Text("\(entry.items.count)")
-            .font(.system(size: 10, weight: .bold))
+            .font(.system(size: 10, weight: .bold).monospacedDigit())
             .foregroundColor(MirrorTheme.inkSecondary)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
@@ -98,21 +100,24 @@ struct WatchlistWidgetView: View {
     }
   }
 
-  private func watchlistRow(_ item: WatchlistWidgetItem) -> some View {
+  private func watchlistRow(_ item: WatchlistWidgetItem, isAccented: Bool) -> some View {
     let destination = item.isContinueWatching
       ? MirrorWidgetLinks.resume(ott: item.ott, titleId: item.titleId)
       : MirrorWidgetLinks.detail(ott: item.ott, titleId: item.titleId)
 
-    let thumbWidth: CGFloat = family == .systemLarge ? 78 : 72
-    let thumbHeight: CGFloat = family == .systemLarge ? 44 : 40
+    let thumbWidth: CGFloat = family == .systemLarge ? 68 : 60
+    let thumbHeight: CGFloat = family == .systemLarge ? 38 : 34
+    let offlineSuffix = item.isOffline ? ", available offline" : ""
+    let rowAccessibilityLabel = "\(MirrorTheme.ottName(item.ott)), \(item.title), \(item.subtitle)\(offlineSuffix)"
 
     return Link(destination: destination) {
-      HStack(spacing: 10) {
+      HStack(spacing: 8) {
         // 16:9 landscape thumbnail
         ZStack {
           if let file = item.artworkFile, let image = entry.artworks[file] {
             Image(uiImage: image)
               .resizable()
+              .mirrorAccentedDesaturated()
               .aspectRatio(contentMode: .fill)
               .frame(width: thumbWidth, height: thumbHeight)
               .clipped()
@@ -136,7 +141,7 @@ struct WatchlistWidgetView: View {
             .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
         )
 
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 5) {
             Circle()
               .fill(MirrorTheme.ottColor(item.ott))
@@ -153,14 +158,18 @@ struct WatchlistWidgetView: View {
             }
           }
 
-          HStack(spacing: 6) {
+          HStack(spacing: 5) {
             if item.isUpNext {
               Text("UP NEXT")
                 .font(.system(size: 8, weight: .bold))
-                .foregroundColor(MirrorTheme.background)
+                .foregroundColor(isAccented ? MirrorTheme.inkPrimary : MirrorTheme.background)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1.5)
-                .background(MirrorTheme.amber)
+                .background(isAccented ? Color.white.opacity(0.14) : MirrorTheme.amber)
+                .overlay(
+                  Capsule()
+                    .stroke(isAccented ? MirrorTheme.inkPrimary.opacity(0.55) : Color.clear, lineWidth: 0.75)
+                )
                 .clipShape(Capsule())
             }
             Text(item.subtitle)
@@ -171,12 +180,12 @@ struct WatchlistWidgetView: View {
 
           if item.showProgress {
             MirrorProgressBar(percent: item.progressPercent)
-              .padding(.top, 2)
+              .padding(.top, 1)
           }
         }
       }
-      .padding(.horizontal, 8)
-      .padding(.vertical, 6)
+      .padding(.horizontal, 7)
+      .padding(.vertical, 4)
       .background(MirrorTheme.surface)
       .overlay(
         RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -184,6 +193,7 @@ struct WatchlistWidgetView: View {
       )
       .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
+    .accessibilityLabel(rowAccessibilityLabel)
   }
 
   private var emptyState: some View {

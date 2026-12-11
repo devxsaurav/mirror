@@ -19,6 +19,7 @@ from typing import Optional
 WIDGET_TARGET_NAME = "MirrorWidgets"
 WIDGET_DEPLOYMENT_TARGET = "15.0"
 DEFAULT_BUNDLE_ID = "com.netmirror.ios"
+DEFAULT_APP_GROUP_ID = f"group.{DEFAULT_BUNDLE_ID}"
 DEFAULT_VERSION = "0.1.0"
 DEFAULT_BUILD_VERSION = "1"
 MAIN_ENTITLEMENTS_FILENAME = "Mirror.entitlements"
@@ -143,7 +144,7 @@ def _detect_development_team(lines: list[str]) -> Optional[str]:
     team = _extract_scalar_value(lines, "DEVELOPMENT_TEAM")
     if team and "$(" not in team:
         return team
-    env_team = os.environ.get("APPLE_DEVELOPMENT_TEAM", "").strip()
+    env_team = os.environ.get("APPLE_DEVELOPMENT_TEAM", "").strip().strip('"').strip("'")
     return env_team or None
 
 
@@ -309,7 +310,7 @@ def _build_widget_target_block(
         '        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"]',
     ]
     if development_team:
-        block.append(f"        DEVELOPMENT_TEAM: {development_team}")
+        block.append(f'        DEVELOPMENT_TEAM: "{development_team}"')
     block.extend(
         [
             "    dependencies:",
@@ -320,7 +321,22 @@ def _build_widget_target_block(
     return block
 
 
-def sync_widget_files(root_dir: Path, gen_apple_dir: Path) -> None:
+def _rewrite_app_group(file_path: Path, app_group_id: str) -> None:
+    if app_group_id == DEFAULT_APP_GROUP_ID or not file_path.is_file():
+        return
+    content = file_path.read_text(encoding="utf-8")
+    if DEFAULT_APP_GROUP_ID in content:
+        file_path.write_text(
+            content.replace(DEFAULT_APP_GROUP_ID, app_group_id),
+            encoding="utf-8",
+        )
+
+
+def sync_widget_files(
+    root_dir: Path,
+    gen_apple_dir: Path,
+    main_bundle_id: str = DEFAULT_BUNDLE_ID,
+) -> None:
     """Copy main app entitlements and native WidgetKit extension sources into `gen/apple/`."""
     main_ent_src = root_dir / "ios" / "src-tauri" / MAIN_ENTITLEMENTS_FILENAME
     widget_src_dir = root_dir / "ios" / "widget-extension"
@@ -331,12 +347,18 @@ def sync_widget_files(root_dir: Path, gen_apple_dir: Path) -> None:
         raise FileNotFoundError(f"Widget extension directory not found: {widget_src_dir}")
 
     gen_apple_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(main_ent_src, gen_apple_dir / MAIN_ENTITLEMENTS_FILENAME)
+    main_ent_dst = gen_apple_dir / MAIN_ENTITLEMENTS_FILENAME
+    shutil.copy2(main_ent_src, main_ent_dst)
 
     widget_dst_dir = gen_apple_dir / WIDGET_TARGET_NAME
     if widget_dst_dir.exists():
         shutil.rmtree(widget_dst_dir)
     shutil.copytree(widget_src_dir, widget_dst_dir)
+
+    app_group_id = f"group.{main_bundle_id}"
+    _rewrite_app_group(main_ent_dst, app_group_id)
+    _rewrite_app_group(widget_dst_dir / WIDGET_ENTITLEMENTS_FILENAME, app_group_id)
+    _rewrite_app_group(widget_dst_dir / "Info.plist", app_group_id)
 
 
 def configure_project_yml(project_yml_text: str, root_dir: Path) -> tuple[str, str, str]:
@@ -392,10 +414,9 @@ def configure_widgets(root_dir: Path, gen_apple_dir: Path) -> tuple[str, str]:
             f"XcodeGen spec not found at {project_yml_path}. Run `tauri ios init --ci` first."
         )
 
-    sync_widget_files(root_dir, gen_apple_dir)
-
     original = project_yml_path.read_text(encoding="utf-8")
     updated, main_bundle_id, widget_bundle_id = configure_project_yml(original, root_dir)
+    sync_widget_files(root_dir, gen_apple_dir, main_bundle_id=main_bundle_id)
     project_yml_path.write_text(updated, encoding="utf-8")
     return main_bundle_id, widget_bundle_id
 

@@ -79,10 +79,12 @@
   }
 }
 
-.card-tile:focus-within .card-overlay {
+.card-tile:focus-visible .card-overlay,
+.card-tile:has(:focus-visible) .card-overlay {
   opacity: 1;
 }
-.card-tile:focus-within .card-overlay-pill {
+.card-tile:focus-visible .card-overlay-pill,
+.card-tile:has(:focus-visible) .card-overlay-pill {
   transform: translate3d(0, 0, 0) scale(1);
 }
 
@@ -291,4 +293,48 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer::after,
+  .splash-bar {
+    animation: none;
+  }
+
+  .splash-bar {
+    transform: translate3d(0, 0, 0);
+  }
+
+  .btn-press {
+    transition:
+      background-color 100ms ease,
+      border-color 100ms ease,
+      color 100ms ease,
+      opacity 100ms ease;
+  }
+
+  .btn-press:active:not(:disabled) {
+    transform: none;
+  }
+
+  .card-overlay-pill {
+    transform: translate3d(0, 0, 0) scale(1);
+    transition: none;
+  }
+
+  .animate-view,
+  .animate-backdrop,
+  .animate-palette,
+  .animate-hero-img,
+  .animate-hero-copy,
+  .animate-popover,
+  .animate-modal,
+  .animate-drawer {
+    animation: backdropIn 100ms ease-out both;
+  }
+
+  .animate-toast {
+    animation: backdropIn 100ms ease-out both;
+    transform: translate3d(-50%, 0, 0);
+  }
 }

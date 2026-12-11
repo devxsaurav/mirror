@@ -550,7 +550,34 @@ impl AppDb {
         let dur_ms = item.resolved_duration_ms().max(0);
         let pos_sec = (pos_ms as f64) / 1000.0;
         let dur_sec = (dur_ms as f64) / 1000.0;
-        let completed = item.completed || is_completed_ms(pos_ms, dur_ms);
+        let existing: Option<(i64, bool)> = conn
+            .query_row(
+                "SELECT duration_ms, duration_sec, completed
+                 FROM watch_progress
+                 WHERE ott = ?1 AND content_id = ?2",
+                params![item.ott, item.content_id],
+                |r| {
+                    let raw_dur_ms: i64 = r.get(0)?;
+                    let raw_dur_sec: f64 = r.get(1)?;
+                    let eff_dur = if raw_dur_ms > 0 {
+                        raw_dur_ms
+                    } else if raw_dur_sec.is_finite() && raw_dur_sec > 0.0 {
+                        (raw_dur_sec * 1000.0).round() as i64
+                    } else {
+                        0
+                    };
+                    let was_completed = r.get::<_, i32>(2)? != 0;
+                    Ok((eff_dur, was_completed))
+                },
+            )
+            .optional()?;
+        let (retained_dur_ms, was_completed) = existing.unwrap_or((0, false));
+        let effective_dur_ms = if dur_ms > 0 { dur_ms } else { retained_dur_ms };
+        let completed = if dur_ms == 0 && !item.completed {
+            was_completed || is_completed_ms(pos_ms, effective_dur_ms)
+        } else {
+            item.completed || is_completed_ms(pos_ms, effective_dur_ms)
+        };
         conn.execute(
             "INSERT INTO watch_progress (
                 ott, content_id, title_id, season_id, title, ep_label, ep_title,
@@ -724,18 +751,50 @@ impl AppDb {
              ORDER BY updated_at DESC
              LIMIT 120",
         )?;
-        let rows = stmt.query_map([], row_to_progress)?;
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for row in rows.flatten() {
+        let rows: Vec<WatchProgress> = stmt
+            .query_map([], row_to_progress)?
+            .flatten()
+            .collect();
+
+        let mut group_order: Vec<(String, String)> = Vec::new();
+        let mut grouped: HashMap<(String, String), Vec<WatchProgress>> = HashMap::new();
+        for row in rows {
             let key = (row.ott.clone(), row.title_id.clone());
-            if !seen.insert(key) {
+            if !grouped.contains_key(&key) {
+                group_order.push(key.clone());
+            }
+            grouped.entry(key).or_default().push(row);
+        }
+
+        let mut out = Vec::new();
+        for key in group_order {
+            if out.len() >= limit {
+                break;
+            }
+            let Some(group) = grouped.remove(&key) else {
+                continue;
+            };
+            let Some(newest) = group.first() else {
+                continue;
+            };
+            if crate::resume::is_progress_continue_watching_visible(newest) {
+                out.push(newest.clone());
                 continue;
             }
-            if crate::resume::is_progress_continue_watching_visible(&row) {
-                out.push(row);
-                if out.len() >= limit {
-                    break;
+            if newest.is_series() {
+                let pos_ms = newest.resolved_position_ms().max(0);
+                let dur_ms = newest.resolved_duration_ms().max(0);
+                let newest_completed = newest.completed || is_completed_ms(pos_ms, dur_ms);
+                if !newest_completed && pos_ms < 5_000 {
+                    let has_prior_up_next = group[1..].iter().take_while(|older| !older.series_finished).any(|older| {
+                        let o_pos = older.resolved_position_ms().max(0);
+                        let o_dur = older.resolved_duration_ms().max(0);
+                        let o_completed = older.completed || is_completed_ms(o_pos, o_dur);
+                        o_completed && !older.next_content_id.trim().is_empty()
+                    });
+                    if has_prior_up_next {
+                        out.push(newest.clone());
+                    }
                 }
             }
         }
@@ -961,6 +1020,32 @@ impl AppDb {
             ],
         )?;
         Ok(())
+    }
+
+    /// Updates an existing download row without resurrecting a row that has been deleted.
+    /// Returns `Ok(true)` if the row existed and was updated.
+    pub fn update_download_if_exists(&self, rec: &DownloadRecord) -> Result<bool, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let affected = conn.execute(
+            "UPDATE downloads
+             SET status = ?2,
+                 progress = ?3,
+                 bytes_written = ?4,
+                 file_path = ?5,
+                 error = ?6,
+                 updated_at = ?7
+             WHERE id = ?1",
+            params![
+                rec.id,
+                rec.status,
+                rec.progress,
+                rec.bytes_written as i64,
+                rec.file_path,
+                rec.error,
+                rec.updated_at,
+            ],
+        )?;
+        Ok(affected > 0)
     }
 
     pub fn list_downloads(&self) -> Result<Vec<DownloadRecord>, DbError> {
@@ -1327,23 +1412,47 @@ impl AppDb {
         } else {
             Utc::now().timestamp()
         };
-        let existing_ts: Option<i64> = conn
+        let existing: Option<(i64, i64, bool)> = conn
             .query_row(
-                "SELECT updated_at FROM watch_progress WHERE ott = ?1 AND content_id = ?2",
+                "SELECT updated_at, duration_ms, duration_sec, completed
+                 FROM watch_progress
+                 WHERE ott = ?1 AND content_id = ?2",
                 params![item.ott, item.content_id],
-                |r| r.get(0),
+                |r| {
+                    let ts: i64 = r.get(0)?;
+                    let raw_dur_ms: i64 = r.get(1)?;
+                    let raw_dur_sec: f64 = r.get(2)?;
+                    let eff_dur = if raw_dur_ms > 0 {
+                        raw_dur_ms
+                    } else if raw_dur_sec.is_finite() && raw_dur_sec > 0.0 {
+                        (raw_dur_sec * 1000.0).round() as i64
+                    } else {
+                        0
+                    };
+                    let was_completed = r.get::<_, i32>(3)? != 0;
+                    Ok((ts, eff_dur, was_completed))
+                },
             )
             .optional()?;
-        if let Some(local_ts) = existing_ts {
-            if incoming_ts <= local_ts {
-                return Ok(false);
+        let (retained_dur_ms, was_completed) = match existing {
+            Some((local_ts, eff_dur, was_done)) => {
+                if incoming_ts <= local_ts {
+                    return Ok(false);
+                }
+                (eff_dur, was_done)
             }
-        }
+            None => (0, false),
+        };
         let pos_ms = item.resolved_position_ms().max(0);
         let dur_ms = item.resolved_duration_ms().max(0);
         let pos_sec = (pos_ms as f64) / 1000.0;
         let dur_sec = (dur_ms as f64) / 1000.0;
-        let completed = item.completed || is_completed_ms(pos_ms, dur_ms);
+        let effective_dur_ms = if dur_ms > 0 { dur_ms } else { retained_dur_ms };
+        let completed = if dur_ms == 0 && !item.completed {
+            was_completed || is_completed_ms(pos_ms, effective_dur_ms)
+        } else {
+            item.completed || is_completed_ms(pos_ms, effective_dur_ms)
+        };
         conn.execute(
             "INSERT INTO watch_progress (
                 ott, content_id, title_id, season_id, title, ep_label, ep_title,
@@ -1968,5 +2077,191 @@ mod tests {
         assert_eq!(reloaded.api_config.requested_with, "CustomClient v2");
         assert_eq!(reloaded.api_config.user_agent, "MirrorTest/2.0");
         assert_eq!(reloaded.api_config.stream_referer, "https://ref.local");
+    }
+
+    #[test]
+    fn test_continue_watching_keeps_series_visible_when_next_episode_just_started() {
+        let db = AppDb::open_in_memory().unwrap();
+
+        // Completed S1 E1 with resolved Up Next = S1 E2
+        let ep1_done = WatchProgress {
+            ott: "nf".into(),
+            content_id: "ep1".into(),
+            title_id: "show1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E1".into(),
+            ep_title: "Secrets".into(),
+            position_ms: 2_900_000,
+            duration_ms: 3_000_000,
+            completed: true,
+            updated_at: 1_000,
+            next_content_id: "ep2".into(),
+            next_season_id: "s1".into(),
+            next_season_num: 1,
+            next_episode_num: 2,
+            next_episode_title: "Lies".into(),
+            ..Default::default()
+        };
+        assert!(db.merge_remote_progress(&ep1_done).unwrap());
+
+        // Newly started S1 E2 with 2s watched (< 5s threshold) and known duration
+        let ep2_started = WatchProgress {
+            ott: "nf".into(),
+            content_id: "ep2".into(),
+            title_id: "show1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E2".into(),
+            ep_title: "Lies".into(),
+            position_ms: 2_000,
+            duration_ms: 2_700_000,
+            completed: false,
+            updated_at: 2_000,
+            ..Default::default()
+        };
+        assert!(db.merge_remote_progress(&ep2_started).unwrap());
+
+        // Brand-new series with only 2s watched on E1 (no prior completed episode) stays hidden
+        let brand_new = WatchProgress {
+            ott: "nf".into(),
+            content_id: "new_ep1".into(),
+            title_id: "show_new".into(),
+            season_id: "s1".into(),
+            title: "Brand New".into(),
+            ep_label: "S1 E1".into(),
+            position_ms: 2_000,
+            duration_ms: 2_700_000,
+            completed: false,
+            updated_at: 3_000,
+            ..Default::default()
+        };
+        assert!(db.merge_remote_progress(&brand_new).unwrap());
+
+        let cw = db.continue_watching(10).unwrap();
+        assert_eq!(cw.len(), 1);
+        assert_eq!(cw[0].title_id, "show1");
+        assert_eq!(cw[0].content_id, "ep2");
+    }
+
+    #[test]
+    fn test_upsert_progress_zero_duration_uses_retained_duration_and_preserves_completion() {
+        let db = AppDb::open_in_memory().unwrap();
+
+        // 1. Existing completed episode with Up Next metadata
+        let ep1 = WatchProgress {
+            ott: "nf".into(),
+            content_id: "ep1".into(),
+            title_id: "show1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E1".into(),
+            ep_title: "Secrets".into(),
+            position_ms: 2_900_000,
+            duration_ms: 3_000_000,
+            ..Default::default()
+        };
+        db.upsert_progress(&ep1).unwrap();
+        db.save_next_episode(
+            "nf",
+            "ep1",
+            &NextEpisodeRef {
+                content_id: "ep2".into(),
+                season_id: "s1".into(),
+                season_num: 1,
+                episode_num: 2,
+                episode_title: "Lies".into(),
+                still_url: "still2.jpg".into(),
+            },
+        )
+        .unwrap();
+
+        // Incoming update with duration_ms == 0 must not clear completed or next_*
+        db.upsert_progress(&WatchProgress {
+            position_ms: 2_910_000,
+            duration_ms: 0,
+            completed: false,
+            ..ep1.clone()
+        })
+        .unwrap();
+        let saved = db.get_progress("nf", "ep1").unwrap().unwrap();
+        assert!(saved.completed);
+        assert_eq!(saved.duration_ms, 3_000_000);
+        assert_eq!(saved.next_content_id, "ep2");
+        assert_eq!(saved.next_episode_num, 2);
+
+        // Even pos_ms = 0, duration_ms = 0 without explicit completion preserves series_finished
+        db.mark_series_finished("nf", "ep1").unwrap();
+        db.upsert_progress(&WatchProgress {
+            position_ms: 0,
+            duration_ms: 0,
+            completed: false,
+            ..ep1.clone()
+        })
+        .unwrap();
+        let finished = db.get_progress("nf", "ep1").unwrap().unwrap();
+        assert!(finished.completed);
+        assert!(finished.series_finished);
+
+        // 2. Non-completed row receiving pos >= 94% with duration_ms == 0 computes completion
+        //    against the retained duration
+        let ep2 = WatchProgress {
+            ott: "nf".into(),
+            content_id: "ep2".into(),
+            title_id: "show1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E2".into(),
+            position_ms: 600_000,
+            duration_ms: 3_000_000,
+            ..Default::default()
+        };
+        db.upsert_progress(&ep2).unwrap();
+        assert!(!db.get_progress("nf", "ep2").unwrap().unwrap().completed);
+
+        db.upsert_progress(&WatchProgress {
+            position_ms: 2_950_000,
+            duration_ms: 0,
+            completed: false,
+            ..ep2
+        })
+        .unwrap();
+        let ep2_done = db.get_progress("nf", "ep2").unwrap().unwrap();
+        assert!(ep2_done.completed);
+        assert_eq!(ep2_done.duration_ms, 3_000_000);
+    }
+
+    #[test]
+    fn test_update_download_if_exists_does_not_resurrect_deleted_row() {
+        let db = AppDb::open_in_memory().unwrap();
+        let mut rec = DownloadRecord {
+            id: "dl-race-1".into(),
+            ott: "nf".into(),
+            title_id: "t1".into(),
+            content_id: "c1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E1".into(),
+            poster: String::new(),
+            quality: "best".into(),
+            audio_lang: "en".into(),
+            status: "downloading".into(),
+            progress: 25.0,
+            bytes_written: 1024,
+            file_path: "/tmp/dl-race-1.mp4".into(),
+            file_exists: false,
+            error: String::new(),
+            created_at: 100,
+            updated_at: 100,
+        };
+        db.upsert_download(&rec).unwrap();
+
+        rec.progress = 50.0;
+        assert!(db.update_download_if_exists(&rec).unwrap());
+        assert_eq!(db.get_download("dl-race-1").unwrap().unwrap().progress, 50.0);
+
+        db.delete_download("dl-race-1").unwrap();
+        rec.status = "cancelled".into();
+        assert!(!db.update_download_if_exists(&rec).unwrap());
+        assert!(db.get_download("dl-race-1").unwrap().is_none());
     }
 }

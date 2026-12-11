@@ -35,6 +35,9 @@ const INITIAL_STATE = {
   discoverLoaded: false,
 };
 
+let homeRequestSeq = 0;
+const latestHomeRequestByOtt: Partial<Record<Ott, number>> = {};
+
 export const useCatalogStore = create<CatalogState>((set, get) => ({
   ...INITIAL_STATE,
 
@@ -47,20 +50,32 @@ export const useCatalogStore = create<CatalogState>((set, get) => ({
   loadHome: async (targetOtt, forceRefresh = false, apiOverride) => {
     const existing = get().homes[targetOtt];
     if (!forceRefresh && existing) {
+      if (get().ott === targetOtt) {
+        set({ loadingHome: false, homeError: null });
+      }
       return existing;
     }
+    const reqId = ++homeRequestSeq;
+    latestHomeRequestByOtt[targetOtt] = reqId;
     const api = apiOverride ?? getMirrorApi();
-    set({ loadingHome: true, homeError: null });
+    if (get().ott === targetOtt) {
+      set({ loadingHome: true, homeError: null });
+    }
     try {
       const home = await api.getHome(targetOtt, forceRefresh);
+      const isLatestForOtt = latestHomeRequestByOtt[targetOtt] === reqId;
       set((state) => ({
-        homes: { ...state.homes, [targetOtt]: home },
-        loadingHome: false,
-        homeError: null,
+        homes: isLatestForOtt ? { ...state.homes, [targetOtt]: home } : state.homes,
+        ...(isLatestForOtt && state.ott === targetOtt
+          ? { loadingHome: false, homeError: null }
+          : {}),
       }));
       return home;
     } catch (e) {
-      set({ loadingHome: false, homeError: String(e) });
+      const isLatestForOtt = latestHomeRequestByOtt[targetOtt] === reqId;
+      if (isLatestForOtt && get().ott === targetOtt) {
+        set({ loadingHome: false, homeError: String(e) });
+      }
       return null;
     }
   },
@@ -77,7 +92,19 @@ export const useCatalogStore = create<CatalogState>((set, get) => ({
     }
   },
 
-  clearHomes: () => set({ homes: {}, discoverShelves: [], discoverLoaded: false }),
+  clearHomes: () => {
+    homeRequestSeq += 1;
+    delete latestHomeRequestByOtt.nf;
+    delete latestHomeRequestByOtt.pv;
+    delete latestHomeRequestByOtt.hs;
+    set({ homes: {}, discoverShelves: [], discoverLoaded: false });
+  },
 
-  reset: () => set({ ...INITIAL_STATE }),
+  reset: () => {
+    homeRequestSeq += 1;
+    delete latestHomeRequestByOtt.nf;
+    delete latestHomeRequestByOtt.pv;
+    delete latestHomeRequestByOtt.hs;
+    set({ ...INITIAL_STATE });
+  },
 }));

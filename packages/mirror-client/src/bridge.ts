@@ -302,15 +302,22 @@ export function createMirrorApi(transport: MirrorTransport) {
     downloadSemanticModel: () => invoke<SemanticModelStatus>("download_semantic_model"),
     getSystemTheme: () => invoke<SystemTheme | null>("get_system_theme"),
     checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
-    downloadAppUpdate: (latestVersion: string, downloadUrl: string, fileName: string) =>
+    downloadAppUpdate: (
+      latestVersion: string,
+      downloadUrl: string,
+      fileName: string,
+      expectedSha256?: string | null,
+    ) =>
       invoke<InstalledUpdate>("download_app_update", {
         latestVersion,
         downloadUrl,
         fileName,
+        expectedSha256: expectedSha256 ?? null,
       }),
     restartAppForUpdate: () => invoke<void>("restart_app_for_update"),
     openDownloadedUpdate: (filePath: string, openFolder = false) =>
       invoke<void>("open_downloaded_update", { filePath, openFolder }),
+    openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 
     // Mirror TV LAN Remote / Cast
     castGetState: () => invoke<CastSnapshot>("cast_get_state"),

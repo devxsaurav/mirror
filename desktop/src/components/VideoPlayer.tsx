@@ -46,7 +46,10 @@ import {
   VolumeX,
 } from "lucide-react";
 import { api, formatTime } from "../api";
-import { usePlaybackEngine } from "../hooks/usePlaybackEngine";
+import {
+  EXTERNAL_SUBTITLE_TRACK_LABEL,
+  usePlaybackEngine,
+} from "../hooks/usePlaybackEngine";
 import type {
   ActivePlaybackTarget,
   AppSettings,
@@ -220,6 +223,7 @@ export function VideoPlayer({
 
   const savedWindowSizeRef = useRef<{ width: number; height: number } | null>(null);
   const fullscreenRef = useRef(false);
+  const enteredFullscreenByPlayerRef = useRef(false);
   const miniModeRef = useRef(false);
   const preResolvedRef = useRef<PlaybackSession | null>(null);
   const preResolvingRef = useRef(false);
@@ -284,6 +288,7 @@ export function VideoPlayer({
   const [showSkipIntro, setShowSkipIntro] = useState(false);
 
   const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
+  const [timingPopoverSec, setTimingPopoverSec] = useState<number>(0);
   const upNextDismissedRef = useRef(false);
   const upNextActiveRef = useRef(false);
 
@@ -343,6 +348,16 @@ export function VideoPlayer({
         ? ` / -${formatTime(Math.max(0, dur - pos))}`
         : ` / ${formatTime(dur)}`;
     }
+    if (scrubRef.current) {
+      const roundedPos = Math.round(Math.max(0, pos));
+      const roundedDur = Math.round(Math.max(0, dur));
+      scrubRef.current.setAttribute("aria-valuenow", String(roundedPos));
+      scrubRef.current.setAttribute("aria-valuemax", String(roundedDur));
+      scrubRef.current.setAttribute(
+        "aria-valuetext",
+        dur > 0 ? `${formatTime(pos)} of ${formatTime(dur)}` : formatTime(pos),
+      );
+    }
   }, []);
 
   const flashHud = useCallback((payload: HudPayload, durationMs = 750) => {
@@ -392,6 +407,7 @@ export function VideoPlayer({
       }
       setVolume(clamped);
       setMuted(isMuted);
+      setAutoplayMutedFallback(false);
       try {
         localStorage.setItem(VOL_STORAGE_KEY, String(clamped));
         localStorage.setItem(MUTE_STORAGE_KEY, isMuted ? "1" : "0");
@@ -597,6 +613,17 @@ export function VideoPlayer({
     subOffsetMsRef.current = subOffsetMs;
   }, [subOffsetMs]);
 
+  useEffect(() => {
+    if (popover !== "timing") return;
+    const syncSec = () => {
+      const sec = Math.floor(videoRef.current?.currentTime ?? currentTimeRef.current);
+      setTimingPopoverSec((prev) => (prev === sec ? prev : sec));
+    };
+    syncSec();
+    const iv = setInterval(syncSec, 500);
+    return () => clearInterval(iv);
+  }, [popover]);
+
   const syncCustomSubtitles = useCallback(() => {
     const video = videoRef.current;
     if (!video || (activeSub < 0 && !externalSubUrl)) {
@@ -611,6 +638,12 @@ export function VideoPlayer({
     const found: string[] = [];
     const seen = new Set<string>();
 
+    const externalTrackEl = externalSubUrl
+      ? (video.querySelector(
+          'track[data-mirror-external="true"]',
+        ) as HTMLTrackElement | null)
+      : null;
+
     for (let i = 0; i < video.textTracks.length; i++) {
       const track = video.textTracks[i];
       // Force any 'showing' track to 'hidden' so native bottom-clipped cues never paint
@@ -618,8 +651,11 @@ export function VideoPlayer({
         track.mode = "hidden";
       }
       if (externalSubUrl) {
-        const expectedLabel = externalSubLabel || "External";
-        if (track.label === expectedLabel) {
+        const expectedLabel = externalSubLabel || EXTERNAL_SUBTITLE_TRACK_LABEL;
+        const isExternalTrack = externalTrackEl
+          ? track === externalTrackEl.track
+          : track.label === expectedLabel;
+        if (isExternalTrack) {
           if (track.mode !== "hidden") track.mode = "hidden";
         } else {
           if (track.mode !== "disabled") track.mode = "disabled";
@@ -696,6 +732,9 @@ export function VideoPlayer({
 
     return () => {
       if (iv) clearInterval(iv);
+      for (let i = 0; i < video.textTracks.length; i++) {
+        video.textTracks[i].oncuechange = null;
+      }
       video.textTracks.removeEventListener("addtrack", attachTrackListeners);
       video.textTracks.removeEventListener("change", onTracksChanged);
     };
@@ -709,21 +748,41 @@ export function VideoPlayer({
     miniModeRef.current = miniMode;
   }, [miniMode]);
 
+  // Focus management: focus player container on mount & restore previous focus on unmount
+  useEffect(() => {
+    const prevFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    containerRef.current?.focus({ preventScroll: true });
+    return () => {
+      prevFocus?.focus?.();
+    };
+  }, []);
+
   // Keep native window fullscreen, DOM/WebKit fullscreen, and PiP state in sync
   useEffect(() => {
     let disposed = false;
     const win = getCurrentWindow();
+    const isDomOrVideoFullscreen = () => {
+      const vEl = videoRef.current as unknown as WebKitVideoLike | null;
+      return (
+        Boolean(getFullscreenElement(document as unknown as WebKitDocumentLike)) ||
+        vEl?.webkitPresentationMode === "fullscreen"
+      );
+    };
     const syncFullscreen = () => {
       win
         .isFullscreen()
         .then((nativeFs) => {
           if (disposed) return;
-          const domFs = Boolean(getFullscreenElement(document as unknown as WebKitDocumentLike));
-          setFullscreen(nativeFs || domFs);
+          const nextFs = nativeFs || isDomOrVideoFullscreen();
+          if (!nextFs) enteredFullscreenByPlayerRef.current = false;
+          setFullscreen(nextFs);
         })
         .catch(() => {
           if (disposed) return;
-          setFullscreen(Boolean(getFullscreenElement(document as unknown as WebKitDocumentLike)));
+          const nextFs = isDomOrVideoFullscreen();
+          if (!nextFs) enteredFullscreenByPlayerRef.current = false;
+          setFullscreen(nextFs);
         });
     };
     syncFullscreen();
@@ -743,6 +802,7 @@ export function VideoPlayer({
           document as unknown as WebKitDocumentLike,
         ),
       );
+      syncFullscreen();
     };
     video?.addEventListener("enterpictureinpicture", onPipChange);
     video?.addEventListener("leavepictureinpicture", onPipChange);
@@ -760,9 +820,20 @@ export function VideoPlayer({
   }, []);
 
   // Pause active playback if the macOS window is hidden via Cmd+W / red close button
+  // (unless the video is actively floating in native Picture-in-Picture)
   useEffect(() => {
     const unlisten = listen<void>("window-hidden", () => {
-      videoRef.current?.pause();
+      const v = videoRef.current;
+      if (!v) return;
+      if (
+        isVideoInPip(
+          v as unknown as WebKitVideoLike,
+          document as unknown as WebKitDocumentLike,
+        )
+      ) {
+        return;
+      }
+      v.pause();
     });
     return () => {
       unlisten.then((u) => u()).catch(() => {});
@@ -774,11 +845,10 @@ export function VideoPlayer({
   useEffect(() => {
     const videoEl = videoRef.current;
     return () => {
-      if (videoEl) {
-        exitVideoPip(
-          videoEl as unknown as WebKitVideoLike,
-          document as unknown as WebKitDocumentLike,
-        ).catch(() => {});
+      const doc = document as unknown as WebKitDocumentLike;
+      const webKitVideo = videoEl as unknown as WebKitVideoLike | null;
+      if (webKitVideo) {
+        exitVideoPip(webKitVideo, doc).catch(() => {});
       }
       const win = getCurrentWindow();
       if (miniModeRef.current) {
@@ -792,12 +862,15 @@ export function VideoPlayer({
             .catch(() => {});
         }
       }
-      if (fullscreenRef.current) {
+      if (enteredFullscreenByPlayerRef.current && fullscreenRef.current) {
         win.setFullscreen(false).catch(() => {});
-        exitElementFullscreen(
-          document as unknown as WebKitDocumentLike,
-          videoEl as unknown as WebKitVideoLike | null,
-        ).catch(() => {});
+        enteredFullscreenByPlayerRef.current = false;
+      }
+      if (
+        getFullscreenElement(doc) ||
+        webKitVideo?.webkitPresentationMode === "fullscreen"
+      ) {
+        exitElementFullscreen(doc, webKitVideo).catch(() => {});
       }
     };
   }, []);
@@ -821,8 +894,11 @@ export function VideoPlayer({
     if (!miniMode) {
       try {
         const sz = await win.innerSize();
-        savedWindowSizeRef.current = { width: sz.width, height: sz.height };
+        const factor = await win.scaleFactor();
+        const logical = sz.toLogical(factor);
+        savedWindowSizeRef.current = { width: logical.width, height: logical.height };
         await win.setFullscreen(false);
+        enteredFullscreenByPlayerRef.current = false;
         await win.setAlwaysOnTop(true);
         await win.setSize(new LogicalSize(480, 270));
         setFullscreen(false);
@@ -848,9 +924,10 @@ export function VideoPlayer({
 
   const handleExit = useCallback(async () => {
     const win = getCurrentWindow();
+    const doc = document as unknown as WebKitDocumentLike;
     const videoEl = videoRef.current as unknown as WebKitVideoLike | null;
     if (videoEl) {
-      await exitVideoPip(videoEl, document as unknown as WebKitDocumentLike).catch(() => {});
+      await exitVideoPip(videoEl, doc).catch(() => {});
     }
     if (miniMode) {
       try {
@@ -865,16 +942,19 @@ export function VideoPlayer({
         // ignore
       }
     }
-    if (fullscreen) {
+    if (enteredFullscreenByPlayerRef.current && fullscreen) {
       try {
         await win.setFullscreen(false);
       } catch {
         // ignore
       }
-      await exitElementFullscreen(
-        document as unknown as WebKitDocumentLike,
-        videoEl,
-      ).catch(() => {});
+      enteredFullscreenByPlayerRef.current = false;
+    }
+    if (
+      getFullscreenElement(doc) ||
+      videoEl?.webkitPresentationMode === "fullscreen"
+    ) {
+      await exitElementFullscreen(doc, videoEl).catch(() => {});
     }
     onExit();
   }, [miniMode, fullscreen, onExit]);
@@ -915,19 +995,31 @@ export function VideoPlayer({
       const next = !fullscreen;
       if (miniMode && next) await toggleMiniMode();
       await win.setFullscreen(next);
-      if (!next && getFullscreenElement(doc)) {
+      enteredFullscreenByPlayerRef.current = next;
+      if (
+        !next &&
+        (getFullscreenElement(doc) ||
+          videoEl?.webkitPresentationMode === "fullscreen")
+      ) {
         await exitElementFullscreen(doc, videoEl).catch(() => {});
       }
       setFullscreen(next);
     } catch {
-      if (!getFullscreenElement(doc)) {
+      const inElementFs =
+        Boolean(getFullscreenElement(doc)) ||
+        videoEl?.webkitPresentationMode === "fullscreen";
+      if (!inElementFs) {
         const ok = await requestElementFullscreen(
           containerRef.current as unknown as WebKitFullscreenElementLike | null,
           videoEl,
         ).catch(() => false);
-        if (ok) setFullscreen(true);
+        if (ok) {
+          enteredFullscreenByPlayerRef.current = true;
+          setFullscreen(true);
+        }
       } else {
         await exitElementFullscreen(doc, videoEl).catch(() => {});
+        enteredFullscreenByPlayerRef.current = false;
         setFullscreen(false);
       }
     }
@@ -1212,6 +1304,41 @@ export function VideoPlayer({
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (e: KeyboardEvent) => {
     if (overlayOpen) return;
+    if (e.key === "Tab") {
+      const root = containerRef.current;
+      if (!root) return;
+      bumpControls(3000);
+      const focusables = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => {
+        const style = window.getComputedStyle(el);
+        return (
+          style.display !== "none" &&
+          style.visibility !== "hidden" &&
+          el.offsetParent !== null
+        );
+      });
+      if (focusables.length === 0) {
+        e.preventDefault();
+        root.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !root.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !root.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+      return;
+    }
     if (e.ctrlKey || e.metaKey) {
       if (e.key.toLowerCase() === "t" && !isOffline) {
         e.preventDefault();
@@ -1292,7 +1419,7 @@ export function VideoPlayer({
       case "c":
       case "C":
         e.preventDefault();
-        if (activeSub >= 0) {
+        if (activeSub >= 0 || Boolean(externalSubUrl)) {
           selectSubTrack(-1);
           flashTextHud("Subtitles off");
         } else if (subTracks.length > 0) {
@@ -1378,6 +1505,10 @@ export function VideoPlayer({
   return (
     <div
       ref={containerRef}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Playing ${target.title}`}
       onMouseMove={handleMouseMove}
       onMouseLeave={() => {
         if (playing && !popover && !scrubbingRef.current) {
@@ -1545,8 +1676,9 @@ export function VideoPlayer({
         {externalSubUrl && (
           <track
             key={externalSubUrl}
+            data-mirror-external="true"
             kind="subtitles"
-            label={externalSubLabel || "External"}
+            label={externalSubLabel || EXTERNAL_SUBTITLE_TRACK_LABEL}
             src={externalSubUrl}
             onLoad={(e) => {
               e.currentTarget.track.mode = "hidden";
@@ -1575,10 +1707,20 @@ export function VideoPlayer({
           className="absolute inset-0 z-0"
         />
 
+        {/* Persistent top-edge drag strip so window stays draggable even when OSD hides */}
+        {(miniMode || (isMac && !fullscreen)) && (
+          <div
+            data-tauri-drag-region
+            className={`absolute top-0 inset-x-0 z-[18] ${
+              miniMode ? "h-7" : "h-8"
+            }`}
+          />
+        )}
+
         {/* Custom elevated subtitle renderer — readable, crisp, auto-lifts above controls */}
         <div
           aria-live="off"
-          className={`player-subtitle-layer pointer-events-none absolute inset-x-0 z-15 flex flex-col items-center gap-1.5 px-8 ${
+          className={`player-subtitle-layer pointer-events-none absolute inset-x-0 z-[12] flex flex-col items-center gap-1.5 px-8 ${
             activeSubtitleCues.length > 0 ? "opacity-100" : "opacity-[0.0001]"
           }`}
           style={{
@@ -1879,7 +2021,7 @@ export function VideoPlayer({
 
         {/* WKWebView autoplay blocked overlay — single click initiates playback with audio */}
         {autoplayBlocked && !playing && !streamError && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/45">
+          <div className="absolute inset-0 z-[15] flex items-center justify-center bg-black/45">
             <button
               type="button"
               onClick={() => {
@@ -1955,6 +2097,7 @@ export function VideoPlayer({
                     : "bg-[#14141a]/90 hover:bg-[#1f1f28] border-white/[0.1] text-[#d4d4dc]"
                 }`}
                 title="Keyboard shortcuts (?)"
+                aria-label="Keyboard shortcuts"
               >
                 <Keyboard className="h-3.5 w-3.5" />
               </button>
@@ -2011,6 +2154,13 @@ export function VideoPlayer({
                   ? "Picture-in-Picture / Mini-Player (P)"
                   : "Always-on-top Mini-Player (P)"
               }
+              aria-label={
+                miniMode
+                  ? "Exit mini-player"
+                  : isMac
+                    ? "Picture-in-Picture or mini-player"
+                    : "Always-on-top mini-player"
+              }
             >
               <PictureInPicture2 className="h-3.5 w-3.5" />
               {miniMode && <span>Expand</span>}
@@ -2031,14 +2181,39 @@ export function VideoPlayer({
               scheduleHideControls();
             }
           }}
-          className={`player-osd-layer absolute bottom-0 inset-x-0 z-20 px-6 pb-5 pt-16 bg-gradient-to-t from-black/88 via-black/48 to-transparent space-y-2.5 ${
+          className={`player-osd-layer absolute bottom-0 inset-x-0 z-20 px-3 sm:px-6 pb-5 pt-16 bg-gradient-to-t from-black/88 via-black/48 to-transparent space-y-2.5 ${
             showBottomBar ? "player-osd-visible" : "player-osd-hidden-bottom"
           }`}
         >
           {/* GPU-composited scrub bar — zero React re-renders on hover or drag */}
           <div
             ref={scrubRef}
-            className="group/bar relative h-5 flex items-center cursor-pointer touch-none"
+            role="slider"
+            tabIndex={0}
+            aria-label="Seek timeline"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(durationRef.current)}
+            aria-valuenow={Math.round(currentTimeRef.current)}
+            className="group/bar relative h-5 flex items-center cursor-pointer touch-none rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93c]/70"
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                e.stopPropagation();
+                seekBy(e.shiftKey ? -30 : -10, true);
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                e.stopPropagation();
+                seekBy(e.shiftKey ? 30 : 10, true);
+              } else if (e.key === "Home") {
+                e.preventDefault();
+                e.stopPropagation();
+                seekToPercent(0);
+              } else if (e.key === "End") {
+                e.preventDefault();
+                e.stopPropagation();
+                seekToPercent(1);
+              }
+            }}
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture(e.pointerId);
               scrubbingRef.current = true;
@@ -2105,6 +2280,7 @@ export function VideoPlayer({
                 onClick={() => togglePlay(false)}
                 className="btn-press h-8.5 w-8.5 rounded-lg bg-white/[0.12] hover:bg-white/[0.2] text-white flex items-center justify-center cursor-pointer"
                 title="Play/Pause (Space)"
+                aria-label={playing ? "Pause" : "Play"}
               >
                 {playing ? (
                   <Pause className="h-4 w-4 fill-current" />
@@ -2120,6 +2296,7 @@ export function VideoPlayer({
                     onClick={() => seekBy(-10, false)}
                     className="btn-press h-8.5 w-8.5 rounded-lg hover:bg-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
                     title="Rewind 10s (←)"
+                    aria-label="Rewind 10 seconds"
                   >
                     <RotateCcw className="h-4 w-4" />
                   </button>
@@ -2172,7 +2349,7 @@ export function VideoPlayer({
                         const val = Number(e.target.value);
                         applyVolume(val, val === 0, false);
                       }}
-                      className="player-range w-20"
+                      className="player-range hidden md:block w-20"
                       aria-label="Volume"
                     />
                   </div>
@@ -2186,10 +2363,10 @@ export function VideoPlayer({
                   syncTimelineDom(currentTimeRef.current, durationRef.current);
                 }}
                 title="Click to toggle remaining time"
-                className="font-mono-num text-[12px] text-[#e4e4ec] hover:text-white ml-2 px-1.5 py-0.5 rounded hover:bg-white/[0.08] cursor-pointer transition-colors"
+                className="font-mono-num tabular-nums text-[12px] text-[#e4e4ec] hover:text-white ml-1 sm:ml-2 px-1.5 py-0.5 rounded hover:bg-white/[0.08] cursor-pointer transition-colors shrink-0"
               >
                 <span ref={timeTextRef}>{formatTime(target.startSec || 0)}</span>
-                <span ref={durTextRef} className="text-[#787886]">
+                <span ref={durTextRef} className="text-[#858593]">
                   {" "}
                   / 0:00
                 </span>
@@ -2197,35 +2374,39 @@ export function VideoPlayer({
             </div>
 
             {!miniMode && (
-              <div className="relative flex items-center gap-1">
+              <div className="relative flex items-center gap-1 shrink-0">
                 {audioTracks.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setPopover(popover === "audio" ? null : "audio")}
-                    className={`btn-press h-8 px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
+                    className={`btn-press h-8 px-2 md:px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
                       popover === "audio"
                         ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
                         : "hover:bg-white/[0.1] text-[#e4e4ec]"
                     }`}
+                    title="Audio tracks"
+                    aria-label="Audio tracks"
                   >
                     <Languages className="h-3.5 w-3.5" />
-                    <span>Audio</span>
+                    <span className="hidden md:inline">Audio</span>
                   </button>
                 )}
 
                 <button
                   type="button"
                   onClick={() => setPopover(popover === "subs" ? null : "subs")}
-                  className={`btn-press h-8 px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
+                  className={`btn-press h-8 px-2 md:px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
                     popover === "subs"
                       ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
                       : activeSub >= 0 || externalSubUrl
                         ? "bg-white/[0.14] text-[#f4f4f6]"
                         : "hover:bg-white/[0.1] text-[#e4e4ec]"
                   }`}
+                  title="Subtitles (C)"
+                  aria-label="Subtitles"
                 >
                   <Captions className="h-3.5 w-3.5" />
-                  <span>Subs</span>
+                  <span className="hidden md:inline">Subs</span>
                 </button>
 
                 {levels.length > 0 && (
@@ -2234,11 +2415,13 @@ export function VideoPlayer({
                     onClick={() =>
                       setPopover(popover === "quality" ? null : "quality")
                     }
-                    className={`btn-press h-8 px-2.5 rounded-lg font-mono-num text-[11.5px] cursor-pointer ${
+                    className={`btn-press h-8 px-2 md:px-2.5 rounded-lg font-mono-num tabular-nums text-[11.5px] cursor-pointer ${
                       popover === "quality"
                         ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
                         : "hover:bg-white/[0.1] text-[#e4e4ec]"
                     }`}
+                    title="Video quality"
+                    aria-label={`Video quality: ${qualityLabel}`}
                   >
                     {qualityLabel}
                   </button>
@@ -2247,13 +2430,15 @@ export function VideoPlayer({
                 <button
                   type="button"
                   onClick={() => setPopover(popover === "speed" ? null : "speed")}
-                  className={`btn-press h-8 px-2.5 rounded-lg font-mono-num text-[11.5px] inline-flex items-center gap-1 cursor-pointer ${
+                  className={`btn-press h-8 px-2 md:px-2.5 rounded-lg font-mono-num tabular-nums text-[11.5px] inline-flex items-center gap-1 cursor-pointer ${
                     popover === "speed"
                       ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
                       : speed !== 1
                         ? "bg-white/[0.14] text-[#f4f4f6]"
                         : "hover:bg-white/[0.1] text-[#e4e4ec]"
                   }`}
+                  title="Playback speed ([ / ])"
+                  aria-label={`Playback speed: ${speed}x`}
                 >
                   <Gauge className="h-3.5 w-3.5" />
                   <span>{speed}×</span>
@@ -2268,6 +2453,7 @@ export function VideoPlayer({
                       : "hover:bg-white/[0.1] text-[#e4e4ec]"
                   }`}
                   title="Subtitle sync & Skip Intro"
+                  aria-label="Subtitle sync and intro skip"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" />
                 </button>
@@ -2277,6 +2463,7 @@ export function VideoPlayer({
                   onClick={toggleFullscreen}
                   className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
                   title="Fullscreen (F)"
+                  aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
                 >
                   {fullscreen ? (
                     <Minimize className="h-3.5 w-3.5" />
@@ -2289,7 +2476,7 @@ export function VideoPlayer({
                   <div className="animate-popover origin-bottom-right absolute bottom-12 right-0 w-[276px] max-h-[380px] overflow-y-auto rounded-xl surface-popover p-1.5 space-y-0.5 z-50">
                     {popover === "audio" && (
                       <>
-                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#787886] border-b border-white/[0.06] mb-1">
+                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#858593] border-b border-white/[0.06] mb-1">
                           Audio track
                         </div>
                         {audioTracks.map((t) => (
@@ -2314,7 +2501,7 @@ export function VideoPlayer({
 
                     {popover === "subs" && (
                       <>
-                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#787886] border-b border-white/[0.06] mb-1">
+                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#858593] border-b border-white/[0.06] mb-1">
                           Subtitles
                         </div>
                         <button
@@ -2367,7 +2554,7 @@ export function VideoPlayer({
 
                     {popover === "quality" && (
                       <>
-                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#787886] border-b border-white/[0.06] mb-1">
+                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#858593] border-b border-white/[0.06] mb-1">
                           Video quality
                         </div>
                         <button
@@ -2408,7 +2595,7 @@ export function VideoPlayer({
 
                     {popover === "speed" && (
                       <>
-                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#787886] border-b border-white/[0.06] mb-1">
+                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#858593] border-b border-white/[0.06] mb-1">
                           Playback speed
                         </div>
                         {SPEEDS.map((s) => (
@@ -2433,7 +2620,7 @@ export function VideoPlayer({
 
                     {popover === "timing" && (
                       <div className="p-2 space-y-3">
-                        <div className="pb-1.5 border-b border-white/[0.06] text-[11px] font-medium text-[#787886]">
+                        <div className="pb-1.5 border-b border-white/[0.06] text-[11px] font-medium text-[#858593]">
                           Subtitles & Intro
                         </div>
 
@@ -2576,7 +2763,10 @@ export function VideoPlayer({
                             onClick={handleMarkIntroEnd}
                             className="btn-press w-full h-8 rounded bg-white/[0.08] hover:bg-white/[0.14] text-[12px] text-[#f4f4f6] cursor-pointer"
                           >
-                            Mark intro ends at {formatTime(currentTimeRef.current)}
+                            Mark intro ends at{" "}
+                            <span className="font-mono-num tabular-nums">
+                              {formatTime(timingPopoverSec)}
+                            </span>
                           </button>
                         </div>
                       </div>
@@ -2584,7 +2774,7 @@ export function VideoPlayer({
 
                     {popover === "shortcuts" && (
                       <div className="p-2 space-y-1">
-                        <div className="px-1.5 pb-1.5 mb-1 border-b border-white/[0.06] text-[11px] font-medium text-[#787886]">
+                        <div className="px-1.5 pb-1.5 mb-1 border-b border-white/[0.06] text-[11px] font-medium text-[#858593]">
                           Player shortcuts
                         </div>
                         {PLAYER_SHORTCUTS.map(([keys, desc]) => (
@@ -2592,7 +2782,11 @@ export function VideoPlayer({
                             key={keys}
                             className="px-1.5 py-1 flex items-center justify-between gap-2 text-[12px]"
                           >
-                            <span className="text-[#c8c8d2]">{desc}</span>
+                            <span className="text-[#c8c8d2]">
+                              {keys === "P" && isMac
+                                ? "Picture-in-Picture / Mini-player"
+                                : desc}
+                            </span>
                             <kbd className="font-mono-num text-[10.5px] px-1.5 py-0.5 rounded bg-white/[0.07] text-[#f4f4f6] shrink-0">
                               {keys}
                             </kbd>

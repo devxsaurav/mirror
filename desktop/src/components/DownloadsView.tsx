@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   Copy,
@@ -33,8 +33,10 @@ interface DownloadsViewProps {
   ffmpegAvailable: boolean;
   canAutoInstallFfmpeg: boolean;
   platform?: string;
+  isMac?: boolean;
+  isWindowFullscreen?: boolean;
   depProgress: DepInstallProgress | null;
-  onInstallFfmpeg: () => void;
+  onInstallFfmpeg: () => Promise<void> | void;
   onRecheckDeps?: () => void;
   onToast?: (msg: string) => void;
   isOffline: boolean;
@@ -47,6 +49,10 @@ interface DownloadsViewProps {
   onDelete: (id: string) => void;
   onOpenOtp: () => void;
 }
+
+const IS_MAC =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 
 function downloadNeedsOtp(d: DownloadRecord): boolean {
   if (d.status !== "paused" && d.status !== "failed") return false;
@@ -76,6 +82,8 @@ export function DownloadsView({
   ffmpegAvailable,
   canAutoInstallFfmpeg,
   platform,
+  isMac: isMacProp,
+  isWindowFullscreen = false,
   depProgress,
   onInstallFfmpeg,
   onRecheckDeps,
@@ -91,17 +99,45 @@ export function DownloadsView({
   onOpenOtp,
 }: DownloadsViewProps) {
   const [copiedBrew, setCopiedBrew] = useState(false);
-  const isMac = platform === "macos";
+  const [launchingTerminal, setLaunchingTerminal] = useState(false);
+  const copiedBrewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const terminalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMac = isMacProp ?? (platform === "macos" || (!platform && IS_MAC));
   const otpPausedCount = downloads.filter(downloadNeedsOtp).length;
+
+  useEffect(() => {
+    return () => {
+      if (copiedBrewTimerRef.current) clearTimeout(copiedBrewTimerRef.current);
+      if (terminalTimerRef.current) clearTimeout(terminalTimerRef.current);
+    };
+  }, []);
 
   const handleCopyBrew = async () => {
     try {
       await navigator.clipboard.writeText("brew install ffmpeg");
       setCopiedBrew(true);
       onToast?.("Copied: brew install ffmpeg");
-      setTimeout(() => setCopiedBrew(false), 1800);
+      if (copiedBrewTimerRef.current) clearTimeout(copiedBrewTimerRef.current);
+      copiedBrewTimerRef.current = setTimeout(() => {
+        copiedBrewTimerRef.current = null;
+        setCopiedBrew(false);
+      }, 1800);
     } catch {
       onToast?.("Run `brew install ffmpeg` in Terminal");
+    }
+  };
+
+  const handleRunInTerminal = async () => {
+    if (launchingTerminal) return;
+    setLaunchingTerminal(true);
+    try {
+      await onInstallFfmpeg();
+    } finally {
+      if (terminalTimerRef.current) clearTimeout(terminalTimerRef.current);
+      terminalTimerRef.current = setTimeout(() => {
+        terminalTimerRef.current = null;
+        setLaunchingTerminal(false);
+      }, 900);
     }
   };
   const activeQueue = downloads.filter(
@@ -161,16 +197,16 @@ export function DownloadsView({
   };
 
   return (
-    <div className="h-full overflow-y-auto px-8 py-6 space-y-6">
+    <div className="h-full overflow-y-auto">
       <div
-        data-tauri-drag-region={isMac ? true : undefined}
-        className="flex flex-wrap items-center justify-between gap-4"
+        data-tauri-drag-region={isMac && !isWindowFullscreen ? true : undefined}
+        className="sticky top-0 z-20 bg-[#08080a]/92 backdrop-blur-md border-b border-white/[0.065] px-6 sm:px-8 pt-6 pb-4 flex flex-wrap items-center justify-between gap-4"
       >
         <div className="flex items-baseline gap-2.5">
           <h1 className="font-display text-[22px] font-semibold text-[#f4f4f6]">
             Downloads
           </h1>
-          <span className="font-mono-num text-[12.5px] text-[#858593]">
+          <span className="font-mono-num tabular-nums text-[12.5px] text-[#858593]">
             {playableDownloads.length} ready
             {totalBytes > 0 ? ` · ${formatBytes(totalBytes)}` : ""}
           </span>
@@ -185,11 +221,16 @@ export function DownloadsView({
               {canAutoInstallFfmpeg && (
                 <button
                   type="button"
-                  onClick={onInstallFfmpeg}
-                  className="btn-press h-6.5 px-2 rounded bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  disabled={launchingTerminal}
+                  onClick={handleRunInTerminal}
+                  className="btn-press h-6.5 px-2 rounded bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                 >
-                  <Terminal className="h-3 w-3" />
-                  <span>Run in Terminal</span>
+                  {launchingTerminal ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Terminal className="h-3 w-3" />
+                  )}
+                  <span>{launchingTerminal ? "Opening…" : "Run in Terminal"}</span>
                 </button>
               )}
               <button
@@ -245,6 +286,7 @@ export function DownloadsView({
         )}
       </div>
 
+      <div className="px-6 sm:px-8 pt-6 pb-10 space-y-6">
       {isOffline && (
         <div className="p-4 rounded-xl bg-[#111115] border border-amber-500/25 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -356,6 +398,7 @@ export function DownloadsView({
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }
@@ -383,6 +426,8 @@ function DownloadList({
   onDelete: (id: string) => void;
   onOpenOtp: () => void;
 }) {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
   return (
     <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.07] overflow-hidden">
       {items.map((d) => {
@@ -407,13 +452,18 @@ function DownloadList({
         return (
           <div
             key={d.id}
-            className="p-3.5 flex items-center gap-4 hover:bg-white/[0.02] transition-colors"
+            className="p-3.5 flex flex-wrap sm:flex-nowrap items-center gap-3 sm:gap-4 hover:bg-white/[0.02] transition-colors"
           >
             <button
               type="button"
               disabled={!playable}
               onClick={() => playable && onPlayOffline(buildOfflineTarget(d))}
-              className={`w-34 aspect-video rounded-lg overflow-hidden shrink-0 relative border border-white/[0.08] ${
+              aria-label={
+                playable
+                  ? `Play ${d.title}${d.epLabel ? ` ${d.epLabel}` : ""}`
+                  : d.title
+              }
+              className={`w-28 sm:w-34 aspect-video rounded-lg overflow-hidden shrink-0 relative border border-white/[0.08] ${
                 playable ? "cursor-pointer group" : "cursor-default opacity-75"
               }`}
             >
@@ -437,12 +487,12 @@ function DownloadList({
             </button>
 
             <div className="flex-1 min-w-0 space-y-1.5">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <span className="text-[14px] font-medium text-[#f4f4f6] truncate">
                   {d.title}
                 </span>
                 {d.epLabel && (
-                  <span className="font-mono-num text-[11.5px] text-[#9b9ba8] shrink-0">
+                  <span className="font-mono-num tabular-nums text-[11.5px] text-[#9b9ba8] shrink-0">
                     {d.epLabel}
                   </span>
                 )}
@@ -453,12 +503,12 @@ function DownloadList({
                   <div className="h-1 rounded-full bg-white/[0.08] overflow-hidden max-w-md">
                     <div
                       className={`h-full transition-[width] duration-300 ${
-                        isPaused ? "bg-[#787886]" : "bg-[#e5a93c]"
+                        isPaused ? "bg-[#858593]" : "bg-[#e5a93c]"
                       }`}
                       style={{ width: `${Math.max(2, d.progress)}%` }}
                     />
                   </div>
-                  <p className={`font-mono-num text-[11px] ${needsOtp ? "text-amber-300" : "text-[#8a8a98]"}`}>
+                  <p className={`font-mono-num tabular-nums text-[11px] ${needsOtp ? "text-amber-300" : "text-[#8a8a98]"}`}>
                     {needsOtp
                       ? `Session expired · Verify to resume${d.progress > 0 ? ` (${d.progress.toFixed(0)}%)` : ""}`
                       : isPaused
@@ -475,7 +525,7 @@ function DownloadList({
                   File missing on disk · {d.filePath}
                 </p>
               ) : (
-                <p className="text-[11.5px] font-mono-num text-[#7a7a88] truncate inline-flex items-center gap-1.5">
+                <p className="text-[11.5px] font-mono-num tabular-nums text-[#858593] truncate inline-flex items-center gap-1.5">
                   {d.status === "completed" ? (
                     <>
                       <HardDrive className="h-3 w-3 text-[#858593] shrink-0" />
@@ -490,12 +540,12 @@ function DownloadList({
               )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0 sm:ml-auto">
               {playable && (
                 <button
                   type="button"
                   onClick={() => onPlayOffline(buildOfflineTarget(d))}
-                  className="btn-press h-8.5 px-3.5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="btn-press h-8.5 px-3.5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer font-mono-num tabular-nums"
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
                   <span>{resumeLabel}</span>
@@ -563,14 +613,47 @@ function DownloadList({
                         <span>Retry</span>
                       </button>
                     ))}
-                  <button
-                    type="button"
-                    onClick={() => onDelete(d.id)}
-                    title="Delete download and file"
-                    className="btn-press h-8.5 w-8.5 rounded-lg bg-white/[0.04] hover:bg-rose-500/20 text-[#8a8a98] hover:text-rose-300 flex items-center justify-center cursor-pointer"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  {confirmDeleteId === d.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-[#d4d4dc] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          onDelete(d.id);
+                        }}
+                        className="btn-press h-8 px-2.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/40 text-[12px] font-semibold text-rose-100 cursor-pointer"
+                      >
+                        Delete file
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (d.fileExists) {
+                          setConfirmDeleteId(d.id);
+                        } else {
+                          onDelete(d.id);
+                        }
+                      }}
+                      title={
+                        d.fileExists
+                          ? "Delete download and offline MP4 file"
+                          : "Remove entry"
+                      }
+                      aria-label={`Delete ${d.title}${d.epLabel ? ` ${d.epLabel}` : ""}`}
+                      className="btn-press h-8.5 w-8.5 rounded-lg bg-white/[0.04] hover:bg-rose-500/20 text-[#8a8a98] hover:text-rose-300 flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
                 </>
               )}
             </div>

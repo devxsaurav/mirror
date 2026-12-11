@@ -58,9 +58,13 @@ function removeRecentSearch(term: string): string[] {
 
 export function SearchView({
   proxyBaseUrl,
+  isMac = IS_MAC,
+  isWindowFullscreen = false,
   onOpenTitle,
 }: {
   proxyBaseUrl: string;
+  isMac?: boolean;
+  isWindowFullscreen?: boolean;
   onOpenTitle: (ott: Ott, id: string) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -116,12 +120,12 @@ export function SearchView({
   );
 
   return (
-    <div className="h-full overflow-y-auto px-8 py-6 space-y-6">
-      <div className="space-y-4">
-        <div
-          data-tauri-drag-region={IS_MAC ? true : undefined}
-          className="flex flex-wrap items-center justify-between gap-4"
-        >
+    <div className="h-full overflow-y-auto">
+      <div
+        data-tauri-drag-region={isMac && !isWindowFullscreen ? true : undefined}
+        className="sticky top-0 z-20 bg-[#08080a]/92 backdrop-blur-md border-b border-white/[0.065] px-6 sm:px-8 pt-6 pb-4 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-baseline gap-2.5">
             <h1 className="font-display text-[22px] font-semibold text-[#f3f2ee]">
               Search
@@ -195,12 +199,13 @@ export function SearchView({
         </div>
       </div>
 
+      <div className="px-6 sm:px-8 pt-6 pb-10 space-y-6">
       {/* Empty query: show recent searches cleanly */}
       {!query.trim() ? (
         recent.length > 0 ? (
           <section className="animate-view space-y-3 pt-1">
             <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium text-[#787886]">
+              <span className="text-[12px] font-medium text-[#858593]">
                 Recent searches
               </span>
               <button
@@ -317,6 +322,7 @@ export function SearchView({
           ))}
         </div>
       )}
+      </div>
     </div>
   );
 }
@@ -338,19 +344,26 @@ export function SearchPalette({
   const [loading, setLoading] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [recent, setRecent] = useState<string[]>(readRecentSearches);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setRecent(readRecentSearches());
-      requestAnimationFrame(() => inputRef.current?.focus());
-    } else {
+    if (!open) {
       setQuery("");
       setResults([]);
       setSelectedIdx(0);
       setLoading(false);
+      return;
     }
+    const prevFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setRecent(readRecentSearches());
+    const frame = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => {
+      cancelAnimationFrame(frame);
+      prevFocus?.focus?.();
+    };
   }, [open]);
 
   useEffect(() => {
@@ -400,26 +413,57 @@ export function SearchPalette({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    const isInputFocused = document.activeElement === inputRef.current;
+
     if (e.key === "Escape") {
       if (query) {
         e.preventDefault();
         setQuery("");
+        inputRef.current?.focus();
       } else {
+        e.preventDefault();
         onClose();
       }
-    } else if (e.key === "Tab") {
-      e.preventDefault();
-      const idx = FILTERS.findIndex((f) => f.id === filter);
-      setFilter(FILTERS[(idx + 1) % FILTERS.length].id);
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setSelectedIdx((i) => Math.min(i + 1, Math.max(0, results.length - 1)));
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setSelectedIdx((i) => Math.max(i - 1, 0));
-    } else if (e.key === "Enter" && results[selectedIdx]) {
-      e.preventDefault();
-      pickResult(results[selectedIdx]);
+      return;
+    }
+
+    if (e.key === "Tab" && dialogRef.current) {
+      const focusables = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(
+          'input:not(:disabled), button:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        dialogRef.current.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || !dialogRef.current.contains(active) || active === first) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || !dialogRef.current.contains(active) || active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+
+    if (isInputFocused) {
+      if (e.key === "ArrowDown" && results.length > 0) {
+        e.preventDefault();
+        setSelectedIdx((i) => Math.min(i + 1, results.length - 1));
+      } else if (e.key === "ArrowUp" && results.length > 0) {
+        e.preventDefault();
+        setSelectedIdx((i) => Math.max(i - 1, 0));
+      } else if (e.key === "Enter" && results[selectedIdx]) {
+        e.preventDefault();
+        pickResult(results[selectedIdx]);
+      }
     }
   };
 
@@ -429,15 +473,20 @@ export function SearchPalette({
       onClick={onClose}
     >
       <div
-        className="animate-palette w-full max-w-[620px] rounded-2xl surface-popover overflow-hidden"
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Quick search"
+        className="animate-palette w-full max-w-[620px] rounded-2xl surface-popover overflow-hidden outline-none"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
         {/* Focused command search header */}
-        <div className="flex items-center gap-3 px-4 h-13.5 border-b border-white/[0.08] bg-[#0e0e13]">
+        <div className="flex items-center gap-3 px-4 h-13.5 border-b border-white/[0.08] bg-[#0e0e13] transition-shadow focus-within:ring-2 focus-within:ring-inset focus-within:ring-[#e5a93c]/60 focus-within:border-[#e5a93c]/40">
           <Search
             className={`h-4 w-4 shrink-0 transition-colors ${
-              query ? "text-[#e5a93c]" : "text-[#787886]"
+              query ? "text-[#e5a93c]" : "text-[#858593]"
             }`}
           />
           <input
@@ -475,7 +524,7 @@ export function SearchPalette({
                 className={`btn-press h-6 px-2 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
                   filter === f.id
                     ? "bg-[#f3f2ee] text-[#08080a]"
-                    : "text-[#787886] hover:text-[#f3f2ee]"
+                    : "text-[#858593] hover:text-[#f3f2ee]"
                 }`}
               >
                 {f.short}
@@ -556,7 +605,7 @@ export function SearchPalette({
                   </span>
                   <OttBadge ott={item.ott} compact />
                   {selected && (
-                    <CornerDownLeft className="h-3.5 w-3.5 text-[#787886] shrink-0" />
+                    <CornerDownLeft className="h-3.5 w-3.5 text-[#858593] shrink-0" />
                   )}
                 </button>
               );
@@ -565,7 +614,7 @@ export function SearchPalette({
         </div>
 
         <div className="px-4 py-2 bg-[#0b0b0f] border-t border-white/[0.06] flex items-center justify-between text-[11px] font-mono-num text-[#858593]">
-          <span>↑↓ navigate · ↵ open · Tab filter</span>
+          <span>↑↓ navigate · ↵ open · Tab move focus</span>
           <span>ESC {query ? "clear" : "close"}</span>
         </div>
       </div>

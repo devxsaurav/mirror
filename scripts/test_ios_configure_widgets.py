@@ -98,7 +98,7 @@ class IosConfigureWidgetsTests(unittest.TestCase):
             widget_section = first_output.split("  MirrorWidgets:\n", 1)[1]
             self.assertNotIn("VALID_ARCHS:", widget_section)
             self.assertNotIn("ARCHS:", widget_section)
-            self.assertIn("        DEVELOPMENT_TEAM: 0000000000\n", first_output)
+            self.assertIn('        DEVELOPMENT_TEAM: "0000000000"\n', first_output)
             self.assertIn("      - sdk: WidgetKit.framework\n", first_output)
             self.assertIn("      - sdk: SwiftUI.framework\n", first_output)
 
@@ -153,6 +153,41 @@ targets:
         # Idempotent on minimal fixture too
         updated_again, _, _ = MOD.configure_project_yml(updated, REPO_ROOT)
         self.assertEqual(updated, updated_again)
+
+    def test_custom_bundle_id_rewrites_app_group_and_quotes_numeric_team(self) -> None:
+        custom_yml = REALISTIC_TAURI_PROJECT_YML.replace(
+            "com.netmirror.ios", "com.example.custommirror"
+        ).replace("DEVELOPMENT_TEAM: 0000000000", "DEVELOPMENT_TEAM: 0123456789")
+        with tempfile.TemporaryDirectory() as tmp:
+            gen_apple = Path(tmp) / "gen" / "apple"
+            gen_apple.mkdir(parents=True, exist_ok=True)
+            project_yml = gen_apple / "project.yml"
+            project_yml.write_text(custom_yml, encoding="utf-8")
+
+            main_id, widget_id = MOD.configure_widgets(REPO_ROOT, gen_apple)
+            self.assertEqual(main_id, "com.example.custommirror")
+            self.assertEqual(widget_id, "com.example.custommirror.MirrorWidgets")
+
+            output = project_yml.read_text(encoding="utf-8")
+            widget_section = output.split("  MirrorWidgets:\n", 1)[1]
+            self.assertIn(
+                "        PRODUCT_BUNDLE_IDENTIFIER: com.example.custommirror.MirrorWidgets\n",
+                widget_section,
+            )
+            self.assertIn('        DEVELOPMENT_TEAM: "0123456789"\n', widget_section)
+
+            for rel_path in (
+                Path("Mirror.entitlements"),
+                Path("MirrorWidgets") / "MirrorWidgets.entitlements",
+                Path("MirrorWidgets") / "Info.plist",
+            ):
+                copied_text = (gen_apple / rel_path).read_text(encoding="utf-8")
+                self.assertIn("group.com.example.custommirror", copied_text)
+                self.assertNotIn("group.com.netmirror.ios", copied_text)
+
+            # Re-running keeps DEVELOPMENT_TEAM quoted and output identical
+            MOD.configure_widgets(REPO_ROOT, gen_apple)
+            self.assertEqual(output, project_yml.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

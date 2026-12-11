@@ -3,6 +3,7 @@ use std::net::IpAddr;
 use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -32,6 +33,7 @@ use crate::netmirror::{NetMirrorClient, NetMirrorError, Ott};
 pub const EVENT_PROXY_NO_TOKEN: &str = "proxy-no-token";
 
 const STREAM_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
+const NO_TOKEN_COOLDOWN: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub struct ProxyConfig {
@@ -116,6 +118,7 @@ pub struct ProxyState {
     pub sessions: Arc<RwLock<HashMap<String, (StreamSession, u64)>>>,
     pub refreshed_segments: Arc<RwLock<RefreshedSegmentsMap>>,
     pub refresh_lock: Arc<Mutex<()>>,
+    no_token_at: Arc<Mutex<Option<Instant>>>,
     pub local_subs: Arc<RwLock<HashMap<String, (String, u64)>>>,
     pub event_sink: Option<Arc<dyn EventSink>>,
     seq: Arc<AtomicU64>,
@@ -155,6 +158,7 @@ impl ProxyState {
             }
             guard.insert(id.clone(), (session, seq));
         }
+        *self.no_token_at.lock().await = None;
         let local_master = format!("{}/hls/{}/master.m3u8", self.base_url(), id);
         (id, local_master)
     }
@@ -212,6 +216,7 @@ pub async fn start_proxy_server_with_config(
         sessions: Arc::new(RwLock::new(HashMap::new())),
         refreshed_segments: Arc::new(RwLock::new(HashMap::new())),
         refresh_lock: Arc::new(Mutex::new(())),
+        no_token_at: Arc::new(Mutex::new(None)),
         local_subs: Arc::new(RwLock::new(HashMap::new())),
         event_sink: config.event_sink.clone(),
         seq: Arc::new(AtomicU64::new(1)),
@@ -279,6 +284,9 @@ async fn handle_master(
             }
             Err(RefreshError::NoToken) => {
                 state.emit_no_token(&session_id);
+                return (StatusCode::UNAUTHORIZED, "NO_TOKEN").into_response();
+            }
+            Err(RefreshError::NoTokenThrottled) => {
                 return (StatusCode::UNAUTHORIZED, "NO_TOKEN").into_response();
             }
             Err(RefreshError::Failed) => {}
@@ -363,6 +371,9 @@ async fn handle_manifest(
                     state.emit_no_token(&session_id);
                     return (StatusCode::UNAUTHORIZED, "NO_TOKEN").into_response();
                 }
+                Err(RefreshError::NoTokenThrottled) => {
+                    return (StatusCode::UNAUTHORIZED, "NO_TOKEN").into_response();
+                }
                 Err(RefreshError::Failed) => {}
             }
             (
@@ -443,6 +454,9 @@ async fn handle_segment(
                 }
                 Err(RefreshError::NoToken) => {
                     state.emit_no_token(&session_id);
+                    return (StatusCode::UNAUTHORIZED, "NO_TOKEN").into_response();
+                }
+                Err(RefreshError::NoTokenThrottled) => {
                     return (StatusCode::UNAUTHORIZED, "NO_TOKEN").into_response();
                 }
                 _ => {}
@@ -853,6 +867,7 @@ async fn fetch_text(
 
 enum RefreshError {
     NoToken,
+    NoTokenThrottled,
     Failed,
 }
 
@@ -861,12 +876,25 @@ async fn try_refresh_session(
     session_id: &str,
     old: &StreamSession,
 ) -> Result<StreamSession, RefreshError> {
-    let token = state
-        .db
-        .get_token()
-        .ok()
-        .flatten()
-        .ok_or(RefreshError::NoToken)?;
+    let _guard = state.refresh_lock.lock().await;
+    try_refresh_session_locked(state, session_id, old).await
+}
+
+async fn try_refresh_session_locked(
+    state: &ProxyState,
+    session_id: &str,
+    old: &StreamSession,
+) -> Result<StreamSession, RefreshError> {
+    if let Some(ts) = *state.no_token_at.lock().await {
+        if ts.elapsed() < NO_TOKEN_COOLDOWN {
+            return Err(RefreshError::NoTokenThrottled);
+        }
+    }
+
+    let Some(token) = state.db.get_token().ok().flatten() else {
+        *state.no_token_at.lock().await = Some(Instant::now());
+        return Err(RefreshError::NoToken);
+    };
     let resolved = state
         .client
         .resolve(old.ott, &old.content_id, &token)
@@ -874,7 +902,18 @@ async fn try_refresh_session(
         .map_err(|e| match e {
             NetMirrorError::NoToken => RefreshError::NoToken,
             _ => RefreshError::Failed,
-        })?;
+        });
+    let resolved = match resolved {
+        Ok(r) => {
+            *state.no_token_at.lock().await = None;
+            r
+        }
+        Err(RefreshError::NoToken) => {
+            *state.no_token_at.lock().await = Some(Instant::now());
+            return Err(RefreshError::NoToken);
+        }
+        Err(other) => return Err(other),
+    };
     let updated = StreamSession {
         ott: old.ott,
         content_id: old.content_id.clone(),
@@ -909,7 +948,7 @@ async fn try_refresh_segment_url(
         }
     }
 
-    let refreshed = try_refresh_session(state, session_id, old).await?;
+    let refreshed = try_refresh_session_locked(state, session_id, old).await?;
     let Ok((master_text, master_final)) =
         fetch_text(&state.client, &refreshed.master_url, &refreshed.referer).await
     else {
@@ -1049,6 +1088,99 @@ mod tests {
             seg_resp.bytes().await.unwrap().as_ref(),
             b"\x47\x40\x00\x10FAKE_TS"
         );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_proxy_throttles_concurrent_no_token_refreshes() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct CountingSink(AtomicUsize);
+        impl EventSink for CountingSink {
+            fn emit_json(&self, event: &str, _payload: serde_json::Value) {
+                if event == EVENT_PROXY_NO_TOKEN {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let resolve_calls = Arc::new(AtomicUsize::new(0));
+        let resolve_calls_route = Arc::clone(&resolve_calls);
+
+        let upstream = Router::new()
+            .route(
+                "/player.php",
+                get(move || {
+                    let counter = Arc::clone(&resolve_calls_route);
+                    async move {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        r#"{"status":"otp","video_link":""}"#
+                    }
+                }),
+            )
+            .route(
+                "/seg/{name}",
+                get(|| async { (StatusCode::FORBIDDEN, "expired") }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("mirror-proxy-notok-{}", Uuid::new_v4()));
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        db.set_token("expired-token").unwrap();
+
+        let client = Arc::new(NetMirrorClient::with_base_url(format!(
+            "http://127.0.0.1:{up_port}/"
+        )));
+        let images = Arc::new(ImageCache::new(
+            tmp.join("imgs"),
+            client.stream_client().clone(),
+        ));
+        let sink = Arc::new(CountingSink(AtomicUsize::new(0)));
+        let sink_dyn: Arc<dyn EventSink> = sink.clone();
+        let proxy = start_proxy_server_with_config(
+            Arc::clone(&client),
+            Arc::clone(&db),
+            images,
+            ProxyConfig::default().with_event_sink(sink_dyn),
+        )
+        .await
+        .unwrap();
+
+        let (session_id, _) = proxy
+            .register_session(StreamSession {
+                ott: Ott::Nf,
+                content_id: "c1".into(),
+                master_url: format!("http://127.0.0.1:{up_port}/master.m3u8"),
+                referer: "https://net52.cc".into(),
+            })
+            .await;
+
+        let mut handles = Vec::new();
+        for idx in 0..4 {
+            let http = client.http_client().clone();
+            let seg_url = format!("http://127.0.0.1:{up_port}/seg/{idx}.ts");
+            let encoded = crate::hls::encode_proxy_url(&seg_url);
+            let req_url = format!(
+                "{}/hls/{session_id}/seg.ts?u={encoded}",
+                proxy.base_url()
+            );
+            handles.push(tokio::spawn(async move {
+                http.get(req_url).send().await.unwrap().status().as_u16()
+            }));
+        }
+
+        for h in handles {
+            assert_eq!(h.await.unwrap(), 401);
+        }
+
+        assert_eq!(resolve_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(sink.0.load(Ordering::Relaxed), 1);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

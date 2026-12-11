@@ -310,13 +310,15 @@ pub fn rewrite_m3u8(
                 {
                     promoted_first_audio = true;
                     if line_str.contains("DEFAULT=NO") {
-                        line_str = line_str.replacen("DEFAULT=NO", "DEFAULT=YES,AUTOSELECT=YES", 1);
+                        line_str = line_str.replacen("DEFAULT=NO", "DEFAULT=YES", 1);
                     } else if !line_str.contains("DEFAULT=") {
-                        line_str = line_str.replacen(
-                            "TYPE=AUDIO",
-                            "TYPE=AUDIO,DEFAULT=YES,AUTOSELECT=YES",
-                            1,
-                        );
+                        line_str = line_str.replacen("TYPE=AUDIO", "TYPE=AUDIO,DEFAULT=YES", 1);
+                    }
+                    if line_str.contains("AUTOSELECT=NO") {
+                        line_str = line_str.replacen("AUTOSELECT=NO", "AUTOSELECT=YES", 1);
+                    } else if !line_str.contains("AUTOSELECT=") {
+                        line_str =
+                            line_str.replacen("DEFAULT=YES", "DEFAULT=YES,AUTOSELECT=YES", 1);
                     }
                 }
                 let replaced = uri_re.replace_all(&line_str, |caps: &regex::Captures<'_>| {
@@ -551,5 +553,44 @@ mod tests {
         let rewritten = rewrite_local_m3u8(&master, "http://127.0.0.1:9999/offline/dl1");
         assert!(rewritten.contains(r#"URI="http://127.0.0.1:9999/offline/dl1/audio.m3u8""#));
         assert!(rewritten.contains("http://127.0.0.1:9999/offline/dl1/video.m3u8\n"));
+    }
+
+    #[test]
+    fn test_rewrite_m3u8_promotes_audio_without_duplicate_autoselect() {
+        let cases = [
+            "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"English\",DEFAULT=NO,AUTOSELECT=YES,URI=\"a/0/a.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"Hindi\",DEFAULT=NO,AUTOSELECT=NO,URI=\"a/1/a.m3u8\"\n",
+            "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"English\",DEFAULT=NO,AUTOSELECT=NO,URI=\"a/0/a.m3u8\"\n",
+            "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"English\",AUTOSELECT=YES,URI=\"a/0/a.m3u8\"\n",
+            "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"English\",AUTOSELECT=NO,URI=\"a/0/a.m3u8\"\n",
+            "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"English\",URI=\"a/0/a.m3u8\"\n",
+        ];
+
+        for master in cases {
+            let out = rewrite_m3u8(
+                master,
+                "https://cdn.example/files/1/master.m3u8",
+                "http://127.0.0.1:9999",
+                "sess1",
+                true,
+            );
+            let first_audio = out
+                .lines()
+                .find(|l| l.contains("TYPE=AUDIO"))
+                .expect("first audio line");
+            assert_eq!(first_audio.matches("DEFAULT=").count(), 1, "{first_audio}");
+            assert!(first_audio.contains("DEFAULT=YES"), "{first_audio}");
+            assert_eq!(
+                first_audio.matches("AUTOSELECT=").count(),
+                1,
+                "{first_audio}"
+            );
+            assert!(first_audio.contains("AUTOSELECT=YES"), "{first_audio}");
+        }
     }
 }

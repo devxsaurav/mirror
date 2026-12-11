@@ -9,6 +9,13 @@ describe("subtitles", () => {
     expect(decodeHtmlEntities("Caf&#233; &#x266a;")).toBe("Café ♪");
   });
 
+  it("ignores out-of-range numeric HTML entities without throwing RangeError", () => {
+    expect(decodeHtmlEntities("safe &#9999999999; &#1114112; &#0; text")).toBe("safe    text");
+    expect(decodeHtmlEntities("hex &#x110000; &#xFFFFFFFF; &#x0; ok")).toBe("hex    ok");
+    expect(decodeHtmlEntities("emoji &#128512; &#x1F600;")).toBe("emoji 😀 😀");
+    expect(() => decodeHtmlEntities("max &#x10ffff; over &#x110000;")).not.toThrow();
+  });
+
   it("parses inline italic, bold, and underline tags and strips ASS/unknown tags", () => {
     const spans = parseSubtitleLine("{\\an8}<i>Hello</i> <b><u>world</u></b> <c.yellow>!</c>");
     expect(spans).toEqual([

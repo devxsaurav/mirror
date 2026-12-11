@@ -9,17 +9,19 @@ GEN_APPLE_DIR="$TAURI_DIR/gen/apple"
 MODE="release"
 VERSION=""
 OUTPUT_DIR="$IOS_DIR/build"
+CLEAN="false"
 
 usage() {
   cat <<'EOF'
 Usage:
-  ./scripts/ios-build.sh [--release | --simulator] [--version X.Y.Z] [--output-dir DIR]
+  ./scripts/ios-build.sh [--release | --simulator] [--clean] [--version X.Y.Z] [--output-dir DIR]
 
 Options:
   --release         Build unsigned release IPA for aarch64-apple-ios via Tauri CLI (--no-sign).
                     (default)
   --simulator       Build debug app for aarch64-apple-ios-sim (iphonesimulator) without signing
                     to verify compilation in CI or local development.
+  --clean           Remove ios/src-tauri/gen/apple and regenerate the Xcode project before building.
   --version X.Y.Z   Version suffix for release output (creates Mirror-vX.Y.Z-ios-unsigned.ipa
                     in addition to Mirror-unsigned.ipa).
   --output-dir DIR  Output directory for .ipa files (default: ios/build).
@@ -28,15 +30,35 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --release) MODE="release" ;;
-    --simulator) MODE="simulator" ;;
-    --version)
-      VERSION="${2:-}"
+    --release)
+      MODE="release"
       shift
       ;;
-    --output-dir)
-      OUTPUT_DIR="${2:-}"
+    --simulator)
+      MODE="simulator"
       shift
+      ;;
+    --clean)
+      CLEAN="true"
+      shift
+      ;;
+    --version)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ] || [[ "$2" == -* ]]; then
+        echo "error: --version requires a value." >&2
+        usage >&2
+        exit 1
+      fi
+      VERSION="$2"
+      shift 2
+      ;;
+    --output-dir)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ] || [[ "$2" == -* ]]; then
+        echo "error: --output-dir requires a value." >&2
+        usage >&2
+        exit 1
+      fi
+      OUTPUT_DIR="$2"
+      shift 2
       ;;
     -h|--help)
       usage
@@ -48,7 +70,6 @@ while [ $# -gt 0 ]; do
       exit 1
       ;;
   esac
-  shift
 done
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -56,7 +77,7 @@ if [ "$(uname -s)" != "Darwin" ]; then
   exit 1
 fi
 
-for cmd in xcodebuild cargo pnpm zip python3; do
+for cmd in xcodebuild cargo pnpm zip unzip python3; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "error: required tool '$cmd' was not found in PATH." >&2
     exit 1
@@ -85,7 +106,29 @@ export APPLE_DEVELOPMENT_TEAM="${APPLE_DEVELOPMENT_TEAM:-0000000000}"
 
 cd "$ROOT_DIR"
 
-if [ ! -d "$GEN_APPLE_DIR" ]; then
+PROJECT_YML="$GEN_APPLE_DIR/project.yml"
+TAURI_CONF="$TAURI_DIR/tauri.conf.json"
+INFO_IOS_PLIST="$TAURI_DIR/Info.ios.plist"
+
+NEED_INIT="false"
+if [ "$CLEAN" = "true" ]; then
+  echo "==> Cleaning $GEN_APPLE_DIR (--clean)..."
+  rm -rf "$GEN_APPLE_DIR"
+  NEED_INIT="true"
+elif [ ! -d "$GEN_APPLE_DIR" ] || [ ! -f "$PROJECT_YML" ]; then
+  rm -rf "$GEN_APPLE_DIR"
+  NEED_INIT="true"
+elif [ -f "$TAURI_CONF" ] && [ "$TAURI_CONF" -nt "$PROJECT_YML" ]; then
+  echo "==> $TAURI_CONF is newer than $PROJECT_YML; regenerating Xcode project..."
+  rm -rf "$GEN_APPLE_DIR"
+  NEED_INIT="true"
+elif [ -f "$INFO_IOS_PLIST" ] && [ "$INFO_IOS_PLIST" -nt "$PROJECT_YML" ]; then
+  echo "==> $INFO_IOS_PLIST is newer than $PROJECT_YML; regenerating Xcode project..."
+  rm -rf "$GEN_APPLE_DIR"
+  NEED_INIT="true"
+fi
+
+if [ "$NEED_INIT" = "true" ]; then
   echo "==> Generating Xcode project via 'tauri ios init --ci'..."
   (cd "$IOS_DIR" && pnpm tauri ios init --ci)
 fi
@@ -126,18 +169,18 @@ else
   (cd "$STAGE_DIR" && zip -qry "$UNSIGNED_IPA" Payload)
 fi
 
+if unzip -l "$UNSIGNED_IPA" | grep -q "Payload/Mirror.app/PlugIns/MirrorWidgets.appex"; then
+  echo "==> Verified embedded widget extension: Payload/Mirror.app/PlugIns/MirrorWidgets.appex"
+else
+  echo "error: MirrorWidgets.appex not detected inside $UNSIGNED_IPA" >&2
+  rm -f "$UNSIGNED_IPA"
+  exit 1
+fi
+
 if [ -n "$VERSION" ]; then
   VERSIONED_IPA="$OUTPUT_DIR/Mirror-v${VERSION}-ios-unsigned.ipa"
   cp "$UNSIGNED_IPA" "$VERSIONED_IPA"
   echo "==> Packaged $VERSIONED_IPA"
-fi
-
-if command -v unzip >/dev/null 2>&1; then
-  if unzip -l "$UNSIGNED_IPA" | grep -q "Payload/Mirror.app/PlugIns/MirrorWidgets.appex"; then
-    echo "==> Verified embedded widget extension: Payload/Mirror.app/PlugIns/MirrorWidgets.appex"
-  else
-    echo "warning: MirrorWidgets.appex not detected inside $UNSIGNED_IPA" >&2
-  fi
 fi
 
 echo "==> Packaged $UNSIGNED_IPA"

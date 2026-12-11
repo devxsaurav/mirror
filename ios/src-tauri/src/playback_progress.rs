@@ -263,6 +263,22 @@ pub fn persist_native_player_event(
         return false;
     };
 
+    if let PlayerEvent::Closed { event: ev, .. } = event {
+        if ev.duration_ms <= 0 {
+            if ev.position_ms <= 0 {
+                return false;
+            }
+            if db
+                .get_progress(&progress.ott, &progress.content_id)
+                .ok()
+                .flatten()
+                .is_some_and(|existing| existing.completed)
+            {
+                return false;
+            }
+        }
+    }
+
     let source = Arc::new(CachedEpisodeSource::new(Arc::clone(client), Arc::clone(db)));
     match save_progress_and_spawn_up_next(
         Arc::clone(db),
@@ -535,6 +551,46 @@ mod tests {
         let after_end = db.get_progress("nf", "ep-1").unwrap().expect("ended row");
         assert!(after_end.completed);
         assert_eq!(after_end.position_ms, 1_800_000);
+
+        // Subsequent Closed with duration_ms == 0 (e.g. AVPlayer teardown after end) must not
+        // overwrite the completed state or wipe Up Next metadata.
+        let closed_zero_dur = PlayerEvent::Closed {
+            context: Some(sample_series_ctx()),
+            event: PlayerClosedEvent {
+                position_ms: 1_800_000,
+                duration_ms: 0,
+            },
+        };
+        assert!(!persist_native_player_event(
+            &db,
+            &client,
+            &recommender,
+            &inflight,
+            &sink,
+            &closed_zero_dur,
+        ));
+        let after_zero_dur_close = db.get_progress("nf", "ep-1").unwrap().expect("still completed");
+        assert!(after_zero_dur_close.completed);
+        assert_eq!(after_zero_dur_close.position_ms, 1_800_000);
+        assert_eq!(after_zero_dur_close.duration_ms, 1_800_000);
+
+        let closed_zero_both = PlayerEvent::Closed {
+            context: Some(sample_series_ctx()),
+            event: PlayerClosedEvent {
+                position_ms: 0,
+                duration_ms: 0,
+            },
+        };
+        assert!(!persist_native_player_event(
+            &db,
+            &client,
+            &recommender,
+            &inflight,
+            &sink,
+            &closed_zero_both,
+        ));
+        let after_zero_both_close = db.get_progress("nf", "ep-1").unwrap().expect("still completed");
+        assert!(after_zero_both_close.completed);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -125,16 +125,28 @@ enum MirrorWidgetStore {
   private static let extensionBundleSuffix = ".MirrorWidgets"
 
   /// Resolves the shared App Group container for both standard Xcode signing and
-  /// AltStore / SideStore sideload re-signing (where the main app and extension share
-  /// a Team-ID-suffixed bundle identifier such as `com.netmirror.ios.TEAM.MirrorWidgets`).
+  /// AltStore / SideStore sideload re-signing (via `ALTAppGroups` or a Team-ID-suffixed
+  /// bundle identifier such as `com.netmirror.ios.TEAM.MirrorWidgets` or
+  /// `com.netmirror.ios.MirrorWidgets.TEAM`).
   static func resolveAppGroupContainerURL() -> URL? {
     var candidates: [String] = []
+
+    if let altGroups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] {
+      for raw in altGroups {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && !trimmed.contains("$(") {
+          candidates.append(trimmed)
+        }
+      }
+    }
 
     if let bundleId = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
        !bundleId.isEmpty {
       let mainBundleId: String
       if bundleId.hasSuffix(extensionBundleSuffix) {
         mainBundleId = String(bundleId.dropLast(extensionBundleSuffix.count))
+      } else if bundleId.contains("\(extensionBundleSuffix).") {
+        mainBundleId = bundleId.replacingOccurrences(of: "\(extensionBundleSuffix).", with: ".")
       } else if let lastDot = bundleId.lastIndex(of: ".") {
         mainBundleId = String(bundleId[..<lastDot])
       } else {
@@ -258,6 +270,15 @@ enum MirrorTheme {
     default: return "Mirror"
     }
   }
+
+  static func ottShortCode(_ ott: String) -> String {
+    switch ott.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "nf": return "NF"
+    case "pv": return "PV"
+    case "hs": return "HS"
+    default: return "MR"
+    }
+  }
 }
 
 extension Color {
@@ -269,7 +290,48 @@ extension Color {
   }
 }
 
-// MARK: - iOS 15+ / iOS 17+ Widget Compatibility Helpers
+// MARK: - iOS 15+ / iOS 16+ / iOS 17+ / iOS 18+ Widget Compatibility Helpers
+
+struct MirrorRenderingModeReader<Content: View>: View {
+  let content: (Bool) -> Content
+
+  init(@ViewBuilder content: @escaping (_ isAccented: Bool) -> Content) {
+    self.content = content
+  }
+
+  var body: some View {
+    if #available(iOS 16.0, *) {
+      MirrorRenderingModeReaderIOS16(content: content)
+    } else {
+      content(false)
+    }
+  }
+}
+
+@available(iOS 16.0, *)
+private struct MirrorRenderingModeReaderIOS16<Content: View>: View {
+  @Environment(\.widgetRenderingMode) private var renderingMode
+  let content: (Bool) -> Content
+
+  var body: some View {
+    content(renderingMode == .accented)
+  }
+}
+
+extension Image {
+  @ViewBuilder
+  func mirrorAccentedDesaturated() -> some View {
+    #if compiler(>=6.0)
+    if #available(iOS 18.0, *) {
+      self.widgetAccentedRenderingMode(.desaturated)
+    } else {
+      self
+    }
+    #else
+    self
+    #endif
+  }
+}
 
 extension View {
   @ViewBuilder
@@ -326,8 +388,8 @@ struct MirrorOttPill: View {
       Circle()
         .fill(MirrorTheme.ottColor(ott))
         .frame(width: 6, height: 6)
-      Text(MirrorTheme.ottName(ott))
-        .font(.system(size: compact ? 9 : 10, weight: .semibold))
+      Text(compact ? MirrorTheme.ottShortCode(ott) : MirrorTheme.ottName(ott))
+        .font(.system(size: compact ? 9.5 : 10, weight: .semibold))
         .foregroundColor(MirrorTheme.inkPrimary.opacity(0.92))
         .lineLimit(1)
     }
@@ -339,20 +401,25 @@ struct MirrorOttPill: View {
         .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
     )
     .clipShape(Capsule())
+    .accessibilityLabel(MirrorTheme.ottName(ott))
   }
 }
 
 struct MirrorOfflineBadge: View {
+  var iconOnly: Bool = false
+
   var body: some View {
     HStack(spacing: 3) {
       Image(systemName: "arrow.down.circle.fill")
-        .font(.system(size: 9, weight: .semibold))
-      Text("Offline")
-        .font(.system(size: 9, weight: .semibold))
-        .lineLimit(1)
+        .font(.system(size: iconOnly ? 10 : 9, weight: .semibold))
+      if !iconOnly {
+        Text("Offline")
+          .font(.system(size: 9, weight: .semibold))
+          .lineLimit(1)
+      }
     }
     .foregroundColor(MirrorTheme.inkPrimary)
-    .padding(.horizontal, 6)
+    .padding(.horizontal, iconOnly ? 5 : 6)
     .padding(.vertical, 3)
     .background(MirrorTheme.surfaceElevated.opacity(0.88))
     .overlay(
@@ -360,5 +427,6 @@ struct MirrorOfflineBadge: View {
         .stroke(Color.white.opacity(0.14), lineWidth: 0.5)
     )
     .clipShape(Capsule())
+    .accessibilityLabel("Available offline")
   }
 }

@@ -83,7 +83,7 @@ client_paths() {
       echo "android-app/app-tv android-app/core-data android-app/core-player android-app/core-cast android-app/build.gradle.kts android-app/settings.gradle.kts android-app/gradle"
       ;;
     ios)
-      echo "ios crates packages scripts/ios-build.sh Cargo.toml Cargo.lock package.json pnpm-workspace.yaml pnpm-lock.yaml"
+      echo "ios crates packages scripts/ios-build.sh scripts/ios-configure-widgets.py scripts/test_ios_configure_widgets.py Cargo.toml Cargo.lock package.json pnpm-workspace.yaml pnpm-lock.yaml"
       ;;
   esac
 }

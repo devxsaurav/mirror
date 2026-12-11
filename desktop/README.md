@@ -17,7 +17,7 @@ Cross-platform (**Linux, Windows & macOS**) Rust + Tauri v2 desktop streaming cl
 - **Offline Downloads:** Background HLS-to-MP4 remux queue via `ffmpeg`, playable offline through the local Range-capable HTTP server.
 - **Smart Recommendations:** Keyless, genre-strict recommendations (Cinemeta + Wikipedia + Wikidata + optional local static embeddings) with an inline `Default | Refine` tuner on title pages.
 - **OS Media Controls:** Linux MPRIS D-Bus, Windows SMTC, and macOS Now Playing / Media Keys integration via `souvlaki`.
-- **GitHub Releases Auto-Updater:** Checks [GitHub Releases](https://github.com/devxsaurav/mirror/releases) for new versions, downloads and installs in-place (Linux tarball/AppImage, Windows NSIS, macOS `.app.tar.gz`), and lets you disable automatic checks anytime in **Settings → Updates**.
+- **GitHub Releases Auto-Updater:** Checks the `updates.json` manifest (with SHA-256 digest verification) and [GitHub Releases](https://github.com/devxsaurav/mirror/releases) for new versions, downloads and installs in-place (Linux tarball/AppImage, Windows NSIS, macOS `.app.tar.gz`), and lets you disable automatic checks anytime in **Settings → Updates**.
 - **Rich Metadata:** Native ratings, genres, and cast out of the box, plus optional BYOK TMDB enrichment (cast photos, taglines, trailers).
 
 > **Third-Party API Notice:** This directory contains only the UI frontend and Rust desktop client. All catalog and media APIs are third-party services outside our control; we are not responsible for their availability or content.
@@ -51,33 +51,37 @@ Mirror distributes a **Universal** (Apple Silicon + Intel) `.dmg` targeting **ma
 
 ### Run locally
 
+Run all workspace commands from the **repository root**:
+
 ```bash
-pnpm install --config.strict-dep-builds=false
-pnpm tauri dev
+pnpm install
+pnpm --filter net-mirror-rust tauri dev
 ```
 
 ### Build release binary / installer
 
 ```bash
-pnpm tauri build
+pnpm --filter net-mirror-rust tauri build
 ```
 
 For a universal macOS DMG & `.app` bundle (Apple Silicon + Intel):
 
 ```bash
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-pnpm tauri build --target universal-apple-darwin
+pnpm --filter net-mirror-rust tauri build --target universal-apple-darwin
 ```
 
 For a self-contained Windows installer with bundled static `ffmpeg.exe`:
 
 ```powershell
-pnpm tauri:build:win
+pnpm --filter net-mirror-rust tauri:build:win
 ```
 
 ### Run tests & type-check
 
 ```bash
-pnpm build
-cargo test --manifest-path src-tauri/Cargo.toml
+pnpm -r typecheck
+pnpm -r test
+pnpm --filter net-mirror-rust build
+cargo test --workspace
 ```

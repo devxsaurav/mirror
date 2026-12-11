@@ -4,17 +4,27 @@ import {
   ExternalLink,
   FolderOpen,
   Loader2,
+  RefreshCw,
   RotateCw,
   X,
 } from "lucide-react";
 import { formatBytes } from "@mirror/client";
 import type { InstalledUpdate, UpdateDownloadProgress, UpdateInfo } from "../types";
 
+export function getManualUpdateOpenLabel(filePath?: string | null): string {
+  const lower = (filePath ?? "").toLowerCase();
+  if (lower.endsWith(".dmg")) return "Open disk image";
+  if (lower.endsWith(".exe") || lower.endsWith(".msi")) return "Open installer";
+  return "Open package";
+}
+
 export interface UpdateBannersProps {
   updateInfo: UpdateInfo | null;
   updateProgress: UpdateDownloadProgress | null;
   installedUpdate: InstalledUpdate | null;
   restartingForUpdate: boolean;
+  updateError?: string | null;
+  isMac?: boolean;
   updateBannerDismissed: boolean;
   restartPromptDismissed: boolean;
   activePlayback: boolean;
@@ -22,6 +32,7 @@ export interface UpdateBannersProps {
   onDismissBanner: () => void;
   onDownloadUpdate: () => void;
   onOpenUpdate: (openFolder?: boolean) => void;
+  onOpenExternalUrl: (url: string) => void;
   onRestartForUpdate: () => void;
   onRestartLater: () => void;
 }
@@ -31,6 +42,8 @@ export function UpdateBanners({
   updateProgress,
   installedUpdate,
   restartingForUpdate,
+  updateError = null,
+  isMac = false,
   updateBannerDismissed,
   restartPromptDismissed,
   activePlayback,
@@ -38,6 +51,7 @@ export function UpdateBanners({
   onDismissBanner,
   onDownloadUpdate,
   onOpenUpdate,
+  onOpenExternalUrl,
   onRestartForUpdate,
   onRestartLater,
 }: UpdateBannersProps) {
@@ -62,7 +76,13 @@ export function UpdateBanners({
                       ? `Downloading Mirror v${updateInfo.latestVersion}…`
                       : `Mirror v${updateInfo.latestVersion} available`}
                 </div>
-                <div className="font-mono-num text-[11px] text-[#8a8a98] truncate mt-0.5">
+                <div
+                  className={`font-mono-num text-[11px] text-[#8a8a98] mt-0.5 ${
+                    installedUpdate
+                      ? "line-clamp-3 leading-relaxed break-words"
+                      : "truncate"
+                  }`}
+                >
                   {updateProgress?.stage === "installing"
                     ? "Unpacking and staging in the background"
                     : installedUpdate
@@ -79,12 +99,21 @@ export function UpdateBanners({
                   type="button"
                   aria-label="Dismiss update notice"
                   onClick={onDismissBanner}
-                  className="p-1 rounded-md text-[#787886] hover:text-[#f4f4f6] hover:bg-white/[0.06] cursor-pointer"
+                  className="p-1 rounded-md text-[#858593] hover:text-[#f4f4f6] hover:bg-white/[0.06] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
+
+            {updateError && (
+              <p
+                role="alert"
+                className="text-[11.5px] leading-relaxed text-rose-200 bg-rose-500/10 border border-rose-400/20 rounded-lg px-2.5 py-2 break-words"
+              >
+                {updateError}
+              </p>
+            )}
 
             {updateProgress && (
               <div className="space-y-1.5">
@@ -119,16 +148,16 @@ export function UpdateBanners({
               </div>
             )}
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {installedUpdate && !installedUpdate.needsRestart ? (
                 <>
                   <button
                     type="button"
                     onClick={() => onOpenUpdate(false)}
-                    className="btn-press flex-1 h-8.5 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="btn-press flex-1 min-w-[140px] h-8.5 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Open package</span>
+                    <Download className="h-3.5 w-3.5 shrink-0" />
+                    <span>{getManualUpdateOpenLabel(installedUpdate.filePath)}</span>
                   </button>
                   <button
                     type="button"
@@ -139,6 +168,19 @@ export function UpdateBanners({
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
                   </button>
+                  {updateInfo.assetUrl && (
+                    <button
+                      type="button"
+                      disabled={updateProgress !== null}
+                      onClick={onDownloadUpdate}
+                      className="btn-press h-8.5 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#d4d4dc] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      title="Re-download update file"
+                      aria-label="Re-download update"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Re-download</span>
+                    </button>
+                  )}
                 </>
               ) : updateInfo.assetUrl ? (
                 <button
@@ -167,6 +209,10 @@ export function UpdateBanners({
                 href={updateInfo.releaseUrl}
                 target="_blank"
                 rel="noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenExternalUrl(updateInfo.releaseUrl);
+                }}
                 className="btn-press h-8.5 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#d4d4dc] text-[12px] font-medium inline-flex items-center gap-1"
                 title="View release notes on GitHub"
               >
@@ -179,7 +225,7 @@ export function UpdateBanners({
 
       {installedUpdate?.needsRestart && !restartPromptDismissed && (
         <div
-          role="dialog"
+          role="region"
           aria-label="Update ready to restart"
           className={`fixed right-5 z-40 w-[370px] rounded-xl surface-popover border-emerald-400/25 p-4 space-y-3 ${
             showCastMiniBar ? "bottom-20" : "bottom-5"
@@ -195,11 +241,21 @@ export function UpdateBanners({
               </div>
               <p className="text-[12px] text-[#9b9ba8] leading-relaxed mt-0.5">
                 {installedUpdate.mode === "installed"
-                  ? "Installed in the background. Restart now to switch to the new version, or choose Later to keep watching."
+                  ? isMac
+                    ? "Installed in the background. Restart now to switch, or press ⌘Q to quit and reopen later (closing the window only hides Mirror in the Dock)."
+                    : "Installed in the background. Restart now to switch to the new version, or choose Later to keep watching."
                   : "Downloaded and ready to install silently. Restart now to update, or choose Later to apply when you close Mirror."}
               </p>
             </div>
           </div>
+          {updateError && (
+            <p
+              role="alert"
+              className="text-[11.5px] leading-relaxed text-rose-200 bg-rose-500/10 border border-rose-400/20 rounded-lg px-2.5 py-2 break-words"
+            >
+              {updateError}
+            </p>
+          )}
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"

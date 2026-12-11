@@ -39,7 +39,7 @@ export const MediaImage = memo(function MediaImage({
       <div className="w-full h-full bg-[#131318] flex flex-col items-center justify-center gap-1.5 p-3 text-center">
         <Film className="h-4 w-4 text-white/15" />
         {fallbackLabel && (
-          <span className="text-[11px] font-medium text-white/35 line-clamp-2">
+          <span className="text-[11px] font-medium text-[#838391] line-clamp-2">
             {fallbackLabel}
           </span>
         )}

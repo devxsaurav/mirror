@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { OtpModalContent } from "@mirror/ui";
 import { api } from "../api";
 import type { TokenStatus } from "../types";
@@ -15,6 +15,7 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   const loadImage = async () => {
     setLoadingImg(true);
@@ -38,10 +39,55 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
 
   useEffect(() => {
     if (!open) return;
+    const prevFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const frame = requestAnimationFrame(() => {
+      const container = dialogRef.current;
+      if (!container) return;
+      if (!container.contains(document.activeElement)) {
+        const firstFocusable = container.querySelector<HTMLElement>(
+          'input:not(:disabled), button:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+        );
+        (firstFocusable ?? container).focus();
+      }
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      prevFocus?.focus?.();
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'input:not(:disabled), button:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogRef.current.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || !dialogRef.current.contains(active) || active === first) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || !dialogRef.current.contains(active) || active === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -71,10 +117,12 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="otp-modal-title"
-        className="animate-modal w-full max-w-[420px]"
+        className="animate-modal w-full max-w-[420px] outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <OtpModalContent

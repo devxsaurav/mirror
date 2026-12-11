@@ -1,6 +1,6 @@
 # Building & Packaging
 
-This guide covers local development, testing, and release builds for both **Mirror Desktop** (`desktop/`) and **Mirror Android** (`android-app/`).
+This guide covers local development, testing, and release builds for **Mirror Desktop** (`desktop/`), **Mirror iOS / iPadOS** (`ios/`), and **Mirror Android** (`android-app/`).
 
 ---
 
@@ -159,13 +159,52 @@ cd android-app
 
 ---
 
+## Mirror iOS / iPadOS (`ios/`)
+
+See [`ios/README.md`](../ios/README.md) for full sideloading instructions (AltStore, SideStore, Sideloadly, `altstore-source.json`, and 7-day re-signing notes).
+
+### Prerequisites (macOS Required for Xcode/IPA Builds)
+
+- macOS with Xcode & Command Line Tools
+- `xcodegen` (`brew install xcodegen`), `zip`, `unzip`, and Python 3
+- Rust stable toolchain with iOS targets (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`)
+- Node.js 22+ and `pnpm` v10
+
+### Building & Testing
+
+```bash
+# Install workspace dependencies from repository root
+pnpm install
+
+# Build unsigned release IPA with embedded MirrorWidgets.appex (ios/build/Mirror-unsigned.ipa)
+./scripts/ios-build.sh --release
+
+# Force-clean ios/src-tauri/gen/apple before rebuilding, or tag with a version suffix
+./scripts/ios-build.sh --release --clean --version 0.1.0
+
+# Verify Simulator compilation (aarch64-apple-ios-sim)
+./scripts/ios-build.sh --simulator
+```
+
+Run iOS Rust, TypeScript, and widget XcodeGen unit tests on any host OS:
+
+```bash
+cargo test -p mirror-core --no-default-features
+cargo test -p tauri-plugin-mirror-player -p tauri-plugin-mirror-widgets -p mirror-ios
+python3 -m unittest scripts/test_ios_configure_widgets.py
+pnpm --filter mirror-ios typecheck
+pnpm --filter mirror-ios test
+```
+
+---
+
 ## CI & Automated GitHub Releases
 
 GitHub Actions workflows in [`.github/workflows/`](../.github/workflows/) automatically test, build, and publish releases:
-- [`desktop.yml`](../.github/workflows/desktop.yml) — Workspace Rust & TypeScript checks (`cargo test --workspace`, `pnpm -r typecheck`, `pnpm -r test`), macOS `aarch64-apple-darwin` compilation check, and Linux & Windows Tauri bundles on changes under `desktop/`, `crates/`, or `packages/`
-- [`ios.yml`](../.github/workflows/ios.yml) — Workspace TypeScript checks, `mirror-core --no-default-features` & iOS Rust tests, and `aarch64-apple-ios-sim` Xcode simulator build check on changes under `ios/`, `crates/`, or `packages/`
+- [`desktop.yml`](../.github/workflows/desktop.yml) — Workspace Rust & TypeScript checks (`cargo test --workspace`, `pnpm -r typecheck`, `pnpm -r test`), `.github/scripts` Python manifest tests, macOS `aarch64-apple-darwin` compilation check, and Linux & Windows Tauri bundles on changes under `desktop/`, `crates/`, `packages/`, or `.github/scripts/`
+- [`ios.yml`](../.github/workflows/ios.yml) — Workspace TypeScript checks, `mirror-core --no-default-features` & iOS Rust tests (`tauri-plugin-mirror-player`, `tauri-plugin-mirror-widgets`, `mirror-ios`), widget XcodeGen script tests (`scripts/test_ios_configure_widgets.py`), `aarch64-apple-ios-sim` simulator check, and unsigned test IPA build (`Mirror-unsigned.ipa`) on changes under `ios/`, `crates/`, `packages/`, or iOS build scripts
 - [`android.yml`](../.github/workflows/android.yml) — Gradle unit tests + debug APKs on changes under `android-app/`
-- [`release.yml`](../.github/workflows/release.yml) — Tag-routed release pipeline that builds only the targeted client(s), computes `SHA256SUMS.txt`, publishes the GitHub Release, and updates the per-client `updates.json` manifest on the `releases-meta` branch.
+- [`release.yml`](../.github/workflows/release.yml) — Tag-routed release pipeline that builds only the targeted client(s), computes `SHA256SUMS.txt`, publishes the GitHub Release, and updates the per-client `updates.json` manifest (with SHA-256 digests) and `altstore-source.json` iOS feed on the `releases-meta` branch.
 
 ### Independent Per-Client Releases
 
@@ -179,7 +218,7 @@ Clients version and release independently using scoped Git tags (LAN casting neg
 | `ios-vX.Y.Z` | iOS / iPadOS (`ios/`, unsigned `.ipa`) | No (`make_latest: false`) |
 | `vX.Y.Z` | All 4 clients (unified release) | Yes (`make_latest: true`) |
 
-Both Desktop and Android/TV auto-updaters read `updates.json` from the `releases-meta` branch first (avoiding GitHub API rate limits and pagination) and fall back to filtering GitHub Releases by their own tag namespace.
+Desktop, Android/TV, and iOS auto-updaters read `updates.json` (with SHA-256 asset digests) from the `releases-meta` branch first (avoiding GitHub API rate limits and pagination) and fall back to filtering GitHub Releases by their own tag namespace; iOS also publishes an AltStore 2.0 / SideStore `altstore-source.json` feed on `releases-meta`.
 
 ### Publishing a New Release
 
@@ -195,9 +234,10 @@ Both Desktop and Android/TV auto-updaters read `updates.json` from the `releases
    # Bump only Android TV and create tag tv-vX.Y.Z
    ./scripts/release.sh tv patch
 
-   # Or release Desktop / Android Mobile / all clients
+   # Or release Desktop / Android Mobile / iOS / all clients
    ./scripts/release.sh desktop 0.3.4
    ./scripts/release.sh android patch
+   ./scripts/release.sh ios patch
    ./scripts/release.sh all 0.3.3
    ```
 3. Push the commit and tag (or pass `--push` to `scripts/release.sh`):

@@ -7,6 +7,8 @@ use serde::Serialize;
 use tauri::ipc::{Channel as IpcChannel, InvokeResponseBody};
 use tauri::plugin::{PluginApi, PluginHandle};
 use tauri::{AppHandle, Runtime};
+#[cfg(target_os = "ios")]
+use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 use crate::models::*;
 #[cfg(target_os = "ios")]
@@ -31,12 +33,27 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
     let handle = api.register_ios_plugin(init_plugin_mirror_player)?;
     let active_context: Arc<Mutex<Option<PlaybackProgressContext>>> = Arc::new(Mutex::new(None));
     let event_handler: Arc<Mutex<Option<PlayerEventHandler>>> = Arc::new(Mutex::new(None));
+    let (event_tx, mut event_rx) = unbounded_channel::<PlayerEvent>();
+
+    // Drain native AVPlayer events on a single ordered Tokio task so:
+    // 1. iOS main-thread `IpcChannel` callbacks stay non-blocking and never re-enter FFI.
+    // 2. Registered handlers run inside Tauri's Tokio runtime (so `tokio::spawn` works).
+    // 3. Persistence in `event_handler` always completes before `mirror-player-*` is emitted to JS.
+    let worker_app = app.clone();
+    let worker_handler = Arc::clone(&event_handler);
+    let worker_context = Arc::clone(&active_context);
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = event_rx.recv().await {
+            emit_and_notify(&worker_app, &worker_handler, &worker_context, event);
+        }
+    });
 
     let player = MirrorPlayer {
         app: app.clone(),
         handle,
         active_context,
         event_handler,
+        event_tx,
     };
 
     player.register_native_listeners()?;
@@ -53,11 +70,13 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 
 /// Mobile (iOS) native AVPlayer bridge.
 pub struct MirrorPlayer<R: Runtime> {
-    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    #[allow(dead_code)]
     app: AppHandle<R>,
     handle: PluginHandle<R>,
     active_context: Arc<Mutex<Option<PlaybackProgressContext>>>,
     event_handler: Arc<Mutex<Option<PlayerEventHandler>>>,
+    #[cfg(target_os = "ios")]
+    event_tx: UnboundedSender<PlayerEvent>,
 }
 
 impl<R: Runtime> MirrorPlayer<R> {
@@ -76,12 +95,41 @@ impl<R: Runtime> MirrorPlayer<R> {
             return Err(Error::InvalidRequest("stream URL must not be empty".into()));
         }
         let native_args = NativeOpenArgs::from(&req);
+        let context = req.context;
         if let Ok(mut guard) = self.active_context.lock() {
-            *guard = req.context;
+            *guard = context.clone();
         }
         if let Err(err) = self.handle.run_mobile_plugin::<()>("open", native_args) {
             if let Ok(mut guard) = self.active_context.lock() {
-                *guard = None;
+                if *guard == context {
+                    *guard = None;
+                }
+            }
+            return Err(err.into());
+        }
+        Ok(())
+    }
+
+    pub async fn open_async(&self, req: OpenPlayerRequest) -> Result<()> {
+        if req.url.trim().is_empty() {
+            return Err(Error::InvalidRequest("stream URL must not be empty".into()));
+        }
+        let native_args = NativeOpenArgs::from(&req);
+        let context = req.context;
+        {
+            if let Ok(mut guard) = self.active_context.lock() {
+                *guard = context.clone();
+            }
+        }
+        if let Err(err) = self
+            .handle
+            .run_mobile_plugin_async::<()>("open", native_args)
+            .await
+        {
+            if let Ok(mut guard) = self.active_context.lock() {
+                if *guard == context {
+                    *guard = None;
+                }
             }
             return Err(err.into());
         }
@@ -89,9 +137,23 @@ impl<R: Runtime> MirrorPlayer<R> {
     }
 
     pub fn close(&self) -> Result<()> {
+        let prev_context = self.active_context();
         self.handle.run_mobile_plugin::<()>("close", ())?;
         if let Ok(mut guard) = self.active_context.lock() {
-            *guard = None;
+            if *guard == prev_context {
+                *guard = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn close_async(&self) -> Result<()> {
+        let prev_context = self.active_context();
+        self.handle.run_mobile_plugin_async::<()>("close", ()).await?;
+        if let Ok(mut guard) = self.active_context.lock() {
+            if *guard == prev_context {
+                *guard = None;
+            }
         }
         Ok(())
     }
@@ -106,16 +168,15 @@ impl<R: Runtime> MirrorPlayer<R> {
 
     #[cfg(target_os = "ios")]
     fn register_listener(&self, event_name: &'static str) -> Result<()> {
-        let app = self.app.clone();
         let active_context = Arc::clone(&self.active_context);
-        let event_handler = Arc::clone(&self.event_handler);
+        let event_tx = self.event_tx.clone();
 
         let channel = IpcChannel::new(move |body| {
             if let InvokeResponseBody::Json(raw) = body {
                 if let Some(event) =
                     parse_native_event_with_context(event_name, &raw, &active_context)
                 {
-                    emit_and_notify(&app, &event_handler, &active_context, event);
+                    let _ = event_tx.send(event);
                 }
             }
             Ok(())

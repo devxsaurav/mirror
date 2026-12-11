@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Cast, Check, Copy, Download, ExternalLink, FolderOpen, KeyRound, Loader2, RefreshCw, RotateCw, Terminal, Trash2 } from "lucide-react";
 import { DEFAULT_API_CONFIG, normalizeApiConfig } from "@mirror/client";
 import { api, formatBytes } from "../api";
@@ -18,6 +18,7 @@ import type {
 } from "../types";
 import { Select, SelectOption } from "./Select";
 import { MirrorLogo } from "./MirrorLogo";
+import { getManualUpdateOpenLabel } from "./UpdateBanners";
 
 interface SettingsViewProps {
   currentVersion: string;
@@ -39,13 +40,15 @@ interface SettingsViewProps {
   activeTv: SavedTvDevice | null;
   tvReachable: boolean;
   savedTvCount: number;
+  isMac?: boolean;
+  isWindowFullscreen?: boolean;
   onOpenTvRemote: () => void;
   onCheckUpdates: () => void;
   onDownloadUpdate: () => void;
   onRestartForUpdate: () => void;
   onOpenUpdate: (openFolder?: boolean) => void;
   onRecheckDeps: () => void;
-  onInstallFfmpeg: () => void;
+  onInstallFfmpeg: () => Promise<void> | void;
   onInstallMpv: () => void;
   onChangeZoom: (next: number) => void;
   onOpenOtp: () => void;
@@ -86,36 +89,39 @@ const SUB_LANG_OPTIONS: SelectOption[] = [
 const IS_MAC =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
-const MOD = IS_MAC ? "⌘" : "Ctrl ";
-
-const SHORTCUTS: [string, string][] = [
-  [`${MOD}K / /`, "Quick search"],
-  [`${MOD}T`, "TV Remote / Cast"],
-  [`${MOD}B`, "Toggle sidebar"],
-  [`${MOD},`, "Settings"],
-  ...(IS_MAC
-    ? ([
-        ["⌘W", "Hide window"],
-        ["⌘Q", "Quit Mirror"],
-        ["⌃⌘F", "Enter Full Screen"],
-      ] as [string, string][])
-    : []),
-  [`${MOD}+ / -`, "Zoom in / out"],
-  [`${MOD}0`, "Reset zoom"],
-  ["1 / 2 / 3", "Switch OTT platform"],
-  ["Space / K", "Play or pause (local & TV)"],
-  ["← / →", "Seek ±10s (local & TV)"],
-  ["J / L", "Seek ±15s (silent)"],
-  ["0 – 9", "Jump 0% – 90%"],
-  [", / .", "Frame step (paused)"],
-  ["↑ / ↓", "Volume ±5%"],
-  ["M", "Mute / unmute"],
-  ["F", "Fullscreen"],
-  ["P", IS_MAC ? "Picture-in-Picture / Mini-player" : "Mini-player"],
-  ["C", "Toggle subtitles"],
-  ["S", "Skip intro"],
-  ["Shift + N", "Next episode"],
-];
+function buildShortcuts(isMac: boolean): [string, string][] {
+  const mod = isMac ? "⌘" : "Ctrl ";
+  return [
+    [`${mod}K / /`, "Quick search"],
+    [`${mod}T`, "TV Remote / Cast"],
+    [`${mod}B`, "Toggle sidebar"],
+    [`${mod},`, "Settings"],
+    ...(isMac
+      ? ([
+          ["⌘W", "Hide window"],
+          ["⌘Q", "Quit Mirror"],
+          ["⌃⌘F", "Enter Full Screen"],
+        ] as [string, string][])
+      : []),
+    [`${mod}+ / -`, "Zoom in / out"],
+    [`${mod}0`, "Reset zoom"],
+    ["1 / 2 / 3", "Switch OTT platform"],
+    ["Space / K", "Play or pause (local & TV)"],
+    ["← / →", "Seek ±10s (local & TV)"],
+    ["J / L", "Seek ±15s"],
+    ["0 – 9", "Jump 0% – 90%"],
+    [", / .", "Frame step (paused)"],
+    ["↑ / ↓", "Volume ±5%"],
+    ["M", "Mute / unmute"],
+    ["F", "Fullscreen"],
+    ["P", isMac ? "Picture-in-Picture / Mini-player" : "Mini-player"],
+    ["C", "Toggle subtitles"],
+    ["[ / ]", "Playback speed"],
+    ["S", "Skip intro"],
+    ["Shift + N", "Next episode"],
+    ["Esc", "Close / Exit player"],
+  ];
+}
 
 export function SettingsView({
   currentVersion,
@@ -137,6 +143,8 @@ export function SettingsView({
   activeTv,
   tvReachable,
   savedTvCount,
+  isMac: isMacProp,
+  isWindowFullscreen = false,
   onOpenTvRemote,
   onCheckUpdates,
   onDownloadUpdate,
@@ -161,9 +169,39 @@ export function SettingsView({
   const [tasteStats, setTasteStats] = useState<TasteStats | null>(null);
   const [modelStatus, setModelStatus] = useState<SemanticModelStatus | null>(null);
   const [downloadingModel, setDownloadingModel] = useState(false);
+  const [confirmClearTaste, setConfirmClearTaste] = useState(false);
+  const [launchingTerminal, setLaunchingTerminal] = useState(false);
+  const terminalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copiedBrewCmd, setCopiedBrewCmd] = useState(false);
   const copiedBrewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isMac = dependencies?.platform === "macos" || (!dependencies && IS_MAC);
+  const isMac =
+    isMacProp ?? (dependencies?.platform === "macos" || (!dependencies && IS_MAC));
+  const shortcuts = buildShortcuts(isMac);
+
+  const normalizedSavedApi = normalizeApiConfig(settings.apiConfig);
+  const normalizedDraftApi = normalizeApiConfig(apiDraft);
+  const pathsDirty =
+    tmdbInput.trim() !== settings.tmdbApiKey.trim() ||
+    (dlDirInput.trim() || settings.downloadDir) !== settings.downloadDir;
+  const apiDirty =
+    normalizedDraftApi.baseUrl !== normalizedSavedApi.baseUrl ||
+    normalizedDraftApi.streamReferer !== normalizedSavedApi.streamReferer ||
+    normalizedDraftApi.requestedWith !== normalizedSavedApi.requestedWith ||
+    normalizedDraftApi.userAgent !== normalizedSavedApi.userAgent;
+
+  const handleRunFfmpegInTerminal = async () => {
+    if (launchingTerminal) return;
+    setLaunchingTerminal(true);
+    try {
+      await onInstallFfmpeg();
+    } finally {
+      if (terminalTimerRef.current) clearTimeout(terminalTimerRef.current);
+      terminalTimerRef.current = setTimeout(() => {
+        terminalTimerRef.current = null;
+        setLaunchingTerminal(false);
+      }, 900);
+    }
+  };
 
   const handleCopyBrewFfmpeg = async () => {
     const cmd = "brew install ffmpeg";
@@ -201,6 +239,7 @@ export function SettingsView({
     return () => {
       if (subSaveTimerRef.current) clearTimeout(subSaveTimerRef.current);
       if (copiedBrewTimerRef.current) clearTimeout(copiedBrewTimerRef.current);
+      if (terminalTimerRef.current) clearTimeout(terminalTimerRef.current);
     };
   }, []);
 
@@ -213,6 +252,7 @@ export function SettingsView({
   }, [settings.smartRecommendations]);
 
   const handleClearTaste = async () => {
+    setConfirmClearTaste(false);
     try {
       const next = await api.clearTasteHistory();
       setTasteStats(next);
@@ -271,25 +311,26 @@ export function SettingsView({
   };
 
   return (
-    <div className="h-full overflow-y-auto px-8 py-6">
-      <div className="w-full space-y-7 pb-16">
-        <div
-          data-tauri-drag-region={isMac ? true : undefined}
-          className="flex items-center justify-between border-b border-white/[0.065] pb-4"
-        >
-          <div className="flex items-center gap-3">
-            <h1 className="font-display text-[22px] font-semibold text-[#f4f4f6]">
-              Settings
-            </h1>
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] font-mono-num text-[11px] text-[#8a8a98]">
-              <MirrorLogo size={14} />
-              <span>Mirror v{currentVersion}</span>
-            </span>
-          </div>
-          <span className="font-mono-num text-[12px] text-[#858593]">
-            Zoom {Math.round(zoom * 100)}%
+    <div className="h-full overflow-y-auto">
+      <div
+        data-tauri-drag-region={isMac && !isWindowFullscreen ? true : undefined}
+        className="sticky top-0 z-20 bg-[#08080a]/92 backdrop-blur-md border-b border-white/[0.065] px-8 pt-6 pb-4 flex items-center justify-between gap-4"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <h1 className="font-display text-[22px] font-semibold text-[#f4f4f6]">
+            Settings
+          </h1>
+          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] font-mono-num text-[11px] text-[#8a8a98] shrink-0">
+            <MirrorLogo size={14} />
+            <span>Mirror v{currentVersion}</span>
           </span>
         </div>
+        <span className="font-mono-num tabular-nums text-[12px] text-[#858593] shrink-0">
+          Zoom {Math.round(zoom * 100)}%
+        </span>
+      </div>
+
+      <div className="w-full px-8 pt-6 space-y-7 pb-16">
 
         {/* Full-width balanced 2-column primary settings */}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
@@ -371,6 +412,7 @@ export function SettingsView({
                     <button
                       type="button"
                       onClick={() => onChangeZoom(zoom - 0.1)}
+                      aria-label="Zoom out"
                       className="btn-press h-7 w-7 rounded-md bg-white/[0.06] hover:bg-white/[0.12] font-mono-num text-[13px] text-[#f4f4f6] cursor-pointer"
                     >
                       −
@@ -378,13 +420,15 @@ export function SettingsView({
                     <button
                       type="button"
                       onClick={() => onChangeZoom(1)}
-                      className="btn-press h-7 px-2.5 rounded-md bg-white/[0.04] hover:bg-white/[0.1] font-mono-num text-[12px] text-[#d4d4dc] min-w-[54px] cursor-pointer"
+                      aria-label={`Reset zoom (current ${Math.round(zoom * 100)}%)`}
+                      className="btn-press h-7 px-2.5 rounded-md bg-white/[0.04] hover:bg-white/[0.1] font-mono-num tabular-nums text-[12px] text-[#d4d4dc] min-w-[54px] cursor-pointer"
                     >
                       {Math.round(zoom * 100)}%
                     </button>
                     <button
                       type="button"
                       onClick={() => onChangeZoom(zoom + 0.1)}
+                      aria-label="Zoom in"
                       className="btn-press h-7 w-7 rounded-md bg-white/[0.06] hover:bg-white/[0.12] font-mono-num text-[13px] text-[#f4f4f6] cursor-pointer"
                     >
                       +
@@ -466,14 +510,33 @@ export function SettingsView({
                             : "Stored locally only"}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleClearTaste}
-                        className="btn-press h-8.5 px-3.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-[12.5px] font-medium text-rose-200 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>Clear history</span>
-                      </button>
+                      {confirmClearTaste ? (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearTaste(false)}
+                            className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-[#d4d4dc] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleClearTaste}
+                            className="btn-press h-8 px-3 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/40 text-[12px] font-semibold text-rose-100 cursor-pointer"
+                          >
+                            Confirm clear
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearTaste(true)}
+                          className="btn-press h-8.5 px-3.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-[12.5px] font-medium text-rose-200 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Clear history</span>
+                        </button>
+                      )}
                     </div>
                   </>
                 )}
@@ -527,8 +590,13 @@ export function SettingsView({
                 <div className="flex justify-end">
                   <button
                     type="button"
+                    disabled={!pathsDirty}
                     onClick={handleSavePaths}
-                    className="btn-press h-8.5 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12.5px] font-semibold cursor-pointer"
+                    className={`btn-press h-8.5 px-4 rounded-lg text-[12.5px] font-semibold transition-colors ${
+                      pathsDirty
+                        ? "bg-[#f4f4f6] hover:bg-white text-[#08080a] cursor-pointer"
+                        : "bg-white/[0.06] text-[#858593] cursor-not-allowed"
+                    }`}
                   >
                     Save changes
                   </button>
@@ -786,7 +854,7 @@ export function SettingsView({
                   type="button"
                   disabled={checkingUpdate}
                   onClick={onCheckUpdates}
-                  className="text-[11.5px] text-[#787886] hover:text-[#d4d4dc] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  className="text-[11.5px] text-[#858593] hover:text-[#d4d4dc] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3 w-3 ${checkingUpdate ? "animate-spin" : ""}`} />
                   <span>{checkingUpdate ? "Checking…" : "Check now"}</span>
@@ -809,7 +877,15 @@ export function SettingsView({
                             ? `Mirror v${updateInfo.latestVersion} is available`
                             : `Installed version v${currentVersion}`}
                       </div>
-                      <div className="font-mono-num text-[11.5px] text-[#858593] truncate">
+                      <div
+                        className={`font-mono-num text-[11.5px] mt-0.5 ${
+                          updateError
+                            ? "text-rose-300 leading-relaxed break-words"
+                            : installedUpdate
+                              ? "text-[#858593] leading-relaxed break-words"
+                              : "text-[#858593] truncate"
+                        }`}
+                      >
                         {updateError
                           ? updateError
                           : installedUpdate
@@ -842,7 +918,7 @@ export function SettingsView({
                         <span>{restartingForUpdate ? "Restarting…" : "Restart now"}</span>
                       </button>
                     ) : updateInfo?.updateAvailable ? (
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
                         {installedUpdate && !installedUpdate.needsRestart ? (
                           <>
                             <button
@@ -851,16 +927,29 @@ export function SettingsView({
                               className="btn-press h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                             >
                               <Download className="h-3.5 w-3.5" />
-                              <span>Open package</span>
+                              <span>{getManualUpdateOpenLabel(installedUpdate.filePath)}</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => onOpenUpdate(true)}
                               className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[12px] inline-flex items-center cursor-pointer"
                               title="Open folder"
+                              aria-label="Open update folder"
                             >
                               <FolderOpen className="h-3.5 w-3.5" />
                             </button>
+                            {updateInfo.assetUrl && (
+                              <button
+                                type="button"
+                                disabled={updateProgress !== null}
+                                onClick={onDownloadUpdate}
+                                className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#d4d4dc] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                title="Re-download update file"
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                <span>Re-download</span>
+                              </button>
+                            )}
                           </>
                         ) : updateInfo.assetUrl ? (
                           <button
@@ -889,8 +978,15 @@ export function SettingsView({
                           href={updateInfo.releaseUrl}
                           target="_blank"
                           rel="noreferrer"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            void api
+                              .openExternalUrl(updateInfo.releaseUrl)
+                              .catch((err) => onToast(`Could not open link: ${err}`));
+                          }}
                           className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[12px] inline-flex items-center gap-1"
                           title="Open GitHub Release"
+                          aria-label="Open GitHub Release"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
                         </a>
@@ -951,7 +1047,7 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={onRecheckDeps}
-                  className="text-[11.5px] text-[#787886] hover:text-[#d4d4dc] inline-flex items-center gap-1 cursor-pointer"
+                  className="text-[11.5px] text-[#858593] hover:text-[#d4d4dc] inline-flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className="h-3 w-3" />
                   <span>Recheck</span>
@@ -1053,11 +1149,16 @@ export function SettingsView({
                           {dependencies?.canAutoInstallFfmpeg && (
                             <button
                               type="button"
-                              onClick={onInstallFfmpeg}
-                              className="btn-press h-7 px-2.5 rounded-md bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              disabled={launchingTerminal}
+                              onClick={handleRunFfmpegInTerminal}
+                              className="btn-press h-7 px-2.5 rounded-md bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                             >
-                              <Terminal className="h-3 w-3" />
-                              <span>Run in Terminal</span>
+                              {launchingTerminal ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Terminal className="h-3 w-3" />
+                              )}
+                              <span>{launchingTerminal ? "Opening…" : "Run in Terminal"}</span>
                             </button>
                           )}
                           <button
@@ -1071,18 +1172,6 @@ export function SettingsView({
                               <Copy className="h-3 w-3" />
                             )}
                             <span>{copiedBrewCmd ? "Copied" : "Copy"}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={onRecheckDeps}
-                            className={`btn-press h-7 px-2.5 rounded-md text-[11.5px] inline-flex items-center gap-1 cursor-pointer ${
-                              dependencies?.canAutoInstallFfmpeg
-                                ? "bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] font-medium"
-                                : "bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold"
-                            }`}
-                          >
-                            <RefreshCw className="h-3 w-3" />
-                            <span>Recheck</span>
                           </button>
                         </div>
                       </div>
@@ -1180,7 +1269,7 @@ export function SettingsView({
                   onChange={(e) => setApiDraft((prev) => ({ ...prev, baseUrl: e.target.value }))}
                   placeholder={DEFAULT_API_CONFIG.baseUrl}
                   spellCheck={false}
-                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#6f6f7d] outline-none"
+                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#858593] outline-none"
                 />
               </label>
               <label className="space-y-1 block">
@@ -1193,7 +1282,7 @@ export function SettingsView({
                   }
                   placeholder={DEFAULT_API_CONFIG.streamReferer}
                   spellCheck={false}
-                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#6f6f7d] outline-none"
+                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#858593] outline-none"
                 />
               </label>
               <label className="space-y-1 block">
@@ -1206,7 +1295,7 @@ export function SettingsView({
                   }
                   placeholder={DEFAULT_API_CONFIG.requestedWith}
                   spellCheck={false}
-                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#6f6f7d] outline-none"
+                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#858593] outline-none"
                 />
               </label>
               <label className="space-y-1 block">
@@ -1219,20 +1308,25 @@ export function SettingsView({
                   }
                   placeholder={DEFAULT_API_CONFIG.userAgent}
                   spellCheck={false}
-                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#6f6f7d] outline-none"
+                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#858593] outline-none"
                 />
               </label>
             </div>
             <div className="flex items-center justify-end pt-1">
               <button
                 type="button"
+                disabled={!apiDirty}
                 onClick={() => {
                   const normalized = normalizeApiConfig(apiDraft);
                   setApiDraft(normalized);
                   onUpdateSettings({ ...settings, apiConfig: normalized });
                   onToast("API settings saved");
                 }}
-                className="btn-press h-8.5 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12.5px] font-semibold cursor-pointer"
+                className={`btn-press h-8.5 px-4 rounded-lg text-[12.5px] font-semibold transition-colors ${
+                  apiDirty
+                    ? "bg-[#f4f4f6] hover:bg-white text-[#08080a] cursor-pointer"
+                    : "bg-white/[0.06] text-[#858593] cursor-not-allowed"
+                }`}
               >
                 Save API overrides
               </button>
@@ -1245,11 +1339,11 @@ export function SettingsView({
           <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
             Keyboard Shortcuts
           </h2>
-          <div className="rounded-xl border border-white/[0.07] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-px bg-white/[0.06] overflow-hidden">
-            {SHORTCUTS.map(([keys, desc]) => (
+          <div className="rounded-xl border border-white/[0.07] bg-[#111115] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 overflow-hidden">
+            {shortcuts.map(([keys, desc]) => (
               <div
                 key={keys}
-                className="px-4 py-2.5 bg-[#111115] flex items-center justify-between gap-3"
+                className="px-4 py-2.5 bg-[#111115] border-b border-r border-white/[0.06] -mb-px -mr-px flex items-center justify-between gap-3"
               >
                 <span className="text-[13px] text-[#c8c8d2]">{desc}</span>
                 <kbd className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-white/[0.05] text-[#f4f4f6] shrink-0">
@@ -1261,7 +1355,7 @@ export function SettingsView({
         </section>
 
         <p className="text-[11.5px] text-[#858593]">
-          Mirror is an independent open-source client (UI frontend, Rust desktop app, and Android APK). All catalog and streaming APIs are third-party services outside our control.
+          Mirror is an independent open-source client for macOS, Windows, Linux, Android, and iOS. All catalog and streaming APIs are third-party services outside our control.
         </p>
       </div>
     </div>
@@ -1279,16 +1373,20 @@ function ToggleRow({
   checked: boolean;
   onChange: (next: boolean) => void;
 }) {
+  const labelId = useId();
   return (
     <div className="px-4 py-3.5 flex items-center justify-between gap-4">
       <div>
-        <div className="text-[13.5px] font-medium text-[#f4f4f6]">{label}</div>
+        <div id={labelId} className="text-[13.5px] font-medium text-[#f4f4f6]">
+          {label}
+        </div>
         {note && <div className="text-[11.5px] text-[#858593]">{note}</div>}
       </div>
       <button
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-labelledby={labelId}
         onClick={() => onChange(!checked)}
         className={`relative w-9.5 h-5.5 rounded-full transition-colors duration-150 cursor-pointer shrink-0 ${
           checked ? "bg-[#f4f4f6]" : "bg-white/[0.12]"
