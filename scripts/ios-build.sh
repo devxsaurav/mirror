@@ -80,6 +80,11 @@ export APPLE_DEVELOPMENT_TEAM="${APPLE_DEVELOPMENT_TEAM:-0000000000}"
 
 cd "$ROOT_DIR"
 
+if [ ! -d "$GEN_APPLE_DIR" ]; then
+  echo "==> Generating Xcode project via 'tauri ios init --ci'..."
+  (cd "$IOS_DIR" && pnpm tauri ios init --ci)
+fi
+
 if [ "$MODE" = "simulator" ]; then
   echo "==> Building Mirror iOS for Simulator (aarch64-sim, unsigned)..."
   (cd "$IOS_DIR" && pnpm tauri ios build --ci --debug --target aarch64-sim --no-sign)
