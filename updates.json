@@ -1,46 +1,78 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-11T11:22:17Z",
+  "updatedAt": "2026-12-11T11:42:07Z",
   "clients": {
     "desktop": {
-      "version": "0.3.3",
-      "tag": "v0.3.3",
-      "releaseName": "Mirror v0.3.3",
-      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.3.2...v0.3.3",
-      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.3.3",
-      "publishedAt": "2026-12-05T12:34:11Z",
+      "version": "0.4.0",
+      "tag": "desktop-v0.4.0",
+      "releaseName": "Mirror Desktop v0.4.0",
+      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/ios-v0.1.0...desktop-v0.4.0",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/desktop-v0.4.0",
+      "publishedAt": "2026-12-11T11:41:57Z",
       "assets": [
         {
-          "name": "Mirror-0.3.3-1.x86_64.rpm",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror-0.3.3-1.x86_64.rpm",
-          "size": 8427274
+          "name": "Mirror-0.4.0-1.x86_64.rpm",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.4.0/Mirror-0.4.0-1.x86_64.rpm",
+          "size": 8829034,
+          "sha256": "ee6481674e385d1a0eb7191febb8bb0c7419cc053ad5ba027faf10d96f546b23"
         },
         {
-          "name": "Mirror_0.3.3_amd64.AppImage",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror_0.3.3_amd64.AppImage",
-          "size": 86493688
+          "name": "Mirror_0.4.0_amd64.AppImage",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.4.0/Mirror_0.4.0_amd64.AppImage",
+          "size": 86841848,
+          "sha256": "dba09289bdd305e5e5c038326242cf8cef2d3f443aa9851f42cadd06fe186bf1"
         },
         {
-          "name": "Mirror_0.3.3_amd64.deb",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror_0.3.3_amd64.deb",
-          "size": 8422408
+          "name": "Mirror_0.4.0_amd64.deb",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.4.0/Mirror_0.4.0_amd64.deb",
+          "size": 8822932,
+          "sha256": "a4728bf87767537d634ce57ad3b59519f5dd54b2beb043af725c07a8e1fd25b1"
         },
         {
-          "name": "Mirror_0.3.3_linux_x64.tar.gz",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror_0.3.3_linux_x64.tar.gz",
-          "size": 8105379
+          "name": "Mirror_0.4.0_linux_x64.tar.gz",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.4.0/Mirror_0.4.0_linux_x64.tar.gz",
+          "size": 8497677,
+          "sha256": "fdf1228679990912e3aa6bcd81def2ed584cb16af7a10606d875f1695bbb5e23"
         },
         {
-          "name": "Mirror_0.3.3_x64-setup.exe",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror_0.3.3_x64-setup.exe",
-          "size": 35985958
+          "name": "Mirror_0.4.0_universal.dmg",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.4.0/Mirror_0.4.0_universal.dmg",
+          "size": 15946622,
+          "sha256": "1e1df00d97b68f01879ea5a2dbadd34af1479c80d0c07c2320d0017107105bbc"
         },
         {
-          "name": "Mirror_0.3.3_x64_en-US.msi",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.3.3/Mirror_0.3.3_x64_en-US.msi",
-          "size": 49131520
+          "name": "Mirror_0.4.0_x64-setup.exe",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.4.0/Mirror_0.4.0_x64-setup.exe",
+          "size": 36246243,
+          "sha256": "da6ba35c1cd6b168a18e07be9596af98117d3350d6bbce5749ea8cee4b81b1e9"
+        },
+        {
+          "name": "Mirror_0.4.0_x64_en-US.msi",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.4.0/Mirror_0.4.0_x64_en-US.msi",
+          "size": 49549312,
+          "sha256": "bfa66a830a217a4a91682f55e17b6c03d67061f2dece931bcd4d35e3f2486002"
         }
-      ]
+      ],
+      "platforms": {
+        "darwin-aarch64": {
+          "name": "Mirror_0.4.0_universal.app.tar.gz",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.4.0/Mirror_0.4.0_universal.app.tar.gz",
+          "size": 15849554,
+          "sha256": "64cdedaeeeebd7ef20ad324ba4614cf596e4c166301439d223aa1a323693c4fe"
+        },
+        "darwin-x86_64": {
+          "name": "Mirror_0.4.0_universal.app.tar.gz",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.4.0/Mirror_0.4.0_universal.app.tar.gz",
+          "size": 15849554,
+          "sha256": "64cdedaeeeebd7ef20ad324ba4614cf596e4c166301439d223aa1a323693c4fe"
+        },
+        "darwin-universal": {
+          "name": "Mirror_0.4.0_universal.app.tar.gz",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/desktop-v0.4.0/Mirror_0.4.0_universal.app.tar.gz",
+          "size": 15849554,
+          "sha256": "64cdedaeeeebd7ef20ad324ba4614cf596e4c166301439d223aa1a323693c4fe"
+        }
+      }
     },
     "android": {
       "version": "0.3.4",
