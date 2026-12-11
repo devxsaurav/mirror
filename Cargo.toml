@@ -1,7 +1,9 @@
 [workspace]
 members = [
   "crates/mirror-core",
+  "crates/tauri-plugin-mirror-player",
   "desktop/src-tauri",
+  "ios/src-tauri",
 ]
 resolver = "2"
 

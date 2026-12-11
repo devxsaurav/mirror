@@ -1,0 +1,9 @@
+{
+  "identifier": "default",
+  "description": "Default capabilities for Mirror iOS",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "mirror-player:default"
+  ]
+}

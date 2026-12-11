@@ -8,12 +8,12 @@ usage() {
   cat <<'EOF'
 Usage:
   ./scripts/release.sh status
-  ./scripts/release.sh <desktop|android|tv|all> <patch|minor|major|X.Y.Z> [--dry-run] [--push] [--no-tag]
+  ./scripts/release.sh <desktop|android|tv|ios|all> <patch|minor|major|X.Y.Z> [--dry-run] [--push] [--no-tag]
 
 Commands:
   status
       Show each client's current version, latest matching Git tag, and unreleased commits
-      (accounting for shared android-app/core-* modules).
+      (accounting for shared android-app/core-* modules and Rust/TS shared packages).
 
   <scope> <bump>
       Bump only the selected client's version files, commit the bump, and create the
@@ -21,7 +21,8 @@ Commands:
         desktop -> desktop-vX.Y.Z  (desktop/package.json, desktop/src-tauri/Cargo.toml, Cargo.lock, tauri.conf.json)
         android -> android-vX.Y.Z  (android-app/app/build.gradle.kts)
         tv      -> tv-vX.Y.Z       (android-app/app-tv/build.gradle.kts)
-        all     -> vX.Y.Z          (unified release bumping all three clients)
+        ios     -> ios-vX.Y.Z      (ios/package.json, ios/src-tauri/Cargo.toml, Cargo.lock, tauri.conf.json)
+        all     -> vX.Y.Z          (unified release bumping all clients)
 
 Options:
   --dry-run   Preview version changes, commit message, and tag without modifying files.
@@ -45,6 +46,9 @@ elif client == "android":
 elif client == "tv":
     text = pathlib.Path("android-app/app-tv/build.gradle.kts").read_text(encoding="utf-8")
     m = re.search(r'\?:\s*"([0-9]+\.[0-9]+\.[0-9]+[^"]*)"', text)
+elif client == "ios":
+    text = pathlib.Path("ios/src-tauri/Cargo.toml").read_text(encoding="utf-8")
+    m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
 else:
     sys.exit(f"Unknown client: {client}")
 
@@ -61,6 +65,7 @@ latest_tag_for_client() {
     desktop) pattern="desktop-v* v*" ;;
     android) pattern="android-v* v*" ;;
     tv)      pattern="tv-v* v*" ;;
+    ios)     pattern="ios-v* v*" ;;
   esac
   # shellcheck disable=SC2086
   git tag -l $pattern --sort=-creatordate | head -n 1 || true
@@ -77,11 +82,14 @@ client_paths() {
     tv)
       echo "android-app/app-tv android-app/core-data android-app/core-player android-app/core-cast android-app/build.gradle.kts android-app/settings.gradle.kts android-app/gradle"
       ;;
+    ios)
+      echo "ios crates packages scripts/ios-build.sh Cargo.toml Cargo.lock package.json pnpm-workspace.yaml pnpm-lock.yaml"
+      ;;
   esac
 }
 
 cmd_status() {
-  for client in desktop android tv; do
+  for client in desktop android tv ios; do
     local ver last_tag paths range count
     ver="$(read_client_version "$client")"
     last_tag="$(latest_tag_for_client "$client")"
@@ -196,6 +204,29 @@ if scope in ("tv", "all"):
         r'(\?:\s*")([0-9]+\.[0-9]+\.[0-9]+[^"]*)(")',
         rf'\g<1>{new_ver}\g<3>',
     )
+
+if scope in ("ios", "all"):
+    replace_once(
+        "ios/package.json",
+        r'("version"\s*:\s*")([^"]+)(")',
+        rf'\g<1>{new_ver}\g<3>',
+    )
+    replace_once(
+        "ios/src-tauri/tauri.conf.json",
+        r'("version"\s*:\s*")([^"]+)(")',
+        rf'\g<1>{new_ver}\g<3>',
+    )
+    replace_once(
+        "ios/src-tauri/Cargo.toml",
+        r'(^version\s*=\s*")([^"]+)(")',
+        rf'\g<1>{new_ver}\g<3>',
+        flags=re.MULTILINE,
+    )
+    replace_once(
+        "Cargo.lock",
+        r'(name = "mirror-ios"\nversion = ")([^"]+)(")',
+        rf'\g<1>{new_ver}\g<3>',
+    )
 PY
 }
 
@@ -238,8 +269,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$SCOPE" in
-  desktop|android|tv|all) ;;
-  *) echo "Invalid scope '$SCOPE'. Expected desktop, android, tv, or all." >&2; exit 1 ;;
+  desktop|android|tv|ios|all) ;;
+  *) echo "Invalid scope '$SCOPE'. Expected desktop, android, tv, ios, or all." >&2; exit 1 ;;
 esac
 
 if [ "$DRY_RUN" != "true" ]; then
@@ -253,7 +284,8 @@ if [ "$SCOPE" = "all" ]; then
   V_DESKTOP="$(read_client_version desktop)"
   V_ANDROID="$(read_client_version android)"
   V_TV="$(read_client_version tv)"
-  CURRENT_VER="$(highest_version "$V_DESKTOP" "$V_ANDROID" "$V_TV")"
+  V_IOS="$(read_client_version ios)"
+  CURRENT_VER="$(highest_version "$V_DESKTOP" "$V_ANDROID" "$V_TV" "$V_IOS")"
 else
   CURRENT_VER="$(read_client_version "$SCOPE")"
 fi
@@ -281,6 +313,16 @@ case "$SCOPE" in
     COMMIT_MSG="Bump android tv to v${NEW_VER}"
     FILES=(android-app/app-tv/build.gradle.kts)
     ;;
+  ios)
+    TAG="ios-v${NEW_VER}"
+    COMMIT_MSG="Bump ios to v${NEW_VER}"
+    FILES=(
+      ios/package.json
+      ios/src-tauri/Cargo.toml
+      Cargo.lock
+      ios/src-tauri/tauri.conf.json
+    )
+    ;;
   all)
     TAG="v${NEW_VER}"
     COMMIT_MSG="Bump all clients to v${NEW_VER}"
@@ -291,6 +333,9 @@ case "$SCOPE" in
       desktop/src-tauri/tauri.conf.json
       android-app/app/build.gradle.kts
       android-app/app-tv/build.gradle.kts
+      ios/package.json
+      ios/src-tauri/Cargo.toml
+      ios/src-tauri/tauri.conf.json
     )
     ;;
 esac

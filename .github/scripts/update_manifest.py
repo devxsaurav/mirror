@@ -12,7 +12,7 @@ import sys
 from typing import Any
 
 TV_APK_TOKEN = re.compile(r"(?:^|[-_.])tv(?=[-_.])", re.IGNORECASE)
-SCOPE_PREFIX = re.compile(r"^(?:desktop|android|tv)-", re.IGNORECASE)
+SCOPE_PREFIX = re.compile(r"^(?:desktop|android|tv|ios)-", re.IGNORECASE)
 
 
 def parse_semver(raw: str) -> tuple[int, int, int, int, str] | None:
@@ -55,6 +55,7 @@ def filter_assets_for_client(assets: list[dict[str, Any]], client: str) -> list[
         if client == "desktop":
             if (
                 lower.endswith(".apk")
+                or lower.endswith(".ipa")
                 or lower.endswith(".sig")
                 or lower.endswith(".txt")
                 or "sha256" in lower
@@ -65,6 +66,9 @@ def filter_assets_for_client(assets: list[dict[str, Any]], client: str) -> list[
                 continue
         elif client == "tv":
             if not lower.endswith(".apk") or not TV_APK_TOKEN.search(name):
+                continue
+        elif client == "ios":
+            if not lower.endswith(".ipa"):
                 continue
         else:
             continue
@@ -133,7 +137,7 @@ def main() -> int:
     parser.add_argument(
         "--clients",
         required=True,
-        help="Comma-separated list of clients to update (desktop,android,tv)",
+        help="Comma-separated list of clients to update (desktop,android,tv,ios)",
     )
     parser.add_argument("--version", required=True, help="SemVer version string (e.g. 0.3.4)")
     parser.add_argument(
@@ -151,7 +155,7 @@ def main() -> int:
 
     release = json.loads(pathlib.Path(args.release_json).read_text(encoding="utf-8"))
     clients = [c.strip().lower() for c in args.clients.split(",") if c.strip()]
-    valid_clients = {"desktop", "android", "tv"}
+    valid_clients = {"desktop", "android", "tv", "ios"}
     unknown = [c for c in clients if c not in valid_clients]
     if unknown:
         print(f"Unknown client(s): {', '.join(unknown)}", file=sys.stderr)

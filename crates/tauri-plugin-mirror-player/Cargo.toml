@@ -1,0 +1,18 @@
+[package]
+name = "tauri-plugin-mirror-player"
+version = "0.1.0"
+description = "Tauri 2 mobile native AVPlayer plugin for Mirror iOS"
+authors.workspace = true
+edition.workspace = true
+links = "tauri-plugin-mirror-player"
+build = "build.rs"
+
+[dependencies]
+tauri = { version = "2", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
