@@ -177,6 +177,31 @@ else
   exit 1
 fi
 
+python3 - "$UNSIGNED_IPA" <<'PY' || { rm -f "$UNSIGNED_IPA"; exit 1; }
+import plistlib, sys, zipfile
+
+ipa_path = sys.argv[1]
+with zipfile.ZipFile(ipa_path, "r") as zf:
+    app_plist = plistlib.loads(zf.read("Payload/Mirror.app/Info.plist"))
+    ext_plist = plistlib.loads(zf.read("Payload/Mirror.app/PlugIns/MirrorWidgets.appex/Info.plist"))
+
+ns_ext = ext_plist.get("NSExtension") or {}
+ext_point = ns_ext.get("NSExtensionPointIdentifier")
+if ext_point != "com.apple.widgetkit-extension":
+    sys.exit(f"error: MirrorWidgets.appex Info.plist missing NSExtensionPointIdentifier=com.apple.widgetkit-extension (got {ext_point!r})")
+
+app_ver = app_plist.get("CFBundleShortVersionString")
+ext_ver = ext_plist.get("CFBundleShortVersionString")
+if not ext_ver or ext_ver != app_ver:
+    sys.exit(f"error: MirrorWidgets.appex CFBundleShortVersionString ({ext_ver!r}) does not match Mirror.app ({app_ver!r})")
+
+app_group = ext_plist.get("MirrorAppGroupIdentifier")
+if not app_group:
+    sys.exit("error: MirrorWidgets.appex Info.plist missing MirrorAppGroupIdentifier")
+
+print(f"==> Verified MirrorWidgets.appex Info.plist (point={ext_point}, version={ext_ver}, appGroup={app_group})")
+PY
+
 if [ -n "$VERSION" ]; then
   VERSIONED_IPA="$OUTPUT_DIR/Mirror-v${VERSION}-ios-unsigned.ipa"
   cp "$UNSIGNED_IPA" "$VERSIONED_IPA"

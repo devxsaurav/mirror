@@ -924,12 +924,13 @@ pub fn rebase_ios_container_path(stored: &str, current_download_dir: &Path) -> O
     let idx = trimmed.find(MARKER)?;
     let suffix = &trimmed[idx + MARKER.len()..];
     let rel = suffix.trim_start_matches('/');
+    let current_base = current_str.trim_end_matches('/');
     let rebased = if rel.is_empty() {
-        current_download_dir.to_path_buf()
+        current_base.to_string()
     } else {
-        current_download_dir.join(rel)
+        format!("{current_base}/{rel}")
     };
-    Some(rebased.to_string_lossy().to_string())
+    Some(rebased)
 }
 
 /// Reconciles persisted download directory & offline HLS file paths against the active iOS

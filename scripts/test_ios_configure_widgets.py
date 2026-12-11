@@ -84,10 +84,17 @@ class IosConfigureWidgetsTests(unittest.TestCase):
 
             # Verify MirrorWidgets target and required WidgetKit configuration
             self.assertIn("  MirrorWidgets:\n", first_output)
+            widget_section = first_output.split("  MirrorWidgets:\n", 1)[1]
             self.assertIn("    type: app-extension\n", first_output)
             self.assertIn('    deploymentTarget: "15.0"\n', first_output)
             self.assertIn('        IPHONEOS_DEPLOYMENT_TARGET: "15.0"\n', first_output)
             self.assertIn("        PRODUCT_BUNDLE_IDENTIFIER: com.netmirror.ios.MirrorWidgets\n", first_output)
+            self.assertIn("        INFOPLIST_FILE: MirrorWidgets/Info.plist\n", first_output)
+            self.assertNotIn("    info:\n      path: MirrorWidgets/Info.plist\n", widget_section)
+            self.assertIn(
+                "    entitlements:\n      path: MirrorWidgets/MirrorWidgets.entitlements\n      properties:\n        com.apple.security.application-groups:\n          - group.com.netmirror.ios\n",
+                widget_section,
+            )
             self.assertIn("        CODE_SIGN_ENTITLEMENTS: MirrorWidgets/MirrorWidgets.entitlements\n", first_output)
             self.assertIn("        CODE_SIGN_STYLE: Automatic\n", first_output)
             self.assertIn("        SKIP_INSTALL: YES\n", first_output)
@@ -95,17 +102,19 @@ class IosConfigureWidgetsTests(unittest.TestCase):
                 '        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"]\n',
                 first_output,
             )
-            widget_section = first_output.split("  MirrorWidgets:\n", 1)[1]
             self.assertNotIn("VALID_ARCHS:", widget_section)
             self.assertNotIn("ARCHS:", widget_section)
             self.assertIn('        DEVELOPMENT_TEAM: "0000000000"\n', first_output)
             self.assertIn("      - sdk: WidgetKit.framework\n", first_output)
             self.assertIn("      - sdk: SwiftUI.framework\n", first_output)
 
-            # Verify main target embeds MirrorWidgets and sets main entitlements
+            # Verify main target embeds MirrorWidgets and sets main entitlements with App Group properties
             self.assertIn("      - target: MirrorWidgets\n        embed: true\n", first_output)
             self.assertIn("        CODE_SIGN_ENTITLEMENTS: Mirror.entitlements\n", first_output)
-            self.assertIn("    entitlements:\n      path: Mirror.entitlements\n", first_output)
+            self.assertIn(
+                "    entitlements:\n      path: Mirror.entitlements\n      properties:\n        com.apple.security.application-groups:\n          - group.com.netmirror.ios\n",
+                first_output,
+            )
             self.assertNotIn("Mirror_iOS/Mirror_iOS.entitlements", first_output)
 
             # Verify files copied into gen/apple/
@@ -175,6 +184,7 @@ targets:
                 widget_section,
             )
             self.assertIn('        DEVELOPMENT_TEAM: "0123456789"\n', widget_section)
+            self.assertIn("          - group.com.example.custommirror\n", widget_section)
 
             for rel_path in (
                 Path("Mirror.entitlements"),

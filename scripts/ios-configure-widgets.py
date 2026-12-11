@@ -181,16 +181,20 @@ def _find_main_ios_target(
     raise RuntimeError("Could not find main iOS application target under `targets:` in project.yml")
 
 
-def _update_main_target_block(target_lines: list[str]) -> list[str]:
-    """Ensure the main iOS app target declares entitlements, CODE_SIGN_ENTITLEMENTS,
-    and embeds the MirrorWidgets app extension."""
+def _update_main_target_block(target_lines: list[str], app_group_id: str) -> list[str]:
+    """Ensure the main iOS app target declares entitlements (with App Group properties),
+    CODE_SIGN_ENTITLEMENTS, and embeds the MirrorWidgets app extension."""
     lines = list(target_lines)
 
-    # 1. Ensure `entitlements:` block points to Mirror.entitlements
+    # 1. Ensure `entitlements:` block points to Mirror.entitlements AND declares App Group
+    #    properties so XcodeGen does not overwrite Mirror.entitlements with an empty dict.
     ent_idx = _find_key_line(lines, "entitlements", indent=4)
     entitlements_block = [
         "    entitlements:",
         f"      path: {MAIN_ENTITLEMENTS_FILENAME}",
+        "      properties:",
+        "        com.apple.security.application-groups:",
+        f"          - {app_group_id}",
     ]
     if ent_idx is not None:
         ent_end = _find_block_range(lines, ent_idx, 4)
@@ -274,6 +278,7 @@ def _update_main_target_block(target_lines: list[str]) -> list[str]:
 
 def _build_widget_target_block(
     widget_bundle_id: str,
+    app_group_id: str,
     marketing_version: str,
     build_version: str,
     development_team: Optional[str],
@@ -288,14 +293,16 @@ def _build_widget_target_block(
         "        excludes:",
         "          - Info.plist",
         f"          - {WIDGET_ENTITLEMENTS_FILENAME}",
-        "    info:",
-        f"      path: {WIDGET_TARGET_NAME}/Info.plist",
         "    entitlements:",
         f"      path: {WIDGET_TARGET_NAME}/{WIDGET_ENTITLEMENTS_FILENAME}",
+        "      properties:",
+        "        com.apple.security.application-groups:",
+        f"          - {app_group_id}",
         "    settings:",
         "      base:",
         f"        PRODUCT_NAME: {WIDGET_TARGET_NAME}",
         f"        PRODUCT_BUNDLE_IDENTIFIER: {widget_bundle_id}",
+        f"        INFOPLIST_FILE: {WIDGET_TARGET_NAME}/Info.plist",
         f'        IPHONEOS_DEPLOYMENT_TARGET: "{WIDGET_DEPLOYMENT_TARGET}"',
         '        TARGETED_DEVICE_FAMILY: "1,2"',
         '        SWIFT_VERSION: "5.0"',
@@ -372,6 +379,7 @@ def configure_project_yml(project_yml_text: str, root_dir: Path) -> tuple[str, s
 
     main_bundle_id = _detect_main_bundle_id(lines, root_dir)
     widget_bundle_id = f"{main_bundle_id}.{WIDGET_TARGET_NAME}"
+    app_group_id = f"group.{main_bundle_id}"
     if not widget_bundle_id.startswith(f"{main_bundle_id}."):
         raise ValueError(
             f"Widget bundle ID {widget_bundle_id!r} must be prefixed by main bundle ID {main_bundle_id!r}"
@@ -383,7 +391,7 @@ def configure_project_yml(project_yml_text: str, root_dir: Path) -> tuple[str, s
 
     # 1. Update main iOS target block
     _main_name, main_start, main_end = _find_main_ios_target(lines, targets_idx, targets_end)
-    updated_main = _update_main_target_block(lines[main_start:main_end])
+    updated_main = _update_main_target_block(lines[main_start:main_end], app_group_id)
     delta = len(updated_main) - (main_end - main_start)
     lines[main_start:main_end] = updated_main
     targets_end += delta
@@ -391,6 +399,7 @@ def configure_project_yml(project_yml_text: str, root_dir: Path) -> tuple[str, s
     # 2. Insert or replace `MirrorWidgets` target under `targets:`
     widget_block = _build_widget_target_block(
         widget_bundle_id=widget_bundle_id,
+        app_group_id=app_group_id,
         marketing_version=marketing_version,
         build_version=build_version,
         development_team=dev_team,
