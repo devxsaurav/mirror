@@ -16,13 +16,13 @@ Usage:
   ./scripts/ios-build.sh [--release | --simulator] [--version X.Y.Z] [--output-dir DIR]
 
 Options:
-  --release         Build release archive for aarch64-apple-ios without code signing
-                    and package an unsigned .ipa (Payload/Mirror.app). (default)
-  --simulator       Build for aarch64-apple-ios-sim (iphonesimulator) without code signing
+  --release         Build unsigned release IPA for aarch64-apple-ios via Tauri CLI (--no-sign).
+                    (default)
+  --simulator       Build debug app for aarch64-apple-ios-sim (iphonesimulator) without signing
                     to verify compilation in CI or local development.
   --version X.Y.Z   Version suffix for release output (creates Mirror-vX.Y.Z-ios-unsigned.ipa
                     in addition to Mirror-unsigned.ipa).
-  --output-dir DIR  Output directory for archives and .ipa files (default: ios/build).
+  --output-dir DIR  Output directory for .ipa files (default: ios/build).
 EOF
 }
 
@@ -56,7 +56,7 @@ if [ "$(uname -s)" != "Darwin" ]; then
   exit 1
 fi
 
-for cmd in xcodebuild cargo pnpm python3 zip; do
+for cmd in xcodebuild cargo pnpm zip; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "error: required tool '$cmd' was not found in PATH." >&2
     exit 1
@@ -74,142 +74,41 @@ if command -v rustup >/dev/null 2>&1; then
   fi
 fi
 
+# cargo-mobile2 requires a non-empty team ID during Xcode project generation even when
+# Tauri builds unsigned with --no-sign (CODE_SIGNING_ALLOWED=NO).
+export APPLE_DEVELOPMENT_TEAM="${APPLE_DEVELOPMENT_TEAM:-0000000000}"
+
 cd "$ROOT_DIR"
 
-echo "==> Building Mirror iOS frontend..."
-pnpm --filter mirror-ios build
-
-if [ ! -d "$GEN_APPLE_DIR" ]; then
-  echo "==> Generating Xcode project via 'tauri ios init --ci'..."
-  # cargo-mobile2 requires a non-empty team ID during project generation even when
-  # xcodebuild builds unsigned with CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM="".
-  (cd "$IOS_DIR" && APPLE_DEVELOPMENT_TEAM="${APPLE_DEVELOPMENT_TEAM:-0000000000}" pnpm tauri ios init --ci)
-fi
-
-XCODEPROJ="$(find "$GEN_APPLE_DIR" -maxdepth 1 -name '*.xcodeproj' | head -n 1)"
-if [ -z "$XCODEPROJ" ]; then
-  echo "error: could not locate generated .xcodeproj in $GEN_APPLE_DIR" >&2
-  exit 1
-fi
-
-SCHEME_BASENAME="$(basename "$XCODEPROJ" .xcodeproj)"
-SCHEME="${SCHEME_BASENAME}_iOS"
-BUILD_CONFIG="$( [ "$MODE" = "simulator" ] && echo "debug" || echo "release" )"
-
-if XCODE_LIST_JSON="$(xcodebuild -list -json -project "$XCODEPROJ" 2>/dev/null)"; then
-  DETECTED_SCHEME="$(python3 -c '
-import json, sys
-data = json.loads(sys.stdin.read())
-schemes = data.get("project", {}).get("schemes", [])
-for s in schemes:
-    if s.lower().endswith("_ios"):
-        print(s)
-        break
-else:
-    if schemes:
-        print(schemes[0])
-' <<< "$XCODE_LIST_JSON" || true)"
-  if [ -n "$DETECTED_SCHEME" ]; then
-    SCHEME="$DETECTED_SCHEME"
-  fi
-  DETECTED_CONFIG="$(python3 -c '
-import json, sys
-want = sys.argv[1].lower()
-data = json.loads(sys.stdin.read())
-configs = data.get("project", {}).get("configurations", [])
-for c in configs:
-    if c.lower() == want:
-        print(c)
-        break
-' "$BUILD_CONFIG" <<< "$XCODE_LIST_JSON" || true)"
-  if [ -n "$DETECTED_CONFIG" ]; then
-    BUILD_CONFIG="$DETECTED_CONFIG"
-  fi
-fi
-
-TARGET_PLIST="$(find "$GEN_APPLE_DIR" -maxdepth 2 -path '*_iOS/Info.plist' | head -n 1)"
-
-if [ -n "$TARGET_PLIST" ] && [ -f "$TAURI_DIR/Info.ios.plist" ]; then
-  echo "==> Ensuring Info.ios.plist keys are merged into $TARGET_PLIST..."
-  python3 - "$TARGET_PLIST" "$TAURI_DIR/Info.ios.plist" <<'PY'
-import plistlib, pathlib, sys
-
-dst_path = pathlib.Path(sys.argv[1])
-src_path = pathlib.Path(sys.argv[2])
-
-with dst_path.open("rb") as f:
-    dst = plistlib.load(f)
-with src_path.open("rb") as f:
-    src = plistlib.load(f)
-
-def deep_merge(target, overlay):
-    for k, v in overlay.items():
-        if isinstance(v, dict) and isinstance(target.get(k), dict):
-            deep_merge(target[k], v)
-        else:
-            target[k] = v
-
-deep_merge(dst, src)
-with dst_path.open("wb") as f:
-    plistlib.dump(dst, f)
-PY
-fi
-
 if [ "$MODE" = "simulator" ]; then
-  echo "==> Building iOS Simulator target (aarch64-apple-ios-sim, scheme=$SCHEME, config=$BUILD_CONFIG)..."
-  xcodebuild \
-    -project "$XCODEPROJ" \
-    -scheme "$SCHEME" \
-    -configuration "$BUILD_CONFIG" \
-    -sdk iphonesimulator \
-    -destination "generic/platform=iOS Simulator" \
-    ARCHS=arm64 \
-    ONLY_ACTIVE_ARCH=NO \
-    CODE_SIGNING_ALLOWED=NO \
-    CODE_SIGNING_REQUIRED=NO \
-    CODE_SIGNING_STYLE=Manual \
-    CODE_SIGN_IDENTITY="" \
-    DEVELOPMENT_TEAM="" \
-    PROVISIONING_PROFILE_SPECIFIER="" \
-    build
+  echo "==> Building Mirror iOS for Simulator (aarch64-sim, unsigned)..."
+  (cd "$IOS_DIR" && pnpm tauri ios build --ci --debug --target aarch64-sim --no-sign)
   echo "==> iOS Simulator build succeeded."
   exit 0
 fi
 
-ARCHIVE_PATH="$OUTPUT_DIR/Mirror.xcarchive"
-rm -rf "$ARCHIVE_PATH"
-
-echo "==> Archiving unsigned release for aarch64-apple-ios (scheme=$SCHEME, config=$BUILD_CONFIG)..."
-xcodebuild \
-  -project "$XCODEPROJ" \
-  -scheme "$SCHEME" \
-  -configuration "$BUILD_CONFIG" \
-  -sdk iphoneos \
-  -destination "generic/platform=iOS" \
-  -archivePath "$ARCHIVE_PATH" \
-  ARCHS=arm64 \
-  CODE_SIGNING_ALLOWED=NO \
-  CODE_SIGNING_REQUIRED=NO \
-  CODE_SIGNING_STYLE=Manual \
-  CODE_SIGN_IDENTITY="" \
-  DEVELOPMENT_TEAM="" \
-  PROVISIONING_PROFILE_SPECIFIER="" \
-  archive
-
-APP_BUNDLE="$(find "$ARCHIVE_PATH/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)"
-if [ -z "$APP_BUNDLE" ]; then
-  echo "error: Mirror.app not found inside $ARCHIVE_PATH/Products/Applications" >&2
-  exit 1
-fi
-
-STAGE_DIR="$(mktemp -d)"
-trap 'rm -rf "$STAGE_DIR"' EXIT
-mkdir -p "$STAGE_DIR/Payload"
-cp -R "$APP_BUNDLE" "$STAGE_DIR/Payload/Mirror.app"
+echo "==> Building unsigned Mirror iOS IPA (aarch64, release, --no-sign)..."
+(cd "$IOS_DIR" && pnpm tauri ios build --ci --target aarch64 --no-sign)
 
 UNSIGNED_IPA="$OUTPUT_DIR/Mirror-unsigned.ipa"
 rm -f "$UNSIGNED_IPA"
-(cd "$STAGE_DIR" && zip -qry "$UNSIGNED_IPA" Payload)
+
+GENERATED_IPA="$(find "$GEN_APPLE_DIR/build/arm64" -maxdepth 2 -name '*.ipa' 2>/dev/null | head -n 1 || true)"
+if [ -n "$GENERATED_IPA" ] && [ -f "$GENERATED_IPA" ]; then
+  cp "$GENERATED_IPA" "$UNSIGNED_IPA"
+else
+  # Fallback: package directly from the unsigned .xcarchive if Tauri only produced an archive.
+  APP_BUNDLE="$(find "$GEN_APPLE_DIR/build" -path '*.xcarchive/Products/Applications/*.app' -maxdepth 5 2>/dev/null | head -n 1 || true)"
+  if [ -z "$APP_BUNDLE" ]; then
+    echo "error: neither .ipa nor .xcarchive/*.app found under $GEN_APPLE_DIR/build" >&2
+    exit 1
+  fi
+  STAGE_DIR="$(mktemp -d)"
+  trap 'rm -rf "$STAGE_DIR"' EXIT
+  mkdir -p "$STAGE_DIR/Payload"
+  cp -R "$APP_BUNDLE" "$STAGE_DIR/Payload/Mirror.app"
+  (cd "$STAGE_DIR" && zip -qry "$UNSIGNED_IPA" Payload)
+fi
 
 if [ -n "$VERSION" ]; then
   VERSIONED_IPA="$OUTPUT_DIR/Mirror-v${VERSION}-ios-unsigned.ipa"
