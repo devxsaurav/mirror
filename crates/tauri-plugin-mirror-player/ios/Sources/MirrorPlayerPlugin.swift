@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Foundation
 import MediaPlayer
 import SwiftRs
 import Tauri
@@ -101,6 +102,41 @@ private enum TrackLanguageMatcher {
       .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
+  static func selectBestOption(
+    in group: AVMediaSelectionGroup,
+    preferred: String,
+    excludeForced: Bool
+  ) -> AVMediaSelectionOption? {
+    let prefRaw = preferred
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+      .replacingOccurrences(of: "_", with: "-")
+    if prefRaw.isEmpty || prefRaw == "off" || prefRaw == "none" { return nil }
+
+    let pools: [[AVMediaSelectionOption]]
+    if excludeForced {
+      let nonForced = group.options.filter { !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles) }
+      pools = [nonForced, group.options]
+    } else {
+      pools = [group.options]
+    }
+
+    for options in pools {
+      if let exact = options.first(where: { option in
+        guard let tag = option.extendedLanguageTag?.lowercased().replacingOccurrences(of: "_", with: "-") else {
+          return false
+        }
+        return tag == prefRaw || tag.hasPrefix(prefRaw + "-")
+      }) {
+        return exact
+      }
+      if let match = options.first(where: { matches(option: $0, preferred: prefRaw) }) {
+        return match
+      }
+    }
+    return nil
+  }
+
   static func matches(option: AVMediaSelectionOption, preferred: String) -> Bool {
     let prefRaw = preferred.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if prefRaw.isEmpty || prefRaw == "off" || prefRaw == "none" { return false }
@@ -133,7 +169,7 @@ private enum TrackLanguageMatcher {
 class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private var player: AVPlayer?
   private var playerItem: AVPlayerItem?
-  private weak var playerVC: MirrorPlayerViewController?
+  private var playerVC: MirrorPlayerViewController?
 
   private var timeObserverToken: Any?
   private var statusObservation: NSKeyValueObservation?
@@ -141,7 +177,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private var endObserver: NSObjectProtocol?
   private var failObserver: NSObjectProtocol?
   private var errorLogObserver: NSObjectProtocol?
+  private var backgroundObserver: NSObjectProtocol?
   private var artworkTask: URLSessionDataTask?
+  private var remoteCommandTargets: [(MPRemoteCommand, Any)] = []
 
   private var currentTitle: String = ""
   private var currentSubtitle: String = ""
@@ -150,15 +188,23 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private var preferredAudioLang: String?
   private var preferredSubLang: String?
 
-  private var didApplyInitialSeek = false
+  private var hasActiveSession = false
+  private var didStartInitialSeek = false
+  private var didFinishInitialSeek = false
   private var didEmitClosed = false
   private var didEmitNoToken = false
   private var isClosingProgrammatically = false
-  private var remoteCommandsInstalled = false
+  private var isRestoringFromPiP = false
+
+  deinit {
+    removeObserversAndTasks()
+    removeRemoteCommands()
+  }
 
   @objc public func open(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(OpenPlayerArgs.self)
-    guard let url = URL(string: args.url), !args.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    let trimmedUrl = args.url.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedUrl.isEmpty, let url = URL(string: trimmedUrl) else {
       invoke.reject("Invalid playback URL")
       return
     }
@@ -179,25 +225,46 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
         invoke.resolve()
         return
       }
-      self.closeActivePlayer(emitEvents: true) {
+      self.closeActivePlayer(emitEvents: true, animated: true) {
         invoke.resolve()
       }
     }
   }
 
   private func presentPlayer(args: OpenPlayerArgs, url: URL, invoke: Invoke) {
-    // Clean up any prior playback session first.
-    if self.playerVC != nil || self.player != nil {
-      self.closeActivePlayer(emitEvents: false) { [weak self] in
-        self?.presentFreshPlayer(args: args, url: url, invoke: invoke)
+    // Clean up any prior playback session first without emitting a stale closed event.
+    if hasActiveSession || playerVC != nil || player != nil {
+      closeActivePlayer(emitEvents: false, animated: false) { [weak self] in
+        guard let self = self else {
+          invoke.reject("Player plugin unavailable")
+          return
+        }
+        self.presentFreshPlayer(args: args, url: url, invoke: invoke)
       }
     } else {
-      self.presentFreshPlayer(args: args, url: url, invoke: invoke)
+      presentFreshPlayer(args: args, url: url, invoke: invoke)
     }
   }
 
+  private func keyWindowRootViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+    return activeScene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
+      ?? activeScene?.windows.first?.rootViewController
+  }
+
+  private func resolvePresentingViewController(from invoke: Invoke? = nil) -> UIViewController? {
+    guard var top = invoke?.presentingViewController() ?? manager.viewController ?? keyWindowRootViewController() else {
+      return nil
+    }
+    while let presented = top.presentedViewController, !presented.isBeingDismissed {
+      top = presented
+    }
+    return top
+  }
+
   private func presentFreshPlayer(args: OpenPlayerArgs, url: URL, invoke: Invoke) {
-    guard let presenter = invoke.presentingViewController() ?? self.manager.viewController else {
+    guard let presenter = resolvePresentingViewController(from: invoke) else {
       invoke.reject("No presenting view controller available")
       return
     }
@@ -210,10 +277,13 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     startMs = max(0, args.startMs ?? 0)
     preferredAudioLang = args.preferredAudioLang
     preferredSubLang = args.preferredSubLang
-    didApplyInitialSeek = false
+    hasActiveSession = true
+    didStartInitialSeek = false
+    didFinishInitialSeek = false
     didEmitClosed = false
     didEmitNoToken = false
     isClosingProgrammatically = false
+    isRestoringFromPiP = false
 
     let asset = AVURLAsset(url: url)
     let item = AVPlayerItem(asset: asset)
@@ -231,9 +301,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       self?.handleUserDismiss()
     }
 
-    self.playerItem = item
-    self.player = avPlayer
-    self.playerVC = vc
+    playerItem = item
+    player = avPlayer
+    playerVC = vc
 
     installObservers(player: avPlayer, item: item)
     installRemoteCommands()
@@ -248,7 +318,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private func configureAudioSession() {
     let session = AVAudioSession.sharedInstance()
     do {
-      try session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+      try session.setCategory(.playback, mode: .moviePlayback)
       try session.setActive(true)
     } catch {
       // Non-fatal: AVPlayer can still play foreground video if category setup fails on simulator.
@@ -258,25 +328,26 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private func installObservers(player: AVPlayer, item: AVPlayerItem) {
     statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
       DispatchQueue.main.async {
-        self?.handleItemStatusChange(observedItem)
+        guard let self = self, self.playerItem === observedItem else { return }
+        self.handleItemStatusChange(observedItem)
       }
     }
 
     timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] avPlayer, _ in
       DispatchQueue.main.async {
-        guard let self = self else { return }
+        guard let self = self, self.player === avPlayer else { return }
         self.updateNowPlayingInfo()
-        if avPlayer.timeControlStatus == .paused && self.didApplyInitialSeek {
+        if avPlayer.timeControlStatus == .paused && self.didFinishInitialSeek {
           self.emitProgress(reason: "pause")
         }
       }
     }
 
     let interval = CMTime(seconds: 5.0, preferredTimescale: 600)
-    timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
-      guard let self = self else { return }
+    timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak player] _ in
+      guard let self = self, let player = player, self.player === player else { return }
       self.updateNowPlayingInfo()
-      if self.player?.timeControlStatus == .playing {
+      if player.timeControlStatus == .playing {
         self.emitProgress(reason: "periodic")
       }
     }
@@ -286,8 +357,8 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       forName: .AVPlayerItemDidPlayToEndTime,
       object: item,
       queue: .main
-    ) { [weak self] _ in
-      guard let self = self else { return }
+    ) { [weak self, weak item] _ in
+      guard let self = self, let item = item, self.playerItem === item else { return }
       let (posMs, durMs) = self.currentPositionAndDurationMs()
       let finalPos = durMs > 0 ? max(posMs, durMs) : posMs
       self.emitProgress(reason: "ended", positionOverrideMs: finalPos, durationOverrideMs: durMs)
@@ -298,8 +369,8 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       forName: .AVPlayerItemFailedToPlayToEndTime,
       object: item,
       queue: .main
-    ) { [weak self] note in
-      guard let self = self else { return }
+    ) { [weak self, weak item] note in
+      guard let self = self, let item = item, self.playerItem === item else { return }
       let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
       self.handlePlaybackFailure(item: item, error: err)
     }
@@ -308,10 +379,26 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       forName: .AVPlayerItemNewErrorLogEntry,
       object: item,
       queue: .main
+    ) { [weak self, weak item] _ in
+      guard let self = self, let item = item, self.playerItem === item else { return }
+      if let authStatus = self.detectAuthFailureStatusCode(item: item, error: nil) {
+        let comment = item.errorLog()?.events.last?.errorComment
+        self.emitNoTokenError(
+          message: comment ?? "Playback session expired (HTTP \(authStatus))",
+          statusCode: authStatus
+        )
+      }
+    }
+
+    backgroundObserver = nc.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
     ) { [weak self] _ in
-      guard let self = self else { return }
-      if let lastEvent = item.errorLog()?.events.last, lastEvent.errorStatusCode == 401 {
-        self.emitNoTokenError(message: lastEvent.errorComment ?? "Playback session expired (HTTP 401)")
+      guard let self = self, self.hasActiveSession, self.player != nil else { return }
+      self.updateNowPlayingInfo()
+      if self.didFinishInitialSeek {
+        self.emitProgress(reason: "background")
       }
     }
   }
@@ -321,15 +408,20 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     case .readyToPlay:
       applyTrackPreferences(item: item)
       updateNowPlayingInfo()
-      if !didApplyInitialSeek {
-        didApplyInitialSeek = true
+      if !didStartInitialSeek {
+        didStartInitialSeek = true
         if startMs > 0 {
           let targetTime = CMTime(value: startMs, timescale: 1000)
-          player?.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            self?.player?.play()
-            self?.updateNowPlayingInfo()
+          player?.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item] _ in
+            DispatchQueue.main.async {
+              guard let self = self, let item = item, self.playerItem === item else { return }
+              self.didFinishInitialSeek = true
+              self.player?.play()
+              self.updateNowPlayingInfo()
+            }
           }
         } else {
+          didFinishInitialSeek = true
           player?.play()
           updateNowPlayingInfo()
         }
@@ -341,16 +433,52 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     }
   }
 
+  private func normalizeAuthStatusCode(_ rawCode: Int) -> Int? {
+    switch rawCode {
+    case 401, -12937, NSURLErrorUserAuthenticationRequired:
+      return 401
+    case 403, -12938:
+      return 403
+    default:
+      return nil
+    }
+  }
+
+  private func detectAuthFailureStatusCode(item: AVPlayerItem, error: NSError?) -> Int? {
+    if let events = item.errorLog()?.events {
+      for event in events.reversed() {
+        if let status = normalizeAuthStatusCode(event.errorStatusCode) {
+          return status
+        }
+      }
+    }
+
+    var currentError = error
+    while let err = currentError {
+      if let status = normalizeAuthStatusCode(err.code) {
+        return status
+      }
+      currentError = err.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+
+    if let desc = error?.localizedDescription {
+      if desc.contains("NO_TOKEN") || desc.contains("401") {
+        return 401
+      }
+      if desc.contains("403") {
+        return 403
+      }
+    }
+
+    return nil
+  }
+
   private func handlePlaybackFailure(item: AVPlayerItem, error: NSError?) {
     let statusCode = item.errorLog()?.events.last?.errorStatusCode
     let message = error?.localizedDescription ?? "Playback failed"
-    let isAuthFailure =
-      statusCode == 401
-      || message.contains("NO_TOKEN")
-      || message.contains("401")
 
-    if isAuthFailure {
-      emitNoTokenError(message: message)
+    if let authStatus = detectAuthFailureStatusCode(item: item, error: error) {
+      emitNoTokenError(message: message, statusCode: authStatus)
       return
     }
 
@@ -364,14 +492,16 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     )
   }
 
-  private func emitNoTokenError(message: String) {
+  private func emitNoTokenError(message: String, statusCode: Int) {
     guard !didEmitNoToken else { return }
     didEmitNoToken = true
     player?.pause()
-    emitProgress(reason: "pause")
+    if didFinishInitialSeek {
+      emitProgress(reason: "pause")
+    }
     try? trigger(
       "error",
-      data: ErrorPayload(message: message, code: "NO_TOKEN", statusCode: 401)
+      data: ErrorPayload(message: message, code: "NO_TOKEN", statusCode: statusCode)
     )
   }
 
@@ -379,19 +509,19 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     let asset = item.asset
 
     if let audioPref = preferredAudioLang,
-       !audioPref.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-       let audibleGroup = asset.mediaSelectionGroup(forMediaCharacteristic: .audible) {
-      if let match = audibleGroup.options.first(where: { TrackLanguageMatcher.matches(option: $0, preferred: audioPref) }) {
-        item.select(match, in: audibleGroup)
-      }
+       let audibleGroup = asset.mediaSelectionGroup(forMediaCharacteristic: .audible),
+       let match = TrackLanguageMatcher.selectBestOption(in: audibleGroup, preferred: audioPref, excludeForced: false) {
+      item.select(match, in: audibleGroup)
     }
 
     if let subPref = preferredSubLang,
        let legibleGroup = asset.mediaSelectionGroup(forMediaCharacteristic: .legible) {
       let lower = subPref.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       if lower.isEmpty || lower == "off" || lower == "none" {
-        item.select(nil, in: legibleGroup)
-      } else if let match = legibleGroup.options.first(where: { TrackLanguageMatcher.matches(option: $0, preferred: subPref) }) {
+        if legibleGroup.allowsEmptySelection {
+          item.select(nil, in: legibleGroup)
+        }
+      } else if let match = TrackLanguageMatcher.selectBestOption(in: legibleGroup, preferred: subPref, excludeForced: true) {
         item.select(match, in: legibleGroup)
       }
     }
@@ -432,7 +562,15 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     teardownPlayerResources()
   }
 
-  private func closeActivePlayer(emitEvents: Bool, completion: @escaping () -> Void) {
+  private func closeActivePlayer(
+    emitEvents: Bool,
+    animated: Bool,
+    completion: @escaping () -> Void
+  ) {
+    guard hasActiveSession || player != nil || playerVC != nil else {
+      completion()
+      return
+    }
     isClosingProgrammatically = true
     if emitEvents {
       emitFinalCloseIfNeeded()
@@ -440,7 +578,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     let vc = playerVC
     teardownPlayerResources()
     if let vc = vc, vc.presentingViewController != nil {
-      vc.dismiss(animated: true) {
+      vc.dismiss(animated: animated) {
         completion()
       }
     } else {
@@ -456,7 +594,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     try? trigger("closed", data: ClosedPayload(positionMs: posMs, durationMs: durMs))
   }
 
-  private func teardownPlayerResources() {
+  private func removeObserversAndTasks() {
     artworkTask?.cancel()
     artworkTask = nil
 
@@ -473,11 +611,23 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     if let obs = endObserver { nc.removeObserver(obs); endObserver = nil }
     if let obs = failObserver { nc.removeObserver(obs); failObserver = nil }
     if let obs = errorLogObserver { nc.removeObserver(obs); errorLogObserver = nil }
+    if let obs = backgroundObserver { nc.removeObserver(obs); backgroundObserver = nil }
+  }
+
+  private func teardownPlayerResources() {
+    hasActiveSession = false
+    isRestoringFromPiP = false
+    cachedArtwork = nil
+
+    removeObserversAndTasks()
 
     player?.pause()
     player?.replaceCurrentItem(with: nil)
     player = nil
     playerItem = nil
+
+    playerVC?.onDidDismiss = nil
+    playerVC?.delegate = nil
     playerVC?.player = nil
     playerVC = nil
 
@@ -488,9 +638,12 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
   private func updateNowPlayingInfo() {
     guard let player = player else { return }
+    let rate: Double = player.timeControlStatus == .playing ? Double(player.rate > 0 ? player.rate : 1.0) : 0.0
     var info: [String: Any] = [
       MPMediaItemPropertyTitle: currentTitle,
-      MPNowPlayingInfoPropertyPlaybackRate: player.timeControlStatus == .playing ? 1.0 : 0.0,
+      MPNowPlayingInfoPropertyPlaybackRate: rate,
+      MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+      MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
     ]
     if !currentSubtitle.isEmpty {
       info[MPMediaItemPropertyAlbumTitle] = currentSubtitle
@@ -508,12 +661,13 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
   private func loadArtworkIfNeeded(urlString: String?) {
     guard let urlString = urlString, let url = URL(string: urlString) else { return }
+    let expectedItem = playerItem
     artworkTask?.cancel()
-    artworkTask = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+    artworkTask = URLSession.shared.dataTask(with: url) { [weak self, weak expectedItem] data, _, _ in
       guard let data = data, let image = UIImage(data: data) else { return }
       let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
       DispatchQueue.main.async {
-        guard let self = self, self.player != nil else { return }
+        guard let self = self, let expectedItem = expectedItem, self.playerItem === expectedItem else { return }
         self.cachedArtwork = artwork
         self.updateNowPlayingInfo()
       }
@@ -522,83 +676,95 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   }
 
   private func installRemoteCommands() {
-    guard !remoteCommandsInstalled else { return }
-    remoteCommandsInstalled = true
+    guard remoteCommandTargets.isEmpty else { return }
     let center = MPRemoteCommandCenter.shared()
 
-    center.playCommand.isEnabled = true
-    center.playCommand.addTarget { [weak self] _ in
-      self?.player?.play()
-      self?.updateNowPlayingInfo()
+    func bind(_ command: MPRemoteCommand, handler: @escaping (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus) {
+      command.isEnabled = true
+      let target = command.addTarget(handler: handler)
+      remoteCommandTargets.append((command, target))
+    }
+
+    bind(center.playCommand) { [weak self] _ in
+      guard let self = self, let player = self.player else { return .commandFailed }
+      player.play()
+      self.updateNowPlayingInfo()
       return .success
     }
 
-    center.pauseCommand.isEnabled = true
-    center.pauseCommand.addTarget { [weak self] _ in
-      self?.player?.pause()
-      self?.updateNowPlayingInfo()
+    bind(center.pauseCommand) { [weak self] _ in
+      guard let self = self, let player = self.player else { return .commandFailed }
+      player.pause()
+      self.updateNowPlayingInfo()
       return .success
     }
 
-    center.togglePlayPauseCommand.isEnabled = true
-    center.togglePlayPauseCommand.addTarget { [weak self] _ in
-      guard let player = self?.player else { return .commandFailed }
+    bind(center.togglePlayPauseCommand) { [weak self] _ in
+      guard let self = self, let player = self.player else { return .commandFailed }
       if player.timeControlStatus == .playing {
         player.pause()
       } else {
         player.play()
       }
-      self?.updateNowPlayingInfo()
-      return .success
-    }
-
-    center.skipForwardCommand.isEnabled = true
-    center.skipForwardCommand.preferredIntervals = [10]
-    center.skipForwardCommand.addTarget { [weak self] event in
-      guard let self = self, let player = self.player else { return .commandFailed }
-      let delta = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
-      let next = CMTimeAdd(player.currentTime(), CMTime(seconds: delta, preferredTimescale: 600))
-      player.seek(to: next)
       self.updateNowPlayingInfo()
       return .success
     }
 
-    center.skipBackwardCommand.isEnabled = true
+    center.skipForwardCommand.preferredIntervals = [10]
+    bind(center.skipForwardCommand) { [weak self] event in
+      guard let self = self, let player = self.player else { return .commandFailed }
+      let delta = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
+      var target = CMTimeAdd(player.currentTime(), CMTime(seconds: delta, preferredTimescale: 600))
+      if let dur = player.currentItem?.duration,
+         dur.isNumeric,
+         CMTimeGetSeconds(dur).isFinite,
+         CMTimeCompare(dur, .zero) > 0 {
+        target = CMTimeMinimum(target, dur)
+      }
+      player.seek(to: target) { [weak self] _ in
+        DispatchQueue.main.async {
+          self?.updateNowPlayingInfo()
+        }
+      }
+      return .success
+    }
+
     center.skipBackwardCommand.preferredIntervals = [10]
-    center.skipBackwardCommand.addTarget { [weak self] event in
+    bind(center.skipBackwardCommand) { [weak self] event in
       guard let self = self, let player = self.player else { return .commandFailed }
       let delta = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
       let prev = CMTimeSubtract(player.currentTime(), CMTime(seconds: delta, preferredTimescale: 600))
-      player.seek(to: CMTimeMaximum(prev, .zero))
-      self.updateNowPlayingInfo()
+      player.seek(to: CMTimeMaximum(prev, .zero)) { [weak self] _ in
+        DispatchQueue.main.async {
+          self?.updateNowPlayingInfo()
+        }
+      }
       return .success
     }
 
-    center.changePlaybackPositionCommand.isEnabled = true
-    center.changePlaybackPositionCommand.addTarget { [weak self] event in
+    bind(center.changePlaybackPositionCommand) { [weak self] event in
       guard let self = self,
             let player = self.player,
             let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
         return .commandFailed
       }
-      let target = CMTime(seconds: posEvent.positionTime, preferredTimescale: 600)
+      let target = CMTime(seconds: max(0, posEvent.positionTime), preferredTimescale: 600)
       player.seek(to: target) { [weak self] _ in
-        self?.updateNowPlayingInfo()
+        DispatchQueue.main.async {
+          self?.updateNowPlayingInfo()
+        }
       }
       return .success
     }
   }
 
   private func removeRemoteCommands() {
-    guard remoteCommandsInstalled else { return }
-    remoteCommandsInstalled = false
-    let center = MPRemoteCommandCenter.shared()
-    center.playCommand.removeTarget(nil)
-    center.pauseCommand.removeTarget(nil)
-    center.togglePlayPauseCommand.removeTarget(nil)
-    center.skipForwardCommand.removeTarget(nil)
-    center.skipBackwardCommand.removeTarget(nil)
-    center.changePlaybackPositionCommand.removeTarget(nil)
+    guard !remoteCommandTargets.isEmpty else { return }
+    for (command, target) in remoteCommandTargets {
+      command.removeTarget(target)
+      command.isEnabled = false
+    }
+    remoteCommandTargets.removeAll()
   }
 
   // MARK: - AVPlayerViewControllerDelegate (Picture in Picture)
@@ -607,9 +773,18 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     playerVC?.isPictureInPictureActive = true
   }
 
+  func playerViewController(
+    _ playerViewController: AVPlayerViewController,
+    failedToStartPictureInPictureWithError error: Error
+  ) {
+    playerVC?.isPictureInPictureActive = false
+  }
+
   func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
     playerVC?.isPictureInPictureActive = false
-    if playerViewController.presentingViewController == nil && !isClosingProgrammatically {
+    let wasRestoring = isRestoringFromPiP
+    isRestoringFromPiP = false
+    if !wasRestoring && playerViewController.presentingViewController == nil && !isClosingProgrammatically {
       emitFinalCloseIfNeeded()
       teardownPlayerResources()
     }
@@ -623,10 +798,11 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       completionHandler(true)
       return
     }
-    guard let presenter = self.manager.viewController else {
+    guard let presenter = resolvePresentingViewController() else {
       completionHandler(false)
       return
     }
+    isRestoringFromPiP = true
     presenter.present(playerViewController, animated: true) {
       completionHandler(true)
     }
