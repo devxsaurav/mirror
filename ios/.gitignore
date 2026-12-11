@@ -1,5 +1,7 @@
 node_modules
 dist
+build
+release-out
 src-tauri/gen/apple
 src-tauri/target
 *.ipa

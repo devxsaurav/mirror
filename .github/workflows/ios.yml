@@ -66,7 +66,9 @@ jobs:
           pnpm -r test
 
       - name: Run iOS Rust crate unit tests
-        run: cargo test -p tauri-plugin-mirror-player -p mirror-ios
+        run: |
+          cargo test -p mirror-core --no-default-features
+          cargo test -p tauri-plugin-mirror-player -p mirror-ios
 
       - name: Build Mirror iOS for Simulator (aarch64-apple-ios-sim)
         run: ./scripts/ios-build.sh --simulator

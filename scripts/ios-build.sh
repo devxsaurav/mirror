@@ -63,6 +63,9 @@ for cmd in xcodebuild cargo pnpm python3 zip; do
   fi
 done
 
+mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
+
 if command -v rustup >/dev/null 2>&1; then
   if [ "$MODE" = "simulator" ]; then
     rustup target add aarch64-apple-ios-sim
@@ -89,6 +92,39 @@ fi
 
 SCHEME_BASENAME="$(basename "$XCODEPROJ" .xcodeproj)"
 SCHEME="${SCHEME_BASENAME}_iOS"
+BUILD_CONFIG="$( [ "$MODE" = "simulator" ] && echo "debug" || echo "release" )"
+
+if XCODE_LIST_JSON="$(xcodebuild -list -json -project "$XCODEPROJ" 2>/dev/null)"; then
+  DETECTED_SCHEME="$(python3 -c '
+import json, sys
+data = json.loads(sys.stdin.read())
+schemes = data.get("project", {}).get("schemes", [])
+for s in schemes:
+    if s.lower().endswith("_ios"):
+        print(s)
+        break
+else:
+    if schemes:
+        print(schemes[0])
+' <<< "$XCODE_LIST_JSON" || true)"
+  if [ -n "$DETECTED_SCHEME" ]; then
+    SCHEME="$DETECTED_SCHEME"
+  fi
+  DETECTED_CONFIG="$(python3 -c '
+import json, sys
+want = sys.argv[1].lower()
+data = json.loads(sys.stdin.read())
+configs = data.get("project", {}).get("configurations", [])
+for c in configs:
+    if c.lower() == want:
+        print(c)
+        break
+' "$BUILD_CONFIG" <<< "$XCODE_LIST_JSON" || true)"
+  if [ -n "$DETECTED_CONFIG" ]; then
+    BUILD_CONFIG="$DETECTED_CONFIG"
+  fi
+fi
+
 TARGET_PLIST="$(find "$GEN_APPLE_DIR" -maxdepth 2 -path '*_iOS/Info.plist' | head -n 1)"
 
 if [ -n "$TARGET_PLIST" ] && [ -f "$TAURI_DIR/Info.ios.plist" ]; then
@@ -117,22 +153,22 @@ with dst_path.open("wb") as f:
 PY
 fi
 
-mkdir -p "$OUTPUT_DIR"
-
 if [ "$MODE" = "simulator" ]; then
-  echo "==> Building iOS Simulator target (aarch64-apple-ios-sim)..."
+  echo "==> Building iOS Simulator target (aarch64-apple-ios-sim, scheme=$SCHEME, config=$BUILD_CONFIG)..."
   xcodebuild \
     -project "$XCODEPROJ" \
     -scheme "$SCHEME" \
-    -configuration debug \
+    -configuration "$BUILD_CONFIG" \
     -sdk iphonesimulator \
     -destination "generic/platform=iOS Simulator" \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
+    CODE_SIGNING_STYLE=Manual \
     CODE_SIGN_IDENTITY="" \
     DEVELOPMENT_TEAM="" \
+    PROVISIONING_PROFILE_SPECIFIER="" \
     build
   echo "==> iOS Simulator build succeeded."
   exit 0
@@ -141,19 +177,21 @@ fi
 ARCHIVE_PATH="$OUTPUT_DIR/Mirror.xcarchive"
 rm -rf "$ARCHIVE_PATH"
 
-echo "==> Archiving unsigned release for aarch64-apple-ios..."
+echo "==> Archiving unsigned release for aarch64-apple-ios (scheme=$SCHEME, config=$BUILD_CONFIG)..."
 xcodebuild \
   -project "$XCODEPROJ" \
   -scheme "$SCHEME" \
-  -configuration release \
+  -configuration "$BUILD_CONFIG" \
   -sdk iphoneos \
   -destination "generic/platform=iOS" \
   -archivePath "$ARCHIVE_PATH" \
   ARCHS=arm64 \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGNING_STYLE=Manual \
   CODE_SIGN_IDENTITY="" \
   DEVELOPMENT_TEAM="" \
+  PROVISIONING_PROFILE_SPECIFIER="" \
   archive
 
 APP_BUNDLE="$(find "$ARCHIVE_PATH/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)"
