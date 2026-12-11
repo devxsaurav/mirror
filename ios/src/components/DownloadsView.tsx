@@ -85,24 +85,64 @@ export function DownloadsView({
             <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.075] overflow-hidden">
               {activeQueue.map((d) => {
                 const needsOtp = downloadNeedsOtp(d);
+                const actionButtons = (
+                  <>
+                    {needsOtp ? (
+                      <button
+                        type="button"
+                        onClick={onOpenOtp}
+                        aria-label="Verify session"
+                        className="btn-press min-h-[44px] min-w-[44px] rounded-lg bg-[#e5a93b]/20 text-[#e5a93b] flex items-center justify-center cursor-pointer"
+                      >
+                        <KeyRound className="h-4 w-4" />
+                      </button>
+                    ) : d.status === "paused" ? (
+                      <button
+                        type="button"
+                        onClick={() => onResume(d.id)}
+                        aria-label="Resume download"
+                        className="btn-press min-h-[44px] min-w-[44px] rounded-lg bg-white/[0.06] text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+                      >
+                        <RotateCw className="h-4 w-4" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onPause(d.id)}
+                        aria-label="Pause download"
+                        className="btn-press min-h-[44px] min-w-[44px] rounded-lg bg-white/[0.06] text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+                      >
+                        <Pause className="h-4 w-4" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onCancel(d.id)}
+                      aria-label="Cancel download"
+                      className="btn-press min-h-[44px] min-w-[44px] rounded-lg text-[#838391] flex items-center justify-center cursor-pointer"
+                    >
+                      <XCircle className="h-4.5 w-4.5" />
+                    </button>
+                  </>
+                );
                 return (
-                  <div key={d.id} className="p-3.5 space-y-2.5">
+                  <div key={d.id} className="p-3 sm:p-3.5 space-y-2.5">
                     <div className="flex items-center gap-3">
-                      <div className="w-12 aspect-[2/3] rounded-lg overflow-hidden shrink-0 bg-[#17171d]">
+                      <div className="relative w-24 sm:w-28 aspect-video rounded-lg overflow-hidden shrink-0 bg-[#17171d] border border-white/[0.08]">
                         <MediaImage
                           proxyBaseUrl={proxyBaseUrl}
                           src={d.poster}
                           alt={d.title}
                           fallbackLabel={d.title}
                         />
+                        <div className="absolute top-1 left-1">
+                          <OttBadge ott={d.ott} compact />
+                        </div>
                       </div>
 
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <OttBadge ott={d.ott} />
-                          <span className="text-[14px] font-medium text-[#f4f4f6] truncate">
-                            {d.title}
-                          </span>
+                        <div className="text-[14px] font-medium text-[#f4f4f6] line-clamp-2 sm:truncate">
+                          {d.title}
                         </div>
                         <div className="text-[12px] font-mono-num text-[#9b9ba8] truncate">
                           {d.epLabel ? `${d.epLabel} · ` : ""}
@@ -116,51 +156,21 @@ export function DownloadsView({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        {needsOtp ? (
-                          <button
-                            type="button"
-                            onClick={onOpenOtp}
-                            aria-label="Verify session"
-                            className="btn-press min-h-[44px] min-w-[44px] rounded-lg bg-[#e5a93b]/20 text-[#e5a93b] flex items-center justify-center cursor-pointer"
-                          >
-                            <KeyRound className="h-4 w-4" />
-                          </button>
-                        ) : d.status === "paused" ? (
-                          <button
-                            type="button"
-                            onClick={() => onResume(d.id)}
-                            aria-label="Resume download"
-                            className="btn-press min-h-[44px] min-w-[44px] rounded-lg bg-white/[0.06] text-[#f4f4f6] flex items-center justify-center cursor-pointer"
-                          >
-                            <RotateCw className="h-4 w-4" />
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onPause(d.id)}
-                            aria-label="Pause download"
-                            className="btn-press min-h-[44px] min-w-[44px] rounded-lg bg-white/[0.06] text-[#f4f4f6] flex items-center justify-center cursor-pointer"
-                          >
-                            <Pause className="h-4 w-4" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onCancel(d.id)}
-                          aria-label="Cancel download"
-                          className="btn-press min-h-[44px] min-w-[44px] rounded-lg text-[#838391] flex items-center justify-center cursor-pointer"
-                        >
-                          <XCircle className="h-4.5 w-4.5" />
-                        </button>
+                      <div className="hidden sm:flex items-center gap-1 shrink-0">
+                        {actionButtons}
                       </div>
                     </div>
 
-                    <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
-                      <div
-                        className="h-full bg-[#e5a93b] transition-[width] duration-200"
-                        style={{ width: `${Math.min(100, Math.max(0, d.progress))}%` }}
-                      />
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex-1 h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                        <div
+                          className="h-full bg-[#e5a93b] transition-[width] duration-200"
+                          style={{ width: `${Math.min(100, Math.max(0, d.progress))}%` }}
+                        />
+                      </div>
+                      <div className="flex sm:hidden items-center gap-1 shrink-0">
+                        {actionButtons}
+                      </div>
                     </div>
                   </div>
                 );
@@ -176,30 +186,35 @@ export function DownloadsView({
               {completedOrEnded.map((d) => {
                 const playable = d.status === "completed" && d.fileExists;
                 return (
-                  <div key={d.id} className="p-3.5 flex items-center gap-3">
-                    <div className="w-12 aspect-[2/3] rounded-lg overflow-hidden shrink-0 bg-[#17171d]">
-                      <MediaImage
-                        proxyBaseUrl={proxyBaseUrl}
-                        src={d.poster}
-                        alt={d.title}
-                        fallbackLabel={d.title}
-                      />
-                    </div>
+                  <div
+                    key={d.id}
+                    className="p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3"
+                  >
+                    <div className="flex items-center gap-3 flex-1 min-w-0">
+                      <div className="relative w-24 sm:w-28 aspect-video rounded-lg overflow-hidden shrink-0 bg-[#17171d] border border-white/[0.08]">
+                        <MediaImage
+                          proxyBaseUrl={proxyBaseUrl}
+                          src={d.poster}
+                          alt={d.title}
+                          fallbackLabel={d.title}
+                        />
+                        <div className="absolute top-1 left-1">
+                          <OttBadge ott={d.ott} compact />
+                        </div>
+                      </div>
 
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <OttBadge ott={d.ott} />
-                        <span className="text-[14px] font-medium text-[#f4f4f6] truncate">
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[14px] font-medium text-[#f4f4f6] line-clamp-2 sm:truncate">
                           {d.title}
-                        </span>
-                      </div>
-                      <div className="text-[12px] font-mono-num text-[#9b9ba8] truncate">
-                        {d.epLabel ? `${d.epLabel} · ` : ""}
-                        {playable ? formatBytes(d.bytesWritten) : d.error || d.status}
+                        </div>
+                        <div className="text-[12px] font-mono-num text-[#9b9ba8] truncate">
+                          {d.epLabel ? `${d.epLabel} · ` : ""}
+                          {playable ? formatBytes(d.bytesWritten) : d.error || d.status}
+                        </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-2 sm:gap-1 shrink-0">
                       {playable ? (
                         <button
                           type="button"
@@ -209,7 +224,7 @@ export function DownloadsView({
                             )
                           }
                           aria-label={`Play ${d.title} offline`}
-                          className="btn-press min-h-[44px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          className="btn-press flex-1 sm:flex-initial min-h-[44px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Play className="h-3.5 w-3.5 fill-current" />
                           <span>Play</span>
@@ -219,16 +234,17 @@ export function DownloadsView({
                           type="button"
                           onClick={() => onResume(d.id)}
                           aria-label="Retry download"
-                          className="btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.06] text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+                          className="btn-press flex-1 sm:flex-initial min-h-[44px] min-w-[44px] px-3 rounded-xl bg-white/[0.06] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <RotateCw className="h-4 w-4" />
+                          <span className="sm:hidden">Retry</span>
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => onDelete(d.id)}
                         aria-label={`Delete ${d.title}`}
-                        className="btn-press min-h-[44px] min-w-[44px] rounded-xl text-rose-300/80 flex items-center justify-center cursor-pointer"
+                        className="btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.04] sm:bg-transparent text-rose-300/80 flex items-center justify-center cursor-pointer"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>

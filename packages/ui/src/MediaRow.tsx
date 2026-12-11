@@ -8,16 +8,23 @@ export interface MediaRowProps {
   proxyBaseUrl: string;
   onOpenTitle: (ott: Ott, id: string) => void;
   onPrefetchTitle?: (ott: Ott, id: string) => void;
+  /** Optional explicit override for portrait vs landscape cards. */
+  vertical?: boolean;
 }
+
+const KNOWN_LANDSCAPE_POSTER_RE = /\/(?:poster|pv)\/341\/|\/(?:poster|hs|pv)\/h\/|\/pv\/c\//i;
 
 export const MediaRow = memo(function MediaRow({
   row,
   proxyBaseUrl,
   onOpenTitle,
   onPrefetchTitle,
+  vertical,
 }: MediaRowProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const isVertical = row.layout === "v";
+  const hasOnlyLandscapeUrls =
+    row.items.length > 0 && row.items.every((item) => KNOWN_LANDSCAPE_POSTER_RE.test(item.poster));
+  const isVertical = vertical ?? (row.layout === "v" && !hasOnlyLandscapeUrls);
 
   const scrollBy = (dir: number) => {
     const el = scrollerRef.current;

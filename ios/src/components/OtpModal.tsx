@@ -2,11 +2,45 @@ import { useCallback, useEffect, useState } from "react";
 import type { TokenStatus } from "@mirror/client";
 import { OtpModalContent } from "@mirror/ui";
 import { api } from "../api";
+import { computeOtpViewportLayout, type OtpViewportLayout } from "../layout";
 
 interface OtpModalProps {
   open: boolean;
   onClose: () => void;
   onSuccess: (status: TokenStatus) => void;
+}
+
+function readOtpViewportLayout(): OtpViewportLayout {
+  if (typeof window === "undefined") {
+    return computeOtpViewportLayout(667, null);
+  }
+  const vv = window.visualViewport;
+  return computeOtpViewportLayout(
+    window.innerHeight,
+    vv ? { height: vv.height, offsetTop: vv.offsetTop } : null,
+  );
+}
+
+function useOtpViewportLayout(open: boolean): OtpViewportLayout {
+  const [layout, setLayout] = useState<OtpViewportLayout>(readOtpViewportLayout);
+
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const update = () => setLayout(readOtpViewportLayout());
+    update();
+
+    const vv = window.visualViewport;
+    window.addEventListener("resize", update);
+    vv?.addEventListener("resize", update);
+    vv?.addEventListener("scroll", update);
+    return () => {
+      window.removeEventListener("resize", update);
+      vv?.removeEventListener("resize", update);
+      vv?.removeEventListener("scroll", update);
+    };
+  }, [open]);
+
+  return layout;
 }
 
 export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
@@ -15,6 +49,7 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const viewportLayout = useOtpViewportLayout(open);
 
   const loadImage = useCallback(async () => {
     setLoadingImg(true);
@@ -36,6 +71,18 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
       void loadImage();
     }
   }, [open, loadImage]);
+
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -60,12 +107,24 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="ios-otp-modal-title"
-      className="animate-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-4 pb-safe pt-safe"
+      style={{
+        top: `${viewportLayout.topPx}px`,
+        height: `${viewportLayout.heightPx}px`,
+      }}
+      className={`animate-backdrop fixed inset-x-0 z-50 bg-black/75 backdrop-blur-sm overflow-y-auto scroll-touch flex items-start justify-center pl-[calc(env(safe-area-inset-left,0px)+16px)] pr-[calc(env(safe-area-inset-right,0px)+16px)] pt-[calc(env(safe-area-inset-top,0px)+16px)] ${
+        viewportLayout.isCompact
+          ? "pb-3"
+          : "pb-[calc(env(safe-area-inset-bottom,0px)+16px)]"
+      }`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="animate-modal w-full max-w-[400px]">
+      <div
+        className={`animate-modal w-full max-w-[400px] ${
+          viewportLayout.align === "center" ? "my-auto" : "my-0"
+        }`}
+      >
         <OtpModalContent
           titleId="ios-otp-modal-title"
           imgUrl={imgUrl}
@@ -73,6 +132,8 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
           code={code}
           submitting={submitting}
           error={error}
+          compact={viewportLayout.isCompact}
+          touchTargets
           onCodeChange={setCode}
           onReloadImage={() => void loadImage()}
           onSubmit={handleSubmit}

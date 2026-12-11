@@ -6,6 +6,7 @@ import {
   type AppSettings,
   type OpenNativePlayerRequest,
   type PlayNativeRequest,
+  type Row,
   type WatchProgress,
 } from "@mirror/client";
 
@@ -14,18 +15,127 @@ export type MobileTab = "home" | "search" | "downloads" | "settings";
 /** Regular-width threshold matching iPad split/sidebar ergonomics (768pt). */
 export const REGULAR_WIDTH_MIN_PX = 768;
 
+/** Sidebar width used by AppShell in regular (iPad) layout. */
+const REGULAR_SIDEBAR_WIDTH_PX = 224;
+
+/** Minimum visible height needed to comfortably center the OTP modal without keyboard overlap. */
+const OTP_CENTER_MIN_HEIGHT_PX = 560;
+
+/** Minimum viewport shrink (px) treated as an open iOS software keyboard. */
+const KEYBOARD_OPEN_THRESHOLD_PX = 100;
+
 /** Returns true when the viewport should render the iPad sidebar + split-pane shell. */
 export function isRegularWidth(widthPx: number): boolean {
   return Number.isFinite(widthPx) && widthPx >= REGULAR_WIDTH_MIN_PX;
 }
 
-/** Responsive grid column count for Search & Watchlist poster grids across iPhone and iPad. */
+/**
+ * Responsive grid column count for 16:9 landscape poster grids (e.g. Search) across iPhone,
+ * iPad (accounting for the 224pt sidebar), and iPad split-pane layouts.
+ */
 export function getPosterGridColumns(widthPx: number, splitPaneOpen = false): number {
-  const effective = splitPaneOpen && isRegularWidth(widthPx) ? widthPx * 0.52 : widthPx;
-  if (effective >= 1100) return 5;
+  const safeWidth = Number.isFinite(widthPx) && widthPx > 0 ? widthPx : 390;
+  const mainWidth = isRegularWidth(safeWidth)
+    ? Math.max(320, safeWidth - REGULAR_SIDEBAR_WIDTH_PX)
+    : safeWidth;
+  const effective =
+    splitPaneOpen && isRegularWidth(safeWidth) ? Math.max(340, mainWidth * 0.48) : mainWidth;
+
+  if (effective >= 1120) return 5;
   if (effective >= 820) return 4;
-  if (effective >= 520) return 3;
+  if (effective >= 580) return 3;
   return 2;
+}
+
+export interface VisualViewportSnapshot {
+  height: number;
+  offsetTop: number;
+}
+
+export interface OtpViewportLayout {
+  /** Top offset in px matching visualViewport.offsetTop (handles WKWebView scroll shifts). */
+  topPx: number;
+  /** Visible viewport height in px (shrinks above the iOS software keyboard). */
+  heightPx: number;
+  /** Estimated software keyboard occlusion in px. */
+  keyboardHeightPx: number;
+  /** True when the keyboard is open or the visible height is compact/short. */
+  isCompact: boolean;
+  /** Modal vertical alignment inside the visible overlay (`start` when keyboard open / short). */
+  align: "start" | "center";
+}
+
+/**
+ * Computes the visible overlay bounds and alignment for the iOS OTP modal so it stays strictly
+ * within `window.visualViewport` above the iOS software keyboard and never anchors at the bottom.
+ */
+export function computeOtpViewportLayout(
+  layoutHeightPx: number,
+  visualViewport?: VisualViewportSnapshot | null,
+): OtpViewportLayout {
+  const safeLayoutHeight =
+    Number.isFinite(layoutHeightPx) && layoutHeightPx > 0 ? Math.round(layoutHeightPx) : 667;
+
+  const hasValidVisualViewport =
+    visualViewport != null &&
+    Number.isFinite(visualViewport.height) &&
+    visualViewport.height > 0;
+
+  const topPx =
+    hasValidVisualViewport && Number.isFinite(visualViewport.offsetTop)
+      ? Math.max(0, Math.round(visualViewport.offsetTop))
+      : 0;
+  const heightPx = hasValidVisualViewport
+    ? Math.round(visualViewport.height)
+    : safeLayoutHeight;
+  const keyboardHeightPx = hasValidVisualViewport
+    ? Math.max(0, safeLayoutHeight - heightPx)
+    : 0;
+  const isCompact =
+    keyboardHeightPx >= KEYBOARD_OPEN_THRESHOLD_PX || heightPx < OTP_CENTER_MIN_HEIGHT_PX;
+
+  return {
+    topPx,
+    heightPx,
+    keyboardHeightPx,
+    isCompact,
+    align: isCompact ? "start" : "center",
+  };
+}
+
+const PORTRAIT_POSTER_PATH_RE = /(?:^|\/)(?:poster|hs|pv)\/v\//i;
+
+/**
+ * Returns true only when a CDN poster URL explicitly uses a portrait/vertical path
+ * (e.g. Netflix `/poster/v/`, Hotstar `/hs/v/166/`, Prime `/pv/v/`).
+ * Landscape artwork (`/poster/341/`, `/pv/341/`, `/poster/h/`, `/pv/c/`, `/hs/h/`,
+ * TMDB backdrops, and empty/unknown URLs) defaults to false (16:9 landscape) so
+ * landscape posters are never cropped into portrait boxes.
+ */
+export function isPortraitPosterUrl(url: string): boolean {
+  const raw = url.trim();
+  if (!raw) return false;
+
+  let candidate = raw;
+  try {
+    const parsed = new URL(raw);
+    const proxied = parsed.searchParams.get("u");
+    candidate = proxied ?? parsed.pathname;
+  } catch {
+    // Relative or template URL — test raw string directly.
+  }
+
+  return PORTRAIT_POSTER_PATH_RE.test(candidate);
+}
+
+/**
+ * Determines whether a Home `MediaRow` should render portrait 2:3 cards. Requires both
+ * `row.layout === "v"` and at least one genuine portrait poster URL so landscape CDN URLs
+ * are never cropped into a portrait box.
+ */
+export function isVerticalMediaRow(row: Pick<Row, "layout" | "items">): boolean {
+  if (row.layout !== "v") return false;
+  return row.items.some((item) => isPortraitPosterUrl(item.poster));
 }
 
 /**

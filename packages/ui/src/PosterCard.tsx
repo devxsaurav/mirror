@@ -26,7 +26,7 @@ export const PosterCard = memo(function PosterCard({
       onMouseEnter={() => onPrefetch?.(item.ott, item.id)}
       onClick={() => onSelect(item.ott, item.id)}
       className={`card-tile btn-press relative shrink-0 rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer ${
-        vertical ? "w-[164px] aspect-[2/3]" : "w-[244px] aspect-[16/9]"
+        vertical ? "w-[140px] sm:w-[164px] aspect-[2/3]" : "w-[216px] sm:w-[244px] aspect-[16/9]"
       } ${className}`}
     >
       <MediaImage proxyBaseUrl={proxyBaseUrl} src={item.poster} />

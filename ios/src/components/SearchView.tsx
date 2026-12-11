@@ -197,7 +197,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
                 onClick={() => onOpenTitle(item.ott, item.id)}
                 className="btn-press text-left rounded-xl overflow-hidden bg-[#111115] border border-white/[0.075] cursor-pointer"
               >
-                <div className="relative aspect-[2/3] bg-[#17171d]">
+                <div className="relative aspect-video bg-[#17171d]">
                   <MediaImage
                     proxyBaseUrl={proxyBaseUrl}
                     src={item.poster}
@@ -205,7 +205,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
                     fallbackLabel={item.title}
                   />
                   <div className="absolute top-1.5 left-1.5">
-                    <OttBadge ott={item.ott} />
+                    <OttBadge ott={item.ott} compact />
                   </div>
                 </div>
                 <div className="p-2.5">

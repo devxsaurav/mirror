@@ -48,12 +48,20 @@ describe("iOS adaptive layout helpers", () => {
     expect(isRegularWidth(1366)).toBe(true);
   });
 
-  it("computes responsive poster grid columns for iPhone, iPad, and split-pane", () => {
+  it("computes responsive 16:9 landscape poster grid columns for iPhone, iPad, and split-pane", () => {
+    expect(getPosterGridColumns(375)).toBe(2);
     expect(getPosterGridColumns(390)).toBe(2);
+    expect(getPosterGridColumns(430)).toBe(2);
     expect(getPosterGridColumns(600)).toBe(3);
-    expect(getPosterGridColumns(834)).toBe(4);
-    expect(getPosterGridColumns(1194)).toBe(5);
-    expect(getPosterGridColumns(1024, true)).toBe(3);
+    // iPad regular widths subtract the 224pt sidebar so landscape cards stay uncramped
+    expect(getPosterGridColumns(768)).toBe(2);
+    expect(getPosterGridColumns(834)).toBe(3);
+    expect(getPosterGridColumns(1024)).toBe(3);
+    expect(getPosterGridColumns(1194)).toBe(4);
+    expect(getPosterGridColumns(1366)).toBe(5);
+    // Split-pane keeps 2 comfortable columns on iPad landscape
+    expect(getPosterGridColumns(1024, true)).toBe(2);
+    expect(getPosterGridColumns(1366, true)).toBe(2);
   });
 
   it("builds offline HLS URL with .m3u8 suffix for AVPlayer", () => {

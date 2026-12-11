@@ -15,6 +15,7 @@ import {
   type WatchProgress,
 } from "@mirror/client";
 import { MediaImage, MediaRow, MirrorLogo, OttBadge, PosterCard } from "@mirror/ui";
+import { isVerticalMediaRow } from "../layout";
 
 interface HomeViewProps {
   ott: Ott;
@@ -354,14 +355,35 @@ export function HomeView({
               </div>
               <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
                 {watchlist.map((w) => (
-                  <PosterCard
+                  <button
                     key={`${w.ott}-${w.titleId}`}
-                    item={{ id: w.titleId, ott: w.ott, poster: w.poster }}
-                    proxyBaseUrl={proxyBaseUrl}
-                    vertical
-                    onSelect={onOpenTitle}
-                    onPrefetch={onPrefetchTitle}
-                  />
+                    type="button"
+                    onMouseEnter={() => onPrefetchTitle(w.ott, w.titleId)}
+                    onClick={() => onOpenTitle(w.ott, w.titleId)}
+                    className="card-tile btn-press w-[216px] sm:w-[244px] shrink-0 text-left rounded-xl overflow-hidden bg-[#111115] border border-white/[0.08] cursor-pointer"
+                  >
+                    <div className="relative aspect-video bg-[#17171d]">
+                      <MediaImage
+                        proxyBaseUrl={proxyBaseUrl}
+                        src={w.backdrop || w.poster}
+                        alt={w.title}
+                        fallbackLabel={w.title}
+                      />
+                      <div className="absolute top-2 left-2">
+                        <OttBadge ott={w.ott} compact />
+                      </div>
+                    </div>
+                    <div className="px-3 py-2 min-w-0">
+                      <div className="text-[13px] font-medium text-[#f4f4f6] truncate">
+                        {w.title}
+                      </div>
+                      {(w.year || w.kind) && (
+                        <div className="text-[11px] font-mono-num text-[#838391] truncate">
+                          {w.year || w.kind}
+                        </div>
+                      )}
+                    </div>
+                  </button>
                 ))}
               </div>
             </section>
@@ -383,7 +405,6 @@ export function HomeView({
                     key={`${item.ott}-${item.id}`}
                     item={{ id: item.id, ott: item.ott, poster: item.poster }}
                     proxyBaseUrl={proxyBaseUrl}
-                    vertical
                     onSelect={onOpenTitle}
                     onPrefetch={onPrefetchTitle}
                   />
@@ -399,7 +420,10 @@ export function HomeView({
                   <div className="h-5 w-40 rounded skeleton-shimmer" />
                   <div className="flex gap-3 overflow-hidden">
                     {[0, 1, 2, 3].map((j) => (
-                      <div key={j} className="w-[132px] aspect-[2/3] rounded-lg skeleton-shimmer shrink-0" />
+                      <div
+                        key={j}
+                        className="w-[216px] sm:w-[244px] aspect-video rounded-xl skeleton-shimmer shrink-0"
+                      />
                     ))}
                   </div>
                 </div>
@@ -425,6 +449,7 @@ export function HomeView({
               key={`${home.ott}-${row.title}-${idx}`}
               row={row}
               proxyBaseUrl={proxyBaseUrl}
+              vertical={isVerticalMediaRow(row)}
               onOpenTitle={onOpenTitle}
               onPrefetchTitle={onPrefetchTitle}
             />

@@ -33,6 +33,7 @@ import {
 } from "@mirror/client";
 import { DetailFacts, GenrePills, MediaImage, OttBadge, PosterCard, Select } from "@mirror/ui";
 import { api } from "../api";
+import { isPortraitPosterUrl } from "../layout";
 
 interface TitleDetailViewProps {
   ott: Ott;
@@ -728,7 +729,7 @@ export function TitleDetailView({
                     key={`${item.ott}-${item.id}`}
                     item={item}
                     proxyBaseUrl={proxyBaseUrl}
-                    vertical
+                    vertical={isPortraitPosterUrl(item.poster)}
                     onSelect={onOpenTitle}
                   />
                 ))}
