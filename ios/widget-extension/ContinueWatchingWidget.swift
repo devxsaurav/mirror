@@ -1,0 +1,224 @@
+import SwiftUI
+import UIKit
+import WidgetKit
+
+struct ContinueWatchingEntry: TimelineEntry {
+  let date: Date
+  let item: ContinueWatchingWidgetItem?
+  let artwork: UIImage?
+}
+
+struct ContinueWatchingProvider: TimelineProvider {
+  func placeholder(in context: Context) -> ContinueWatchingEntry {
+    ContinueWatchingEntry(
+      date: Date(),
+      item: WidgetSnapshot.placeholder.continueWatching,
+      artwork: nil
+    )
+  }
+
+  func getSnapshot(in context: Context, completion: @escaping (ContinueWatchingEntry) -> Void) {
+    if context.isPreview {
+      completion(placeholder(in: context))
+      return
+    }
+    let snapshot = MirrorWidgetStore.loadSnapshot()
+    let item = snapshot.continueWatching
+    let art = MirrorWidgetStore.loadArtwork(fileName: item?.artworkFile)
+    completion(ContinueWatchingEntry(date: Date(), item: item, artwork: art))
+  }
+
+  func getTimeline(in context: Context, completion: @escaping (Timeline<ContinueWatchingEntry>) -> Void) {
+    let snapshot = MirrorWidgetStore.loadSnapshot()
+    let item = snapshot.continueWatching
+    let art = MirrorWidgetStore.loadArtwork(fileName: item?.artworkFile)
+    let entry = ContinueWatchingEntry(date: Date(), item: item, artwork: art)
+    let nextRefresh = Calendar.current.date(byAdding: .minute, value: 30, to: Date())
+      ?? Date().addingTimeInterval(1800)
+    completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+  }
+}
+
+struct ContinueWatchingWidgetView: View {
+  @Environment(\.widgetFamily) private var family
+  let entry: ContinueWatchingEntry
+
+  var body: some View {
+    Group {
+      if let item = entry.item {
+        populatedView(item: item)
+      } else {
+        emptyView
+      }
+    }
+    .mirrorWidgetBackground {
+      MirrorTheme.background
+    }
+  }
+
+  @ViewBuilder
+  private func populatedView(item: ContinueWatchingWidgetItem) -> some View {
+    let tapURL = family == .systemSmall
+      ? MirrorWidgetLinks.resume(ott: item.ott, titleId: item.titleId)
+      : MirrorWidgetLinks.detail(ott: item.ott, titleId: item.titleId)
+
+    ZStack {
+      backdropLayer
+
+      // Dark cinema scrim for guaranteed text legibility over any artwork
+      LinearGradient(
+        gradient: Gradient(stops: [
+          .init(color: MirrorTheme.background.opacity(0.28), location: 0.0),
+          .init(color: MirrorTheme.background.opacity(0.62), location: 0.45),
+          .init(color: MirrorTheme.background.opacity(0.95), location: 1.0),
+        ]),
+        startPoint: .top,
+        endPoint: .bottom
+      )
+
+      VStack(alignment: .leading, spacing: 0) {
+        // Top metadata badges
+        HStack(spacing: 6) {
+          MirrorOttPill(ott: item.ott, compact: family == .systemSmall)
+          if item.isOffline {
+            MirrorOfflineBadge()
+          }
+          Spacer(minLength: 4)
+          if family == .systemMedium && !item.metaLabel.isEmpty {
+            Text(item.metaLabel)
+              .font(.system(size: 10, weight: .medium))
+              .foregroundColor(MirrorTheme.inkPrimary.opacity(0.84))
+              .lineLimit(1)
+          }
+        }
+
+        Spacer(minLength: 8)
+
+        if item.isUpNext {
+          Text("UP NEXT")
+            .font(.system(size: 9, weight: .bold))
+            .tracking(0.8)
+            .foregroundColor(MirrorTheme.background)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(MirrorTheme.amber)
+            .clipShape(Capsule())
+            .padding(.bottom, 4)
+        }
+
+        if family == .systemMedium {
+          HStack(alignment: .bottom, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+              Text(item.title)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundColor(MirrorTheme.inkPrimary)
+                .lineLimit(1)
+              Text(item.subtitle)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(item.isUpNext ? MirrorTheme.amber : MirrorTheme.inkSecondary)
+                .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Link(destination: MirrorWidgetLinks.resume(ott: item.ott, titleId: item.titleId)) {
+              HStack(spacing: 5) {
+                Image(systemName: "play.fill")
+                  .font(.system(size: 10, weight: .bold))
+                Text(item.ctaLabel)
+                  .font(.system(size: 11, weight: .bold))
+                  .lineLimit(1)
+              }
+              .foregroundColor(MirrorTheme.background)
+              .padding(.horizontal, 11)
+              .padding(.vertical, 7)
+              .background(MirrorTheme.amber)
+              .clipShape(Capsule())
+            }
+          }
+        } else {
+          VStack(alignment: .leading, spacing: 3) {
+            Text(item.title)
+              .font(.system(size: 14, weight: .bold))
+              .foregroundColor(MirrorTheme.inkPrimary)
+              .lineLimit(2)
+            Text(item.subtitle)
+              .font(.system(size: 10, weight: .medium))
+              .foregroundColor(item.isUpNext ? MirrorTheme.amber : MirrorTheme.inkSecondary)
+              .lineLimit(1)
+          }
+        }
+
+        if item.showProgress {
+          MirrorProgressBar(percent: item.progressPercent)
+            .padding(.top, 7)
+        }
+      }
+      .padding(family == .systemSmall ? 12 : 14)
+    }
+    .widgetURL(tapURL)
+  }
+
+  @ViewBuilder
+  private var backdropLayer: some View {
+    if let artwork = entry.artwork {
+      GeometryReader { proxy in
+        Image(uiImage: artwork)
+          .resizable()
+          .aspectRatio(contentMode: .fill)
+          .frame(width: proxy.size.width, height: proxy.size.height)
+          .clipped()
+      }
+    } else {
+      LinearGradient(
+        gradient: Gradient(colors: [
+          MirrorTheme.surfaceElevated,
+          MirrorTheme.surface,
+          MirrorTheme.background,
+        ]),
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+      )
+    }
+  }
+
+  private var emptyView: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Image(systemName: "play.circle.fill")
+          .font(.system(size: 18, weight: .semibold))
+          .foregroundColor(MirrorTheme.amber)
+        Spacer()
+        Text("MIRROR")
+          .font(.system(size: 9, weight: .bold))
+          .tracking(1.2)
+          .foregroundColor(MirrorTheme.inkSecondary)
+      }
+      Spacer(minLength: 4)
+      Text("Nothing in progress")
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundColor(MirrorTheme.inkPrimary)
+        .lineLimit(2)
+      Text("Open Mirror to start watching")
+        .font(.system(size: 11, weight: .regular))
+        .foregroundColor(MirrorTheme.inkSecondary)
+        .lineLimit(2)
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    .background(MirrorTheme.surface)
+    .widgetURL(MirrorWidgetLinks.tab("home"))
+  }
+}
+
+struct ContinueWatchingWidget: Widget {
+  let kind = "MirrorContinueWatchingWidget"
+
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: ContinueWatchingProvider()) { entry in
+      ContinueWatchingWidgetView(entry: entry)
+    }
+    .configurationDisplayName("Continue Watching")
+    .description("Resume your latest movie or jump into the next episode.")
+    .supportedFamilies([.systemSmall, .systemMedium])
+    .mirrorContentMarginsDisabled()
+  }
+}

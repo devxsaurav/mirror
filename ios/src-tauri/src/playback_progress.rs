@@ -250,7 +250,7 @@ pub fn watch_progress_from_player_event(
 }
 
 /// Persists native player progress to SQLite and triggers background Up Next resolution,
-/// matching desktop's `save_progress` command semantics.
+/// matching desktop's `save_progress` command semantics. Returns `true` when progress was persisted.
 pub fn persist_native_player_event(
     db: &Arc<AppDb>,
     client: &Arc<NetMirrorClient>,
@@ -258,9 +258,9 @@ pub fn persist_native_player_event(
     up_next_inflight: &Arc<Mutex<HashSet<String>>>,
     event_sink: &Arc<dyn EventSink>,
     event: &PlayerEvent,
-) {
+) -> bool {
     let Some(progress) = watch_progress_from_player_event(event, Utc::now().timestamp()) else {
-        return;
+        return false;
     };
 
     let source = Arc::new(CachedEpisodeSource::new(Arc::clone(client), Arc::clone(db)));
@@ -271,8 +271,14 @@ pub fn persist_native_player_event(
         Some(Arc::clone(event_sink)),
         &progress,
     ) {
-        Ok(_) => recommender.invalidate_shelves_cache(),
-        Err(e) => tracing::warn!("failed to persist native player progress: {e}"),
+        Ok(_) => {
+            recommender.invalidate_shelves_cache();
+            true
+        }
+        Err(e) => {
+            tracing::warn!("failed to persist native player progress: {e}");
+            false
+        }
     }
 }
 

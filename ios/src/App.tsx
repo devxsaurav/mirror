@@ -22,7 +22,7 @@ import {
   type TokenStatus,
 } from "@mirror/client";
 import { SplashScreen } from "@mirror/ui";
-import { api } from "./api";
+import { api, takePendingWidgetAction } from "./api";
 import { AppShell } from "./components/AppShell";
 import { DownloadsView } from "./components/DownloadsView";
 import { HomeView } from "./components/HomeView";
@@ -38,6 +38,12 @@ import {
   resolveNextEpisodeAfterEnd,
   type MobileTab,
 } from "./layout";
+import {
+  createWidgetActionDeduper,
+  executeWidgetAction,
+  parseWidgetActionEnvelope,
+  WIDGET_ACTION_EVENT,
+} from "./widgetActions";
 
 const DEFAULT_SETTINGS: AppSettings = {
   playerEngine: "embedded",
@@ -92,8 +98,13 @@ export function App() {
   const lastPositionMsRef = useRef<number>(0);
   const handlingNoTokenRef = useRef<boolean>(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const widgetDeduperRef = useRef(createWidgetActionDeduper());
+  const activeTabRef = useRef<MobileTab>(activeTab);
+  activeTabRef.current = activeTab;
 
   const isRegular = isRegularWidth(viewportWidth);
+  const isRegularRef = useRef<boolean>(isRegular);
+  isRegularRef.current = isRegular;
   const searchColumns = getPosterGridColumns(viewportWidth, Boolean(detailTarget));
 
   const showToast = useCallback((msg: string) => {
@@ -251,6 +262,65 @@ export function App() {
     },
     [launchNativePlayback, offlineByContentKey, openDetail, showToast],
   );
+
+  // Handle cold-start and warm-start iOS Home Screen Widget deep-link actions
+  const handleWidgetEnvelope = useCallback(
+    (raw: unknown) => {
+      const envelope = parseWidgetActionEnvelope(raw);
+      if (!envelope) return;
+      if (!widgetDeduperRef.current.claim(envelope.id)) return;
+      void executeWidgetAction(envelope.action, {
+        isRegular: () => isRegularRef.current,
+        getActiveTab: () => activeTabRef.current,
+        setActiveTab,
+        openDetail,
+        closeDetail,
+        getContinueWatching: () => useLibraryStore.getState().continueWatching,
+        refreshLibrary: () => useLibraryStore.getState().refreshLibrary(api),
+        launchNativePlayback,
+        playHeroNow: handlePlayHeroNow,
+      });
+    },
+    [closeDetail, handlePlayHeroNow, launchNativePlayback, openDetail],
+  );
+
+  const handleWidgetEnvelopeRef = useRef(handleWidgetEnvelope);
+  handleWidgetEnvelopeRef.current = handleWidgetEnvelope;
+
+  const bootReady = Boolean(boot);
+  useEffect(() => {
+    if (!bootReady) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    const setup = async () => {
+      const unsub = await api.listen<unknown>(WIDGET_ACTION_EVENT, (payload) => {
+        if (!disposed) {
+          handleWidgetEnvelopeRef.current(payload);
+        }
+      });
+      if (disposed) {
+        unsub();
+        return;
+      }
+      unlisten = unsub;
+
+      try {
+        const pending = await takePendingWidgetAction();
+        if (!disposed && pending) {
+          handleWidgetEnvelopeRef.current(pending);
+        }
+      } catch {
+        // Ignore if widget action queue is unavailable in non-Tauri preview environments
+      }
+    };
+
+    void setup();
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [bootReady]);
 
   // Subscribe to core + native player events (including NO_TOKEN recovery & Up Next)
   useEffect(() => {

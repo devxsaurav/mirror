@@ -1,0 +1,23 @@
+use serde::{Deserialize, Serialize};
+
+/// A cached artwork file from the main app to be downscaled and copied into the
+/// shared App Group `MirrorWidgets/artwork/<fileName>` directory for WidgetKit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetArtworkTransfer {
+    pub file_name: String,
+    pub source_path: String,
+}
+
+/// Payload passed across the Tauri mobile plugin bridge to atomically persist the
+/// latest widget snapshot JSON, mirror landscape artwork into the App Group
+/// container, prune unreferenced artwork files, and trigger WidgetKit timeline reloads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWidgetsRequest {
+    pub snapshot_json: String,
+    #[serde(default)]
+    pub artwork: Vec<WidgetArtworkTransfer>,
+    #[serde(default)]
+    pub active_artwork_files: Vec<String>,
+}

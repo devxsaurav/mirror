@@ -56,12 +56,17 @@ if [ "$(uname -s)" != "Darwin" ]; then
   exit 1
 fi
 
-for cmd in xcodebuild cargo pnpm zip; do
+for cmd in xcodebuild cargo pnpm zip python3; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "error: required tool '$cmd' was not found in PATH." >&2
     exit 1
   fi
 done
+
+if ! command -v xcodegen >/dev/null 2>&1; then
+  echo "error: required tool 'xcodegen' was not found in PATH (install via 'brew install xcodegen')." >&2
+  exit 1
+fi
 
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
@@ -84,6 +89,12 @@ if [ ! -d "$GEN_APPLE_DIR" ]; then
   echo "==> Generating Xcode project via 'tauri ios init --ci'..."
   (cd "$IOS_DIR" && pnpm tauri ios init --ci)
 fi
+
+echo "==> Configuring MirrorWidgets WidgetKit extension..."
+python3 "$ROOT_DIR/scripts/ios-configure-widgets.py" --root "$ROOT_DIR" --gen-apple "$GEN_APPLE_DIR"
+
+echo "==> Regenerating Xcode project via xcodegen..."
+xcodegen generate --spec "$GEN_APPLE_DIR/project.yml" --project "$GEN_APPLE_DIR"
 
 if [ "$MODE" = "simulator" ]; then
   echo "==> Building Mirror iOS for Simulator (aarch64-sim, unsigned)..."
@@ -119,6 +130,14 @@ if [ -n "$VERSION" ]; then
   VERSIONED_IPA="$OUTPUT_DIR/Mirror-v${VERSION}-ios-unsigned.ipa"
   cp "$UNSIGNED_IPA" "$VERSIONED_IPA"
   echo "==> Packaged $VERSIONED_IPA"
+fi
+
+if command -v unzip >/dev/null 2>&1; then
+  if unzip -l "$UNSIGNED_IPA" | grep -q "Payload/Mirror.app/PlugIns/MirrorWidgets.appex"; then
+    echo "==> Verified embedded widget extension: Payload/Mirror.app/PlugIns/MirrorWidgets.appex"
+  else
+    echo "warning: MirrorWidgets.appex not detected inside $UNSIGNED_IPA" >&2
+  fi
 fi
 
 echo "==> Packaged $UNSIGNED_IPA"

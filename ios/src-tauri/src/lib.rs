@@ -1,6 +1,7 @@
 pub mod device_name;
 pub mod events_tauri;
 pub mod playback_progress;
+pub mod widgets;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -10,6 +11,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+use tauri::Emitter;
 use tauri::{AppHandle, Manager, State};
 
 use mirror_core::cache::{CacheStats, ImageCache};
@@ -46,6 +49,9 @@ use crate::playback_progress::{
     build_offline_hls_url, build_open_player_request, is_no_token_player_error,
     persist_native_player_event, PlayNativeRequest,
 };
+use crate::widgets::{
+    WidgetActionEnvelope, WidgetActionQueue, WidgetSyncCoordinator, WidgetSyncEventSink,
+};
 
 pub struct AppState {
     pub client: Arc<NetMirrorClient>,
@@ -58,6 +64,8 @@ pub struct AppState {
     pub device_name: Arc<dyn DeviceNameProvider>,
     pub prefetch_inflight: Arc<Mutex<HashSet<String>>>,
     pub up_next_inflight: Arc<Mutex<HashSet<String>>>,
+    pub widgets: Arc<WidgetSyncCoordinator>,
+    pub widget_actions: Arc<WidgetActionQueue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -580,6 +588,7 @@ async fn save_progress(state: State<'_, AppState>, progress: WatchProgress) -> R
     )
     .map_err(|e| e.to_string())?;
     state.recommender.invalidate_shelves_cache();
+    state.widgets.trigger(false);
     Ok(())
 }
 
@@ -610,6 +619,7 @@ async fn remove_continue_watching(
         .remove_continue_watching(&ott, &title_id)
         .map_err(|e| e.to_string())?;
     state.recommender.invalidate_shelves_cache();
+    state.widgets.trigger(false);
     Ok(())
 }
 
@@ -620,7 +630,9 @@ async fn get_watchlist(state: State<'_, AppState>) -> Result<Vec<WatchlistItem>,
 
 #[tauri::command]
 async fn toggle_watchlist(state: State<'_, AppState>, item: WatchlistItem) -> Result<bool, String> {
-    state.db.toggle_watchlist(&item).map_err(|e| e.to_string())
+    let added = state.db.toggle_watchlist(&item).map_err(|e| e.to_string())?;
+    state.widgets.trigger(false);
+    Ok(added)
 }
 
 #[tauri::command]
@@ -676,6 +688,7 @@ async fn resume_download(state: State<'_, AppState>, id: String) -> Result<Downl
 #[tauri::command]
 async fn cancel_download(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.downloader.cancel(&id).await;
+    state.widgets.trigger(false);
     Ok(())
 }
 
@@ -685,7 +698,9 @@ async fn delete_download(
     id: String,
     delete_file: bool,
 ) -> Result<(), String> {
-    state.downloader.delete(&id, delete_file).await
+    state.downloader.delete(&id, delete_file).await?;
+    state.widgets.trigger(false);
+    Ok(())
 }
 
 #[tauri::command]
@@ -822,6 +837,18 @@ async fn get_system_theme() -> Option<serde_json::Value> {
     None
 }
 
+#[tauri::command]
+async fn take_pending_widget_action(
+    state: State<'_, AppState>,
+) -> Result<Option<WidgetActionEnvelope>, String> {
+    Ok(state.widget_actions.take_pending())
+}
+
+#[tauri::command]
+async fn sync_widgets(state: State<'_, AppState>) -> Result<(), String> {
+    state.widgets.sync_now(true).await
+}
+
 /// Rebases a previously stored iOS sandbox path (e.g. from before a 7-day sideload re-sign
 /// rotated `/Containers/Data/Application/<UUID>/`) onto the active container's `Downloads` folder.
 pub fn rebase_ios_container_path(stored: &str, current_download_dir: &Path) -> Option<String> {
@@ -885,8 +912,9 @@ pub fn run() {
         )
         .init();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_mirror_player::init())
+        .plugin(tauri_plugin_mirror_widgets::init())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -913,13 +941,26 @@ pub fn run() {
                 collect_interrupted_download_ids(&db.list_downloads().unwrap_or_default());
             let initial_api_cfg = db.get_settings().map(|s| s.api_config).unwrap_or_default();
             let client = Arc::new(NetMirrorClient::with_api_config(initial_api_cfg));
+            let images_dir = cache_dir.join("images");
             let images = Arc::new(ImageCache::new(
-                cache_dir.join("images"),
+                images_dir.clone(),
                 client.stream_client().clone(),
             ));
 
-            let event_sink: Arc<dyn EventSink> =
+            let widgets = Arc::new(WidgetSyncCoordinator::new(
+                app.handle().clone(),
+                Arc::clone(&db),
+                Arc::clone(&images),
+                images_dir,
+            ));
+            let widget_actions = Arc::new(WidgetActionQueue::new());
+
+            let base_event_sink: Arc<dyn EventSink> =
                 Arc::new(TauriEventSink::new(app.handle().clone()));
+            let event_sink: Arc<dyn EventSink> = Arc::new(WidgetSyncEventSink::new(
+                base_event_sink,
+                Arc::clone(&widgets),
+            ));
             let device_name: Arc<dyn DeviceNameProvider> = Arc::new(IosDeviceNameProvider);
 
             let mut proxy_cfg = ProxyConfig::default()
@@ -974,15 +1015,17 @@ pub fn run() {
             }
 
             // Hook native AVPlayer progress/closed/ended events into core watch_progress + Up Next,
-            // and immediately dismiss AVPlayer on NO_TOKEN / 401 / 403 auth errors.
+            // refresh WidgetKit snapshots when progress changes, and immediately dismiss AVPlayer on
+            // NO_TOKEN / 401 / 403 auth errors.
             let db_hook = Arc::clone(&db);
             let client_hook = Arc::clone(&client);
             let rec_hook = Arc::clone(&recommender);
             let inflight_hook = Arc::clone(&up_next_inflight);
             let sink_hook = Arc::clone(&event_sink);
+            let widgets_hook = Arc::clone(&widgets);
             let app_for_player = app.handle().clone();
             app.mirror_player().set_event_handler(Arc::new(move |ev| {
-                persist_native_player_event(
+                let persisted = persist_native_player_event(
                     &db_hook,
                     &client_hook,
                     &rec_hook,
@@ -990,6 +1033,9 @@ pub fn run() {
                     &sink_hook,
                     ev,
                 );
+                if persisted {
+                    widgets_hook.trigger(false);
+                }
                 if is_no_token_player_error(ev) {
                     let _ = app_for_player.mirror_player().close();
                 }
@@ -1001,6 +1047,9 @@ pub fn run() {
                 let _ = images_warm.stats();
                 let _ = db_prune.prune_expired_catalog_cache();
             });
+
+            // Initial non-blocking widget snapshot sync on startup
+            widgets.trigger(true);
 
             tracing::info!("Mirror iOS initialized on {}", device_name.client_name());
 
@@ -1015,6 +1064,8 @@ pub fn run() {
                 device_name,
                 prefetch_inflight: Arc::new(Mutex::new(HashSet::new())),
                 up_next_inflight,
+                widgets,
+                widget_actions,
             });
 
             Ok(())
@@ -1066,9 +1117,28 @@ pub fn run() {
             get_semantic_model_status,
             download_semantic_model,
             get_system_theme,
+            take_pending_widget_action,
+            sync_widgets,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Mirror iOS application");
+        .build(tauri::generate_context!())
+        .expect("error while building Mirror iOS application");
+
+    app.run(|app_handle, event| {
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+        if let tauri::RunEvent::Opened { urls } = event {
+            for url in urls {
+                if let Some(action) = crate::widgets::parse_widget_url(url.as_str()) {
+                    let state = app_handle.state::<AppState>();
+                    let envelope = state.widget_actions.enqueue(action);
+                    let _ = app_handle.emit(crate::widgets::EVENT_WIDGET_ACTION, &envelope);
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+        {
+            let _ = (app_handle, event);
+        }
+    });
 }
 
 #[cfg(test)]
