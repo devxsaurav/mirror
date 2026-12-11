@@ -20,17 +20,32 @@ use uuid::Uuid;
 
 use crate::cache::ImageCache;
 use crate::db::AppDb;
+use crate::events::{emit_typed, EventSink};
 use crate::hls::{
     decode_proxy_url, find_candidate_variants_for_segment, find_matching_variant, resolve_rel_url,
     rewrite_local_m3u8, rewrite_m3u8, srt_to_vtt,
 };
 use crate::netmirror::{NetMirrorClient, NetMirrorError, Ott};
 
+/// Event emitted when the local HLS proxy receives `RefreshError::NoToken` while refreshing
+/// a stream session or segment URL (e.g. so native players like AVPlayer can close and prompt OTP).
+pub const EVENT_PROXY_NO_TOKEN: &str = "proxy-no-token";
+
 const STREAM_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProxyConfig {
     pub allowed_origins: Vec<String>,
+    pub event_sink: Option<Arc<dyn EventSink>>,
+}
+
+impl std::fmt::Debug for ProxyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyConfig")
+            .field("allowed_origins", &self.allowed_origins)
+            .field("has_event_sink", &self.event_sink.is_some())
+            .finish()
+    }
 }
 
 impl Default for ProxyConfig {
@@ -42,6 +57,7 @@ impl Default for ProxyConfig {
                 "http://localhost:5173".to_string(),
                 "http://127.0.0.1:5173".to_string(),
             ],
+            event_sink: None,
         }
     }
 }
@@ -65,13 +81,19 @@ impl ProxyConfig {
     pub fn with_dev_host(mut self, host: &str) -> Self {
         let clean = host.trim();
         if !clean.is_empty() {
-            for port in [1420u16, 5173u16] {
+            for port in [1420u16, 1422u16, 5173u16] {
                 let origin = format!("http://{clean}:{port}");
                 if !self.allowed_origins.contains(&origin) {
                     self.allowed_origins.push(origin);
                 }
             }
         }
+        self
+    }
+
+    /// Attaches an optional event sink so proxy auth failures (`NO_TOKEN`) can notify the host shell.
+    pub fn with_event_sink(mut self, sink: Arc<dyn EventSink>) -> Self {
+        self.event_sink = Some(sink);
         self
     }
 }
@@ -95,6 +117,7 @@ pub struct ProxyState {
     pub refreshed_segments: Arc<RwLock<RefreshedSegmentsMap>>,
     pub refresh_lock: Arc<Mutex<()>>,
     pub local_subs: Arc<RwLock<HashMap<String, (String, u64)>>>,
+    pub event_sink: Option<Arc<dyn EventSink>>,
     seq: Arc<AtomicU64>,
     pub port: u16,
 }
@@ -102,6 +125,19 @@ pub struct ProxyState {
 impl ProxyState {
     pub fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
+    }
+
+    fn emit_no_token(&self, session_id: &str) {
+        if let Some(sink) = &self.event_sink {
+            emit_typed(
+                sink.as_ref(),
+                EVENT_PROXY_NO_TOKEN,
+                &serde_json::json!({
+                    "sessionId": session_id,
+                    "reason": "NO_TOKEN",
+                }),
+            );
+        }
     }
 
     pub async fn register_session(&self, session: StreamSession) -> (String, String) {
@@ -177,6 +213,7 @@ pub async fn start_proxy_server_with_config(
         refreshed_segments: Arc::new(RwLock::new(HashMap::new())),
         refresh_lock: Arc::new(Mutex::new(())),
         local_subs: Arc::new(RwLock::new(HashMap::new())),
+        event_sink: config.event_sink.clone(),
         seq: Arc::new(AtomicU64::new(1)),
         port,
     };
@@ -241,6 +278,7 @@ async fn handle_master(
                 fetched = fetch_text(&state.client, &sess.master_url, &sess.referer).await;
             }
             Err(RefreshError::NoToken) => {
+                state.emit_no_token(&session_id);
                 return (StatusCode::UNAUTHORIZED, "NO_TOKEN").into_response();
             }
             Err(RefreshError::Failed) => {}
@@ -322,6 +360,7 @@ async fn handle_manifest(
                     }
                 }
                 Err(RefreshError::NoToken) => {
+                    state.emit_no_token(&session_id);
                     return (StatusCode::UNAUTHORIZED, "NO_TOKEN").into_response();
                 }
                 Err(RefreshError::Failed) => {}
@@ -403,6 +442,7 @@ async fn handle_segment(
                     }
                 }
                 Err(RefreshError::NoToken) => {
+                    state.emit_no_token(&session_id);
                     return (StatusCode::UNAUTHORIZED, "NO_TOKEN").into_response();
                 }
                 _ => {}

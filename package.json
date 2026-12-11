@@ -4,6 +4,7 @@
   "scripts": {
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "build:desktop": "pnpm --filter net-mirror-rust build"
+    "build:desktop": "pnpm --filter net-mirror-rust build",
+    "build:ios": "pnpm --filter mirror-ios build"
   }
 }

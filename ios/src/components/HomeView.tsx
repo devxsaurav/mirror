@@ -1,0 +1,436 @@
+import { useRef, useState } from "react";
+import { Bookmark, ChevronRight, Info, Loader2, Play, RefreshCw, X } from "lucide-react";
+import {
+  buildContinueWatchingTarget,
+  formatTime,
+  formatUpNextEpLabel,
+  hasUpNextEpisode,
+  proxyImg,
+  resolveWatchProgressMs,
+  type ActivePlaybackTarget,
+  type DiscoverShelf,
+  type Home,
+  type Ott,
+  type WatchlistItem,
+  type WatchProgress,
+} from "@mirror/client";
+import { MediaImage, MediaRow, MirrorLogo, OttBadge, PosterCard } from "@mirror/ui";
+
+interface HomeViewProps {
+  ott: Ott;
+  onSelectOtt: (ott: Ott) => void;
+  home: Home | null;
+  loading: boolean;
+  error: string | null;
+  proxyBaseUrl: string;
+  continueWatching: WatchProgress[];
+  watchlist: WatchlistItem[];
+  discoverShelves: DiscoverShelf[];
+  isRegular: boolean;
+  onRefresh: () => Promise<void>;
+  onOpenTitle: (ott: Ott, id: string) => void;
+  onPrefetchTitle: (ott: Ott, id: string) => void;
+  onPlayTarget: (target: ActivePlaybackTarget) => void;
+  onPlayHeroNow: (ott: Ott, id: string) => Promise<void>;
+  onRemoveContinueWatching: (ott: Ott, titleId: string) => void;
+}
+
+const OTT_TABS: { id: Ott; label: string }[] = [
+  { id: "nf", label: "Netflix" },
+  { id: "pv", label: "Prime" },
+  { id: "hs", label: "Hotstar" },
+];
+
+export function HomeView({
+  ott,
+  onSelectOtt,
+  home,
+  loading,
+  error,
+  proxyBaseUrl,
+  continueWatching,
+  watchlist,
+  discoverShelves,
+  isRegular,
+  onRefresh,
+  onOpenTitle,
+  onPrefetchTitle,
+  onPlayTarget,
+  onPlayHeroNow,
+  onRemoveContinueWatching,
+}: HomeViewProps) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+  const [pullOffset, setPullOffset] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [heroIdx, setHeroIdx] = useState(0);
+  const [startingHero, setStartingHero] = useState(false);
+
+  const slides = home?.slider ?? [];
+  const activeSlide = slides[heroIdx % Math.max(1, slides.length)] ?? slides[0];
+
+  const triggerRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+      setPullOffset(0);
+    }
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if ((scrollRef.current?.scrollTop ?? 0) <= 0 && e.touches.length === 1) {
+      touchStartYRef.current = e.touches[0].clientY;
+    } else {
+      touchStartYRef.current = null;
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (touchStartYRef.current === null || refreshing) return;
+    const delta = e.touches[0].clientY - touchStartYRef.current;
+    if (delta > 0 && (scrollRef.current?.scrollTop ?? 0) <= 0) {
+      setPullOffset(Math.min(72, delta * 0.45));
+    } else {
+      setPullOffset(0);
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (pullOffset >= 52 && !refreshing) {
+      void triggerRefresh();
+    } else {
+      setPullOffset(0);
+    }
+    touchStartYRef.current = null;
+  };
+
+  return (
+    <div className="h-full flex flex-col overflow-hidden">
+      <header className="ios-header-bar shrink-0 border-b border-white/[0.065] px-4 pb-2.5 z-20">
+        <div className="flex items-center justify-between gap-2 pt-2">
+          {!isRegular && (
+            <div className="flex items-center gap-2 shrink-0">
+              <MirrorLogo className="h-6 w-6" />
+              <span className="font-display text-[16px] font-semibold tracking-tight">Mirror</span>
+            </div>
+          )}
+
+          <div
+            role="tablist"
+            aria-label="Streaming platform"
+            className="flex items-center bg-[#111115] border border-white/[0.075] rounded-xl p-1 gap-0.5 flex-1 max-w-[320px]"
+          >
+            {OTT_TABS.map((tab) => {
+              const active = ott === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    setHeroIdx(0);
+                    onSelectOtt(tab.id);
+                  }}
+                  className={`btn-press flex-1 min-h-[44px] px-2.5 rounded-lg text-[13px] font-medium cursor-pointer ${
+                    active ? "bg-[#f4f4f6] text-[#08080a] font-semibold" : "text-[#9b9ba8]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void triggerRefresh()}
+            disabled={refreshing}
+            aria-label="Refresh catalog"
+            className="btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.05] text-[#d4d4dc] flex items-center justify-center cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+      </header>
+
+      <div
+        ref={scrollRef}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        className="flex-1 overflow-y-auto scroll-touch"
+      >
+        {(pullOffset > 6 || refreshing) && (
+          <div
+            className="flex items-center justify-center text-[12px] text-[#9b9ba8] gap-2 transition-[height] duration-150 overflow-hidden"
+            style={{ height: refreshing ? 40 : pullOffset }}
+          >
+            <Loader2 className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+            <span>{refreshing ? "Refreshing…" : pullOffset >= 52 ? "Release to refresh" : "Pull to refresh"}</span>
+          </div>
+        )}
+
+        {activeSlide && (
+          <section className="relative h-[340px] sm:h-[380px] w-full overflow-hidden bg-[#0c0c10]">
+            <img
+              key={activeSlide.id}
+              src={proxyImg(proxyBaseUrl, activeSlide.img)}
+              alt=""
+              decoding="async"
+              className="animate-hero-img w-full h-full object-cover object-[50%_20%]"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#08080a] via-[#08080a]/45 to-[#08080a]/25" />
+
+            <div className="absolute inset-x-0 bottom-0 p-4 sm:p-6 flex flex-col gap-3">
+              <div className="flex items-center gap-2">
+                <OttBadge ott={activeSlide.ott} />
+                {activeSlide.rating && (
+                  <span className="px-1.5 py-0.5 rounded text-[11px] font-mono-num bg-[#08080a]/85 border border-white/[0.1] text-[#d4d4dc]">
+                    {activeSlide.rating}
+                  </span>
+                )}
+              </div>
+
+              {activeSlide.logo ? (
+                <img
+                  src={proxyImg(proxyBaseUrl, activeSlide.logo)}
+                  alt=""
+                  className="max-h-14 max-w-[260px] object-contain object-left"
+                />
+              ) : null}
+
+              {activeSlide.desc && (
+                <p className="text-[13px] leading-[1.5] text-[#c8c8d2] line-clamp-2 max-w-[54ch]">
+                  {activeSlide.desc}
+                </p>
+              )}
+
+              <div className="flex items-center gap-2.5 pt-0.5">
+                <button
+                  type="button"
+                  disabled={startingHero}
+                  onClick={async () => {
+                    setStartingHero(true);
+                    try {
+                      await onPlayHeroNow(activeSlide.ott, activeSlide.id);
+                    } finally {
+                      setStartingHero(false);
+                    }
+                  }}
+                  className="btn-press min-h-[44px] px-5 rounded-xl bg-[#f4f4f6] text-[#08080a] font-semibold text-[14px] flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  {startingHero ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Play className="h-4 w-4 fill-current" />
+                  )}
+                  <span>{startingHero ? "Starting…" : "Watch now"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenTitle(activeSlide.ott, activeSlide.id)}
+                  className="btn-press min-h-[44px] px-4 rounded-xl bg-[#14141a]/90 border border-white/[0.12] text-[#f4f4f6] font-medium text-[14px] flex items-center gap-2 cursor-pointer"
+                >
+                  <Info className="h-4 w-4" />
+                  <span>Details</span>
+                </button>
+                {slides.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setHeroIdx((i) => (i + 1) % slides.length)}
+                    aria-label="Next spotlight"
+                    className="btn-press ml-auto min-h-[44px] min-w-[44px] rounded-xl bg-[#111115]/85 border border-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronRight className="h-4.5 w-4.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        <div className="px-4 sm:px-6 py-5 space-y-7 pb-10">
+          {continueWatching.length > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between">
+                <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
+                  Continue Watching
+                </h2>
+                <span className="font-mono-num text-[12px] text-[#838391]">
+                  {continueWatching.length}
+                </span>
+              </div>
+              <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+                {continueWatching.map((item) => {
+                  const isUpNext = hasUpNextEpisode(item);
+                  const { positionMs, durationMs } = resolveWatchProgressMs(item);
+                  const pct =
+                    !isUpNext && durationMs > 0
+                      ? Math.min(100, Math.round((positionMs / durationMs) * 100))
+                      : 0;
+                  const subtitle = isUpNext
+                    ? `Up next · ${formatUpNextEpLabel(item)}`
+                    : item.epLabel
+                      ? `${item.epLabel} · ${formatTime(positionMs / 1000)}`
+                      : formatTime(positionMs / 1000);
+                  const imgSrc =
+                    isUpNext && item.nextStillUrl
+                      ? item.nextStillUrl
+                      : item.backdrop || item.poster;
+
+                  return (
+                    <div
+                      key={`${item.ott}-${item.titleId}`}
+                      className="w-[240px] shrink-0 rounded-xl bg-[#111115] border border-white/[0.08] overflow-hidden"
+                    >
+                      <div className="relative aspect-video bg-[#17171d]">
+                        <button
+                          type="button"
+                          onClick={() => onPlayTarget(buildContinueWatchingTarget(item))}
+                          className="w-full h-full block cursor-pointer"
+                        >
+                          <MediaImage
+                            proxyBaseUrl={proxyBaseUrl}
+                            src={imgSrc}
+                            alt={item.title}
+                            fallbackLabel={item.title}
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+                          <span className="absolute bottom-2.5 left-2.5 h-8 w-8 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center shadow">
+                            <Play className="h-3.5 w-3.5 fill-current translate-x-[0.5px]" />
+                          </span>
+                          {isUpNext && (
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-[#e5a93b] text-[#08080a]">
+                              Up Next
+                            </span>
+                          )}
+                          {pct > 0 && (
+                            <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20">
+                              <div className="h-full bg-[#e5a93b]" style={{ width: `${pct}%` }} />
+                            </div>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveContinueWatching(item.ott, item.titleId)}
+                          aria-label={`Remove ${item.title} from Continue Watching`}
+                          className="btn-press absolute top-0.5 right-0.5 min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
+                        >
+                          <span className="h-7 w-7 rounded-full bg-black/70 text-[#d4d4dc] flex items-center justify-center">
+                            <X className="h-3.5 w-3.5" />
+                          </span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenTitle(item.ott, item.titleId)}
+                        className="w-full min-h-[48px] px-3 py-2 text-left cursor-pointer"
+                      >
+                        <div className="text-[13.5px] font-medium text-[#f4f4f6] truncate">
+                          {item.title}
+                        </div>
+                        <div className="text-[11.5px] font-mono-num text-[#9b9ba8] truncate">
+                          {subtitle}
+                        </div>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {watchlist.length > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-center gap-2">
+                <Bookmark className="h-4 w-4 text-[#e5a93b]" />
+                <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">Watchlist</h2>
+                <span className="font-mono-num text-[12px] text-[#838391]">{watchlist.length}</span>
+              </div>
+              <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+                {watchlist.map((w) => (
+                  <PosterCard
+                    key={`${w.ott}-${w.titleId}`}
+                    item={{ id: w.titleId, ott: w.ott, poster: w.poster }}
+                    proxyBaseUrl={proxyBaseUrl}
+                    vertical
+                    onSelect={onOpenTitle}
+                    onPrefetch={onPrefetchTitle}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {discoverShelves.map((shelf) => (
+            <section key={shelf.id} className="space-y-3">
+              <div>
+                <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
+                  {shelf.title}
+                </h2>
+                {shelf.subtitle && (
+                  <p className="text-[12px] text-[#838391]">{shelf.subtitle}</p>
+                )}
+              </div>
+              <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+                {shelf.items.map((item) => (
+                  <PosterCard
+                    key={`${item.ott}-${item.id}`}
+                    item={{ id: item.id, ott: item.ott, poster: item.poster }}
+                    proxyBaseUrl={proxyBaseUrl}
+                    vertical
+                    onSelect={onOpenTitle}
+                    onPrefetch={onPrefetchTitle}
+                  />
+                ))}
+              </div>
+            </section>
+          ))}
+
+          {loading && !home && (
+            <div className="space-y-5">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="space-y-2.5">
+                  <div className="h-5 w-40 rounded skeleton-shimmer" />
+                  <div className="flex gap-3 overflow-hidden">
+                    {[0, 1, 2, 3].map((j) => (
+                      <div key={j} className="w-[132px] aspect-[2/3] rounded-lg skeleton-shimmer shrink-0" />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {error && !home && (
+            <div className="rounded-xl bg-[#111115] border border-white/[0.08] p-5 text-center space-y-3">
+              <p className="text-[13.5px] text-[#c8c8d2]">{error}</p>
+              <button
+                type="button"
+                onClick={() => void triggerRefresh()}
+                className="btn-press min-h-[44px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13.5px] font-semibold cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {home?.rows.map((row, idx) => (
+            <MediaRow
+              key={`${home.ott}-${row.title}-${idx}`}
+              row={row}
+              proxyBaseUrl={proxyBaseUrl}
+              onOpenTitle={onOpenTitle}
+              onPrefetchTitle={onPrefetchTitle}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

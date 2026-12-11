@@ -1,8 +1,16 @@
 # Changelog
 
-All notable changes to **Mirror** (Desktop, Android Mobile, and Android TV) are documented in this file.
+All notable changes to **Mirror** (Desktop, Android Mobile, Android TV, and iOS / iPadOS) are documented in this file.
 
 ## [Unreleased]
+
+### New: Mirror iOS & iPadOS Sideload Client (`ios/`)
+- **Tauri v2 iOS & iPadOS App (`com.netmirror.ios`, iOS 15.0+):** Mobile-first React + Rust (`mirror-core` with cast compiled out) app reusing `@mirror/client` and `@mirror/ui`, with bottom tab navigation (Home, Search, Downloads, Settings), safe-area insets, `>= 44pt` touch targets, and an adaptive iPad sidebar + split-pane layout at `>= 768pt`.
+- **Native AVPlayer Integration & Progress Persistence:** Added the `play_native` command and `tauri-plugin-mirror-player` event wiring so proxied HLS streams and offline downloads play natively in `AVPlayerViewController` (PiP, AirPlay, Control Center, background audio), with `progress`, `closed`, and `ended` events persisting directly via `save_progress_and_spawn_up_next`, an 8-second Up Next banner, and automatic player dismissal + OTP prompt on `NO_TOKEN` / `401` / `403`.
+- **Offline HLS Downloads (No `ffmpeg`):** Uses `mirror-core`'s `NoRemuxHlsRemuxer` to save local HLS segment folders playable offline via `/offline/{id}/master.m3u8`, tracks storage usage, deletes files on removal, auto-resumes interrupted downloads on relaunch, and rebases stored download paths if iOS rotates the app container UUID across 7-day sideload re-signs.
+- **Unsigned IPA Packaging & CI:** Added `scripts/ios-build.sh` (`--release` unsigned `Payload/Mirror.app` `.ipa` for AltStore / SideStore / Sideloadly, `--simulator` check), `.github/workflows/ios.yml` (`aarch64-apple-ios-sim` PR check), `ios-v*` release tag support in `.github/workflows/release.yml`, `.github/scripts/update_manifest.py`, and `scripts/release.sh`, plus `ios/README.md`.
+
+---
 
 ### Mirror Desktop — macOS Support (Universal Apple Silicon & Intel)
 - **macOS Packaging & Ad-Hoc Signing (`desktop/src-tauri/tauri.macos.conf.json`):** Added macOS 11+ Tauri bundle config with ad-hoc signing (`"-"`), non-sandboxed network entitlements (`Entitlements.plist`), `Info.plist` (`NSLocalNetworkUsageDescription`, `_mirror-tv._tcp` Bonjour service, and local networking ATS exceptions for the Axum proxy and LAN cast), and generated `icons/icon.icns`.

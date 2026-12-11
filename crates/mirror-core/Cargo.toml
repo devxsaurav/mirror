@@ -5,6 +5,10 @@ description = "Platform-neutral core library for Mirror clients"
 authors.workspace = true
 edition.workspace = true
 
+[features]
+default = ["cast"]
+cast = ["dep:if-addrs", "dep:mdns-sd"]
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
@@ -24,5 +28,5 @@ futures-util.workspace = true
 tracing.workspace = true
 bytes.workspace = true
 chrono.workspace = true
-if-addrs.workspace = true
-mdns-sd.workspace = true
+if-addrs = { workspace = true, optional = true }
+mdns-sd = { workspace = true, optional = true }

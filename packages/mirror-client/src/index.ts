@@ -1,4 +1,6 @@
 export * from "./types.ts";
+export * from "./capabilities.ts";
+export * from "./downloads.ts";
 export * from "./resume.ts";
 export * from "./bridge.ts";
 export * from "./formatters.ts";

@@ -1,0 +1,25 @@
+[package]
+name = "mirror-ios"
+version = "0.1.0"
+description = "Tauri v2 iOS and iPadOS streaming client for NetMirror (sideload build)"
+authors.workspace = true
+edition.workspace = true
+
+[lib]
+name = "mirror_ios_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mirror-core = { path = "../../crates/mirror-core", default-features = false }
+tauri-plugin-mirror-player = { path = "../../crates/tauri-plugin-mirror-player" }
+tauri = { version = "2", features = [] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+base64.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

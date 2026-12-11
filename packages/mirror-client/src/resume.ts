@@ -163,3 +163,47 @@ export function buildContinueWatchingTarget(item: WatchProgress): ActivePlayback
     startSec: completed ? 0 : positionMs / 1000,
   };
 }
+
+/**
+ * Picks the initial season to display on a series detail screen:
+ * 1. If the most recently watched episode is completed and has a resolved `nextSeasonId`, jump to it.
+ * 2. Otherwise stay on the most recently watched season.
+ * 3. Otherwise default to Season 1 (or the lowest-numbered season).
+ */
+export function pickInitialSeasonId(
+  seasons: Season[],
+  progress: Record<string, WatchProgress>,
+  fallbackSeasonId: string,
+): string {
+  if (seasons.length === 0) return fallbackSeasonId;
+
+  let latest: WatchProgress | null = null;
+  for (const p of Object.values(progress)) {
+    if (!latest || p.updatedAt > latest.updatedAt) {
+      latest = p;
+    }
+  }
+  if (latest) {
+    if (
+      isWatchProgressCompleted(latest) &&
+      latest.nextSeasonId &&
+      seasons.some((s) => s.id === latest!.nextSeasonId)
+    ) {
+      return latest.nextSeasonId;
+    }
+    if (latest.seasonId && seasons.some((s) => s.id === latest!.seasonId)) {
+      return latest.seasonId;
+    }
+    const m = latest.epLabel.match(/^S(\d+)/i);
+    if (m) {
+      const sNum = parseInt(m[1], 10);
+      const matched = seasons.find((s) => s.number === sNum);
+      if (matched) return matched.id;
+    }
+  }
+
+  const seasonOne = seasons.find((s) => s.number === 1);
+  if (seasonOne) return seasonOne.id;
+  const lowest = [...seasons].sort((a, b) => a.number - b.number)[0];
+  return lowest?.id || fallbackSeasonId;
+}

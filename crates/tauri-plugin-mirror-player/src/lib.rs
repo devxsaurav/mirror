@@ -1,0 +1,332 @@
+use std::sync::{Arc, Mutex};
+
+use tauri::{
+    plugin::{Builder, TauriPlugin},
+    AppHandle, Emitter, Manager, Runtime,
+};
+
+pub use error::{Error, Result};
+pub use models::*;
+
+#[cfg(desktop)]
+mod desktop;
+#[cfg(mobile)]
+mod mobile;
+
+mod commands;
+mod error;
+mod models;
+
+#[cfg(desktop)]
+pub use desktop::MirrorPlayer;
+#[cfg(mobile)]
+pub use mobile::MirrorPlayer;
+
+pub type PlayerEventHandler = Arc<dyn Fn(&PlayerEvent) + Send + Sync + 'static>;
+
+/// Extensions to [`tauri::App`], [`tauri::AppHandle`], and [`tauri::Window`] to access the
+/// native Mirror player APIs.
+pub trait MirrorPlayerExt<R: Runtime> {
+    fn mirror_player(&self) -> &MirrorPlayer<R>;
+}
+
+impl<R: Runtime, T: Manager<R>> MirrorPlayerExt<R> for T {
+    fn mirror_player(&self) -> &MirrorPlayer<R> {
+        self.state::<MirrorPlayer<R>>().inner()
+    }
+}
+
+/// Initializes the `mirror-player` Tauri plugin.
+pub fn init<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("mirror-player")
+        .invoke_handler(tauri::generate_handler![commands::open, commands::close])
+        .setup(|app, api| {
+            #[cfg(mobile)]
+            let player = mobile::init(app, api)?;
+            #[cfg(desktop)]
+            let player = desktop::init(app, api)?;
+            app.manage(player);
+            Ok(())
+        })
+        .build()
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn parse_native_event_with_context(
+    event_name: &str,
+    raw_json: &str,
+    active_context: &Arc<Mutex<Option<PlaybackProgressContext>>>,
+) -> Option<PlayerEvent> {
+    let ctx = active_context.lock().ok().and_then(|g| g.clone());
+    match PlayerEvent::from_native_json(event_name, raw_json, ctx) {
+        Ok(event) => Some(event),
+        Err(err) => {
+            tracing::warn!(
+                "tauri-plugin-mirror-player: failed to parse `{event_name}` event: {err}"
+            );
+            None
+        }
+    }
+}
+
+pub(crate) fn emit_and_notify<R: Runtime>(
+    app: &AppHandle<R>,
+    handler_slot: &Arc<Mutex<Option<PlayerEventHandler>>>,
+    active_context: &Arc<Mutex<Option<PlaybackProgressContext>>>,
+    event: PlayerEvent,
+) {
+    match &event {
+        PlayerEvent::Progress { event: payload, .. } => {
+            let _ = app.emit(EVENT_PLAYER_PROGRESS, payload);
+        }
+        PlayerEvent::Ended { event: payload, .. } => {
+            let _ = app.emit(EVENT_PLAYER_ENDED, payload);
+        }
+        PlayerEvent::Error { event: payload, .. } => {
+            let _ = app.emit(EVENT_PLAYER_ERROR, payload);
+        }
+        PlayerEvent::Closed { event: payload, .. } => {
+            let _ = app.emit(EVENT_PLAYER_CLOSED, payload);
+        }
+    }
+
+    let handler = handler_slot.lock().ok().and_then(|g| g.clone());
+    if let Some(cb) = handler {
+        cb(&event);
+    }
+
+    if matches!(event, PlayerEvent::Closed { .. }) {
+        if let Ok(mut guard) = active_context.lock() {
+            *guard = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_context() -> PlaybackProgressContext {
+        PlaybackProgressContext {
+            ott: "nf".into(),
+            title_id: "show-1".into(),
+            content_id: "ep-1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E1".into(),
+            ep_title: "Secrets".into(),
+            poster: "https://cdn.example/p.jpg".into(),
+            backdrop: "https://cdn.example/b.jpg".into(),
+        }
+    }
+
+    #[test]
+    fn open_player_request_and_context_round_trip_camel_case_json() {
+        let req = OpenPlayerRequest {
+            url: "http://127.0.0.1:12345/hls/abc/master.m3u8".into(),
+            start_ms: 42_500,
+            title: "Dark".into(),
+            subtitle: "S1 E1 — Secrets".into(),
+            artwork_url: Some("http://127.0.0.1:12345/img?u=abc".into()),
+            preferred_audio_lang: Some("de".into()),
+            preferred_sub_lang: Some("en".into()),
+            context: Some(sample_context()),
+        };
+
+        let value = serde_json::to_value(&req).unwrap();
+        assert_eq!(value["startMs"], 42_500);
+        assert_eq!(value["artworkUrl"], "http://127.0.0.1:12345/img?u=abc");
+        assert_eq!(value["preferredAudioLang"], "de");
+        assert_eq!(value["preferredSubLang"], "en");
+        assert_eq!(value["context"]["titleId"], "show-1");
+        assert_eq!(value["context"]["contentId"], "ep-1");
+        assert_eq!(value["context"]["seasonId"], "s1");
+        assert_eq!(value["context"]["epLabel"], "S1 E1");
+        assert_eq!(value["context"]["epTitle"], "Secrets");
+
+        let round_tripped: OpenPlayerRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(round_tripped, req);
+    }
+
+    #[test]
+    fn open_player_request_deserializes_minimal_payload_with_defaults() {
+        let raw = r#"{"url":"http://127.0.0.1:9999/master.m3u8","title":"Movie"}"#;
+        let parsed: OpenPlayerRequest = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.url, "http://127.0.0.1:9999/master.m3u8");
+        assert_eq!(parsed.start_ms, 0);
+        assert_eq!(parsed.title, "Movie");
+        assert_eq!(parsed.subtitle, "");
+        assert_eq!(parsed.artwork_url, None);
+        assert_eq!(parsed.preferred_audio_lang, None);
+        assert_eq!(parsed.preferred_sub_lang, None);
+        assert_eq!(parsed.context, None);
+    }
+
+    #[test]
+    fn native_open_args_clamps_negative_start_trims_and_omits_blank_optionals() {
+        let req = OpenPlayerRequest {
+            url: "  http://127.0.0.1:12345/hls/abc/master.m3u8  ".into(),
+            start_ms: -500,
+            title: "Dark".into(),
+            subtitle: "S1 · E1 — Secrets".into(),
+            artwork_url: Some("   ".into()),
+            preferred_audio_lang: Some(" hi ".into()),
+            preferred_sub_lang: Some("".into()),
+            context: Some(sample_context()),
+        };
+        let native = NativeOpenArgs::from(&req);
+        assert_eq!(native.url, "http://127.0.0.1:12345/hls/abc/master.m3u8");
+        assert_eq!(native.start_ms, 0);
+        assert_eq!(native.artwork_url, None);
+        assert_eq!(native.preferred_audio_lang.as_deref(), Some("hi"));
+        assert_eq!(native.preferred_sub_lang, None);
+
+        let json = serde_json::to_value(&native).unwrap();
+        let obj = json.as_object().unwrap();
+        assert_eq!(obj.get("startMs").and_then(|v| v.as_i64()), Some(0));
+        assert_eq!(
+            obj.get("preferredAudioLang").and_then(|v| v.as_str()),
+            Some("hi")
+        );
+        assert!(!obj.contains_key("artworkUrl"));
+        assert!(!obj.contains_key("preferredSubLang"));
+        assert!(!obj.contains_key("context"));
+    }
+
+    #[test]
+    fn event_payloads_round_trip_camel_case_json_and_support_minimal_shapes() {
+        let progress_json =
+            r#"{"positionMs":125000,"durationMs":3000000,"playing":true,"reason":"periodic"}"#;
+        let parsed: PlayerProgressEvent = serde_json::from_str(progress_json).unwrap();
+        assert_eq!(parsed.position_ms, 125_000);
+        assert_eq!(parsed.duration_ms, 3_000_000);
+        assert!(parsed.playing);
+        assert_eq!(parsed.reason, "periodic");
+
+        let minimal_progress: PlayerProgressEvent =
+            serde_json::from_str(r#"{"positionMs":1000,"durationMs":2000}"#).unwrap();
+        assert_eq!(minimal_progress.position_ms, 1_000);
+        assert_eq!(minimal_progress.duration_ms, 2_000);
+        assert!(!minimal_progress.playing);
+        assert_eq!(minimal_progress.reason, "");
+
+        let empty_ended: PlayerEndedEvent = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty_ended.position_ms, 0);
+        assert_eq!(empty_ended.duration_ms, 0);
+
+        let err_401: PlayerErrorEvent =
+            serde_json::from_str(r#"{"message":"HTTP 401","code":"NO_TOKEN","statusCode":401}"#)
+                .unwrap();
+        assert_eq!(err_401.code.as_deref(), Some("NO_TOKEN"));
+        assert_eq!(err_401.status_code, Some(401));
+
+        let err_403: PlayerErrorEvent =
+            serde_json::from_str(r#"{"message":"HTTP 403","code":"NO_TOKEN","statusCode":403}"#)
+                .unwrap();
+        assert_eq!(err_403.code.as_deref(), Some("NO_TOKEN"));
+        assert_eq!(err_403.status_code, Some(403));
+
+        let minimal_err: PlayerErrorEvent =
+            serde_json::from_str(r#"{"message":"Network error"}"#).unwrap();
+        assert_eq!(minimal_err.message, "Network error");
+        assert_eq!(minimal_err.code, None);
+        assert_eq!(minimal_err.status_code, None);
+
+        let closed: PlayerClosedEvent =
+            serde_json::from_str(r#"{"positionMs":64000,"durationMs":120000}"#).unwrap();
+        assert_eq!(closed.position_ms, 64_000);
+        assert_eq!(closed.duration_ms, 120_000);
+    }
+
+    #[test]
+    fn parse_native_event_with_context_handles_all_event_types_and_invalid_inputs() {
+        let ctx = sample_context();
+        let slot = Arc::new(Mutex::new(Some(ctx.clone())));
+
+        let prog = parse_native_event_with_context(
+            "progress",
+            r#"{"positionMs":15000,"durationMs":60000,"playing":false,"reason":"background"}"#,
+            &slot,
+        )
+        .unwrap();
+        assert_eq!(
+            prog,
+            PlayerEvent::Progress {
+                context: Some(ctx.clone()),
+                event: PlayerProgressEvent {
+                    position_ms: 15_000,
+                    duration_ms: 60_000,
+                    playing: false,
+                    reason: "background".into(),
+                },
+            }
+        );
+
+        let ended = parse_native_event_with_context(
+            "ended",
+            r#"{"positionMs":60000,"durationMs":60000}"#,
+            &slot,
+        )
+        .unwrap();
+        assert_eq!(
+            ended,
+            PlayerEvent::Ended {
+                context: Some(ctx.clone()),
+                event: PlayerEndedEvent {
+                    position_ms: 60_000,
+                    duration_ms: 60_000,
+                },
+            }
+        );
+
+        let err = parse_native_event_with_context(
+            "error",
+            r#"{"message":"Expired","code":"NO_TOKEN","statusCode":403}"#,
+            &slot,
+        )
+        .unwrap();
+        assert_eq!(
+            err,
+            PlayerEvent::Error {
+                context: Some(ctx.clone()),
+                event: PlayerErrorEvent {
+                    message: "Expired".into(),
+                    code: Some("NO_TOKEN".into()),
+                    status_code: Some(403),
+                },
+            }
+        );
+
+        let closed = parse_native_event_with_context(
+            "closed",
+            r#"{"positionMs":15000,"durationMs":60000}"#,
+            &slot,
+        )
+        .unwrap();
+        assert_eq!(
+            closed,
+            PlayerEvent::Closed {
+                context: Some(ctx),
+                event: PlayerClosedEvent {
+                    position_ms: 15_000,
+                    duration_ms: 60_000,
+                },
+            }
+        );
+
+        assert!(parse_native_event_with_context("progress", "{not-json", &slot).is_none());
+        assert!(parse_native_event_with_context("unknown", "{}", &slot).is_none());
+    }
+
+    #[test]
+    fn error_serializes_as_message_string() {
+        assert_eq!(
+            serde_json::to_string(&Error::Unsupported).unwrap(),
+            r#""native AVPlayer plugin is only supported on iOS""#
+        );
+        assert_eq!(
+            serde_json::to_string(&Error::InvalidRequest("bad url".into())).unwrap(),
+            r#""bad url""#
+        );
+    }
+}

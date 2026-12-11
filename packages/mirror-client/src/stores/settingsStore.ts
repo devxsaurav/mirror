@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { getMirrorApi, type MirrorApi } from "../bridge.ts";
+import { DEFAULT_DESKTOP_CAPABILITIES, type PlatformCapabilities } from "../capabilities.ts";
 import {
   DEFAULT_API_CONFIG,
   normalizeApiConfig,
@@ -13,12 +14,15 @@ import {
 export interface SettingsState {
   boot: BootstrapInfo | null;
   settings: AppSettings | null;
+  capabilities: PlatformCapabilities | null;
   cacheStats: CacheStats;
   deps: DependencyStatus | null;
   depInstalling: "ffmpeg" | "mpv" | null;
   depProgress: DepInstallProgress | null;
 
   applyBootstrap: (info: BootstrapInfo) => void;
+  setCapabilities: (caps: PlatformCapabilities) => void;
+  loadCapabilities: (api?: MirrorApi) => Promise<PlatformCapabilities>;
   setSettings: (settings: AppSettings) => void;
   saveSettings: (next: AppSettings, api?: MirrorApi) => Promise<AppSettings>;
   resetApiConfig: (api?: MirrorApi) => Promise<AppSettings | null>;
@@ -34,6 +38,7 @@ export interface SettingsState {
 const INITIAL_STATE = {
   boot: null as BootstrapInfo | null,
   settings: null as AppSettings | null,
+  capabilities: null as PlatformCapabilities | null,
   cacheStats: { fileCount: 0, totalBytes: 0 } as CacheStats,
   deps: null as DependencyStatus | null,
   depInstalling: null as "ffmpeg" | "mpv" | null,
@@ -54,6 +59,21 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       cacheStats: info.cacheStats,
       deps: info.dependencies,
     });
+  },
+
+  setCapabilities: (capabilities) => set({ capabilities }),
+
+  loadCapabilities: async (apiOverride) => {
+    const api = apiOverride ?? getMirrorApi();
+    try {
+      const caps = await api.platformCapabilities();
+      set({ capabilities: caps });
+      return caps;
+    } catch {
+      const fallback = { ...DEFAULT_DESKTOP_CAPABILITIES };
+      set({ capabilities: fallback });
+      return fallback;
+    }
   },
 
   setSettings: (settings) =>
