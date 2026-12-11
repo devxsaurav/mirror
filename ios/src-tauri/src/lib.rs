@@ -3,13 +3,14 @@ pub mod events_tauri;
 pub mod playback_progress;
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use mirror_core::cache::{CacheStats, ImageCache};
 use mirror_core::capabilities::PlatformCapabilities;
@@ -33,15 +34,18 @@ use mirror_core::recommend::{
     DiscoverShelf, Recommender, TitleRecommendRequest, TitleRecommendationsResponse,
 };
 use mirror_core::resume::{
-    resolve_resume_target_from_db, resolve_series_primary_cta_from_db,
-    save_progress_and_spawn_up_next, CachedEpisodeSource, ResolveResumeRequest,
-    ResolveSeriesCtaRequest, ResolvedPlaybackTarget, SeriesPrimaryCta,
+    parse_ep_label_numbers, resolve_resume_target_from_db, resolve_series_primary_cta_from_db,
+    save_progress_and_spawn_up_next, CachedEpisodeSource, PlaybackLaunchTarget,
+    ResolveResumeRequest, ResolveSeriesCtaRequest, ResolvedPlaybackTarget, SeriesPrimaryCta,
 };
 use tauri_plugin_mirror_player::MirrorPlayerExt;
 
 use crate::device_name::IosDeviceNameProvider;
 use crate::events_tauri::TauriEventSink;
-use crate::playback_progress::persist_native_player_event;
+use crate::playback_progress::{
+    build_offline_hls_url, build_open_player_request, is_no_token_player_error,
+    persist_native_player_event, PlayNativeRequest,
+};
 
 pub struct AppState {
     pub client: Arc<NetMirrorClient>,
@@ -399,6 +403,141 @@ async fn resolve_playback(
 }
 
 #[tauri::command]
+async fn play_native(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: PlayNativeRequest,
+) -> Result<(), String> {
+    let parsed = Ott::from_str_opt(&req.ott).ok_or_else(|| format!("invalid OTT: {}", req.ott))?;
+    let offline_id = req
+        .offline_download_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let title_id = if req.title_id.trim().is_empty() {
+        req.content_id.clone()
+    } else {
+        req.title_id.clone()
+    };
+
+    // Reconcile resume target from SQLite so stale launch intents never overwrite newer progress.
+    let (season_num, episode_num) = parse_ep_label_numbers(&req.ep_label);
+    let fallback_still = if !req.backdrop.trim().is_empty() {
+        req.backdrop.clone()
+    } else {
+        req.poster.clone()
+    };
+    let resume_req = ResolveResumeRequest {
+        ott: parsed.as_str().to_string(),
+        title_id: title_id.clone(),
+        is_restoring_instance: false,
+        is_offline: offline_id.is_some(),
+        intent_target: PlaybackLaunchTarget {
+            content_id: req.content_id.clone(),
+            season_id: req.season_id.clone(),
+            season_num,
+            episode_num,
+            episode_title: req.ep_title.clone(),
+            still_url: fallback_still.clone(),
+            start_position_ms: req.start_ms.max(0),
+            is_series: !req.season_id.trim().is_empty() || !req.ep_label.trim().is_empty(),
+        },
+        saved_state: None,
+        fallback_still_url: fallback_still,
+    };
+
+    let (content_id, season_id, ep_title, start_ms) =
+        match resolve_resume_target_from_db(&state.db, &resume_req) {
+            Ok(resolved) => (
+                if resolved.content_id.trim().is_empty() {
+                    req.content_id.clone()
+                } else {
+                    resolved.content_id
+                },
+                if resolved.season_id.trim().is_empty() {
+                    req.season_id.clone()
+                } else {
+                    resolved.season_id
+                },
+                if resolved.episode_title.trim().is_empty() {
+                    req.ep_title.clone()
+                } else {
+                    resolved.episode_title
+                },
+                resolved.start_position_ms.max(0),
+            ),
+            Err(_) => (
+                req.content_id.clone(),
+                req.season_id.clone(),
+                req.ep_title.clone(),
+                req.start_ms.max(0),
+            ),
+        };
+
+    let proxy_base = state.proxy.base_url();
+    let stream_url = if let Some(dl_id) = offline_id {
+        let rec = state
+            .db
+            .get_download(&dl_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Offline download not found: {dl_id}"))?;
+        if !rec.file_exists {
+            return Err("Offline download files are missing on device".to_string());
+        }
+        build_offline_hls_url(&proxy_base, &dl_id)
+    } else {
+        let token = state
+            .db
+            .get_token()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "NO_TOKEN".to_string())?;
+        let resolved = state
+            .client
+            .resolve(parsed, &content_id, &token)
+            .await
+            .map_err(|e| match e {
+                NetMirrorError::NoToken => "NO_TOKEN".to_string(),
+                other => other.to_string(),
+            })?;
+        let (_session_id, proxy_master_url) = state
+            .proxy
+            .register_session(StreamSession {
+                ott: parsed,
+                content_id: content_id.clone(),
+                master_url: resolved.url,
+                referer: resolved.referer,
+            })
+            .await;
+        proxy_master_url
+    };
+
+    let settings = state.db.get_settings().unwrap_or_default();
+    let track_pref = state
+        .db
+        .get_track_pref(parsed.as_str(), &title_id)
+        .ok()
+        .flatten();
+
+    let open_req = build_open_player_request(
+        &req,
+        stream_url,
+        content_id,
+        season_id,
+        ep_title,
+        start_ms,
+        &proxy_base,
+        track_pref.as_ref(),
+        &settings,
+    );
+
+    app.mirror_player()
+        .open(open_req)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn get_otp_image(state: State<'_, AppState>) -> Result<String, String> {
     let img_url = state.client.otp_image().await.map_err(|e| e.to_string())?;
     let encoded = URL_SAFE_NO_PAD.encode(img_url.as_bytes());
@@ -568,7 +707,10 @@ async fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Res
 
 #[tauri::command]
 async fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, String> {
-    Ok(state.images.stats())
+    let images = Arc::clone(&state.images);
+    tokio::task::spawn_blocking(move || images.stats())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -680,6 +822,60 @@ async fn get_system_theme() -> Option<serde_json::Value> {
     None
 }
 
+/// Rebases a previously stored iOS sandbox path (e.g. from before a 7-day sideload re-sign
+/// rotated `/Containers/Data/Application/<UUID>/`) onto the active container's `Downloads` folder.
+pub fn rebase_ios_container_path(stored: &str, current_download_dir: &Path) -> Option<String> {
+    let trimmed = stored.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let current_str = current_download_dir.to_string_lossy();
+    if trimmed == current_str.as_ref() || trimmed.starts_with(&format!("{current_str}/")) {
+        return None;
+    }
+    const MARKER: &str = "/Documents/Downloads";
+    let idx = trimmed.find(MARKER)?;
+    let suffix = &trimmed[idx + MARKER.len()..];
+    let rel = suffix.trim_start_matches('/');
+    let rebased = if rel.is_empty() {
+        current_download_dir.to_path_buf()
+    } else {
+        current_download_dir.join(rel)
+    };
+    Some(rebased.to_string_lossy().to_string())
+}
+
+/// Reconciles persisted download directory & offline HLS file paths against the active iOS
+/// app container on launch so offline libraries survive sideload refreshes and app updates.
+fn reconcile_ios_storage_paths(db: &AppDb, current_download_dir: &Path) {
+    if let Ok(mut settings) = db.get_settings() {
+        if let Some(rebased) =
+            rebase_ios_container_path(&settings.download_dir, current_download_dir)
+        {
+            settings.download_dir = rebased;
+            let _ = db.save_settings(&settings);
+        }
+    }
+    if let Ok(downloads) = db.list_downloads() {
+        for mut rec in downloads {
+            if let Some(rebased) = rebase_ios_container_path(&rec.file_path, current_download_dir) {
+                rec.file_path = rebased;
+                let _ = db.upsert_download(&rec);
+            }
+        }
+    }
+}
+
+/// Returns download IDs that were actively downloading or queued when the app was terminated,
+/// excluding manually paused, completed, cancelled, or failed items.
+pub fn collect_interrupted_download_ids(downloads: &[DownloadRecord]) -> Vec<String> {
+    downloads
+        .iter()
+        .filter(|d| d.status == "downloading" || d.status == "queued")
+        .map(|d| d.id.clone())
+        .collect()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -712,6 +908,9 @@ pub fn run() {
                     .expect("failed to open sqlite database")
                     .with_default_download_dir(default_download_dir.to_string_lossy().to_string()),
             );
+            reconcile_ios_storage_paths(&db, &default_download_dir);
+            let interrupted_download_ids =
+                collect_interrupted_download_ids(&db.list_downloads().unwrap_or_default());
             let initial_api_cfg = db.get_settings().map(|s| s.api_config).unwrap_or_default();
             let client = Arc::new(NetMirrorClient::with_api_config(initial_api_cfg));
             let images = Arc::new(ImageCache::new(
@@ -764,12 +963,24 @@ pub fn run() {
 
             let up_next_inflight = Arc::new(Mutex::new(HashSet::new()));
 
-            // Hook native AVPlayer progress & ended events directly into core watch_progress + Up Next
+            // Auto-resume downloads that were interrupted by app termination (never manually paused ones)
+            if !interrupted_download_ids.is_empty() && db.get_token().ok().flatten().is_some() {
+                let dl_resume = Arc::clone(&downloader);
+                tauri::async_runtime::spawn(async move {
+                    for id in interrupted_download_ids {
+                        let _ = dl_resume.resume(&id).await;
+                    }
+                });
+            }
+
+            // Hook native AVPlayer progress/closed/ended events into core watch_progress + Up Next,
+            // and immediately dismiss AVPlayer on NO_TOKEN / 401 / 403 auth errors.
             let db_hook = Arc::clone(&db);
             let client_hook = Arc::clone(&client);
             let rec_hook = Arc::clone(&recommender);
             let inflight_hook = Arc::clone(&up_next_inflight);
             let sink_hook = Arc::clone(&event_sink);
+            let app_for_player = app.handle().clone();
             app.mirror_player().set_event_handler(Arc::new(move |ev| {
                 persist_native_player_event(
                     &db_hook,
@@ -779,6 +990,9 @@ pub fn run() {
                     &sink_hook,
                     ev,
                 );
+                if is_no_token_player_error(ev) {
+                    let _ = app_for_player.mirror_player().close();
+                }
             }));
 
             let images_warm = Arc::clone(&images);
@@ -815,6 +1029,7 @@ pub fn run() {
             get_season,
             get_enriched_metadata,
             resolve_playback,
+            play_native,
             get_otp_image,
             submit_otp,
             get_continue_watching,
@@ -885,5 +1100,63 @@ mod tests {
         assert!(deps.embedded_codecs_ready);
         assert!(!deps.can_auto_install_ffmpeg);
         assert!(!deps.can_auto_install_mpv);
+    }
+
+    #[test]
+    fn rebases_stale_ios_container_download_paths() {
+        let current =
+            Path::new("/var/mobile/Containers/Data/Application/NEW-UUID/Documents/Downloads");
+        let stale_dir = "/var/mobile/Containers/Data/Application/OLD-UUID/Documents/Downloads";
+        let stale_file =
+            "/var/mobile/Containers/Data/Application/OLD-UUID/Documents/Downloads/Dark [abc123]/master.m3u8";
+
+        assert_eq!(
+            rebase_ios_container_path(stale_dir, current).as_deref(),
+            Some("/var/mobile/Containers/Data/Application/NEW-UUID/Documents/Downloads")
+        );
+        assert_eq!(
+            rebase_ios_container_path(stale_file, current).as_deref(),
+            Some(
+                "/var/mobile/Containers/Data/Application/NEW-UUID/Documents/Downloads/Dark [abc123]/master.m3u8"
+            )
+        );
+        assert_eq!(
+            rebase_ios_container_path(
+                "/var/mobile/Containers/Data/Application/NEW-UUID/Documents/Downloads/Dark [abc123]/master.m3u8",
+                current
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn collects_only_interrupted_active_download_ids() {
+        let make = |id: &str, status: &str| DownloadRecord {
+            id: id.into(),
+            ott: "nf".into(),
+            title_id: "t1".into(),
+            content_id: id.into(),
+            title: "Dark".into(),
+            ep_label: String::new(),
+            poster: String::new(),
+            quality: "best".into(),
+            audio_lang: "en".into(),
+            status: status.into(),
+            progress: 10.0,
+            bytes_written: 1024,
+            file_path: String::new(),
+            file_exists: false,
+            error: String::new(),
+            created_at: 1,
+            updated_at: 1,
+        };
+        let ids = collect_interrupted_download_ids(&[
+            make("d1", "downloading"),
+            make("d2", "queued"),
+            make("d3", "paused"),
+            make("d4", "completed"),
+            make("d5", "failed"),
+        ]);
+        assert_eq!(ids, vec!["d1", "d2"]);
     }
 }
