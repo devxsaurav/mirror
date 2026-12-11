@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-11T11:05:47Z",
+  "updatedAt": "2026-12-11T11:22:17Z",
   "clients": {
     "desktop": {
       "version": "0.3.3",
@@ -78,13 +78,13 @@
       "releaseName": "Mirror iOS v0.1.0",
       "releaseNotes": "### Downloads\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/tv-v0.3.4...ios-v0.1.0",
       "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/ios-v0.1.0",
-      "publishedAt": "2026-12-11T11:05:38Z",
+      "publishedAt": "2026-12-11T11:22:09Z",
       "assets": [
         {
           "name": "Mirror-v0.1.0-ios-unsigned.ipa",
           "url": "https://github.com/devxsaurav/mirror/releases/download/ios-v0.1.0/Mirror-v0.1.0-ios-unsigned.ipa",
-          "size": 6606702,
-          "sha256": "0d343abdf8757f82434963f7eed096dea38b1153b373b46e85b943bad6efaf2e"
+          "size": 6606733,
+          "sha256": "ffd023eb6e0b8c78ec31a4bf0166c29b7c03a39e13a5bcb9fad006eb2c0919e2"
         }
       ]
     }
