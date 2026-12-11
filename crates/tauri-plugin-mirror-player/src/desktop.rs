@@ -2,10 +2,10 @@ use std::sync::{Arc, Mutex};
 
 use serde::de::DeserializeOwned;
 use tauri::plugin::PluginApi;
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Runtime};
 
 use crate::models::*;
-use crate::{Error, PlayerEventHandler, Result};
+use crate::{emit_and_notify, Error, PlayerEventHandler, Result};
 
 pub fn init<R: Runtime, C: DeserializeOwned>(
     app: &AppHandle<R>,
@@ -41,9 +41,6 @@ impl<R: Runtime> MirrorPlayer<R> {
         if req.url.trim().is_empty() {
             return Err(Error::InvalidRequest("stream URL must not be empty".into()));
         }
-        if let Ok(mut guard) = self.active_context.lock() {
-            *guard = req.context;
-        }
         Err(Error::Unsupported)
     }
 
@@ -56,38 +53,5 @@ impl<R: Runtime> MirrorPlayer<R> {
 
     pub fn dispatch_event(&self, event: PlayerEvent) {
         emit_and_notify(&self.app, &self.event_handler, &self.active_context, event);
-    }
-}
-
-pub(crate) fn emit_and_notify<R: Runtime>(
-    app: &AppHandle<R>,
-    handler_slot: &Arc<Mutex<Option<PlayerEventHandler>>>,
-    active_context: &Arc<Mutex<Option<PlaybackProgressContext>>>,
-    event: PlayerEvent,
-) {
-    match &event {
-        PlayerEvent::Progress { event: payload, .. } => {
-            let _ = app.emit(EVENT_PLAYER_PROGRESS, payload);
-        }
-        PlayerEvent::Ended { event: payload, .. } => {
-            let _ = app.emit(EVENT_PLAYER_ENDED, payload);
-        }
-        PlayerEvent::Error { event: payload, .. } => {
-            let _ = app.emit(EVENT_PLAYER_ERROR, payload);
-        }
-        PlayerEvent::Closed { event: payload, .. } => {
-            let _ = app.emit(EVENT_PLAYER_CLOSED, payload);
-        }
-    }
-
-    let handler = handler_slot.lock().ok().and_then(|g| g.clone());
-    if let Some(cb) = handler {
-        cb(&event);
-    }
-
-    if matches!(event, PlayerEvent::Closed { .. }) {
-        if let Ok(mut guard) = active_context.lock() {
-            *guard = None;
-        }
     }
 }

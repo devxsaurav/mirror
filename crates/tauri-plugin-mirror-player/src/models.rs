@@ -63,20 +63,21 @@ pub struct NativeOpenArgs {
 
 impl From<&OpenPlayerRequest> for NativeOpenArgs {
     fn from(req: &OpenPlayerRequest) -> Self {
+        let trim_opt = |opt: &Option<String>| {
+            opt.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        };
+
         Self {
-            url: req.url.clone(),
+            url: req.url.trim().to_string(),
             start_ms: req.start_ms.max(0),
             title: req.title.clone(),
             subtitle: req.subtitle.clone(),
-            artwork_url: req.artwork_url.clone().filter(|s| !s.trim().is_empty()),
-            preferred_audio_lang: req
-                .preferred_audio_lang
-                .clone()
-                .filter(|s| !s.trim().is_empty()),
-            preferred_sub_lang: req
-                .preferred_sub_lang
-                .clone()
-                .filter(|s| !s.trim().is_empty()),
+            artwork_url: trim_opt(&req.artwork_url),
+            preferred_audio_lang: trim_opt(&req.preferred_audio_lang),
+            preferred_sub_lang: trim_opt(&req.preferred_sub_lang),
         }
     }
 }
@@ -95,7 +96,9 @@ pub struct PlayerProgressEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerEndedEvent {
+    #[serde(default)]
     pub position_ms: i64,
+    #[serde(default)]
     pub duration_ms: i64,
 }
 
@@ -134,4 +137,36 @@ pub enum PlayerEvent {
         context: Option<PlaybackProgressContext>,
         event: PlayerClosedEvent,
     },
+}
+
+impl PlayerEvent {
+    /// Parses a raw JSON payload emitted by the native Swift plugin (`progress`, `ended`, `error`,
+    /// or `closed`) and attaches the active playback context.
+    pub fn from_native_json(
+        event_name: &str,
+        raw_json: &str,
+        context: Option<PlaybackProgressContext>,
+    ) -> std::result::Result<Self, serde_json::Error> {
+        match event_name {
+            "progress" => Ok(Self::Progress {
+                context,
+                event: serde_json::from_str(raw_json)?,
+            }),
+            "ended" => Ok(Self::Ended {
+                context,
+                event: serde_json::from_str(raw_json)?,
+            }),
+            "error" => Ok(Self::Error {
+                context,
+                event: serde_json::from_str(raw_json)?,
+            }),
+            "closed" => Ok(Self::Closed {
+                context,
+                event: serde_json::from_str(raw_json)?,
+            }),
+            other => Err(serde::de::Error::custom(format!(
+                "unknown native player event `{other}`"
+            ))),
+        }
+    }
 }
