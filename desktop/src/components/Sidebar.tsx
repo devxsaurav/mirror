@@ -277,8 +277,8 @@ export const Sidebar = memo(function Sidebar({
           onClick={onOpenTvRemote}
           title={
             activeTv
-              ? `${activeTv.name} (${tvReachable ? "Connected" : "Offline"}) · ${IS_MAC ? "⌘T" : "Ctrl+T"}`
-              : `TV Remote (${IS_MAC ? "⌘T" : "Ctrl+T"})`
+              ? `${activeTv.name} (${tvReachable ? "Connected" : "Offline"}) · ${isMac ? "⌘T" : "Ctrl+T"}`
+              : `TV Remote (${isMac ? "⌘T" : "Ctrl+T"})`
           }
           className={`btn-press relative w-full h-9 rounded-lg flex items-center overflow-hidden text-[13px] font-medium cursor-pointer ${
             activeTv
@@ -346,7 +346,7 @@ export const Sidebar = memo(function Sidebar({
               </span>
             ) : (
               <kbd className="font-mono-num text-[10px] text-[#858593] shrink-0">
-                {IS_MAC ? "⌘T" : "Ctrl T"}
+                {isMac ? "⌘T" : "Ctrl T"}
               </kbd>
             )}
           </span>
@@ -405,8 +405,8 @@ export const Sidebar = memo(function Sidebar({
           onClick={onToggleCollapse}
           title={
             collapsed
-              ? `Expand sidebar (${IS_MAC ? "⌘B" : "Ctrl+B"})`
-              : `Collapse sidebar (${IS_MAC ? "⌘B" : "Ctrl+B"})`
+              ? `Expand sidebar (${isMac ? "⌘B" : "Ctrl+B"})`
+              : `Collapse sidebar (${isMac ? "⌘B" : "Ctrl+B"})`
           }
           className="btn-press w-full h-9 rounded-lg flex items-center overflow-hidden text-[12.5px] font-medium text-[#858593] hover:text-[#d4d4dc] hover:bg-white/[0.035] cursor-pointer"
         >
@@ -423,7 +423,7 @@ export const Sidebar = memo(function Sidebar({
           >
             <span>Collapse</span>
             <kbd className="font-mono-num text-[10px] text-[#858593]">
-              {IS_MAC ? "⌘B" : "Ctrl B"}
+              {isMac ? "⌘B" : "Ctrl B"}
             </kbd>
           </span>
         </button>

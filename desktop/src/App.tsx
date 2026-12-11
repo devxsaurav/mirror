@@ -660,16 +660,23 @@ export function App() {
   }, [showToast]);
 
   const handleInstallFfmpeg = useCallback(async () => {
-    useSettingsStore
-      .getState()
-      .setDepProgress({ tool: "ffmpeg", stage: "Preparing…", progress: 2 });
+    const mac = boot?.dependencies.platform === "macos";
+    if (!mac) {
+      useSettingsStore
+        .getState()
+        .setDepProgress({ tool: "ffmpeg", stage: "Preparing…", progress: 2 });
+    }
     try {
-      await useSettingsStore.getState().installFfmpeg();
-      showToast("ffmpeg installed — offline downloads are ready");
+      const next = await useSettingsStore.getState().installFfmpeg();
+      if (next.ffmpegAvailable) {
+        showToast("ffmpeg installed — offline downloads are ready");
+      } else if (next.platform === "macos") {
+        showToast("Opened Terminal to run brew install ffmpeg — click Recheck when done");
+      }
     } catch (e) {
       showToast(String(e));
     }
-  }, [showToast]);
+  }, [boot?.dependencies.platform, showToast]);
 
   const handleInstallMpv = useCallback(async () => {
     useSettingsStore

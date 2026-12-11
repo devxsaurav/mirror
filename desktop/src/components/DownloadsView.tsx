@@ -176,7 +176,50 @@ export function DownloadsView({
           </span>
         </div>
         {!ffmpegAvailable && !isOffline && (
-          canAutoInstallFfmpeg ? (
+          isMac ? (
+            <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25">
+              <Terminal className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+              <code className="font-mono-num text-[12px] text-amber-100 select-all">
+                brew install ffmpeg
+              </code>
+              {canAutoInstallFfmpeg && (
+                <button
+                  type="button"
+                  onClick={onInstallFfmpeg}
+                  className="btn-press h-6.5 px-2 rounded bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Terminal className="h-3 w-3" />
+                  <span>Run in Terminal</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleCopyBrew}
+                className="btn-press h-6.5 px-2 rounded bg-white/[0.1] hover:bg-white/[0.18] text-[#f4f4f6] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+              >
+                {copiedBrew ? (
+                  <Check className="h-3 w-3 text-emerald-300" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+                <span>{copiedBrew ? "Copied" : "Copy"}</span>
+              </button>
+              {onRecheckDeps && (
+                <button
+                  type="button"
+                  onClick={onRecheckDeps}
+                  className={`btn-press h-6.5 px-2 rounded text-[11px] inline-flex items-center gap-1 cursor-pointer ${
+                    canAutoInstallFfmpeg
+                      ? "bg-white/[0.1] hover:bg-white/[0.18] text-[#f4f4f6] font-medium"
+                      : "bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold"
+                  }`}
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Recheck</span>
+                </button>
+              )}
+            </div>
+          ) : canAutoInstallFfmpeg ? (
             <button
               type="button"
               disabled={depProgress !== null}
@@ -194,35 +237,6 @@ export function DownloadsView({
                   : "Install ffmpeg"}
               </span>
             </button>
-          ) : isMac ? (
-            <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25">
-              <Terminal className="h-3.5 w-3.5 text-amber-300 shrink-0" />
-              <code className="font-mono-num text-[12px] text-amber-100 select-all">
-                brew install ffmpeg
-              </code>
-              <button
-                type="button"
-                onClick={handleCopyBrew}
-                className="btn-press h-6.5 px-2 rounded bg-white/[0.1] hover:bg-white/[0.18] text-[#f4f4f6] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
-              >
-                {copiedBrew ? (
-                  <Check className="h-3 w-3 text-emerald-300" />
-                ) : (
-                  <Copy className="h-3 w-3" />
-                )}
-                <span>{copiedBrew ? "Copied" : "Copy"}</span>
-              </button>
-              {onRecheckDeps && (
-                <button
-                  type="button"
-                  onClick={onRecheckDeps}
-                  className="btn-press h-6.5 px-2 rounded bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                  <span>Recheck</span>
-                </button>
-              )}
-            </div>
           ) : (
             <span className="text-[12px] px-2.5 py-1 rounded-md bg-amber-500/15 border border-amber-500/25 text-amber-200">
               Install ffmpeg on PATH to enable offline downloads

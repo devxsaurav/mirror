@@ -915,6 +915,9 @@ export function VideoPlayer({
       const next = !fullscreen;
       if (miniMode && next) await toggleMiniMode();
       await win.setFullscreen(next);
+      if (!next && getFullscreenElement(doc)) {
+        await exitElementFullscreen(doc, videoEl).catch(() => {});
+      }
       setFullscreen(next);
     } catch {
       if (!getFullscreenElement(doc)) {

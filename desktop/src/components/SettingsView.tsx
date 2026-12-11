@@ -97,6 +97,7 @@ const SHORTCUTS: [string, string][] = [
     ? ([
         ["⌘W", "Hide window"],
         ["⌘Q", "Quit Mirror"],
+        ["⌃⌘F", "Enter Full Screen"],
       ] as [string, string][])
     : []),
   [`${MOD}+ / -`, "Zoom in / out"],
@@ -1004,7 +1005,7 @@ export function SettingsView({
                         <Check className="h-3 w-3" />
                         Ready
                       </span>
-                    ) : dependencies?.canAutoInstallFfmpeg ? (
+                    ) : dependencies?.canAutoInstallFfmpeg && !isMac ? (
                       <button
                         type="button"
                         disabled={depProgress !== null}
@@ -1039,9 +1040,9 @@ export function SettingsView({
                       </p>
                     </div>
                   )}
-                  {!ffmpegAvailable && !dependencies?.canAutoInstallFfmpeg && isMac && (
+                  {!ffmpegAvailable && isMac && (
                     <div className="pt-1 space-y-2">
-                      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#0a0a0d] border border-white/[0.07]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#0a0a0d] border border-white/[0.07]">
                         <div className="flex items-center gap-2 min-w-0">
                           <Terminal className="h-3.5 w-3.5 text-[#858593] shrink-0" />
                           <code className="font-mono-num text-[12px] text-[#f4f4f6] truncate select-all">
@@ -1049,6 +1050,16 @@ export function SettingsView({
                           </code>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {dependencies?.canAutoInstallFfmpeg && (
+                            <button
+                              type="button"
+                              onClick={onInstallFfmpeg}
+                              className="btn-press h-7 px-2.5 rounded-md bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Terminal className="h-3 w-3" />
+                              <span>Run in Terminal</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={handleCopyBrewFfmpeg}
@@ -1064,7 +1075,11 @@ export function SettingsView({
                           <button
                             type="button"
                             onClick={onRecheckDeps}
-                            className="btn-press h-7 px-2.5 rounded-md bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className={`btn-press h-7 px-2.5 rounded-md text-[11.5px] inline-flex items-center gap-1 cursor-pointer ${
+                              dependencies?.canAutoInstallFfmpeg
+                                ? "bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] font-medium"
+                                : "bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold"
+                            }`}
                           >
                             <RefreshCw className="h-3 w-3" />
                             <span>Recheck</span>
@@ -1072,7 +1087,10 @@ export function SettingsView({
                         </div>
                       </div>
                       <p className="text-[11px] text-[#858593]">
-                        Run in Terminal with Homebrew, then click Recheck. Mirror checks{" "}
+                        {dependencies?.canAutoInstallFfmpeg
+                          ? "Homebrew detected. Launch in Terminal or copy the command, then click Recheck. "
+                          : "Install Homebrew (brew.sh), run the command in Terminal, then click Recheck. "}
+                        Mirror checks{" "}
                         <span className="font-mono-num text-[#9b9ba8]">/opt/homebrew/bin</span>,{" "}
                         <span className="font-mono-num text-[#9b9ba8]">/usr/local/bin</span>, and PATH.
                       </p>
