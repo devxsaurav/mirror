@@ -682,23 +682,44 @@ mod tests {
         std::fs::write(&mpv_app_exe, b"").unwrap();
 
         let minimal_path = minimal_usr_bin.to_string_lossy().to_string();
+        let path_sep = if cfg!(windows) { ';' } else { ':' };
         let extra_dirs = vec![brew_arm_bin.clone(), brew_intel_bin.clone()];
 
         // Minimal macOS GUI PATH has no ffmpeg; probe falls back to Intel Homebrew dir
-        let found_intel =
-            probe_binary(&["ffmpeg"], &[], Some(&minimal_path), ':', &extra_dirs, &[]);
+        let found_intel = probe_binary(
+            &["ffmpeg"],
+            &[],
+            Some(&minimal_path),
+            path_sep,
+            &extra_dirs,
+            &[],
+        );
         assert_eq!(found_intel, Some(intel_ffmpeg));
 
         // Once Apple Silicon Homebrew ffmpeg exists, it takes precedence over /usr/local/bin
         let arm_ffmpeg = brew_arm_bin.join("ffmpeg");
         std::fs::write(&arm_ffmpeg, b"").unwrap();
-        let found_arm = probe_binary(&["ffmpeg"], &[], Some(&minimal_path), ':', &extra_dirs, &[]);
+        let found_arm = probe_binary(
+            &["ffmpeg"],
+            &[],
+            Some(&minimal_path),
+            path_sep,
+            &extra_dirs,
+            &[],
+        );
         assert_eq!(found_arm, Some(arm_ffmpeg.clone()));
 
         // PATH takes precedence over extra_dirs when present
         let path_ffmpeg = minimal_usr_bin.join("ffmpeg");
         std::fs::write(&path_ffmpeg, b"").unwrap();
-        let found_path = probe_binary(&["ffmpeg"], &[], Some(&minimal_path), ':', &extra_dirs, &[]);
+        let found_path = probe_binary(
+            &["ffmpeg"],
+            &[],
+            Some(&minimal_path),
+            path_sep,
+            &extra_dirs,
+            &[],
+        );
         assert_eq!(found_path, Some(path_ffmpeg));
 
         // mpv.app bundle fallback works when mpv is not in PATH or Homebrew
@@ -706,7 +727,7 @@ mod tests {
             &["mpv"],
             &[],
             Some(&minimal_path),
-            ':',
+            path_sep,
             &extra_dirs,
             std::slice::from_ref(&mpv_app_exe),
         );
@@ -717,7 +738,7 @@ mod tests {
             &["nonexistent"],
             &[],
             Some(&minimal_path),
-            ':',
+            path_sep,
             &extra_dirs,
             &[],
         );
@@ -726,7 +747,14 @@ mod tests {
         // Homebrew binary (`brew`) is discovered from /opt/homebrew/bin under minimal PATH
         let arm_brew = brew_arm_bin.join("brew");
         std::fs::write(&arm_brew, b"").unwrap();
-        let found_brew = probe_binary(&["brew"], &[], Some(&minimal_path), ':', &extra_dirs, &[]);
+        let found_brew = probe_binary(
+            &["brew"],
+            &[],
+            Some(&minimal_path),
+            path_sep,
+            &extra_dirs,
+            &[],
+        );
         assert_eq!(found_brew, Some(arm_brew));
 
         let _ = std::fs::remove_dir_all(&base);
