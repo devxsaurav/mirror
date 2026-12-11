@@ -1,0 +1,36 @@
+{
+  "name": "Mirror",
+  "subtitle": "Streaming client for iOS & iPadOS",
+  "description": "Official AltStore & SideStore update source for Mirror on iOS and iPadOS with native AVPlayer, Picture-in-Picture, AirPlay, and offline HLS downloads.",
+  "identifier": "com.netmirror.ios.source",
+  "sourceURL": "https://raw.githubusercontent.com/devxsaurav/mirror/releases-meta/altstore-source.json",
+  "apps": [
+    {
+      "name": "Mirror",
+      "bundleIdentifier": "com.netmirror.ios",
+      "developerName": "devxsaurav",
+      "subtitle": "Cinematic streaming client with native AVPlayer & offline HLS",
+      "localizedDescription": "Mirror is an open-source streaming client for iOS and iPadOS featuring native AVPlayer playback, Picture-in-Picture, AirPlay, offline HLS downloads, and Home Screen widgets.",
+      "iconURL": "https://raw.githubusercontent.com/devxsaurav/mirror/main/ios/src-tauri/icons/128x128@2x.png",
+      "tintColor": "#E5A93B",
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.security.application-groups"
+        ],
+        "privacy": {}
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "date": "2026-12-11T11:05:38Z",
+          "localizedDescription": "### Downloads\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/tv-v0.3.4...ios-v0.1.0",
+          "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/ios-v0.1.0/Mirror-v0.1.0-ios-unsigned.ipa",
+          "size": 6606702,
+          "minOSVersion": "15.0",
+          "sha256": "0d343abdf8757f82434963f7eed096dea38b1153b373b46e85b943bad6efaf2e"
+        }
+      ]
+    }
+  ],
+  "news": []
+}
