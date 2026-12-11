@@ -163,6 +163,7 @@ cd android-app
 
 GitHub Actions workflows in [`.github/workflows/`](../.github/workflows/) automatically test, build, and publish releases:
 - [`desktop.yml`](../.github/workflows/desktop.yml) — Workspace Rust & TypeScript checks (`cargo test --workspace`, `pnpm -r typecheck`, `pnpm -r test`), macOS `aarch64-apple-darwin` compilation check, and Linux & Windows Tauri bundles on changes under `desktop/`, `crates/`, or `packages/`
+- [`ios.yml`](../.github/workflows/ios.yml) — Workspace TypeScript checks, `mirror-core --no-default-features` & iOS Rust tests, and `aarch64-apple-ios-sim` Xcode simulator build check on changes under `ios/`, `crates/`, or `packages/`
 - [`android.yml`](../.github/workflows/android.yml) — Gradle unit tests + debug APKs on changes under `android-app/`
 - [`release.yml`](../.github/workflows/release.yml) — Tag-routed release pipeline that builds only the targeted client(s), computes `SHA256SUMS.txt`, publishes the GitHub Release, and updates the per-client `updates.json` manifest on the `releases-meta` branch.
 
@@ -175,7 +176,8 @@ Clients version and release independently using scoped Git tags (LAN casting neg
 | `desktop-vX.Y.Z` | Desktop (Linux, Windows & macOS) | No (`make_latest: false`) |
 | `android-vX.Y.Z` | Android Mobile (`:app`) | No (`make_latest: false`) |
 | `tv-vX.Y.Z` | Android TV (`:app-tv`) | No (`make_latest: false`) |
-| `vX.Y.Z` | All 3 clients (unified release) | Yes (`make_latest: true`) |
+| `ios-vX.Y.Z` | iOS / iPadOS (`ios/`, unsigned `.ipa`) | No (`make_latest: false`) |
+| `vX.Y.Z` | All 4 clients (unified release) | Yes (`make_latest: true`) |
 
 Both Desktop and Android/TV auto-updaters read `updates.json` from the `releases-meta` branch first (avoiding GitHub API rate limits and pagination) and fall back to filtering GitHub Releases by their own tag namespace.
 
