@@ -550,6 +550,7 @@ export function TitleDetailView({
                     value={selectedSeasonId}
                     onChange={(id) => void handleSelectSeason(id)}
                     minWidth={156}
+                    className="ios-select"
                     options={detail.seasons.map((s) => ({
                       value: s.id,
                       label: s.label,
@@ -563,7 +564,7 @@ export function TitleDetailView({
                         key={s.id}
                         type="button"
                         onClick={() => void handleSelectSeason(s.id)}
-                        className={`btn-press min-h-[38px] px-3 rounded-lg text-[13px] font-medium cursor-pointer ${
+                        className={`btn-press min-h-[44px] px-3.5 rounded-lg text-[13px] font-medium cursor-pointer ${
                           s.id === selectedSeasonId
                             ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
                             : "bg-[#111115] border border-white/[0.08] text-[#9b9ba8]"

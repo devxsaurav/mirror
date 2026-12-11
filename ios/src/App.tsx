@@ -4,7 +4,6 @@ import {
   DEFAULT_API_CONFIG,
   DEFAULT_IOS_CAPABILITIES,
   MIRROR_EVENTS,
-  parseEpisodeLabelNumbers,
   pickInitialSeasonId,
   resolveWatchProgressMs,
   useAuthStore,
@@ -16,6 +15,7 @@ import {
   type AppSettings,
   type DownloadRecord,
   type EnqueueDownloadRequest,
+  type NativePlayerClosedEvent,
   type NativePlayerErrorEvent,
   type NativePlayerProgressEvent,
   type Ott,
@@ -32,8 +32,7 @@ import { SettingsView } from "./components/SettingsView";
 import { TitleDetailView } from "./components/TitleDetailView";
 import { UpNextBanner } from "./components/UpNextBanner";
 import {
-  buildNativePlayerRequest,
-  getOfflineHlsPlaybackUrl,
+  buildPlayNativeRequest,
   getPosterGridColumns,
   isRegularWidth,
   resolveNextEpisodeAfterEnd,
@@ -89,6 +88,7 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   const activePlaybackRef = useRef<ActivePlaybackTarget | null>(null);
+  const pendingUpNextSourceRef = useRef<ActivePlaybackTarget | null>(null);
   const lastPositionMsRef = useRef<number>(0);
   const handlingNoTokenRef = useRef<boolean>(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -150,74 +150,37 @@ export function App() {
 
   const launchNativePlayback = useCallback(
     async (rawTarget: ActivePlaybackTarget) => {
-      const proxyBaseUrl = useSettingsStore.getState().boot?.proxyBaseUrl ?? "";
       const currentSettings = useSettingsStore.getState().settings ?? DEFAULT_SETTINGS;
       setUpNextTarget(null);
+      pendingUpNextSourceRef.current = null;
       handlingNoTokenRef.current = false;
 
-      // Reconcile resume target from SQLite (matching Android/Desktop resume semantics)
-      let target = rawTarget;
-      try {
-        const { seasonNum, episodeNum } = parseEpisodeLabelNumbers(rawTarget.epLabel);
-        const resolved = await api.resolveResumeTarget({
-          ott: rawTarget.ott,
-          titleId: rawTarget.titleId,
-          isOffline: Boolean(rawTarget.offlineDownloadId),
-          fallbackStillUrl: rawTarget.backdrop || rawTarget.poster,
-          intentTarget: {
-            contentId: rawTarget.contentId,
-            seasonId: rawTarget.seasonId,
-            seasonNum,
-            episodeNum,
-            episodeTitle: rawTarget.epTitle,
-            stillUrl: rawTarget.backdrop || rawTarget.poster,
-            startPositionMs: Math.round((rawTarget.startSec || 0) * 1000),
-            isSeries: Boolean(rawTarget.seasonId || rawTarget.epLabel),
-          },
-        });
-        target = {
-          ...rawTarget,
-          contentId: resolved.contentId || rawTarget.contentId,
-          seasonId: resolved.seasonId || rawTarget.seasonId,
-          epTitle: resolved.episodeTitle || rawTarget.epTitle,
-          startSec: resolved.startPositionMs / 1000,
-        };
-      } catch {
-        // Fallback to raw target if resume lookup fails
-      }
-
-      let streamUrl: string;
-      if (target.offlineDownloadId) {
-        streamUrl = getOfflineHlsPlaybackUrl(proxyBaseUrl, target.offlineDownloadId);
-      } else {
-        try {
-          const session = await api.resolvePlayback(target.ott, target.contentId);
-          streamUrl = session.proxyMasterUrl;
-        } catch (err) {
-          const msg = String(err);
-          if (msg.includes("NO_TOKEN")) {
-            useAuthStore.getState().openOtp(() => {
-              void launchNativePlayback(target);
-            });
-            return;
-          }
-          showToast(`Playback failed: ${msg}`);
-          return;
-        }
-      }
+      const effectiveOfflineId =
+        rawTarget.offlineDownloadId ??
+        offlineByContentKey.get(`${rawTarget.ott}:${rawTarget.contentId}`);
+      const target: ActivePlaybackTarget = effectiveOfflineId
+        ? { ...rawTarget, offlineDownloadId: effectiveOfflineId }
+        : rawTarget;
 
       activePlaybackRef.current = target;
       lastPositionMsRef.current = Math.round((target.startSec || 0) * 1000);
 
       try {
-        const req = buildNativePlayerRequest(target, streamUrl, proxyBaseUrl, currentSettings);
-        await api.openNativePlayer(req);
+        const req = buildPlayNativeRequest(target, currentSettings, effectiveOfflineId);
+        await api.playNative(req);
       } catch (err) {
         activePlaybackRef.current = null;
-        showToast(`Could not open native player: ${String(err)}`);
+        const msg = String(err);
+        if (msg.includes("NO_TOKEN")) {
+          useAuthStore.getState().openOtp(() => {
+            void launchNativePlayback(target);
+          });
+          return;
+        }
+        showToast(`Playback failed: ${msg}`);
       }
     },
-    [showToast],
+    [offlineByContentKey, showToast],
   );
 
   const handlePlayHeroNow = useCallback(
@@ -315,9 +278,18 @@ export function App() {
         api.listen<DownloadRecord>(MIRROR_EVENTS.DOWNLOAD_UPDATED, (rec) => {
           useDownloadsStore.getState().upsertDownload(rec);
         }),
-        api.listen<unknown>(MIRROR_EVENTS.PROGRESS_UPDATED, () => {
+        api.listen<unknown>(MIRROR_EVENTS.PROGRESS_UPDATED, async () => {
           useLibraryStore.getState().bumpProgressSync();
-          void useLibraryStore.getState().refreshLibrary(api);
+          await useLibraryStore.getState().refreshLibrary(api);
+          const pending = pendingUpNextSourceRef.current;
+          if (pending) {
+            const cw = useLibraryStore.getState().continueWatching;
+            const next = resolveNextEpisodeAfterEnd(pending, cw, offlineByContentKey);
+            if (next) {
+              pendingUpNextSourceRef.current = null;
+              setUpNextTarget(next);
+            }
+          }
         }),
         api.listen<unknown>(MIRROR_EVENTS.PROXY_NO_TOKEN, () => {
           triggerNoTokenRecovery();
@@ -328,7 +300,7 @@ export function App() {
           }
         }),
         api.listen<NativePlayerErrorEvent>(MIRROR_EVENTS.NATIVE_PLAYER_ERROR, (ev) => {
-          if (ev.code === "NO_TOKEN" || ev.statusCode === 401) {
+          if (ev.code === "NO_TOKEN" || ev.statusCode === 401 || ev.statusCode === 403) {
             triggerNoTokenRecovery();
           } else if (ev.message) {
             showToast(`Playback error: ${ev.message}`);
@@ -343,11 +315,18 @@ export function App() {
             const cw = useLibraryStore.getState().continueWatching;
             const next = resolveNextEpisodeAfterEnd(finished, cw, offlineByContentKey);
             if (next) {
+              pendingUpNextSourceRef.current = null;
               setUpNextTarget(next);
+            } else {
+              // Rust resolves Up Next asynchronously and emits `progress-updated` when ready.
+              pendingUpNextSourceRef.current = finished;
             }
           }
         }),
-        api.listen<unknown>(MIRROR_EVENTS.NATIVE_PLAYER_CLOSED, () => {
+        api.listen<NativePlayerClosedEvent>(MIRROR_EVENTS.NATIVE_PLAYER_CLOSED, (ev) => {
+          if (ev && ev.positionMs > 0) {
+            lastPositionMsRef.current = ev.positionMs;
+          }
           activePlaybackRef.current = null;
           void useLibraryStore.getState().refreshLibrary(api);
           useLibraryStore.getState().bumpProgressSync();
@@ -568,7 +547,10 @@ export function App() {
           proxyBaseUrl={boot.proxyBaseUrl}
           autoNext={settings.autoNext}
           onPlayNow={(t) => void launchNativePlayback(t)}
-          onDismiss={() => setUpNextTarget(null)}
+          onDismiss={() => {
+            pendingUpNextSourceRef.current = null;
+            setUpNextTarget(null);
+          }}
         />
       )}
 

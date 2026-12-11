@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { KeyRound, RotateCcw, Trash2 } from "lucide-react";
 import {
   DEFAULT_API_CONFIG,
@@ -56,6 +56,11 @@ export function SettingsView({
   const [baseUrl, setBaseUrl] = useState(apiCfg.baseUrl);
   const [streamReferer, setStreamReferer] = useState(apiCfg.streamReferer);
   const [savingApi, setSavingApi] = useState(false);
+
+  useEffect(() => {
+    setBaseUrl(apiCfg.baseUrl);
+    setStreamReferer(apiCfg.streamReferer);
+  }, [apiCfg.baseUrl, apiCfg.streamReferer]);
 
   const toggleSetting = async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     await onSaveSettings({ ...settings, [key]: value });
@@ -135,17 +140,22 @@ export function SettingsView({
               <button
                 type="button"
                 role="switch"
+                aria-label="Auto-play next episode"
                 aria-checked={settings.autoNext}
                 onClick={() => void toggleSetting("autoNext", !settings.autoNext)}
-                className={`relative w-12 h-7 rounded-full transition-colors shrink-0 cursor-pointer ${
-                  settings.autoNext ? "bg-[#e5a93b]" : "bg-white/[0.14]"
-                }`}
+                className="min-h-[44px] min-w-[48px] flex items-center justify-end shrink-0 cursor-pointer"
               >
                 <span
-                  className={`absolute top-0.5 left-0.5 h-6 w-6 rounded-full bg-white transition-transform ${
-                    settings.autoNext ? "translate-x-5" : "translate-x-0"
+                  className={`relative w-12 h-7 rounded-full transition-colors ${
+                    settings.autoNext ? "bg-[#e5a93b]" : "bg-white/[0.14]"
                   }`}
-                />
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 h-6 w-6 rounded-full bg-white transition-transform ${
+                      settings.autoNext ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </span>
               </button>
             </div>
 
@@ -156,6 +166,7 @@ export function SettingsView({
                 value={settings.defaultAudioLang || "en"}
                 onChange={(val) => void toggleSetting("defaultAudioLang", val)}
                 minWidth={136}
+                className="ios-select"
                 options={LANGUAGE_OPTIONS}
               />
             </div>
@@ -167,6 +178,7 @@ export function SettingsView({
                 value={settings.defaultSubLang || "en"}
                 onChange={(val) => void toggleSetting("defaultSubLang", val)}
                 minWidth={136}
+                className="ios-select"
                 options={SUBTITLE_OPTIONS}
               />
             </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Play, X } from "lucide-react";
 import type { ActivePlaybackTarget } from "@mirror/client";
 import { MediaImage } from "@mirror/ui";
@@ -21,22 +21,23 @@ export function UpNextBanner({
   onDismiss,
 }: UpNextBannerProps) {
   const [secondsLeft, setSecondsLeft] = useState(COUNTDOWN_SECONDS);
+  const triggeredRef = useRef(false);
 
   useEffect(() => {
+    triggeredRef.current = false;
     setSecondsLeft(COUNTDOWN_SECONDS);
     if (!autoNext) return;
     const interval = setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          onPlayNow(nextTarget);
-          return 0;
-        }
-        return prev - 1;
-      });
+      setSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(interval);
-  }, [nextTarget, autoNext, onPlayNow]);
+  }, [nextTarget, autoNext]);
+
+  useEffect(() => {
+    if (!autoNext || secondsLeft > 0 || triggeredRef.current) return;
+    triggeredRef.current = true;
+    onPlayNow(nextTarget);
+  }, [autoNext, secondsLeft, nextTarget, onPlayNow]);
 
   return (
     <div className="fixed inset-x-0 bottom-[calc(64px+env(safe-area-inset-bottom,0px)+12px)] md:bottom-6 z-40 px-4 flex justify-center pointer-events-none">

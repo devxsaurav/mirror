@@ -135,7 +135,7 @@ export function HomeView({
                     setHeroIdx(0);
                     onSelectOtt(tab.id);
                   }}
-                  className={`btn-press flex-1 min-h-[36px] px-2.5 rounded-lg text-[13px] font-medium cursor-pointer ${
+                  className={`btn-press flex-1 min-h-[44px] px-2.5 rounded-lg text-[13px] font-medium cursor-pointer ${
                     active ? "bg-[#f4f4f6] text-[#08080a] font-semibold" : "text-[#9b9ba8]"
                   }`}
                 >
@@ -318,9 +318,11 @@ export function HomeView({
                           type="button"
                           onClick={() => onRemoveContinueWatching(item.ott, item.titleId)}
                           aria-label={`Remove ${item.title} from Continue Watching`}
-                          className="btn-press absolute top-1.5 right-1.5 h-8 w-8 rounded-full bg-black/65 text-[#d4d4dc] flex items-center justify-center cursor-pointer"
+                          className="btn-press absolute top-0.5 right-0.5 min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
                         >
-                          <X className="h-3.5 w-3.5" />
+                          <span className="h-7 w-7 rounded-full bg-black/70 text-[#d4d4dc] flex items-center justify-center">
+                            <X className="h-3.5 w-3.5" />
+                          </span>
                         </button>
                       </div>
 

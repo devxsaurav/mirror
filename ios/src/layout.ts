@@ -5,6 +5,7 @@ import {
   type ActivePlaybackTarget,
   type AppSettings,
   type OpenNativePlayerRequest,
+  type PlayNativeRequest,
   type WatchProgress,
 } from "@mirror/client";
 
@@ -39,6 +40,32 @@ export function getOfflineHlsPlaybackUrl(proxyBaseUrl: string, downloadId: strin
 export function formatPlaybackSubtitle(target: ActivePlaybackTarget): string {
   const parts = [target.epLabel, target.epTitle].map((s) => s.trim()).filter(Boolean);
   return parts.join(" — ");
+}
+
+/**
+ * Builds the `PlayNativeRequest` sent to the iOS Rust `play_native` command so Rust resolves
+ * resume state, online/offline proxy HLS URLs, track preferences, and launches AVPlayer.
+ */
+export function buildPlayNativeRequest(
+  target: ActivePlaybackTarget,
+  settings: AppSettings,
+  offlineDownloadId?: string,
+): PlayNativeRequest {
+  return {
+    ott: target.ott,
+    titleId: target.titleId,
+    contentId: target.contentId,
+    seasonId: target.seasonId,
+    title: target.title,
+    epLabel: target.epLabel,
+    epTitle: target.epTitle,
+    poster: target.poster,
+    backdrop: target.backdrop,
+    startMs: Math.max(0, Math.round((target.startSec || 0) * 1000)),
+    offlineDownloadId: offlineDownloadId ?? target.offlineDownloadId ?? null,
+    preferredAudioLang: target.trackPref?.audioLang ?? settings.defaultAudioLang ?? "en",
+    preferredSubLang: target.trackPref?.subLang ?? settings.defaultSubLang ?? "en",
+  };
 }
 
 /**

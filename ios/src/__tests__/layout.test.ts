@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_API_CONFIG, type ActivePlaybackTarget, type AppSettings, type WatchProgress } from "@mirror/client";
 import {
   buildNativePlayerRequest,
+  buildPlayNativeRequest,
   getOfflineHlsPlaybackUrl,
   getPosterGridColumns,
   isRegularWidth,
@@ -79,6 +80,30 @@ describe("iOS adaptive layout helpers", () => {
     expect(req.preferredSubLang).toBe("off");
     expect(req.artworkUrl).toContain("http://127.0.0.1:41234/img?u=");
     expect(req.context?.contentId).toBe("ep-1");
+  });
+
+  it("builds PlayNativeRequest for Rust play_native command with offline fallback and track prefs", () => {
+    const req = buildPlayNativeRequest(
+      {
+        ...SAMPLE_TARGET,
+        trackPref: { ott: "nf", titleId: "show-1", audioLang: "ja", subLang: "en", subOffsetMs: 0 },
+      },
+      SAMPLE_SETTINGS,
+      "dl-offline-1",
+    );
+    expect(req).toMatchObject({
+      ott: "nf",
+      titleId: "show-1",
+      contentId: "ep-1",
+      seasonId: "s1",
+      title: "Dark",
+      epLabel: "S1 E1",
+      epTitle: "Secrets",
+      startMs: 123400,
+      offlineDownloadId: "dl-offline-1",
+      preferredAudioLang: "ja",
+      preferredSubLang: "en",
+    });
   });
 
   it("resolves Up Next episode from explicit queue or persisted continueWatching", () => {

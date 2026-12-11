@@ -103,7 +103,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
                 type="button"
                 onClick={() => setQuery("")}
                 aria-label="Clear search"
-                className="btn-press min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-[#9b9ba8] cursor-pointer"
+                className="btn-press min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-[#9b9ba8] cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -119,7 +119,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
                 key={chip.id}
                 type="button"
                 onClick={() => setOttFilter(chip.id)}
-                className={`btn-press min-h-[36px] px-3.5 rounded-full text-[13px] font-medium shrink-0 cursor-pointer ${
+                className={`btn-press min-h-[44px] px-3.5 rounded-full text-[13px] font-medium shrink-0 cursor-pointer ${
                   active
                     ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
                     : "bg-[#111115] border border-white/[0.08] text-[#9b9ba8]"
@@ -149,7 +149,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
                         // ignore
                       }
                     }}
-                    className="min-h-[36px] px-2 text-[12.5px] text-[#838391] cursor-pointer"
+                    className="min-h-[44px] px-2 text-[12.5px] text-[#838391] cursor-pointer"
                   >
                     Clear
                   </button>
@@ -160,7 +160,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
                       key={q}
                       type="button"
                       onClick={() => setQuery(q)}
-                      className="btn-press min-h-[40px] px-3.5 rounded-xl bg-[#111115] border border-white/[0.08] text-[13.5px] text-[#e4e4ec] inline-flex items-center gap-2 cursor-pointer"
+                      className="btn-press min-h-[44px] px-3.5 rounded-xl bg-[#111115] border border-white/[0.08] text-[13.5px] text-[#e4e4ec] inline-flex items-center gap-2 cursor-pointer"
                     >
                       <Clock className="h-3.5 w-3.5 text-[#838391]" />
                       <span>{q}</span>

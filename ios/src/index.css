@@ -55,3 +55,8 @@
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
 }
+
+.ios-select [role="combobox"],
+.ios-select [role="option"] {
+  min-height: 44px;
+}
