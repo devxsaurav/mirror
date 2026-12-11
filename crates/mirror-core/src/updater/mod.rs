@@ -134,6 +134,12 @@ pub enum LinuxInstallKind {
     SystemPackage,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacosInstallKind {
+    WritableBundle,
+    ManualOnly,
+}
+
 pub fn version_from_tag(tag: &str) -> String {
     let trimmed = tag.trim();
     let without_scope = ["desktop-", "android-", "tv-"]
@@ -255,11 +261,32 @@ pub fn select_asset_for_platform(
     arch: &str,
     linux_kind: LinuxInstallKind,
 ) -> Option<GithubAsset> {
+    select_asset_for_install(
+        assets,
+        os,
+        arch,
+        linux_kind,
+        MacosInstallKind::WritableBundle,
+    )
+}
+
+pub fn select_asset_for_install(
+    assets: &[GithubAsset],
+    os: &str,
+    arch: &str,
+    linux_kind: LinuxInstallKind,
+    macos_kind: MacosInstallKind,
+) -> Option<GithubAsset> {
     let candidates: Vec<&GithubAsset> = assets
         .iter()
         .filter(|a| {
             let n = a.name.to_ascii_lowercase();
-            !n.ends_with(".apk")
+            let os_excluded = match os {
+                "linux" => n.ends_with(".app.tar.gz") || n.ends_with(".dmg"),
+                _ => false,
+            };
+            !os_excluded
+                && !n.ends_with(".apk")
                 && !n.ends_with(".sig")
                 && !n.ends_with(".txt")
                 && !n.contains("sha256")
@@ -274,7 +301,10 @@ pub fn select_asset_for_platform(
             LinuxInstallKind::SystemPackage => &[".deb", ".rpm", ".appimage", ".tar.gz"],
         },
         "windows" => &["-setup.exe", ".exe", ".msi", ".zip"],
-        "macos" => &[".app.tar.gz", ".dmg"],
+        "macos" => match macos_kind {
+            MacosInstallKind::WritableBundle => &[".app.tar.gz", ".dmg"],
+            MacosInstallKind::ManualOnly => &[".dmg", ".app.tar.gz"],
+        },
         _ => &[],
     };
 
@@ -294,6 +324,15 @@ pub fn can_install_in_place_for(
     linux_kind: LinuxInstallKind,
     asset_name: Option<&str>,
 ) -> bool {
+    can_install_in_place_for_install(os, linux_kind, MacosInstallKind::WritableBundle, asset_name)
+}
+
+pub fn can_install_in_place_for_install(
+    os: &str,
+    linux_kind: LinuxInstallKind,
+    macos_kind: MacosInstallKind,
+    asset_name: Option<&str>,
+) -> bool {
     let Some(name) = asset_name else {
         return false;
     };
@@ -302,14 +341,14 @@ pub fn can_install_in_place_for(
         "linux" => match linux_kind {
             LinuxInstallKind::AppImage => lower.ends_with(".appimage"),
             LinuxInstallKind::WritableBinary => {
-                lower.ends_with(".tar.gz")
+                (lower.ends_with(".tar.gz") && !lower.ends_with(".app.tar.gz"))
                     || lower.ends_with(".appimage")
                     || lower.ends_with(".deb")
             }
             LinuxInstallKind::SystemPackage => false,
         },
         "windows" => lower.ends_with(".exe"),
-        "macos" => lower.ends_with(".app.tar.gz"),
+        "macos" => macos_kind == MacosInstallKind::WritableBundle && lower.ends_with(".app.tar.gz"),
         _ => false,
     }
 }
@@ -321,8 +360,26 @@ pub fn parse_release_into_update_info(
     arch: &str,
     linux_kind: LinuxInstallKind,
 ) -> UpdateInfo {
+    parse_release_into_update_info_for_install(
+        release,
+        current_version,
+        os,
+        arch,
+        linux_kind,
+        MacosInstallKind::WritableBundle,
+    )
+}
+
+pub fn parse_release_into_update_info_for_install(
+    release: GithubRelease,
+    current_version: &str,
+    os: &str,
+    arch: &str,
+    linux_kind: LinuxInstallKind,
+    macos_kind: MacosInstallKind,
+) -> UpdateInfo {
     let latest_version = version_from_tag(&release.tag_name);
-    let selected = select_asset_for_platform(&release.assets, os, arch, linux_kind);
+    let selected = select_asset_for_install(&release.assets, os, arch, linux_kind, macos_kind);
     let update_available = selected.is_some() && is_newer_version(&latest_version, current_version);
     let release_name = release
         .name
@@ -334,7 +391,8 @@ pub fn parse_release_into_update_info(
         release.html_url
     };
     let asset_name = selected.as_ref().map(|a| a.name.clone());
-    let can_install_in_place = can_install_in_place_for(os, linux_kind, asset_name.as_deref());
+    let can_install_in_place =
+        can_install_in_place_for_install(os, linux_kind, macos_kind, asset_name.as_deref());
 
     UpdateInfo {
         current_version: current_version.to_string(),
@@ -373,6 +431,24 @@ pub fn parse_manifest_into_update_info(
     os: &str,
     arch: &str,
     linux_kind: LinuxInstallKind,
+) -> Option<UpdateInfo> {
+    parse_manifest_into_update_info_for_install(
+        raw_json,
+        current_version,
+        os,
+        arch,
+        linux_kind,
+        MacosInstallKind::WritableBundle,
+    )
+}
+
+pub fn parse_manifest_into_update_info_for_install(
+    raw_json: &str,
+    current_version: &str,
+    os: &str,
+    arch: &str,
+    linux_kind: LinuxInstallKind,
+    macos_kind: MacosInstallKind,
 ) -> Option<UpdateInfo> {
     let manifest: UpdateManifest = serde_json::from_str(raw_json).ok()?;
     let entry = manifest.clients.desktop?;
@@ -417,12 +493,13 @@ pub fn parse_manifest_into_update_info(
         prerelease: false,
         assets: merged_assets,
     };
-    Some(parse_release_into_update_info(
+    Some(parse_release_into_update_info_for_install(
         release,
         current_version,
         os,
         arch,
         linux_kind,
+        macos_kind,
     ))
 }
 
@@ -433,6 +510,24 @@ pub fn select_best_desktop_release(
     arch: &str,
     linux_kind: LinuxInstallKind,
 ) -> UpdateInfo {
+    select_best_desktop_release_for_install(
+        releases,
+        current_version,
+        os,
+        arch,
+        linux_kind,
+        MacosInstallKind::WritableBundle,
+    )
+}
+
+pub fn select_best_desktop_release_for_install(
+    releases: Vec<GithubRelease>,
+    current_version: &str,
+    os: &str,
+    arch: &str,
+    linux_kind: LinuxInstallKind,
+    macos_kind: MacosInstallKind,
+) -> UpdateInfo {
     let mut best: Option<(String, GithubRelease)> = None;
     for release in releases {
         if release.draft || release.prerelease {
@@ -441,7 +536,7 @@ pub fn select_best_desktop_release(
         if !is_desktop_release_tag(&release.tag_name) {
             continue;
         }
-        if select_asset_for_platform(&release.assets, os, arch, linux_kind).is_none() {
+        if select_asset_for_install(&release.assets, os, arch, linux_kind, macos_kind).is_none() {
             continue;
         }
         let ver = version_from_tag(&release.tag_name);
@@ -455,9 +550,14 @@ pub fn select_best_desktop_release(
     }
 
     match best {
-        Some((_, release)) => {
-            parse_release_into_update_info(release, current_version, os, arch, linux_kind)
-        }
+        Some((_, release)) => parse_release_into_update_info_for_install(
+            release,
+            current_version,
+            os,
+            arch,
+            linux_kind,
+            macos_kind,
+        ),
         None => up_to_date_info(current_version),
     }
 }
@@ -492,6 +592,23 @@ pub async fn check_for_updates_for(
     arch: &str,
     linux_kind: LinuxInstallKind,
 ) -> Result<UpdateInfo, String> {
+    check_for_updates_for_install(
+        current_version,
+        os,
+        arch,
+        linux_kind,
+        MacosInstallKind::WritableBundle,
+    )
+    .await
+}
+
+pub async fn check_for_updates_for_install(
+    current_version: &str,
+    os: &str,
+    arch: &str,
+    linux_kind: LinuxInstallKind,
+    macos_kind: MacosInstallKind,
+) -> Result<UpdateInfo, String> {
     let client = build_update_http_client(current_version)?;
 
     let manifest_url = format!(
@@ -505,9 +622,14 @@ pub async fn check_for_updates_for(
     {
         if resp.status().is_success() {
             if let Ok(body) = resp.text().await {
-                if let Some(info) =
-                    parse_manifest_into_update_info(&body, current_version, os, arch, linux_kind)
-                {
+                if let Some(info) = parse_manifest_into_update_info_for_install(
+                    &body,
+                    current_version,
+                    os,
+                    arch,
+                    linux_kind,
+                    macos_kind,
+                ) {
                     return Ok(info);
                 }
             }
@@ -539,12 +661,13 @@ pub async fn check_for_updates_for(
         .await
         .map_err(|e| format!("Failed to parse GitHub Releases metadata: {e}"))?;
 
-    Ok(select_best_desktop_release(
+    Ok(select_best_desktop_release_for_install(
         releases,
         current_version,
         os,
         arch,
         linux_kind,
+        macos_kind,
     ))
 }
 
@@ -898,6 +1021,83 @@ mod tests {
                 Some("Mirror_0.3.4_universal.app.tar.gz")
             );
             assert!(info.can_install_in_place);
+
+            // Read-only / translocated macOS bundle falls back to DMG manual install
+            let manual = parse_manifest_into_update_info_for_install(
+                json,
+                "0.3.3",
+                "macos",
+                arch,
+                LinuxInstallKind::SystemPackage,
+                MacosInstallKind::ManualOnly,
+            )
+            .unwrap();
+            assert!(manual.update_available);
+            assert_eq!(
+                manual.asset_name.as_deref(),
+                Some("Mirror_0.3.4_universal.dmg")
+            );
+            assert!(!manual.can_install_in_place);
         }
+    }
+
+    #[test]
+    fn test_linux_never_selects_macos_app_tarball() {
+        let assets = vec![
+            GithubAsset {
+                name: "Mirror_0.3.4_universal.app.tar.gz".into(),
+                browser_download_url: "https://example.com/Mirror_0.3.4_universal.app.tar.gz"
+                    .into(),
+                size: 38_000_000,
+            },
+            GithubAsset {
+                name: "Mirror_0.3.4_universal.dmg".into(),
+                browser_download_url: "https://example.com/Mirror_0.3.4_universal.dmg".into(),
+                size: 40_000_000,
+            },
+            GithubAsset {
+                name: "Mirror_0.3.4_amd64.AppImage".into(),
+                browser_download_url: "https://example.com/Mirror_0.3.4_amd64.AppImage".into(),
+                size: 90_000_000,
+            },
+            GithubAsset {
+                name: "Mirror_0.3.4_linux_x64.tar.gz".into(),
+                browser_download_url: "https://example.com/Mirror_0.3.4_linux_x64.tar.gz".into(),
+                size: 7_200_000,
+            },
+        ];
+
+        // Even when universal.app.tar.gz appears first, Linux WritableBinary must pick the Linux tarball
+        let linux_x64 =
+            select_asset_for_platform(&assets, "linux", "x86_64", LinuxInstallKind::WritableBinary)
+                .unwrap();
+        assert_eq!(linux_x64.name, "Mirror_0.3.4_linux_x64.tar.gz");
+
+        // When Linux tarball is absent, Linux must pick AppImage instead of macOS .app.tar.gz
+        let without_linux_tar = assets[..3].to_vec();
+        let linux_fallback = select_asset_for_platform(
+            &without_linux_tar,
+            "linux",
+            "x86_64",
+            LinuxInstallKind::WritableBinary,
+        )
+        .unwrap();
+        assert_eq!(linux_fallback.name, "Mirror_0.3.4_amd64.AppImage");
+
+        // ARM64 Linux must not match macOS universal .app.tar.gz or .dmg
+        let mac_only = assets[..2].to_vec();
+        assert!(select_asset_for_platform(
+            &mac_only,
+            "linux",
+            "aarch64",
+            LinuxInstallKind::WritableBinary
+        )
+        .is_none());
+
+        assert!(!can_install_in_place_for(
+            "linux",
+            LinuxInstallKind::WritableBinary,
+            Some("Mirror_0.3.4_universal.app.tar.gz")
+        ));
     }
 }
