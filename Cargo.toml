@@ -2,6 +2,7 @@
 members = [
   "crates/mirror-core",
   "crates/tauri-plugin-mirror-player",
+  "crates/tauri-plugin-mirror-widgets",
   "desktop/src-tauri",
   "ios/src-tauri",
 ]

@@ -13,6 +13,8 @@ on:
       - "pnpm-workspace.yaml"
       - "pnpm-lock.yaml"
       - "scripts/ios-build.sh"
+      - "scripts/ios-configure-widgets.py"
+      - "scripts/test_ios_configure_widgets.py"
       - ".github/workflows/ios.yml"
   pull_request:
     paths:
@@ -25,6 +27,8 @@ on:
       - "pnpm-workspace.yaml"
       - "pnpm-lock.yaml"
       - "scripts/ios-build.sh"
+      - "scripts/ios-configure-widgets.py"
+      - "scripts/test_ios_configure_widgets.py"
       - ".github/workflows/ios.yml"
   workflow_dispatch:
 
@@ -68,7 +72,13 @@ jobs:
       - name: Run iOS Rust crate unit tests
         run: |
           cargo test -p mirror-core --no-default-features
-          cargo test -p tauri-plugin-mirror-player -p mirror-ios
+          cargo test -p tauri-plugin-mirror-player -p tauri-plugin-mirror-widgets -p mirror-ios
+
+      - name: Test iOS widget XcodeGen configuration script
+        run: python3 -m unittest scripts/test_ios_configure_widgets.py
+
+      - name: Ensure xcodegen is installed
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: Build Mirror iOS for Simulator (aarch64-apple-ios-sim)
         run: ./scripts/ios-build.sh --simulator
@@ -103,6 +113,9 @@ jobs:
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Ensure xcodegen is installed
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: Build unsigned test IPA (aarch64-apple-ios)
         run: ./scripts/ios-build.sh --release --output-dir ios/build

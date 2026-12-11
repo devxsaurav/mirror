@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default capabilities for Mirror iOS","local":true,"windows":["main"],"permissions":["core:default","mirror-player:default"]}}
+{"default":{"identifier":"default","description":"Default capabilities for Mirror iOS","local":true,"windows":["main"],"permissions":["core:default","mirror-player:default","mirror-widgets:default"]}}

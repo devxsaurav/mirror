@@ -32,7 +32,7 @@
     "iOS": {
       "minimumSystemVersion": "15.0",
       "infoPlist": "Info.ios.plist",
-      "frameworks": ["AVKit", "AVFoundation", "MediaPlayer"]
+      "frameworks": ["AVKit", "AVFoundation", "MediaPlayer", "WidgetKit"]
     }
   }
 }

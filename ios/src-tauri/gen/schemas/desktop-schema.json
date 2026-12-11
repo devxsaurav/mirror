@@ -2329,6 +2329,36 @@
           "type": "string",
           "const": "mirror-player:deny-open",
           "markdownDescription": "Denies the open command without any pre-configured scope."
+        },
+        {
+          "description": "Default permissions for the mirror-widgets plugin\n#### This default permission set includes:\n\n- `allow-sync-snapshot`\n- `allow-reload-all`",
+          "type": "string",
+          "const": "mirror-widgets:default",
+          "markdownDescription": "Default permissions for the mirror-widgets plugin\n#### This default permission set includes:\n\n- `allow-sync-snapshot`\n- `allow-reload-all`"
+        },
+        {
+          "description": "Enables the reload_all command without any pre-configured scope.",
+          "type": "string",
+          "const": "mirror-widgets:allow-reload-all",
+          "markdownDescription": "Enables the reload_all command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the sync_snapshot command without any pre-configured scope.",
+          "type": "string",
+          "const": "mirror-widgets:allow-sync-snapshot",
+          "markdownDescription": "Enables the sync_snapshot command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the reload_all command without any pre-configured scope.",
+          "type": "string",
+          "const": "mirror-widgets:deny-reload-all",
+          "markdownDescription": "Denies the reload_all command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the sync_snapshot command without any pre-configured scope.",
+          "type": "string",
+          "const": "mirror-widgets:deny-sync-snapshot",
+          "markdownDescription": "Denies the sync_snapshot command without any pre-configured scope."
         }
       ]
     },
