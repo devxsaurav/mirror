@@ -2,7 +2,7 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, Android TV, and iOS / iPadOS) are documented in this file.
 
-## [Unreleased]
+## [desktop-v0.4.0 / ios-v0.1.0] - 2026-12-11
 
 ### New: Mirror iOS & iPadOS Sideload Client (`ios/`)
 - **Tauri v2 iOS & iPadOS App (`com.netmirror.ios`, iOS 15.0+):** Mobile-first React + Rust (`mirror-core` with cast compiled out) app reusing `@mirror/client` and `@mirror/ui`, with bottom tab navigation (Home, Search, Downloads, Settings), safe-area insets, `>= 44pt` touch targets, and an adaptive iPad sidebar + split-pane layout at `>= 768pt`.
