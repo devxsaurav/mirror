@@ -5,7 +5,7 @@
 <h1 align="center">Mirror</h1>
 
 <p align="center">
-  Cross-platform <strong>Desktop (Linux &amp; Windows)</strong>, native <strong>Android</strong>, and lean <strong>Android TV</strong> streaming clients for the NetMirror TV HTTP API.
+  Cross-platform <strong>Desktop (Linux &amp; Windows)</strong>, native <strong>Android</strong>, lean <strong>Android TV</strong>, and sideloadable <strong>iOS / iPadOS</strong> streaming clients for the NetMirror TV HTTP API.
 </p>
 
 ---
@@ -33,6 +33,7 @@ Pre-built binaries for **Linux**, **Windows**, and **Android** are published on 
 | **Windows** | `*-setup.exe` (NSIS installer with bundled `ffmpeg`), `.msi` |
 | **Android (Mobile)** | `Mirror-*-android.apk` (Android 7.0+ / API 24+) |
 | **Android TV** | `Mirror-*-tv.apk` (Android TV 7.0+ / API 24+, lean & R8-optimized, no downloads) |
+| **iOS / iPadOS (Sideload)** | `Mirror-*-ios-unsigned.ipa` (iOS 15.0+, sign via AltStore, SideStore, or Sideloadly) |
 
 ### Built-In Update Checker
 **Mirror Desktop**, **Mirror Android (Mobile)**, and **Mirror Android TV** check [GitHub Releases](https://github.com/devxsaurav/mirror/releases) for newer versions and let you download updates directly inside the app (and launch the installer / Android package installer). You can toggle **Auto-check for updates** off at any time in **Settings → Updates** and still trigger manual checks whenever you like.
@@ -46,12 +47,16 @@ Pre-built binaries for **Linux**, **Windows**, and **Android** are published on 
 | **Mirror Desktop** | [`desktop/`](desktop/) | Tauri v2, Rust (`axum`, `rusqlite`, `reqwest`, `souvlaki`, `mdns-sd`), React 19, TypeScript, Tailwind CSS v4, `hls.js`, optional `mpv`, LAN TV Remote | Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS, MSI) |
 | **Mirror Android** | [`android-app/app/`](android-app/app/) | Kotlin, Jetpack Compose (Material 3), Media3 / ExoPlayer, OkHttp, Coil, SQLite, LAN Cast Client | Android 7.0+ (API 24+, Target SDK 36) |
 | **Mirror Android TV** | [`android-app/app-tv/`](android-app/app-tv/) | Kotlin, Compose 10-foot TV UI, Media3 (`SurfaceView` + low-RAM profile), LAN Cast Receiver, R8-minified | Android TV 7.0+ (API 24+, Target SDK 36) |
+| **Mirror iOS / iPadOS** | [`ios/`](ios/) | Tauri v2, Rust (`mirror-core` without cast), React 19, TypeScript, Tailwind CSS v4, native `AVPlayer` plugin | iOS / iPadOS 15.0+ (unsigned `.ipa` sideload) |
 
 ## Repository Structure
 
 ```text
 mirror/
+├── crates/                # Shared Rust core (`mirror-core`) & iOS player plugin
+├── packages/              # Shared TypeScript client (`@mirror/client`) & UI (`@mirror/ui`)
 ├── desktop/               # Rust + Tauri v2 desktop app (Linux & Windows)
+├── ios/                   # Rust + Tauri v2 iOS / iPadOS sideload app (AVPlayer)
 ├── android-app/           # Native Kotlin + Jetpack Compose Android app
 ├── docs/
 │   ├── architecture.md    # Client architecture, HLS handling, storage, and downloads
@@ -64,25 +69,25 @@ mirror/
 
 ## Feature Comparison
 
-| Feature | Desktop (`desktop/`) | Android Mobile (`android-app/app/`) | Android TV (`android-app/app-tv/`) |
-| --- | --- | --- | --- |
-| Multi-OTT catalog (`nf`, `pv`, `hs`) | Yes (`1` / `2` / `3` hotkeys) | Yes (top switcher) | Yes (left sidebar rail) |
-| Unified parallel cross-OTT search | Yes (`Ctrl+K` / `/`) | Yes (debounced + platform chips + recent queries) | Yes (D-pad search) |
-| Local Continue Watching & exact resume | Yes (SQLite + TV progress sync) | Yes (SQLite + TV progress sync) | Yes (SQLite) |
-| Watchlist / Bookmarks & watched episode state | Yes | Yes | Yes |
-| Per-series audio & subtitle track memory | Yes | Yes | Yes |
-| In-app OTP token refresh | Yes (inline modal + auto-sync to TV) | Yes (bottom sheet + auto-sync to TV) | Yes (QR code, D-pad keypad, or auto-sync from paired device) |
-| Embedded HLS player + mid-stream token recovery | Yes (`hls.js` + local Rust Axum proxy) | Yes (Media3 / ExoPlayer) | Yes (Media3 `SurfaceView` + low-RAM profile) |
-| TV Remote & Zero-Cloud LAN Cast | Yes (Controller: mDNS/UDP/subnet, PIN/link, `Ctrl+T`, Mini-Bar, Handoff) | Yes (Controller: QR/deep-link/PIN, mDNS/UDP/subnet, Mini-Remote, Handoff) | Yes (Receiver: `:8787` HTTP + `:8788` UDP, QR/PIN pairing) |
-| External native player engine | Optional `mpv` IPC (Unix socket / Named Pipe) | — | — |
-| Picture-in-Picture / Mini-Player | Always-on-top Mini-Player (`P`) | System Picture-in-Picture | — |
-| Home screen widgets | — | Continue Watching, Quick Bar & Up Next/Watchlist widgets | — |
-| Offline downloads (MP4) | Background queue via `ffmpeg` remux | Parallel segment downloader + lossless Media3 MP4 export to `Movies/Mirror` | Intentionally omitted (keeps TV APK & storage lean) |
-| Up Next auto-play countdown | Yes | Yes (10s countdown) | Yes |
-| OS media controls | Linux MPRIS + Windows SMTC | Android Media3 / system controls | Android TV D-pad & media keys |
-| GitHub Releases auto-updater (toggleable) | Yes (background in-place update / OS installer) | Yes (checks, downloads & installs APK) | Yes (checks, downloads & installs TV APK) |
-| Smart genre-strict recommendations | Yes (keyless Cinemeta/Wikipedia/Wikidata + inline Refine tuner) | Catalog "More Like This" | Catalog "More Like This" |
-| Optional TMDB metadata enrichment | Yes (bring your own key in Settings) | — | — |
+| Feature | Desktop (`desktop/`) | Android Mobile (`android-app/app/`) | Android TV (`android-app/app-tv/`) | iOS / iPadOS (`ios/`) |
+| --- | --- | --- | --- | --- |
+| Multi-OTT catalog (`nf`, `pv`, `hs`) | Yes (`1` / `2` / `3` hotkeys) | Yes (top switcher) | Yes (left sidebar rail) | Yes (top switcher + iPad sidebar) |
+| Unified parallel cross-OTT search | Yes (`Ctrl+K` / `/`) | Yes (debounced + platform chips + recent queries) | Yes (D-pad search) | Yes (debounced + platform chips + recent queries) |
+| Local Continue Watching & exact resume | Yes (SQLite + TV progress sync) | Yes (SQLite + TV progress sync) | Yes (SQLite) | Yes (SQLite) |
+| Watchlist / Bookmarks & watched episode state | Yes | Yes | Yes | Yes |
+| Per-series audio & subtitle track memory | Yes | Yes | Yes | Yes |
+| In-app OTP token refresh | Yes (inline modal + auto-sync to TV) | Yes (bottom sheet + auto-sync to TV) | Yes (QR code, D-pad keypad, or auto-sync from paired device) | Yes (modal + mid-stream recovery) |
+| Embedded HLS player + mid-stream token recovery | Yes (`hls.js` + local Rust Axum proxy) | Yes (Media3 / ExoPlayer) | Yes (Media3 `SurfaceView` + low-RAM profile) | Yes (native `AVPlayer` + local Rust Axum proxy) |
+| TV Remote & Zero-Cloud LAN Cast | Yes (Controller: mDNS/UDP/subnet, PIN/link, `Ctrl+T`, Mini-Bar, Handoff) | Yes (Controller: QR/deep-link/PIN, mDNS/UDP/subnet, Mini-Remote, Handoff) | Yes (Receiver: `:8787` HTTP + `:8788` UDP, QR/PIN pairing) | — (compiled out in v1) |
+| External native player engine | Optional `mpv` IPC (Unix socket / Named Pipe) | — | — | Native `AVPlayer` |
+| Picture-in-Picture / Mini-Player | Always-on-top Mini-Player (`P`) | System Picture-in-Picture | — | System PiP + AirPlay + Background Audio |
+| Home screen widgets | — | Continue Watching, Quick Bar & Up Next/Watchlist widgets | — | — |
+| Offline downloads | Background queue via `ffmpeg` remux (MP4) | Parallel segment downloader + lossless Media3 MP4 export to `Movies/Mirror` | Intentionally omitted (keeps TV APK & storage lean) | Local HLS segment folders (no `ffmpeg`, played via local proxy) |
+| Up Next auto-play countdown | Yes | Yes (10s countdown) | Yes | Yes (8s countdown) |
+| OS media controls | Linux MPRIS + Windows SMTC | Android Media3 / system controls | Android TV D-pad & media keys | iOS Control Center / Lock Screen Now Playing |
+| GitHub Releases auto-updater (toggleable) | Yes (background in-place update / OS installer) | Yes (checks, downloads & installs APK) | Yes (checks, downloads & installs TV APK) | — (update via AltStore / SideStore / Sideloadly) |
+| Smart genre-strict recommendations | Yes (keyless Cinemeta/Wikipedia/Wikidata + inline Refine tuner) | Catalog "More Like This" | Catalog "More Like This" | Catalog "More Like This" |
+| Optional TMDB metadata enrichment | Yes (bring your own key in Settings) | — | — | — |
 
 ## Quick Start
 
@@ -123,6 +128,7 @@ Debug APKs are written to `android-app/app/build/outputs/apk/debug/app-debug.apk
 - **[API Reference](docs/api.md)** — Technical specification of the third-party NetMirror TV `/newtv/*.php` endpoints, headers, OTP flow, and HLS stream quirks.
 - **[Desktop README](desktop/README.md)** — Desktop-specific details and commands.
 - **[Android README](android-app/README.md)** — Android-specific details and controls.
+- **[iOS / iPadOS README](ios/README.md)** — Sideloading instructions (AltStore / SideStore / Sideloadly), 7-day re-sign notes, features, and macOS build guide.
 - **[Contributing](CONTRIBUTING.md)** — Guidelines for submitting issues and pull requests.
 
 ## License
