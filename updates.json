@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-13T11:29:28Z",
+  "updatedAt": "2026-12-13T11:36:16Z",
   "clients": {
     "desktop": {
       "version": "0.4.0",
@@ -106,18 +106,18 @@
       ]
     },
     "ios": {
-      "version": "0.1.0",
-      "tag": "ios-v0.1.0",
-      "releaseName": "Mirror iOS v0.1.0",
-      "releaseNotes": "### Downloads\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/tv-v0.3.4...ios-v0.1.0",
-      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/ios-v0.1.0",
-      "publishedAt": "2026-12-11T11:22:09Z",
+      "version": "0.1.1",
+      "tag": "ios-v0.1.1",
+      "releaseName": "Mirror iOS v0.1.1",
+      "releaseNotes": "### Downloads\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/desktop-v0.4.0...ios-v0.1.1",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/ios-v0.1.1",
+      "publishedAt": "2026-12-13T11:36:08Z",
       "assets": [
         {
-          "name": "Mirror-v0.1.0-ios-unsigned.ipa",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/ios-v0.1.0/Mirror-v0.1.0-ios-unsigned.ipa",
-          "size": 6606733,
-          "sha256": "ffd023eb6e0b8c78ec31a4bf0166c29b7c03a39e13a5bcb9fad006eb2c0919e2"
+          "name": "Mirror-v0.1.1-ios-unsigned.ipa",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/ios-v0.1.1/Mirror-v0.1.1-ios-unsigned.ipa",
+          "size": 6676394,
+          "sha256": "9a0c9f4f287be75250362dc1f5d391c6d9b9f645abaee7d2b7f20dfb88850c02"
         }
       ]
     }
