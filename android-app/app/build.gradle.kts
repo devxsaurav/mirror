@@ -7,7 +7,7 @@ val resolvedVersionName = (project.findProperty("mirrorVersionName") as String?)
     ?.trim()
     ?.removePrefix("v")
     ?.ifEmpty { null }
-    ?: "0.3.4"
+    ?: "0.3.5"
 
 val resolvedVersionCode = (project.findProperty("mirrorVersionCode") as String?)
     ?.trim()
