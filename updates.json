@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-11T11:42:07Z",
+  "updatedAt": "2026-12-13T11:29:28Z",
   "clients": {
     "desktop": {
       "version": "0.4.0",
@@ -75,17 +75,18 @@
       }
     },
     "android": {
-      "version": "0.3.4",
-      "tag": "android-v0.3.4",
-      "releaseName": "Mirror Android v0.3.4",
-      "releaseNotes": "### Downloads\n- **Android (Mobile):** `Mirror-v*-android.apk`\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.3.3...android-v0.3.4",
-      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/android-v0.3.4",
-      "publishedAt": "2026-12-08T15:44:59Z",
+      "version": "0.3.5",
+      "tag": "android-v0.3.5",
+      "releaseName": "Mirror Android v0.3.5",
+      "releaseNotes": "### Downloads\n- **Android (Mobile):** `Mirror-v*-android.apk`\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/desktop-v0.4.0...android-v0.3.5",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/android-v0.3.5",
+      "publishedAt": "2026-12-13T11:29:21Z",
       "assets": [
         {
-          "name": "Mirror-v0.3.4-android.apk",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/android-v0.3.4/Mirror-v0.3.4-android.apk",
-          "size": 16737341
+          "name": "Mirror-v0.3.5-android.apk",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/android-v0.3.5/Mirror-v0.3.5-android.apk",
+          "size": 16737341,
+          "sha256": "c05851c6ac46dfaf6e423029d302d9b5b272576f2c5557cb741c55dea726a7b9"
         }
       ]
     },
