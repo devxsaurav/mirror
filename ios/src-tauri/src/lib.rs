@@ -1285,6 +1285,8 @@ mod tests {
             error: String::new(),
             created_at: 1,
             updated_at: 1,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
         };
         let ids = collect_interrupted_download_ids(&[
             make("d1", "downloading"),

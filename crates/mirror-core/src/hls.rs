@@ -18,20 +18,252 @@ pub fn decode_proxy_url(b64: &str) -> Option<String> {
 }
 
 pub fn resolve_rel_url(base: Option<&Url>, raw: &str) -> String {
-    if raw.starts_with("http://") || raw.starts_with("https://") {
-        return raw.to_string();
+    let trimmed = raw.trim();
+    let encoded_rel = trimmed
+        .replace('[', "%5B")
+        .replace(']', "%5D")
+        .replace(' ', "%20");
+    if encoded_rel.starts_with("http://") || encoded_rel.starts_with("https://") {
+        return encoded_rel;
     }
     if let Some(b) = base {
-        if let Ok(joined) = b.join(raw) {
+        if let Ok(joined) = b.join(&encoded_rel) {
             return joined.to_string();
         }
     }
-    raw.to_string()
+    encoded_rel
+}
+
+fn attr_regex() -> &'static Regex {
+    static ATTR_RE: OnceLock<Regex> = OnceLock::new();
+    ATTR_RE.get_or_init(|| Regex::new(r#"([A-Z0-9-]+)=("([^"]*)"|([^,]*))"#).expect("valid attr regex"))
+}
+
+fn parse_hls_attributes(raw: &str) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    for caps in attr_regex().captures_iter(raw) {
+        let key = caps[1].to_string();
+        let val = if let Some(quoted) = caps.get(3) {
+            quoted.as_str().to_string()
+        } else if let Some(bare) = caps.get(4) {
+            bare.as_str().to_string()
+        } else {
+            String::new()
+        };
+        map.insert(key, val);
+    }
+    map
 }
 
 fn uri_regex() -> &'static Regex {
     static URI_RE: OnceLock<Regex> = OnceLock::new();
     URI_RE.get_or_init(|| Regex::new(r#"URI="([^"]+)""#).expect("valid URI regex"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HlsMediaTrack {
+    pub group_id: String,
+    pub lang: String,
+    pub name: String,
+    pub is_default: bool,
+    pub autoselect: bool,
+    pub forced: bool,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedHlsMaster {
+    pub video_url: String,
+    pub audio_tracks: Vec<HlsMediaTrack>,
+    pub subtitle_tracks: Vec<HlsMediaTrack>,
+}
+
+/// Parses an HLS master playlist and returns the highest-resolution video variant along with
+/// ALL available audio renditions (reordered so the preferred or default track is first)
+/// and ALL available subtitle tracks.
+pub fn parse_hls_master(
+    master_text: &str,
+    master_base_url: &str,
+    preferred_audio_lang: &str,
+) -> Option<ParsedHlsMaster> {
+    parse_hls_master_with_matcher(
+        master_text,
+        master_base_url,
+        preferred_audio_lang,
+        |lang, name, pref| crate::tracks::matches_language(Some(lang), Some(name), pref),
+    )
+}
+
+/// Same as `parse_hls_master` with a custom language matcher predicate `(lang, name, preferred) -> bool`.
+pub fn parse_hls_master_with_matcher<F>(
+    master_text: &str,
+    master_base_url: &str,
+    preferred_audio_lang: &str,
+    matches_lang: F,
+) -> Option<ParsedHlsMaster>
+where
+    F: Fn(&str, &str, &str) -> bool,
+{
+    let base_encoded = master_base_url
+        .trim()
+        .replace('[', "%5B")
+        .replace(']', "%5D")
+        .replace(' ', "%20");
+    let base = Url::parse(&base_encoded).ok();
+
+    // Direct media playlist (already contains #EXTINF segments)
+    if master_text.contains("#EXTINF:") && !master_text.contains("#EXT-X-STREAM-INF:") {
+        return Some(ParsedHlsMaster {
+            video_url: master_base_url.to_string(),
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
+        });
+    }
+
+    static RES_RE: OnceLock<Regex> = OnceLock::new();
+    let res_re = RES_RE.get_or_init(|| Regex::new(r"(\d+)x(\d+)").expect("valid regex"));
+
+    let mut all_audio: Vec<HlsMediaTrack> = Vec::new();
+    let mut all_subs: Vec<HlsMediaTrack> = Vec::new();
+    // (height, bandwidth, audio_group, subtitle_group, url)
+    let mut video_variants: Vec<(u64, u64, String, String, String)> = Vec::new();
+
+    let lines: Vec<&str> = master_text.lines().map(str::trim).collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some(rest) = line.strip_prefix("#EXT-X-MEDIA:") {
+            let attrs = parse_hls_attributes(rest);
+            let media_type = attrs.get("TYPE").map(|s| s.to_ascii_uppercase());
+            if let Some(raw_uri) = attrs.get("URI").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                let url = resolve_rel_url(base.as_ref(), raw_uri);
+                let group_id = attrs.get("GROUP-ID").cloned().unwrap_or_default();
+                let lang = attrs.get("LANGUAGE").map(|s| s.trim().to_string()).unwrap_or_default();
+                let raw_name = attrs.get("NAME").map(|s| s.as_str());
+                let name = crate::tracks::clean_track_label(
+                    raw_name,
+                    if lang.is_empty() { None } else { Some(lang.as_str()) },
+                );
+                let is_default = attrs
+                    .get("DEFAULT")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("YES"));
+                let autoselect = attrs
+                    .get("AUTOSELECT")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("YES"));
+                let forced = attrs
+                    .get("FORCED")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("YES"));
+
+                let track = HlsMediaTrack {
+                    group_id,
+                    lang,
+                    name,
+                    is_default,
+                    autoselect,
+                    forced,
+                    url,
+                };
+                match media_type.as_deref() {
+                    Some("AUDIO") => all_audio.push(track),
+                    Some("SUBTITLES") => all_subs.push(track),
+                    _ => {}
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("#EXT-X-STREAM-INF:") {
+            let attrs = parse_hls_attributes(rest);
+            let bw: u64 = attrs
+                .get("BANDWIDTH")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            let height: u64 = attrs
+                .get("RESOLUTION")
+                .and_then(|v| res_re.captures(v))
+                .and_then(|c| c[2].parse().ok())
+                .unwrap_or(0);
+            let audio_group = attrs.get("AUDIO").cloned().unwrap_or_default();
+            let sub_group = attrs.get("SUBTITLES").cloned().unwrap_or_default();
+            let mut j = i + 1;
+            while j < lines.len() {
+                if !lines[j].is_empty() && !lines[j].starts_with('#') {
+                    video_variants.push((
+                        height,
+                        bw,
+                        audio_group,
+                        sub_group,
+                        resolve_rel_url(base.as_ref(), lines[j]),
+                    ));
+                    i = j;
+                    break;
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+
+    video_variants.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let best_video = video_variants.first()?;
+    let video_url = best_video.4.clone();
+    let audio_group = &best_video.2;
+    let sub_group = &best_video.3;
+
+    // Filter audio renditions to the selected variant's AUDIO group if present, else keep all.
+    let mut audio_tracks: Vec<HlsMediaTrack> = if !audio_group.is_empty()
+        && all_audio.iter().any(|t| t.group_id == *audio_group)
+    {
+        all_audio
+            .into_iter()
+            .filter(|t| t.group_id == *audio_group)
+            .collect()
+    } else {
+        all_audio
+    };
+    dedup_tracks_by_url(&mut audio_tracks);
+
+    // Promote the preferred audio language (or playlist DEFAULT, or index 0) to index 0 as default.
+    if !audio_tracks.is_empty() {
+        let pref = preferred_audio_lang.trim();
+        let default_idx = if !pref.is_empty() {
+            audio_tracks
+                .iter()
+                .position(|t| matches_lang(&t.lang, &t.name, pref))
+                .or_else(|| audio_tracks.iter().position(|t| t.is_default))
+                .unwrap_or(0)
+        } else {
+            audio_tracks.iter().position(|t| t.is_default).unwrap_or(0)
+        };
+        if default_idx > 0 {
+            let preferred = audio_tracks.remove(default_idx);
+            audio_tracks.insert(0, preferred);
+        }
+        for (idx, t) in audio_tracks.iter_mut().enumerate() {
+            t.is_default = idx == 0;
+        }
+    }
+
+    // Filter subtitle tracks to the selected variant's SUBTITLES group if present, else keep all.
+    let mut subtitle_tracks: Vec<HlsMediaTrack> = if !sub_group.is_empty()
+        && all_subs.iter().any(|t| t.group_id == *sub_group)
+    {
+        all_subs
+            .into_iter()
+            .filter(|t| t.group_id == *sub_group)
+            .collect()
+    } else {
+        all_subs
+    };
+    dedup_tracks_by_url(&mut subtitle_tracks);
+
+    Some(ParsedHlsMaster {
+        video_url,
+        audio_tracks,
+        subtitle_tracks,
+    })
+}
+
+fn dedup_tracks_by_url(tracks: &mut Vec<HlsMediaTrack>) {
+    let mut seen = std::collections::HashSet::new();
+    tracks.retain(|t| seen.insert(t.url.clone()));
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,95 +298,15 @@ pub fn select_hls_variants_with_matcher<F>(
 where
     F: Fn(&str, &str, &str) -> bool,
 {
-    let base = Url::parse(master_base_url).ok();
-
-    // Direct media playlist (already contains #EXTINF segments)
-    if master_text.contains("#EXTINF:") && !master_text.contains("#EXT-X-STREAM-INF:") {
-        return Some(SelectedHlsVariants {
-            video_url: master_base_url.to_string(),
-            audio_url: None,
-        });
-    }
-
-    static LANG_RE: OnceLock<Regex> = OnceLock::new();
-    static NAME_RE: OnceLock<Regex> = OnceLock::new();
-    static BW_RE: OnceLock<Regex> = OnceLock::new();
-    static RES_RE: OnceLock<Regex> = OnceLock::new();
-
-    let uri_re = uri_regex();
-    let lang_re = LANG_RE.get_or_init(|| Regex::new(r#"LANGUAGE="([^"]+)""#).expect("valid regex"));
-    let name_re = NAME_RE.get_or_init(|| Regex::new(r#"NAME="([^"]+)""#).expect("valid regex"));
-    let bw_re = BW_RE.get_or_init(|| Regex::new(r"BANDWIDTH=(\d+)").expect("valid regex"));
-    let res_re = RES_RE.get_or_init(|| Regex::new(r"RESOLUTION=(\d+)x(\d+)").expect("valid regex"));
-
-    let mut audio_tracks: Vec<(String, String, bool, String)> = Vec::new();
-    let mut video_variants: Vec<(u64, u64, String)> = Vec::new();
-
-    let lines: Vec<&str> = master_text.lines().map(str::trim).collect();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        if line.starts_with("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO") {
-            if let Some(uri_cap) = uri_re.captures(line) {
-                let uri = resolve_rel_url(base.as_ref(), &uri_cap[1]);
-                let lang = lang_re
-                    .captures(line)
-                    .map(|c| c[1].to_lowercase())
-                    .unwrap_or_default();
-                let name = name_re
-                    .captures(line)
-                    .map(|c| c[1].to_lowercase())
-                    .unwrap_or_default();
-                let is_default = line.contains("DEFAULT=YES");
-                audio_tracks.push((lang, name, is_default, uri));
-            }
-        } else if line.starts_with("#EXT-X-STREAM-INF:") {
-            let bw: u64 = bw_re
-                .captures(line)
-                .and_then(|c| c[1].parse().ok())
-                .unwrap_or(0);
-            let height: u64 = res_re
-                .captures(line)
-                .and_then(|c| c[2].parse().ok())
-                .unwrap_or(0);
-            // Next non-empty non-comment line is the variant URL
-            let mut j = i + 1;
-            while j < lines.len() {
-                if !lines[j].is_empty() && !lines[j].starts_with('#') {
-                    video_variants.push((height, bw, resolve_rel_url(base.as_ref(), lines[j])));
-                    i = j;
-                    break;
-                }
-                j += 1;
-            }
-        }
-        i += 1;
-    }
-
-    video_variants.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    let video_url = video_variants.first()?.2.clone();
-
-    let pref = preferred_audio_lang.trim().to_lowercase();
-    let audio_url = if audio_tracks.is_empty() {
-        None
-    } else if !pref.is_empty() {
-        audio_tracks
-            .iter()
-            .find(|(lang, name, _, _)| matches_lang(lang, name, &pref))
-            .or_else(|| audio_tracks.iter().find(|(_, _, def, _)| *def))
-            .or_else(|| audio_tracks.first())
-            .map(|t| t.3.clone())
-    } else {
-        audio_tracks
-            .iter()
-            .find(|(_, _, def, _)| *def)
-            .or_else(|| audio_tracks.first())
-            .map(|t| t.3.clone())
-    };
-
+    let parsed = parse_hls_master_with_matcher(
+        master_text,
+        master_base_url,
+        preferred_audio_lang,
+        matches_lang,
+    )?;
     Some(SelectedHlsVariants {
-        video_url,
-        audio_url,
+        video_url: parsed.video_url,
+        audio_url: parsed.audio_tracks.into_iter().next().map(|t| t.url),
     })
 }
 
@@ -413,23 +565,223 @@ pub fn build_local_media_playlist(segments: &[(f64, String)]) -> String {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalAudioPlaylistEntry {
+    pub lang: String,
+    pub name: String,
+    pub is_default: bool,
+    pub playlist_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalSubtitlePlaylistEntry {
+    pub lang: String,
+    pub name: String,
+    pub is_default: bool,
+    pub forced: bool,
+    pub playlist_name: String,
+}
+
+fn escape_hls_quoted(raw: &str) -> String {
+    raw.replace('"', "'").replace(['\r', '\n'], " ")
+}
+
+fn unique_hls_name(raw_name: &str, seen: &mut std::collections::HashSet<String>) -> String {
+    let base = escape_hls_quoted(raw_name);
+    if seen.insert(base.clone()) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base} ({suffix})");
+        if seen.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+/// Generates a local VOD subtitle playlist (`sub_0.m3u8`) referencing a single WebVTT file.
+pub fn build_local_subtitle_playlist(total_duration_sec: f64, vtt_filename: &str) -> String {
+    let dur = if total_duration_sec.is_finite() && total_duration_sec > 0.0 {
+        total_duration_sec
+    } else {
+        6.0
+    };
+    let target_dur = dur.ceil().max(1.0) as u64;
+    format!(
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:{target_dur}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:{dur:.3},\n{vtt_filename}\n#EXT-X-ENDLIST\n"
+    )
+}
+
+/// Generates a local master playlist (`master.m3u8`) referencing `video.m3u8`, all local audio
+/// renditions (`audio_0.m3u8`, ...), and all local subtitle renditions (`sub_0.m3u8`, ...).
+pub fn build_local_master_playlist_multi(
+    audio_entries: &[LocalAudioPlaylistEntry],
+    subtitle_entries: &[LocalSubtitlePlaylistEntry],
+) -> String {
+    let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:3\n");
+    let has_audio = !audio_entries.is_empty();
+    let has_subs = !subtitle_entries.is_empty();
+
+    let default_audio_idx = audio_entries.iter().position(|a| a.is_default).unwrap_or(0);
+    let mut seen_audio_names = std::collections::HashSet::new();
+    for (idx, audio) in audio_entries.iter().enumerate() {
+        let lang = if audio.lang.trim().is_empty() {
+            "und"
+        } else {
+            audio.lang.trim()
+        };
+        let raw_name = if audio.name.trim().is_empty() {
+            lang
+        } else {
+            audio.name.trim()
+        };
+        let name = unique_hls_name(raw_name, &mut seen_audio_names);
+        let is_default = idx == default_audio_idx;
+        out.push_str(&format!(
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"{name}\",LANGUAGE=\"{}\",DEFAULT={},AUTOSELECT=YES,URI=\"{}\"\n",
+            escape_hls_quoted(lang),
+            if is_default { "YES" } else { "NO" },
+            escape_hls_quoted(&audio.playlist_name),
+        ));
+    }
+
+    let default_sub_idx = subtitle_entries.iter().position(|s| s.is_default);
+    let mut seen_sub_names = std::collections::HashSet::new();
+    for (idx, sub) in subtitle_entries.iter().enumerate() {
+        let lang = if sub.lang.trim().is_empty() {
+            "und"
+        } else {
+            sub.lang.trim()
+        };
+        let raw_name = if sub.name.trim().is_empty() {
+            lang
+        } else {
+            sub.name.trim()
+        };
+        let name = unique_hls_name(raw_name, &mut seen_sub_names);
+        let is_default = default_sub_idx == Some(idx);
+        out.push_str(&format!(
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"{name}\",LANGUAGE=\"{}\",DEFAULT={},AUTOSELECT=YES,FORCED={},URI=\"{}\"\n",
+            escape_hls_quoted(lang),
+            if is_default { "YES" } else { "NO" },
+            if sub.forced { "YES" } else { "NO" },
+            escape_hls_quoted(&sub.playlist_name),
+        ));
+    }
+
+    let mut stream_attrs = vec!["BANDWIDTH=2000000".to_string()];
+    if has_audio {
+        stream_attrs.push("AUDIO=\"audio\"".to_string());
+    }
+    if has_subs {
+        stream_attrs.push("SUBTITLES=\"subs\"".to_string());
+    }
+    out.push_str(&format!(
+        "#EXT-X-STREAM-INF:{}\nvideo.m3u8\n",
+        stream_attrs.join(",")
+    ));
+    out
+}
+
 /// Generates a local master playlist (`master.m3u8`) referencing `video.m3u8` and optional `audio.m3u8`.
 pub fn build_local_master_playlist(has_separate_audio: bool, audio_lang: &str) -> String {
-    let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:3\n");
     if has_separate_audio {
         let lang = if audio_lang.trim().is_empty() {
             "und"
         } else {
             audio_lang.trim()
         };
-        out.push_str(&format!(
-            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"{lang}\",LANGUAGE=\"{lang}\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\"\n"
-        ));
-        out.push_str("#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio\"\nvideo.m3u8\n");
+        build_local_master_playlist_multi(
+            &[LocalAudioPlaylistEntry {
+                lang: lang.to_string(),
+                name: lang.to_string(),
+                is_default: true,
+                playlist_name: "audio.m3u8".to_string(),
+            }],
+            &[],
+        )
     } else {
-        out.push_str("#EXT-X-STREAM-INF:BANDWIDTH=2000000\nvideo.m3u8\n");
+        build_local_master_playlist_multi(&[], &[])
     }
-    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubtitlePlaylistContent {
+    /// Upstream URL returned WebVTT or SRT text directly.
+    Direct(String),
+    /// Upstream URL returned an HLS media playlist listing subtitle segment URLs.
+    Segments(Vec<String>),
+}
+
+/// Distinguishes a direct `.vtt`/`.srt` subtitle document from an HLS subtitle `.m3u8` playlist.
+pub fn parse_subtitle_playlist_content(body: &str, base_url: &str) -> SubtitlePlaylistContent {
+    let trimmed = body.trim_start_matches('\u{feff}').trim();
+    if trimmed.starts_with("WEBVTT") || (!trimmed.starts_with("#EXTM3U") && trimmed.contains("-->")) {
+        return SubtitlePlaylistContent::Direct(trimmed.to_string());
+    }
+    let segs = parse_media_segments(trimmed, base_url);
+    SubtitlePlaylistContent::Segments(segs)
+}
+
+/// Normalizes and merges one or more WebVTT or SRT documents/segments into a single valid WebVTT
+/// string, stripping duplicate `WEBVTT` headers and skipping empty segments.
+pub fn merge_webvtt_contents(parts: &[String]) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut seen_blocks: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for raw in parts {
+        let cleaned = raw.trim_start_matches('\u{feff}');
+        if cleaned.trim().is_empty() {
+            continue;
+        }
+        let vtt = if cleaned.trim_start().starts_with("WEBVTT") {
+            cleaned.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            srt_to_vtt(cleaned)
+        };
+
+        // Split into blank-line-separated blocks, skipping header / NOTE / STYLE blocks.
+        let mut current = Vec::new();
+        let mut flush = |lines: &mut Vec<String>| {
+            if lines.is_empty() {
+                return;
+            }
+            let block = lines.join("\n");
+            lines.clear();
+            let first = block.lines().next().unwrap_or("").trim();
+            if first.starts_with("WEBVTT")
+                || first.starts_with("NOTE")
+                || first.starts_with("STYLE")
+                || first.starts_with("REGION")
+                || first.starts_with("X-TIMESTAMP-MAP")
+            {
+                return;
+            }
+            if !block.contains("-->") {
+                return;
+            }
+            if seen_blocks.insert(block.clone()) {
+                blocks.push(block);
+            }
+        };
+
+        for line in vtt.lines() {
+            let trimmed_end = line.trim_end();
+            if trimmed_end.trim().is_empty() {
+                flush(&mut current);
+            } else {
+                current.push(trimmed_end.to_string());
+            }
+        }
+        flush(&mut current);
+    }
+
+    if blocks.is_empty() {
+        return String::new();
+    }
+    format!("WEBVTT\n\n{}\n", blocks.join("\n\n"))
 }
 
 /// Converts standard SubRip (.srt) text to WebVTT (.vtt) for in-app playback.
@@ -592,5 +944,152 @@ mod tests {
             );
             assert!(first_audio.contains("AUTOSELECT=YES"), "{first_audio}");
         }
+    }
+
+    #[test]
+    fn test_parse_hls_master_selects_all_audio_and_subtitles() {
+        let master = "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"eng\",NAME=\"1. English\",DEFAULT=YES,AUTOSELECT=YES,URI=\"a/en.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"hin\",NAME=\"2. Hindi\",DEFAULT=NO,AUTOSELECT=YES,URI=\"a/hi.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"tam\",NAME=\"3. Tamil\",DEFAULT=NO,AUTOSELECT=YES,URI=\"a/ta.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"tam\",NAME=\"3. Tamil Dup\",DEFAULT=NO,URI=\"a/ta.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"other\",LANGUAGE=\"fra\",NAME=\"French\",DEFAULT=NO,URI=\"a/fr.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",LANGUAGE=\"en-US.[CC]\",NAME=\"1. English [CC]\",DEFAULT=YES,AUTOSELECT=YES,URI=\"subs/en.[CC].m3u8\"\n\
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",LANGUAGE=\"hin\",NAME=\"2. Hindi\",DEFAULT=NO,AUTOSELECT=YES,URI=\"subs/hi.vtt\"\n\
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",LANGUAGE=\"spa\",NAME=\"3. Spanish\",DEFAULT=NO,FORCED=YES,URI=\"subs/es.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=600000,AUDIO=\"aac\",SUBTITLES=\"subs\",RESOLUTION=1280x720\n\
+720p/720p.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1800000,AUDIO=\"aac\",SUBTITLES=\"subs\",RESOLUTION=1920x1080\n\
+1080p/1080p.m3u8\n";
+
+        let parsed =
+            parse_hls_master(master, "https://cdn.example/files/1/master.m3u8", "hi").unwrap();
+        assert_eq!(
+            parsed.video_url,
+            "https://cdn.example/files/1/1080p/1080p.m3u8"
+        );
+        // All 3 unique audio tracks in "aac" group, with preferred "hi" promoted to index 0
+        assert_eq!(parsed.audio_tracks.len(), 3);
+        assert_eq!(parsed.audio_tracks[0].name, "Hindi");
+        assert!(parsed.audio_tracks[0].is_default);
+        assert_eq!(parsed.audio_tracks[1].name, "English");
+        assert!(!parsed.audio_tracks[1].is_default);
+        assert_eq!(parsed.audio_tracks[2].name, "Tamil");
+        assert!(!parsed.audio_tracks[2].is_default);
+
+        // All 3 subtitle tracks preserved with cleaned labels and encoded bracketed URLs
+        assert_eq!(parsed.subtitle_tracks.len(), 3);
+        assert_eq!(parsed.subtitle_tracks[0].name, "English [CC]");
+        assert_eq!(
+            parsed.subtitle_tracks[0].url,
+            "https://cdn.example/files/1/subs/en.%5BCC%5D.m3u8"
+        );
+        assert!(parsed.subtitle_tracks[0].is_default);
+        assert_eq!(parsed.subtitle_tracks[1].name, "Hindi");
+        assert!(parsed.subtitle_tracks[2].forced);
+    }
+
+    #[test]
+    fn test_merge_webvtt_contents_and_subtitle_playlist_parsing() {
+        let playlist = "#EXTM3U\n#EXTINF:6.0,\nseg0.vtt\n#EXTINF:6.0,\nseg1.vtt\n#EXT-X-ENDLIST\n";
+        assert_eq!(
+            parse_subtitle_playlist_content(playlist, "https://cdn.example/subs/en.m3u8"),
+            SubtitlePlaylistContent::Segments(vec![
+                "https://cdn.example/subs/seg0.vtt".to_string(),
+                "https://cdn.example/subs/seg1.vtt".to_string(),
+            ])
+        );
+
+        let direct_vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n";
+        assert!(matches!(
+            parse_subtitle_playlist_content(direct_vtt, "https://cdn.example/subs/en.vtt"),
+            SubtitlePlaylistContent::Direct(_)
+        ));
+
+        let merged = merge_webvtt_contents(&[
+            "WEBVTT\n\nNOTE comment\n\n00:00:01.000 --> 00:00:03.000\nFirst line\n".to_string(),
+            "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nFirst line\n\n00:00:04.000 --> 00:00:06.000\nSecond line\n".to_string(),
+            "1\r\n00:00:07,500 --> 00:00:09,250\r\nThird SRT cue\r\n".to_string(),
+        ]);
+        assert!(merged.starts_with("WEBVTT\n\n"));
+        assert_eq!(merged.matches("WEBVTT").count(), 1);
+        assert_eq!(merged.matches("First line").count(), 1);
+        assert!(merged.contains("00:00:04.000 --> 00:00:06.000\nSecond line"));
+        assert!(merged.contains("00:00:07.500 --> 00:00:09.250\nThird SRT cue"));
+    }
+
+    #[test]
+    fn test_build_local_master_playlist_multi_audio_and_subtitles() {
+        let master = build_local_master_playlist_multi(
+            &[
+                LocalAudioPlaylistEntry {
+                    lang: "en".into(),
+                    name: "English".into(),
+                    is_default: true,
+                    playlist_name: "audio_0.m3u8".into(),
+                },
+                LocalAudioPlaylistEntry {
+                    lang: "hi".into(),
+                    name: "Hindi".into(),
+                    is_default: false,
+                    playlist_name: "audio_1.m3u8".into(),
+                },
+            ],
+            &[LocalSubtitlePlaylistEntry {
+                lang: "en".into(),
+                name: "English".into(),
+                is_default: true,
+                forced: false,
+                playlist_name: "sub_0.m3u8".into(),
+            }],
+        );
+        assert!(master.contains("URI=\"audio_0.m3u8\""));
+        assert!(master.contains("URI=\"audio_1.m3u8\""));
+        assert!(master.contains("URI=\"sub_0.m3u8\""));
+        assert!(master.contains("AUDIO=\"audio\",SUBTITLES=\"subs\""));
+
+        let sub_m3u8 = build_local_subtitle_playlist(120.5, "sub_0.vtt");
+        assert!(sub_m3u8.contains("#EXT-X-TARGETDURATION:121"));
+        assert!(sub_m3u8.contains("#EXTINF:120.500,\nsub_0.vtt"));
+    }
+
+    #[test]
+    fn test_build_local_master_playlist_deduplicates_names_and_single_default() {
+        let master = build_local_master_playlist_multi(
+            &[
+                LocalAudioPlaylistEntry {
+                    lang: "en".into(),
+                    name: "English".into(),
+                    is_default: true,
+                    playlist_name: "audio_0.m3u8".into(),
+                },
+                LocalAudioPlaylistEntry {
+                    lang: "en".into(),
+                    name: "English".into(),
+                    is_default: true,
+                    playlist_name: "audio_1.m3u8".into(),
+                },
+            ],
+            &[
+                LocalSubtitlePlaylistEntry {
+                    lang: "en".into(),
+                    name: "English".into(),
+                    is_default: true,
+                    forced: false,
+                    playlist_name: "sub_0.m3u8".into(),
+                },
+                LocalSubtitlePlaylistEntry {
+                    lang: "en".into(),
+                    name: "English".into(),
+                    is_default: true,
+                    forced: false,
+                    playlist_name: "sub_1.m3u8".into(),
+                },
+            ],
+        );
+        assert!(master.contains("NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio_0.m3u8\""));
+        assert!(master.contains("NAME=\"English (2)\",LANGUAGE=\"en\",DEFAULT=NO,AUTOSELECT=YES,URI=\"audio_1.m3u8\""));
+        assert!(master.contains("NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,URI=\"sub_0.m3u8\""));
+        assert!(master.contains("NAME=\"English (2)\",LANGUAGE=\"en\",DEFAULT=NO,AUTOSELECT=YES,FORCED=NO,URI=\"sub_1.m3u8\""));
     }
 }

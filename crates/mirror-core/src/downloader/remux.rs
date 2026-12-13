@@ -3,7 +3,11 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crate::hls::{build_local_master_playlist, build_local_media_playlist};
+use crate::db::{DownloadedAudioTrack, DownloadedSubtitleTrack};
+use crate::hls::{
+    build_local_master_playlist_multi, build_local_media_playlist, build_local_subtitle_playlist,
+    LocalAudioPlaylistEntry, LocalSubtitlePlaylistEntry,
+};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -14,19 +18,62 @@ pub enum ControlSignal {
     Cancel,
 }
 
+#[derive(Debug, Clone)]
+pub struct RemuxAudioTrack {
+    pub id: String,
+    pub lang: String,
+    pub name: String,
+    pub is_default: bool,
+    pub segments: Vec<(f64, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemuxSubtitleTrack {
+    pub id: String,
+    pub lang: String,
+    pub name: String,
+    pub is_default: bool,
+    pub forced: bool,
+    /// Relative `.vtt` filename inside `stage_dir`, e.g. `"sub_0.vtt"`.
+    pub filename: String,
+}
+
 pub struct RemuxRequest<'a> {
+    pub download_id: &'a str,
     pub stage_dir: &'a Path,
     pub video_segments: &'a [(f64, String)],
-    pub audio_segments: &'a [(f64, String)],
-    pub audio_lang: &'a str,
+    pub audio_tracks: &'a [RemuxAudioTrack],
+    pub subtitle_tracks: &'a [RemuxSubtitleTrack],
     pub output_path: &'a Path,
 }
 
 pub enum RemuxOutcome {
-    Completed { final_path: PathBuf },
+    Completed {
+        final_path: PathBuf,
+        audio_tracks: Vec<DownloadedAudioTrack>,
+        subtitle_tracks: Vec<DownloadedSubtitleTrack>,
+    },
     Paused,
     Cancelled,
     Failed(String),
+}
+
+/// Directory storing sidecar WebVTT subtitle files for non-HLS container downloads (e.g. MP4).
+pub fn sidecar_subs_dir_for(file_path: &str, id: &str) -> PathBuf {
+    let p = Path::new(file_path);
+    let base = if p
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("m3u8"))
+    {
+        p.parent().and_then(Path::parent)
+    } else {
+        p.parent()
+    };
+    let parent = base
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    parent.join(".mirror-subs").join(id)
 }
 
 /// Strategy for finalizing downloaded HLS segments (e.g. desktop ffmpeg MP4 remux
@@ -66,9 +113,9 @@ pub trait Remuxer: Send + Sync + 'static {
     }
 }
 
-/// No-remux implementation that preserves downloaded `.ts` segments alongside local
-/// VOD `.m3u8` playlists (`master.m3u8`, `video.m3u8`, optional `audio.m3u8`) playable
-/// through the local proxy's `/offline/{download_id}` route.
+/// No-remux implementation that preserves downloaded `.ts` segments and `.vtt` subtitles
+/// alongside local VOD `.m3u8` playlists (`master.m3u8`, `video.m3u8`, `audio_{i}.m3u8`,
+/// `sub_{j}.m3u8`) playable through the local proxy's `/offline/{download_id}` route.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoRemuxHlsRemuxer;
 
@@ -105,8 +152,8 @@ impl Remuxer for NoRemuxHlsRemuxer {
             req.output_path.to_path_buf()
         };
         let video_segments = req.video_segments.to_vec();
-        let audio_segments = req.audio_segments.to_vec();
-        let audio_lang = req.audio_lang.to_string();
+        let audio_tracks = req.audio_tracks.to_vec();
+        let subtitle_tracks = req.subtitle_tracks.to_vec();
 
         Box::pin(async move {
             match *ctrl_rx.borrow() {
@@ -116,22 +163,89 @@ impl Remuxer for NoRemuxHlsRemuxer {
             }
 
             let video_m3u8 = build_local_media_playlist(&video_segments);
-            let has_audio = !audio_segments.is_empty();
-            let audio_m3u8 = if has_audio {
-                Some(build_local_media_playlist(&audio_segments))
-            } else {
-                None
-            };
-            let master_m3u8 = build_local_master_playlist(has_audio, &audio_lang);
+            let total_video_dur: f64 = video_segments
+                .iter()
+                .map(|(d, _)| if d.is_finite() && *d > 0.0 { *d } else { 6.0 })
+                .sum();
+
+            let mut audio_playlists: Vec<(String, String)> = Vec::with_capacity(audio_tracks.len());
+            let mut master_audio_entries: Vec<LocalAudioPlaylistEntry> =
+                Vec::with_capacity(audio_tracks.len());
+            let mut persisted_audio: Vec<DownloadedAudioTrack> =
+                Vec::with_capacity(audio_tracks.len());
+
+            for (idx, track) in audio_tracks.iter().enumerate() {
+                if track.segments.is_empty() {
+                    continue;
+                }
+                let playlist_name = format!("audio_{idx}.m3u8");
+                let playlist_body = build_local_media_playlist(&track.segments);
+                audio_playlists.push((playlist_name.clone(), playlist_body));
+                master_audio_entries.push(LocalAudioPlaylistEntry {
+                    lang: track.lang.clone(),
+                    name: track.name.clone(),
+                    is_default: track.is_default,
+                    playlist_name: playlist_name.clone(),
+                });
+                persisted_audio.push(DownloadedAudioTrack {
+                    id: track.id.clone(),
+                    lang: track.lang.clone(),
+                    name: track.name.clone(),
+                    is_default: track.is_default,
+                    file_path: playlist_name,
+                    stream_index: idx,
+                });
+            }
+
+            let mut sub_playlists: Vec<(String, String)> =
+                Vec::with_capacity(subtitle_tracks.len());
+            let mut master_sub_entries: Vec<LocalSubtitlePlaylistEntry> =
+                Vec::with_capacity(subtitle_tracks.len());
+            let mut persisted_subs: Vec<DownloadedSubtitleTrack> =
+                Vec::with_capacity(subtitle_tracks.len());
+
+            for (idx, sub) in subtitle_tracks.iter().enumerate() {
+                let vtt_in_stage = stage_dir.join(&sub.filename);
+                let vtt_in_out = output_dir.join(&sub.filename);
+                if !vtt_in_stage.is_file() && !vtt_in_out.is_file() {
+                    continue;
+                }
+                let playlist_name = format!("sub_{idx}.m3u8");
+                let playlist_body = build_local_subtitle_playlist(total_video_dur, &sub.filename);
+                sub_playlists.push((playlist_name.clone(), playlist_body));
+                master_sub_entries.push(LocalSubtitlePlaylistEntry {
+                    lang: sub.lang.clone(),
+                    name: sub.name.clone(),
+                    is_default: sub.is_default,
+                    forced: sub.forced,
+                    playlist_name,
+                });
+                persisted_subs.push(DownloadedSubtitleTrack {
+                    id: sub.id.clone(),
+                    lang: sub.lang.clone(),
+                    name: sub.name.clone(),
+                    is_default: sub.is_default,
+                    forced: sub.forced,
+                    file_path: sub.filename.clone(),
+                });
+            }
+
+            let master_m3u8 =
+                build_local_master_playlist_multi(&master_audio_entries, &master_sub_entries);
 
             // Build playlists inside stage_dir first so same-filesystem finalization can
             // atomically rename the entire directory without a mid-move pause window.
             if let Err(e) = tokio::fs::write(stage_dir.join("video.m3u8"), &video_m3u8).await {
                 return RemuxOutcome::Failed(format!("failed writing video.m3u8: {e}"));
             }
-            if let Some(ref audio_text) = audio_m3u8 {
-                if let Err(e) = tokio::fs::write(stage_dir.join("audio.m3u8"), audio_text).await {
-                    return RemuxOutcome::Failed(format!("failed writing audio.m3u8: {e}"));
+            for (playlist_name, body) in &audio_playlists {
+                if let Err(e) = tokio::fs::write(stage_dir.join(playlist_name), body).await {
+                    return RemuxOutcome::Failed(format!("failed writing {playlist_name}: {e}"));
+                }
+            }
+            for (playlist_name, body) in &sub_playlists {
+                if let Err(e) = tokio::fs::write(stage_dir.join(playlist_name), body).await {
+                    return RemuxOutcome::Failed(format!("failed writing {playlist_name}: {e}"));
                 }
             }
             if let Err(e) = tokio::fs::write(stage_dir.join("master.m3u8"), &master_m3u8).await {
@@ -156,18 +270,31 @@ impl Remuxer for NoRemuxHlsRemuxer {
                 if tokio::fs::rename(&stage_dir, &output_dir).await.is_ok() {
                     return RemuxOutcome::Completed {
                         final_path: master_path,
+                        audio_tracks: persisted_audio,
+                        subtitle_tracks: persisted_subs,
                     };
                 }
             }
 
             // Fallback / resume merge path (output_dir already exists or cross-device move):
-            // move remaining segments into output_dir, skipping any already present, and write
-            // master.m3u8 last so partial folders are never mistaken for finalized downloads.
+            // move remaining segments and subtitle files into output_dir, skipping any already
+            // present, and write master.m3u8 last so partial folders are never mistaken for finalized downloads.
             if let Err(e) = tokio::fs::create_dir_all(&output_dir).await {
                 return RemuxOutcome::Failed(format!("failed creating HLS output folder: {e}"));
             }
 
-            for (_, name) in video_segments.iter().chain(audio_segments.iter()) {
+            let mut files_to_move: Vec<String> = video_segments
+                .iter()
+                .map(|(_, n)| n.clone())
+                .collect();
+            for track in &audio_tracks {
+                files_to_move.extend(track.segments.iter().map(|(_, n)| n.clone()));
+            }
+            for sub in &persisted_subs {
+                files_to_move.push(sub.file_path.clone());
+            }
+
+            for name in &files_to_move {
                 match *ctrl_rx.borrow() {
                     ControlSignal::Pause => return RemuxOutcome::Paused,
                     ControlSignal::Cancel => return RemuxOutcome::Cancelled,
@@ -194,9 +321,14 @@ impl Remuxer for NoRemuxHlsRemuxer {
             if let Err(e) = tokio::fs::write(output_dir.join("video.m3u8"), &video_m3u8).await {
                 return RemuxOutcome::Failed(format!("failed writing video.m3u8: {e}"));
             }
-            if let Some(ref audio_text) = audio_m3u8 {
-                if let Err(e) = tokio::fs::write(output_dir.join("audio.m3u8"), audio_text).await {
-                    return RemuxOutcome::Failed(format!("failed writing audio.m3u8: {e}"));
+            for (playlist_name, body) in &audio_playlists {
+                if let Err(e) = tokio::fs::write(output_dir.join(playlist_name), body).await {
+                    return RemuxOutcome::Failed(format!("failed writing {playlist_name}: {e}"));
+                }
+            }
+            for (playlist_name, body) in &sub_playlists {
+                if let Err(e) = tokio::fs::write(output_dir.join(playlist_name), body).await {
+                    return RemuxOutcome::Failed(format!("failed writing {playlist_name}: {e}"));
                 }
             }
             if let Err(e) = tokio::fs::write(&master_path, &master_m3u8).await {
@@ -205,6 +337,8 @@ impl Remuxer for NoRemuxHlsRemuxer {
 
             RemuxOutcome::Completed {
                 final_path: master_path,
+                audio_tracks: persisted_audio,
+                subtitle_tracks: persisted_subs,
             }
         })
     }

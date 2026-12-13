@@ -8,7 +8,12 @@ import {
   type AutoplayOutcome,
 } from "@mirror/client";
 import { api } from "../api";
-import type { ActivePlaybackTarget, AppSettings, PlaybackSession } from "../types";
+import type {
+  ActivePlaybackTarget,
+  AppSettings,
+  DownloadedAudioTrack,
+  PlaybackSession,
+} from "../types";
 
 export interface TrackOption {
   id: number;
@@ -133,12 +138,67 @@ export function mapNativeAudioTracks(
   };
 }
 
+function isGenericAudioLabel(raw: string | undefined): boolean {
+  const s = (raw || "").trim().toLowerCase();
+  if (!s) return true;
+  return (
+    s === "und" ||
+    s === "unknown" ||
+    s === "soundhandler" ||
+    s === "audio" ||
+    /^track\s*\d+$/.test(s) ||
+    /^audio\s*\d+$/.test(s)
+  );
+}
+
+/**
+ * Maps native `<video>.audioTracks` for an offline container file, enriching generic/missing
+ * track labels and languages from persisted `DownloadRecord.audioTracks` metadata.
+ */
+export function mergeOfflineAudioTracks(
+  rawTracks: ArrayLike<NativeAudioTrack> | null | undefined,
+  persistedTracks: DownloadedAudioTrack[] | null | undefined,
+  preferredAudio: string,
+  shouldAutoSelect: boolean,
+): NativeAudioMappingResult {
+  if (!rawTracks || rawTracks.length === 0) {
+    return {
+      tracks: [],
+      enabledIndex: -1,
+      selectedIndex: -1,
+      matchedPreferred: false,
+    };
+  }
+  const metaList = persistedTracks ?? [];
+  const enriched: NativeAudioTrack[] = [];
+  for (let i = 0; i < rawTracks.length; i++) {
+    const raw = rawTracks[i];
+    const meta = metaList.find((m) => m.streamIndex === i) ?? metaList[i];
+    const rawLang = (raw.language || "").trim();
+    const lang =
+      rawLang && rawLang.toLowerCase() !== "und"
+        ? rawLang
+        : meta?.lang || rawLang;
+    const label = !isGenericAudioLabel(raw.label)
+      ? raw.label
+      : meta?.name || raw.label;
+    enriched.push({
+      id: raw.id,
+      label,
+      language: lang,
+      enabled: raw.enabled,
+    });
+  }
+  return mapNativeAudioTracks(enriched, preferredAudio, shouldAutoSelect);
+}
+
 /** Maps native `<video>.textTracks` (filtering to subtitles/captions and ignoring external tracks) and resolves auto-selection. */
 export function mapNativeTextTracks(
   rawTracks: ArrayLike<NativeTextTrackLike> | null | undefined,
   preferredSub: string,
   shouldAutoSelect: boolean,
   excludedTrack?: NativeTextTrackLike | null,
+  includedTracks?: ReadonlySet<NativeTextTrackLike> | null,
 ): NativeTextMappingResult {
   if (!rawTracks || rawTracks.length === 0) {
     return {
@@ -153,6 +213,7 @@ export function mapNativeTextTracks(
   const tracks: TrackOption[] = [];
   const rawIndices: number[] = [];
   let currentVisibleIndex = -1;
+  const filterByIncluded = Boolean(includedTracks && includedTracks.size > 0);
 
   for (let i = 0; i < rawTracks.length; i++) {
     const t = rawTracks[i];
@@ -161,6 +222,9 @@ export function mapNativeTextTracks(
       (excludedTrack && t === excludedTrack) ||
       t.label === EXTERNAL_SUBTITLE_TRACK_LABEL
     ) {
+      continue;
+    }
+    if (filterByIncluded && !includedTracks!.has(t)) {
       continue;
     }
     const logicalId = tracks.length;
@@ -391,8 +455,144 @@ export function usePlaybackEngine({
     };
 
     const mountOffline = () => {
+      const offlineUrl = `${proxyBaseUrl}/offline/${target.offlineDownloadId}`;
+      if (target.offlineIsHls) {
+        const mseOk = Hls.isSupported() && hasMseH264Support();
+        if (mseOk) {
+          mountHlsJs(offlineUrl, true);
+          return;
+        }
+        if (video.canPlayType("application/vnd.apple.mpegurl")) {
+          mountNativeHls(offlineUrl, true);
+          return;
+        }
+      }
+
       engineKindRef.current = "offline";
+      let metadataLoaded = false;
+      let audioAutoSelected = false;
+      let subAutoSelected = false;
+      const persistedAudio = target.offlineAudioTracks ?? [];
+
+      const syncOfflineAudioTracks = () => {
+        const listObj = video.audioTracks;
+        if (!listObj || listObj.length === 0) return;
+        const canAutoSelect = !audioAutoSelected && !audioLockedByUserRef.current;
+        const prefAudio = preferredAudioRef.current;
+        const mapped = mergeOfflineAudioTracks(
+          listObj,
+          persistedAudio,
+          prefAudio,
+          canAutoSelect,
+        );
+        setAudioTracks(mapped.tracks);
+
+        if (canAutoSelect && mapped.tracks.length > 0) {
+          if (
+            shouldLockNativeAutoSelect({
+              matchedPreferred: mapped.matchedPreferred,
+              metadataLoaded,
+              trackCount: mapped.tracks.length,
+            })
+          ) {
+            audioAutoSelected = true;
+          }
+          if (mapped.matchedPreferred) {
+            for (let i = 0; i < listObj.length; i++) {
+              listObj[i].enabled = i === mapped.selectedIndex;
+            }
+            setActiveAudio(mapped.selectedIndex);
+            return;
+          }
+        }
+        setActiveAudio(mapped.selectedIndex);
+      };
+
+      const syncOfflineTextTracks = () => {
+        const listObj = video.textTracks;
+        const externalTrackEl = video.querySelector(
+          'track[data-mirror-external="true"]',
+        ) as HTMLTrackElement | null;
+        const excludedTrack = externalTrackEl?.track ?? null;
+
+        const offlineTrackEls = video.querySelectorAll(
+          'track[data-mirror-offline-sub="true"]',
+        );
+        const includedSet = new Set<NativeTextTrackLike>();
+        offlineTrackEls.forEach((el) => {
+          const track = (el as HTMLTrackElement).track;
+          if (track) includedSet.add(track);
+        });
+
+        // If sidecar offline <track> elements are present, disable any embedded container
+        // text tracks so captions never duplicate or double-paint.
+        if (includedSet.size > 0) {
+          for (let i = 0; i < listObj.length; i++) {
+            const tr = listObj[i];
+            if (tr !== excludedTrack && !includedSet.has(tr) && tr.mode !== "disabled") {
+              tr.mode = "disabled";
+            }
+          }
+        }
+
+        const canAutoSelect =
+          !subAutoSelected &&
+          !subLockedByUserRef.current &&
+          !externalSubUrlRef.current;
+        const prefSub = preferredSubRef.current;
+        const mapped = mapNativeTextTracks(
+          listObj,
+          prefSub,
+          canAutoSelect,
+          excludedTrack,
+          includedSet.size > 0 ? includedSet : null,
+        );
+
+        for (const rawIdx of mapped.rawIndices) {
+          if (listObj[rawIdx].mode === "showing") {
+            listObj[rawIdx].mode = "hidden";
+          }
+        }
+        nativeSubTrackIndicesRef.current = mapped.rawIndices;
+        setSubTracks(mapped.tracks);
+
+        if (externalSubUrlRef.current) {
+          for (const rawIdx of mapped.rawIndices) {
+            if (listObj[rawIdx].mode !== "disabled") {
+              listObj[rawIdx].mode = "disabled";
+            }
+          }
+          setActiveSub(-1);
+          return;
+        }
+
+        if (mapped.autoSelected) {
+          if (
+            shouldLockNativeAutoSelect({
+              matchedPreferred: mapped.matchedPreferred,
+              metadataLoaded,
+              trackCount: mapped.tracks.length,
+            })
+          ) {
+            subAutoSelected = true;
+          }
+          for (let k = 0; k < mapped.rawIndices.length; k++) {
+            listObj[mapped.rawIndices[k]].mode =
+              k === mapped.selectedIndex ? "hidden" : "disabled";
+          }
+          setActiveSub(mapped.selectedIndex);
+          if (mapped.selectedIndex >= 0) {
+            lastSubTrackRef.current = mapped.selectedIndex;
+          }
+          return;
+        }
+        if (mapped.tracks.length > 0) {
+          setActiveSub(mapped.currentVisibleIndex);
+        }
+      };
+
       const onMeta = () => {
+        metadataLoaded = true;
         const dur =
           Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
         if (dur > 0) durationRef.current = dur;
@@ -401,16 +601,36 @@ export function usePlaybackEngine({
           currentTimeRef.current = target.startSec;
         }
         syncTimelineDom(video.currentTime, dur);
+        syncOfflineAudioTracks();
+        syncOfflineTextTracks();
       };
-      video.addEventListener("loadedmetadata", onMeta, { once: true });
-      cleanups.push(() => video.removeEventListener("loadedmetadata", onMeta));
 
-      video.src = `${proxyBaseUrl}/offline/${target.offlineDownloadId}`;
+      video.addEventListener("loadedmetadata", onMeta);
+      video.textTracks.addEventListener("addtrack", syncOfflineTextTracks);
+      video.textTracks.addEventListener("change", syncOfflineTextTracks);
+      cleanups.push(() => {
+        video.removeEventListener("loadedmetadata", onMeta);
+        video.textTracks.removeEventListener("addtrack", syncOfflineTextTracks);
+        video.textTracks.removeEventListener("change", syncOfflineTextTracks);
+      });
+
+      const nativeAudio = video.audioTracks;
+      if (nativeAudio?.addEventListener) {
+        nativeAudio.addEventListener("addtrack", syncOfflineAudioTracks);
+        nativeAudio.addEventListener("change", syncOfflineAudioTracks);
+        cleanups.push(() => {
+          nativeAudio.removeEventListener("addtrack", syncOfflineAudioTracks);
+          nativeAudio.removeEventListener("change", syncOfflineAudioTracks);
+        });
+      }
+
+      video.src = offlineUrl;
       video.load();
+      syncOfflineTextTracks();
       startAutoplay();
     };
 
-    const mountHlsJs = (hlsUrl: string) => {
+    const mountHlsJs = (hlsUrl: string, isOfflineSource = false) => {
       engineKindRef.current = "hls.js";
       const hls = new Hls({
         enableWorker: true,
@@ -532,6 +752,13 @@ export function usePlaybackEngine({
           showFatalError(decodeErrorMessage);
           return;
         }
+        if (isOfflineSource) {
+          hls.stopLoad();
+          showFatalError(
+            "Could not play the downloaded file. It may have been moved or deleted from disk.",
+          );
+          return;
+        }
         const resumeAt = video.currentTime || currentTimeRef.current;
 
         if (respCode === 401) {
@@ -580,7 +807,7 @@ export function usePlaybackEngine({
       });
     };
 
-    const mountNativeHls = (initialUrl: string) => {
+    const mountNativeHls = (initialUrl: string, isOfflineSource = false) => {
       engineKindRef.current = "native-hls";
       let activeMasterUrl = initialUrl;
       let metadataLoaded = false;
@@ -698,6 +925,12 @@ export function usePlaybackEngine({
 
       const onNativeError = async () => {
         if (disposed || fatalErrorShown) return;
+        if (isOfflineSource) {
+          showFatalError(
+            "Could not play the downloaded file. It may have been moved or deleted from disk.",
+          );
+          return;
+        }
         const resumeAt = video.currentTime || currentTimeRef.current;
 
         // Probe proxy master URL so HTTP 401 (NO_TOKEN) triggers OTP just like the hls.js path

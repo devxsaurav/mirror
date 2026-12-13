@@ -104,6 +104,9 @@ export function buildOfflinePlaybackTarget(
         ? resolveWatchProgressMs(prog).positionMs / 1000
         : 0,
     offlineDownloadId: record.id,
+    offlineIsHls: record.filePath.toLowerCase().endsWith(".m3u8"),
+    offlineAudioTracks: record.audioTracks ?? [],
+    offlineSubtitleTracks: record.subtitleTracks ?? [],
     nextEpisode,
   };
 }

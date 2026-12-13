@@ -268,19 +268,42 @@ object HlsManifestParser {
         audioTracks: List<HlsAudioTrack>,
         audioGroupId: String,
         preferredAudio: String?,
-    ): HlsAudioTrack? {
-        if (audioTracks.isEmpty()) return null
-        val candidates = if (audioGroupId.isNotEmpty()) {
+    ): HlsAudioTrack? = selectAllAudio(audioTracks, audioGroupId, preferredAudio).firstOrNull()
+
+    /**
+     * Returns ALL audio renditions belonging to [audioGroupId] (or all tracks if none match),
+     * deduplicated by URL and ordered with the preferred/default track first (`isDefault = true`).
+     */
+    fun selectAllAudio(
+        audioTracks: List<HlsAudioTrack>,
+        audioGroupId: String,
+        preferredAudio: String?,
+    ): List<HlsAudioTrack> {
+        if (audioTracks.isEmpty()) return emptyList()
+        val groupCandidates = if (audioGroupId.isNotEmpty()) {
             audioTracks.filter { it.groupId == audioGroupId }.ifEmpty { audioTracks }
         } else {
             audioTracks
         }
-        if (!preferredAudio.isNullOrBlank()) {
-            candidates.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, preferredAudio) }?.let { return it }
+        val deduped = groupCandidates.distinctBy { it.url }.toMutableList()
+        if (deduped.isEmpty()) return emptyList()
+
+        val defaultIdx = if (!preferredAudio.isNullOrBlank()) {
+            deduped.indexOfFirst { TrackLogic.matchesLanguage(it.lang, it.label, preferredAudio) }
+                .takeIf { it >= 0 }
+        } else {
+            null
+        } ?: deduped.indexOfFirst { it.isDefault }.takeIf { it >= 0 }
+            ?: deduped.indexOfFirst { TrackLogic.matchesLanguage(it.lang, it.label, "en") }.takeIf { it >= 0 }
+            ?: 0
+
+        if (defaultIdx > 0) {
+            val preferred = deduped.removeAt(defaultIdx)
+            deduped.add(0, preferred)
         }
-        return candidates.firstOrNull { it.isDefault }
-            ?: candidates.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, "en") }
-            ?: candidates.firstOrNull()
+        return deduped.mapIndexed { idx, track ->
+            track.copy(isDefault = idx == 0, autoselect = true)
+        }
     }
 
     /** Estimates total download size in bytes from HLS bandwidth + duration. */
@@ -289,10 +312,23 @@ object HlsManifestParser {
         durationSec: Double,
         hasSeparateAudio: Boolean,
         assumedAudioBps: Long = 128_000L,
+    ): Long = estimateSizeBytes(
+        videoBandwidthBps = videoBandwidthBps,
+        durationSec = durationSec,
+        audioTrackCount = if (hasSeparateAudio) 1 else 0,
+        assumedAudioBps = assumedAudioBps,
+    )
+
+    /** Estimates total download size in bytes from HLS video bandwidth + N audio tracks + duration. */
+    fun estimateSizeBytes(
+        videoBandwidthBps: Long,
+        durationSec: Double,
+        audioTrackCount: Int,
+        assumedAudioBps: Long = 128_000L,
     ): Long {
         if (durationSec <= 0.0) return 0L
         val effectiveVideoBps = if (videoBandwidthBps > 0L) videoBandwidthBps else 1_800_000L
-        val totalBps = effectiveVideoBps + if (hasSeparateAudio) assumedAudioBps else 0L
+        val totalBps = effectiveVideoBps + (audioTrackCount.coerceAtLeast(0).toLong() * assumedAudioBps)
         // HLS BANDWIDTH header is peak bitrate; average VOD bitrate is typically ~78% of peak.
         return ((totalBps * 0.78 / 8.0) * durationSec).toLong().coerceAtLeast(0L)
     }
@@ -336,15 +372,44 @@ object HlsManifestParser {
         audioTrack: HlsAudioTrack?,
         audioPlaylistName: String?,
     ): String {
-        val sb = StringBuilder(256)
+        val pairs = if (audioTrack != null && !audioPlaylistName.isNullOrBlank()) {
+            listOf(audioTrack to audioPlaylistName)
+        } else {
+            emptyList()
+        }
+        return rewriteLocalMasterPlaylist(
+            variant = variant,
+            videoPlaylistName = videoPlaylistName,
+            audioEntries = pairs,
+        )
+    }
+
+    /**
+     * Rewrites a self-contained local master playlist referencing `video.m3u8` and ALL local audio playlists.
+     */
+    fun rewriteLocalMasterPlaylist(
+        variant: HlsVideoVariant,
+        videoPlaylistName: String,
+        audioEntries: List<Pair<HlsAudioTrack, String>>,
+    ): String {
+        val sb = StringBuilder(256 + audioEntries.size * 128)
         sb.appendLine("#EXTM3U")
         sb.appendLine("#EXT-X-VERSION:4")
-        val hasAudio = audioTrack != null && !audioPlaylistName.isNullOrBlank()
-        if (hasAudio) {
-            val safeName = audioTrack!!.label.replace("\"", "'").ifEmpty { "Audio" }
+        val hasAudio = audioEntries.isNotEmpty()
+        val defaultIdx = audioEntries.indexOfFirst { it.first.isDefault }.takeIf { it >= 0 } ?: 0
+        val seenNames = HashSet<String>()
+        audioEntries.forEachIndexed { idx, (audioTrack, audioPlaylistName) ->
+            val baseName = audioTrack.label.replace("\"", "'").ifEmpty { "Audio ${idx + 1}" }
+            var safeName = baseName
+            var suffix = 2
+            while (!seenNames.add(safeName)) {
+                safeName = "$baseName ($suffix)"
+                suffix++
+            }
             val safeLang = audioTrack.lang.replace("\"", "").ifEmpty { "und" }
+            val isDefault = idx == defaultIdx
             sb.appendLine(
-                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"$safeName\",LANGUAGE=\"$safeLang\",DEFAULT=YES,AUTOSELECT=YES,URI=\"$audioPlaylistName\"",
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"$safeName\",LANGUAGE=\"$safeLang\",DEFAULT=${if (isDefault) "YES" else "NO"},AUTOSELECT=YES,URI=\"$audioPlaylistName\"",
             )
         }
         val streamInf = buildList {

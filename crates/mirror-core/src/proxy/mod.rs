@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::cache::ImageCache;
 use crate::db::AppDb;
+use crate::downloader::sidecar_subs_dir_for;
 use crate::events::{emit_typed, EventSink};
 use crate::hls::{
     decode_proxy_url, find_candidate_variants_for_segment, find_matching_variant, resolve_rel_url,
@@ -244,6 +245,10 @@ pub async fn start_proxy_server_with_config(
         .route("/local-sub/{sub_id}", get(handle_local_subtitle))
         .route("/img", get(handle_image))
         .route("/offline/{download_id}", get(handle_offline_file))
+        .route(
+            "/offline/{download_id}/sub/{sub_id}",
+            get(handle_offline_subtitle),
+        )
         .route(
             "/offline/{download_id}/{*asset}",
             get(handle_offline_hls_asset),
@@ -676,6 +681,59 @@ fn sanitize_relative_asset(asset: &str) -> Option<PathBuf> {
     }
 }
 
+async fn handle_offline_subtitle(
+    State(state): State<ProxyState>,
+    Path((download_id, sub_id)): Path<(String, String)>,
+) -> Response {
+    let Ok(Some(rec)) = state.db.get_download(&download_id) else {
+        return (StatusCode::NOT_FOUND, "download not found").into_response();
+    };
+    let clean_id = sub_id.trim_end_matches(".vtt");
+    let Some(track) = rec
+        .subtitle_tracks
+        .iter()
+        .find(|t| t.id == clean_id || t.file_path == sub_id)
+    else {
+        return (StatusCode::NOT_FOUND, "subtitle track not found").into_response();
+    };
+
+    let target_path = {
+        let raw = FsPath::new(&track.file_path);
+        if raw.is_absolute() && raw.is_file() {
+            raw.to_path_buf()
+        } else if let Some(rel) = sanitize_relative_asset(&track.file_path) {
+            if let Some((hls_dir, _)) = offline_hls_dir(&rec.file_path) {
+                hls_dir.join(rel)
+            } else {
+                sidecar_subs_dir_for(&rec.file_path, &rec.id).join(rel)
+            }
+        } else {
+            return (StatusCode::BAD_REQUEST, "invalid subtitle path").into_response();
+        }
+    };
+
+    match tokio::fs::read_to_string(&target_path).await {
+        Ok(text) => {
+            let clean = text.trim_start_matches('\u{feff}');
+            let body = if clean.trim_start().starts_with("WEBVTT") {
+                clean.to_string()
+            } else {
+                srt_to_vtt(clean)
+            };
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "text/vtt; charset=utf-8"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                body,
+            )
+                .into_response()
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "subtitle file missing on disk").into_response(),
+    }
+}
+
 async fn handle_offline_hls_asset(
     State(state): State<ProxyState>,
     Path((download_id, asset)): Path<(String, String)>,
@@ -1055,6 +1113,8 @@ mod tests {
             error: String::new(),
             created_at: 1,
             updated_at: 1,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
         })
         .unwrap();
 
@@ -1181,6 +1241,86 @@ mod tests {
 
         assert_eq!(resolve_calls.load(Ordering::Relaxed), 1);
         assert_eq!(sink.0.load(Ordering::Relaxed), 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_proxy_serves_offline_sidecar_subtitles() {
+        let tmp = std::env::temp_dir().join(format!("mirror-sub-proxy-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mp4_path = tmp.join("Movie [dl-sub].mp4");
+        std::fs::write(&mp4_path, b"FAKE_MP4").unwrap();
+        let subs_dir = sidecar_subs_dir_for(&mp4_path.to_string_lossy(), "dl-sub");
+        std::fs::create_dir_all(&subs_dir).unwrap();
+        std::fs::write(
+            subs_dir.join("sub_0.vtt"),
+            "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nOffline subtitle cue\n",
+        )
+        .unwrap();
+
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        db.upsert_download(&DownloadRecord {
+            id: "dl-sub".into(),
+            ott: "nf".into(),
+            title_id: "t1".into(),
+            content_id: "c1".into(),
+            title: "Movie".into(),
+            ep_label: String::new(),
+            poster: String::new(),
+            quality: "best".into(),
+            audio_lang: "en".into(),
+            status: "completed".into(),
+            progress: 100.0,
+            bytes_written: 8,
+            file_path: mp4_path.to_string_lossy().to_string(),
+            file_exists: true,
+            error: String::new(),
+            created_at: 1,
+            updated_at: 1,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: vec![crate::db::DownloadedSubtitleTrack {
+                id: "sub_0".into(),
+                lang: "en".into(),
+                name: "English".into(),
+                is_default: true,
+                forced: false,
+                file_path: "sub_0.vtt".into(),
+            }],
+        })
+        .unwrap();
+
+        let client = Arc::new(NetMirrorClient::new());
+        let images = Arc::new(ImageCache::new(
+            tmp.join("imgs"),
+            client.stream_client().clone(),
+        ));
+        let proxy = start_proxy_server(Arc::clone(&client), Arc::clone(&db), images)
+            .await
+            .unwrap();
+
+        let ok_resp = client
+            .http_client()
+            .get(format!("{}/offline/dl-sub/sub/sub_0.vtt", proxy.base_url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), 200);
+        assert!(ok_resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.contains("text/vtt")));
+        let body = ok_resp.text().await.unwrap();
+        assert!(body.contains("Offline subtitle cue"));
+
+        let missing_resp = client
+            .http_client()
+            .get(format!("{}/offline/dl-sub/sub/sub_99.vtt", proxy.base_url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_resp.status(), 404);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

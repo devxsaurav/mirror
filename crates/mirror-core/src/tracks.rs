@@ -87,6 +87,58 @@ pub fn language_display_name(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Converts a language tag (ISO-639-1, ISO-639-2, regional tag, or name) into a 3-letter
+/// ISO-639-2 code suitable for MP4/MKV container metadata (`"und"` if unrecognized).
+pub fn to_iso639_2(raw: Option<&str>) -> String {
+    let norm = normalize_lang_code(raw);
+    match norm.as_str() {
+        "en" => "eng".to_string(),
+        "hi" => "hin".to_string(),
+        "ta" => "tam".to_string(),
+        "te" => "tel".to_string(),
+        "kn" => "kan".to_string(),
+        "ml" => "mal".to_string(),
+        "bn" => "ben".to_string(),
+        "mr" => "mar".to_string(),
+        "gu" => "guj".to_string(),
+        "pa" => "pan".to_string(),
+        "ur" => "urd".to_string(),
+        "ko" => "kor".to_string(),
+        "ja" => "jpn".to_string(),
+        "es" => "spa".to_string(),
+        "fr" => "fra".to_string(),
+        "de" => "deu".to_string(),
+        "it" => "ita".to_string(),
+        "pt" => "por".to_string(),
+        "ru" => "rus".to_string(),
+        "ar" => "ara".to_string(),
+        "zh" => "zho".to_string(),
+        "tr" => "tur".to_string(),
+        "th" => "tha".to_string(),
+        "vi" => "vie".to_string(),
+        "id" => "ind".to_string(),
+        "ms" => "msa".to_string(),
+        "nl" => "nld".to_string(),
+        "pl" => "pol".to_string(),
+        "sv" => "swe".to_string(),
+        "no" => "nor".to_string(),
+        "da" => "dan".to_string(),
+        "fi" => "fin".to_string(),
+        "cs" => "ces".to_string(),
+        "el" => "ell".to_string(),
+        "he" => "heb".to_string(),
+        "fa" => "fas".to_string(),
+        "uk" => "ukr".to_string(),
+        "ro" => "ron".to_string(),
+        "hu" => "hun".to_string(),
+        "tl" | "fil" => "fil".to_string(),
+        other if other.len() == 3 && other.chars().all(|c| c.is_ascii_alphabetic()) => {
+            other.to_string()
+        }
+        _ => "und".to_string(),
+    }
+}
+
 /// Strips NetMirror's numeric prefixes (`"1. Hindi"`, `"[2] English"`) for clean labels.
 pub fn clean_track_label(label: Option<&str>, lang: Option<&str>) -> String {
     if let Some(raw_label) = label {
@@ -331,5 +383,16 @@ mod tests {
         assert_eq!(effective_quality_height(1280, 544), 720);
         assert_eq!(effective_quality_height(720, 1280), 720);
         assert_eq!(effective_quality_height(3840, 1600), 2160);
+    }
+
+    #[test]
+    fn test_to_iso639_2() {
+        assert_eq!(to_iso639_2(Some("en")), "eng");
+        assert_eq!(to_iso639_2(Some("en-US.[CC]")), "eng");
+        assert_eq!(to_iso639_2(Some("hin")), "hin");
+        assert_eq!(to_iso639_2(Some("Japanese")), "jpn");
+        assert_eq!(to_iso639_2(Some("tam")), "tam");
+        assert_eq!(to_iso639_2(Some("")), "und");
+        assert_eq!(to_iso639_2(None), "und");
     }
 }

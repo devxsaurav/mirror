@@ -56,6 +56,38 @@ class HlsManifestParserTest {
     }
 
     @Test
+    fun selectsAllAudioTracksWithPreferredFirstAndWritesMultiAudioMaster() {
+        val master = HlsManifestParser.parseMaster(sampleMaster, "https://cdn.example.com/hls/master.m3u8")
+        val all = HlsManifestParser.selectAllAudio(master.audioTracks, "aac", "hi")
+        assertEquals(2, all.size)
+        assertEquals("Hindi", all[0].label)
+        assertTrue(all[0].isDefault)
+        assertEquals("English", all[1].label)
+        assertFalse(all[1].isDefault)
+
+        val localMaster = HlsManifestParser.rewriteLocalMasterPlaylist(
+            variant = master.variants.first(),
+            videoPlaylistName = "video.m3u8",
+            audioEntries = listOf(all[0] to "audio_0.m3u8", all[1] to "audio_1.m3u8"),
+        )
+        assertTrue(localMaster.contains("NAME=\"Hindi\",LANGUAGE=\"hin\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio_0.m3u8\""))
+        assertTrue(localMaster.contains("NAME=\"English\",LANGUAGE=\"eng\",DEFAULT=NO,AUTOSELECT=YES,URI=\"audio_1.m3u8\""))
+        assertTrue(localMaster.contains("AUDIO=\"audio\""))
+
+        // Duplicate track labels and multiple isDefault flags must be disambiguated per RFC 8216
+        val dupMaster = HlsManifestParser.rewriteLocalMasterPlaylist(
+            variant = master.variants.first(),
+            videoPlaylistName = "video.m3u8",
+            audioEntries = listOf(
+                all[1].copy(isDefault = true) to "audio_0.m3u8",
+                all[1].copy(isDefault = true) to "audio_1.m3u8",
+            ),
+        )
+        assertTrue(dupMaster.contains("NAME=\"English\",LANGUAGE=\"eng\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio_0.m3u8\""))
+        assertTrue(dupMaster.contains("NAME=\"English (2)\",LANGUAGE=\"eng\",DEFAULT=NO,AUTOSELECT=YES,URI=\"audio_1.m3u8\""))
+    }
+
+    @Test
     fun parsesMediaPlaylistWithDisguisedSegmentsEncryptionAndDiscontinuity() {
         val media = """
             #EXTM3U

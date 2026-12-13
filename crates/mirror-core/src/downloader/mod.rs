@@ -1,6 +1,6 @@
 pub mod remux;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -13,14 +13,18 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use uuid::Uuid;
 
-use crate::db::{AppDb, DownloadRecord};
+use crate::db::{AppDb, DownloadRecord, DownloadedAudioTrack, DownloadedSubtitleTrack};
 use crate::events::{emit_typed, EventSink};
-use crate::hls::{parse_media_segments_with_durations, select_hls_variants};
+use crate::hls::{
+    merge_webvtt_contents, parse_hls_master, parse_media_segments_with_durations,
+    parse_subtitle_playlist_content, HlsMediaTrack, SubtitlePlaylistContent,
+};
 use crate::netmirror::{NetMirrorClient, NetMirrorError, Ott};
 use crate::proxy::{ProxyState, StreamSession};
 
 pub use self::remux::{
-    BoxFuture, ControlSignal, NoRemuxHlsRemuxer, RemuxOutcome, RemuxRequest, Remuxer,
+    sidecar_subs_dir_for, BoxFuture, ControlSignal, NoRemuxHlsRemuxer, RemuxAudioTrack,
+    RemuxOutcome, RemuxRequest, RemuxSubtitleTrack, Remuxer,
 };
 
 const STREAM_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
@@ -219,6 +223,8 @@ impl DownloadManager {
                 error: String::new(),
                 created_at: now,
                 updated_at: now,
+                audio_tracks: Vec::new(),
+                subtitle_tracks: Vec::new(),
             };
 
             self.db
@@ -311,6 +317,8 @@ impl DownloadManager {
             if rec.status == "queued" || rec.status == "downloading" || rec.status == "paused" {
                 let stage = staging_dir_for(&rec.file_path, &rec.id);
                 let _ = tokio::fs::remove_dir_all(&stage).await;
+                let subs = sidecar_subs_dir_for(&rec.file_path, &rec.id);
+                let _ = tokio::fs::remove_dir_all(&subs).await;
                 cleanup_output_path(&rec.file_path).await;
                 rec.status = "cancelled".into();
                 rec.updated_at = Utc::now().timestamp();
@@ -324,6 +332,8 @@ impl DownloadManager {
         if let Some(path) = self.db.delete_download(id).map_err(|e| e.to_string())? {
             let stage = staging_dir_for(&path, id);
             let _ = tokio::fs::remove_dir_all(&stage).await;
+            let subs = sidecar_subs_dir_for(&path, id);
+            let _ = tokio::fs::remove_dir_all(&subs).await;
             if delete_file && !path.is_empty() {
                 cleanup_output_path(&path).await;
             }
@@ -458,16 +468,23 @@ impl DownloadManager {
             }
 
             match outcome {
-                DownloadOutcome::Completed { final_path } => {
+                DownloadOutcome::Completed {
+                    final_path,
+                    audio_tracks,
+                    subtitle_tracks,
+                } => {
                     let stage = staging_dir_for(&rec_task.file_path, &rec_task.id);
                     let _ = tokio::fs::remove_dir_all(&stage).await;
                     rec_task.file_path = final_path.to_string_lossy().to_string();
+                    rec_task.audio_tracks = audio_tracks;
+                    rec_task.subtitle_tracks = subtitle_tracks;
                     if final_path.extension().and_then(|e| e.to_str()) == Some("m3u8") {
                         if let Some(dir) = final_path.parent() {
                             rec_task.bytes_written = dir_size_bytes(dir);
                         }
                     } else if let Ok(meta) = tokio::fs::metadata(&final_path).await {
-                        rec_task.bytes_written = meta.len();
+                        let subs_dir = sidecar_subs_dir_for(&rec_task.file_path, &rec_task.id);
+                        rec_task.bytes_written = meta.len() + dir_size_bytes(&subs_dir);
                     }
                     rec_task.status = "completed".into();
                     rec_task.progress = 100.0;
@@ -475,6 +492,8 @@ impl DownloadManager {
                     rec_task.error.clear();
                     rec_task.updated_at = Utc::now().timestamp();
                     if !mgr.persist_existing(&rec_task) {
+                        let subs = sidecar_subs_dir_for(&rec_task.file_path, &rec_task.id);
+                        let _ = tokio::fs::remove_dir_all(&subs).await;
                         cleanup_output_path(&rec_task.file_path).await;
                     }
                 }
@@ -492,12 +511,16 @@ impl DownloadManager {
                 DownloadOutcome::Cancelled => {
                     let stage = staging_dir_for(&rec_task.file_path, &rec_task.id);
                     let _ = tokio::fs::remove_dir_all(&stage).await;
+                    let subs = sidecar_subs_dir_for(&rec_task.file_path, &rec_task.id);
+                    let _ = tokio::fs::remove_dir_all(&subs).await;
                     cleanup_output_path(&rec_task.file_path).await;
                     rec_task.status = "cancelled".into();
                     rec_task.updated_at = Utc::now().timestamp();
                     mgr.persist_existing(&rec_task);
                 }
                 DownloadOutcome::Failed(err) => {
+                    let subs = sidecar_subs_dir_for(&rec_task.file_path, &rec_task.id);
+                    let _ = tokio::fs::remove_dir_all(&subs).await;
                     cleanup_output_path(&rec_task.file_path).await;
                     rec_task.status = "failed".into();
                     rec_task.error = err;
@@ -543,7 +566,11 @@ fn dir_size_bytes(dir: &Path) -> u64 {
 }
 
 enum DownloadOutcome {
-    Completed { final_path: PathBuf },
+    Completed {
+        final_path: PathBuf,
+        audio_tracks: Vec<DownloadedAudioTrack>,
+        subtitle_tracks: Vec<DownloadedSubtitleTrack>,
+    },
     Paused,
     SessionExpired,
     Cancelled,
@@ -593,6 +620,8 @@ async fn finish_stopped(
         ControlSignal::Cancel => {
             let stage = staging_dir_for(&rec.file_path, &rec.id);
             let _ = tokio::fs::remove_dir_all(&stage).await;
+            let subs = sidecar_subs_dir_for(&rec.file_path, &rec.id);
+            let _ = tokio::fs::remove_dir_all(&subs).await;
             cleanup_output_path(&rec.file_path).await;
             rec.status = "cancelled".into();
             rec.updated_at = Utc::now().timestamp();
@@ -650,9 +679,16 @@ async fn fetch_playlist_text(
     Ok((text, final_url))
 }
 
+#[derive(Debug, Clone)]
+struct ResolvedAudioPlan {
+    track: HlsMediaTrack,
+    segs: Vec<(f64, String)>,
+}
+
 struct ResolvedSegmentPlan {
     video_segs: Vec<(f64, String)>,
-    audio_segs: Vec<(f64, String)>,
+    audio_tracks: Vec<ResolvedAudioPlan>,
+    subtitle_tracks: Vec<HlsMediaTrack>,
     referer: String,
     needs_fallback: bool,
 }
@@ -664,7 +700,7 @@ async fn resolve_segment_plan(
     audio_lang: &str,
     initial_master: Option<(&str, &str)>,
 ) -> Result<ResolvedSegmentPlan, DownloadOutcome> {
-    for attempt in 0..2 {
+    'attempt: for attempt in 0..2 {
         let (master_url, referer) = if attempt == 0 {
             if let Some((u, r)) = initial_master {
                 (u.to_string(), r.to_string())
@@ -707,24 +743,25 @@ async fn resolve_segment_plan(
         let (master_text, master_final) =
             match fetch_playlist_text(&mgr.client, &master_url, &referer).await {
                 Ok(v) => v,
-                Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
+                Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue 'attempt,
                 Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
                 Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
             };
 
-        let Some(variants) = select_hls_variants(&master_text, &master_final, audio_lang) else {
+        let Some(parsed_master) = parse_hls_master(&master_text, &master_final, audio_lang) else {
             return Ok(ResolvedSegmentPlan {
                 video_segs: Vec::new(),
-                audio_segs: Vec::new(),
+                audio_tracks: Vec::new(),
+                subtitle_tracks: Vec::new(),
                 referer,
                 needs_fallback: true,
             });
         };
 
         let (video_m3u8, video_final) =
-            match fetch_playlist_text(&mgr.client, &variants.video_url, &referer).await {
+            match fetch_playlist_text(&mgr.client, &parsed_master.video_url, &referer).await {
                 Ok(v) => v,
-                Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
+                Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue 'attempt,
                 Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
                 Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
             };
@@ -732,7 +769,8 @@ async fn resolve_segment_plan(
         if video_m3u8.contains("#EXT-X-KEY:") || video_m3u8.contains("#EXT-X-MAP:") {
             return Ok(ResolvedSegmentPlan {
                 video_segs: Vec::new(),
-                audio_segs: Vec::new(),
+                audio_tracks: Vec::new(),
+                subtitle_tracks: Vec::new(),
                 referer,
                 needs_fallback: true,
             });
@@ -745,40 +783,64 @@ async fn resolve_segment_plan(
             ));
         }
 
-        let audio_segs = if let Some(ref aurl) = variants.audio_url {
-            match fetch_playlist_text(&mgr.client, aurl, &referer).await {
+        let total_declared_audio = parsed_master.audio_tracks.len();
+        let mut resolved_audio = Vec::with_capacity(total_declared_audio);
+        let mut last_audio_err: Option<String> = None;
+
+        for track in parsed_master.audio_tracks {
+            match fetch_playlist_text(&mgr.client, &track.url, &referer).await {
                 Ok((atext, afinal)) => {
                     if atext.contains("#EXT-X-KEY:") || atext.contains("#EXT-X-MAP:") {
                         return Ok(ResolvedSegmentPlan {
                             video_segs: Vec::new(),
-                            audio_segs: Vec::new(),
+                            audio_tracks: Vec::new(),
+                            subtitle_tracks: Vec::new(),
                             referer,
                             needs_fallback: true,
                         });
                     }
                     let parsed = parse_media_segments_with_durations(&atext, &afinal);
                     if parsed.is_empty() {
-                        return Err(DownloadOutcome::Failed(
-                            "No audio segments found in stream".into(),
-                        ));
+                        tracing::warn!(
+                            "Skipping audio track '{}' ({}) — playlist has no segments",
+                            track.name,
+                            track.lang
+                        );
+                        last_audio_err = Some("No audio segments found in stream".into());
+                        continue;
                     }
-                    parsed
+                    resolved_audio.push(ResolvedAudioPlan {
+                        track,
+                        segs: parsed,
+                    });
                 }
-                Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
+                Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue 'attempt,
                 Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
                 Err(FetchErr::Other(e)) => {
-                    return Err(DownloadOutcome::Failed(format!(
-                        "Audio playlist fetch failed: {e}"
-                    )));
+                    tracing::warn!(
+                        "Skipping audio track '{}' ({}) — playlist fetch failed: {e}",
+                        track.name,
+                        track.lang
+                    );
+                    last_audio_err = Some(format!("Audio playlist fetch failed: {e}"));
                 }
             }
-        } else {
-            Vec::new()
-        };
+        }
+
+        if total_declared_audio > 0 && resolved_audio.is_empty() {
+            return Err(DownloadOutcome::Failed(
+                last_audio_err.unwrap_or_else(|| "Audio playlist fetch failed".into()),
+            ));
+        }
+        // Ensure at least one surviving audio track is flagged default if the original default failed.
+        if !resolved_audio.is_empty() && !resolved_audio.iter().any(|a| a.track.is_default) {
+            resolved_audio[0].track.is_default = true;
+        }
 
         return Ok(ResolvedSegmentPlan {
             video_segs,
-            audio_segs,
+            audio_tracks: resolved_audio,
+            subtitle_tracks: parsed_master.subtitle_tracks,
             referer,
             needs_fallback: false,
         });
@@ -787,12 +849,63 @@ async fn resolve_segment_plan(
     Err(DownloadOutcome::SessionExpired)
 }
 
+#[derive(Debug, Clone)]
+struct ExpectedAudioTrack {
+    lang: String,
+    name: String,
+    seg_count: usize,
+}
+
+fn make_track_slug(lang: &str, name: &str, used: &mut HashSet<String>) -> String {
+    let raw = if !lang.trim().is_empty() && !name.trim().is_empty() {
+        format!("{}_{}", lang.trim(), name.trim())
+    } else if !lang.trim().is_empty() {
+        lang.trim().to_string()
+    } else if !name.trim().is_empty() {
+        name.trim().to_string()
+    } else {
+        "track".to_string()
+    };
+
+    let mut base = String::with_capacity(raw.len().min(32));
+    let mut last_sep = false;
+    for ch in raw.chars() {
+        if base.len() >= 32 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            base.push(ch.to_ascii_lowercase());
+            last_sep = false;
+        } else if !last_sep && !base.is_empty() {
+            base.push('_');
+            last_sep = true;
+        }
+    }
+    let base = base.trim_end_matches('_').to_string();
+    let base = if base.is_empty() {
+        "track".to_string()
+    } else {
+        base
+    };
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}_{suffix}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
 fn merge_refreshed_segment_urls(
     fresh_video: Vec<(f64, String)>,
-    fresh_audio: Vec<(f64, String)>,
+    fresh_audio_tracks: Vec<ResolvedAudioPlan>,
     expected_video_count: usize,
-    expected_audio_count: usize,
-) -> Result<Vec<String>, String> {
+    expected_audio: &[ExpectedAudioTrack],
+) -> Result<(Vec<String>, Vec<usize>), String> {
     if fresh_video.len() < expected_video_count {
         return Err(format!(
             "Refreshed video playlist has {} segments, expected at least {}",
@@ -800,27 +913,124 @@ fn merge_refreshed_segment_urls(
             expected_video_count
         ));
     }
-    if fresh_audio.len() < expected_audio_count {
-        return Err(format!(
-            "Refreshed audio playlist has {} segments, expected at least {}",
-            fresh_audio.len(),
-            expected_audio_count
-        ));
-    }
-    let mut combined = Vec::with_capacity(expected_video_count + expected_audio_count);
+    let total_audio_expected: usize = expected_audio.iter().map(|a| a.seg_count).sum();
+    let mut combined = Vec::with_capacity(expected_video_count + total_audio_expected);
     combined.extend(
         fresh_video
             .into_iter()
             .take(expected_video_count)
             .map(|(_, u)| u),
     );
-    combined.extend(
-        fresh_audio
-            .into_iter()
-            .take(expected_audio_count)
-            .map(|(_, u)| u),
-    );
-    Ok(combined)
+
+    let mut used_fresh = vec![false; fresh_audio_tracks.len()];
+    let mut failed_audio_indices = Vec::new();
+    for (track_idx, expected) in expected_audio.iter().enumerate() {
+        let exp_lang = expected.lang.trim().to_ascii_lowercase();
+        let exp_name = expected.name.trim().to_ascii_lowercase();
+
+        // 1. Exact (lang, name) match with sufficient segments
+        let matched = fresh_audio_tracks
+            .iter()
+            .enumerate()
+            .position(|(i, f)| {
+                !used_fresh[i]
+                    && f.segs.len() >= expected.seg_count
+                    && f.track.lang.trim().to_ascii_lowercase() == exp_lang
+                    && f.track.name.trim().to_ascii_lowercase() == exp_name
+            })
+            // 2. Fallback: language match when provider slightly tweaks label text
+            .or_else(|| {
+                if exp_lang.is_empty() {
+                    return None;
+                }
+                fresh_audio_tracks.iter().enumerate().position(|(i, f)| {
+                    !used_fresh[i]
+                        && f.segs.len() >= expected.seg_count
+                        && crate::tracks::matches_language(
+                            Some(&f.track.lang),
+                            Some(&f.track.name),
+                            &exp_lang,
+                        )
+                })
+            });
+
+        match matched {
+            Some(fresh_idx) => {
+                used_fresh[fresh_idx] = true;
+                combined.extend(
+                    fresh_audio_tracks[fresh_idx]
+                        .segs
+                        .iter()
+                        .take(expected.seg_count)
+                        .map(|(_, u)| u.clone()),
+                );
+            }
+            None => {
+                // Keep index alignment by padding placeholders and mark only this audio track failed.
+                combined.extend(std::iter::repeat_n(String::new(), expected.seg_count));
+                failed_audio_indices.push(track_idx);
+            }
+        }
+    }
+
+    if !expected_audio.is_empty() && failed_audio_indices.len() == expected_audio.len() {
+        return Err(
+            "Refreshed audio playlists did not match expected tracks or segment counts".into(),
+        );
+    }
+
+    Ok((combined, failed_audio_indices))
+}
+
+async fn fetch_and_merge_subtitle_track(
+    client: &NetMirrorClient,
+    track: &HlsMediaTrack,
+    referer: &str,
+) -> Result<String, String> {
+    let (body, final_url) = fetch_playlist_text(client, &track.url, referer)
+        .await
+        .map_err(|e| format!("subtitle fetch failed: {e}"))?;
+
+    match parse_subtitle_playlist_content(&body, &final_url) {
+        SubtitlePlaylistContent::Direct(text) => {
+            let merged = merge_webvtt_contents(&[text]);
+            if merged.is_empty() {
+                Err("subtitle document had no cues".into())
+            } else {
+                Ok(merged)
+            }
+        }
+        SubtitlePlaylistContent::Segments(seg_urls) => {
+            if seg_urls.is_empty() {
+                return Err("subtitle playlist had no segments".into());
+            }
+            let referer_owned = referer.to_string();
+            let parts: Vec<Option<String>> = stream::iter(seg_urls)
+                .map(|url| {
+                    let ref_s = referer_owned.clone();
+                    async move {
+                        match fetch_playlist_text(client, &url, &ref_s).await {
+                            Ok((text, _)) => Some(text),
+                            Err(e) => {
+                                tracing::warn!("Subtitle segment fetch failed ({url}): {e}");
+                                None
+                            }
+                        }
+                    }
+                })
+                .buffered(4)
+                .collect()
+                .await;
+
+            let valid_parts: Vec<String> = parts.into_iter().flatten().collect();
+            let merged = merge_webvtt_contents(&valid_parts);
+            if merged.is_empty() {
+                Err("subtitle playlist produced no cues".into())
+            } else {
+                Ok(merged)
+            }
+        }
+    }
 }
 
 fn hls_output_dir_for(file_path: &str) -> PathBuf {
@@ -912,7 +1122,15 @@ async fn run_parallel_hls_download(
             rec_task.bytes_written = r.bytes_written;
         }
         return match out {
-            RemuxOutcome::Completed { final_path } => DownloadOutcome::Completed { final_path },
+            RemuxOutcome::Completed {
+                final_path,
+                audio_tracks,
+                subtitle_tracks,
+            } => DownloadOutcome::Completed {
+                final_path,
+                audio_tracks,
+                subtitle_tracks,
+            },
             RemuxOutcome::Paused => DownloadOutcome::Paused,
             RemuxOutcome::Cancelled => DownloadOutcome::Cancelled,
             RemuxOutcome::Failed(e) => DownloadOutcome::Failed(e),
@@ -920,9 +1138,18 @@ async fn run_parallel_hls_download(
     }
 
     let video_segs = plan.video_segs;
-    let audio_segs = plan.audio_segs;
+    let audio_plans = plan.audio_tracks;
+    let subtitle_plans = plan.subtitle_tracks;
     let expected_video_count = video_segs.len();
-    let expected_audio_count = audio_segs.len();
+    let expected_audio: Vec<ExpectedAudioTrack> = audio_plans
+        .iter()
+        .map(|a| ExpectedAudioTrack {
+            lang: a.track.lang.clone(),
+            name: a.track.name.clone(),
+            seg_count: a.segs.len(),
+        })
+        .collect();
+    let had_separate_audio = !audio_plans.is_empty();
     let initial_referer = plan.referer;
 
     let stage_dir = staging_dir_for(&rec_task.file_path, &rec_task.id);
@@ -934,15 +1161,24 @@ async fn run_parallel_hls_download(
         .output_is_hls_folder()
         .then(|| hls_output_dir_for(&rec_task.file_path));
 
+    #[derive(Clone, Copy)]
+    enum SegOwner {
+        Video,
+        Audio(usize),
+    }
+
     struct SegJob {
         idx: usize,
+        owner: SegOwner,
         name: String,
         dest: PathBuf,
     }
-    let mut initial_urls = Vec::with_capacity(video_segs.len() + audio_segs.len());
-    let mut jobs = Vec::with_capacity(video_segs.len() + audio_segs.len());
+
+    let total_audio_segs: usize = expected_audio.iter().map(|a| a.seg_count).sum();
+    let mut initial_urls = Vec::with_capacity(video_segs.len() + total_audio_segs);
+    let mut jobs = Vec::with_capacity(video_segs.len() + total_audio_segs);
     let mut video_files: Vec<(f64, String)> = Vec::with_capacity(video_segs.len());
-    let mut audio_files: Vec<(f64, String)> = Vec::with_capacity(audio_segs.len());
+    let mut planned_audio_tracks: Vec<RemuxAudioTrack> = Vec::with_capacity(audio_plans.len());
 
     for (idx, (dur, u)) in video_segs.into_iter().enumerate() {
         let name = format!("v_{idx:05}.ts");
@@ -952,25 +1188,44 @@ async fn run_parallel_hls_download(
         initial_urls.push(u);
         jobs.push(SegJob {
             idx: job_idx,
-            name,
-            dest,
-        });
-    }
-    for (idx, (dur, u)) in audio_segs.into_iter().enumerate() {
-        let name = format!("a_{idx:05}.ts");
-        let dest = stage_dir.join(&name);
-        audio_files.push((dur, name.clone()));
-        let job_idx = initial_urls.len();
-        initial_urls.push(u);
-        jobs.push(SegJob {
-            idx: job_idx,
+            owner: SegOwner::Video,
             name,
             dest,
         });
     }
 
-    let total_segs = jobs.len().max(1);
-    let completed_segs = Arc::new(AtomicUsize::new(0));
+    let mut used_audio_slugs = HashSet::new();
+    for (track_idx, audio_plan) in audio_plans.into_iter().enumerate() {
+        let slug = make_track_slug(
+            &audio_plan.track.lang,
+            &audio_plan.track.name,
+            &mut used_audio_slugs,
+        );
+        let mut seg_files = Vec::with_capacity(audio_plan.segs.len());
+        for (seg_idx, (dur, u)) in audio_plan.segs.into_iter().enumerate() {
+            let name = format!("a_{slug}_{seg_idx:05}.ts");
+            let dest = stage_dir.join(&name);
+            seg_files.push((dur, name.clone()));
+            let job_idx = initial_urls.len();
+            initial_urls.push(u);
+            jobs.push(SegJob {
+                idx: job_idx,
+                owner: SegOwner::Audio(track_idx),
+                name,
+                dest,
+            });
+        }
+        planned_audio_tracks.push(RemuxAudioTrack {
+            id: format!("audio_{slug}"),
+            lang: audio_plan.track.lang,
+            name: audio_plan.track.name,
+            is_default: audio_plan.track.is_default,
+            segments: seg_files,
+        });
+    }
+
+    let total_work_units = (jobs.len() + subtitle_plans.len()).max(1);
+    let completed_units = Arc::new(AtomicUsize::new(0));
     let bytes_total = Arc::new(AtomicU64::new(0));
     let last_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
 
@@ -978,7 +1233,7 @@ async fn run_parallel_hls_download(
     for job in jobs {
         if let Ok(meta) = tokio::fs::metadata(&job.dest).await {
             if meta.is_file() && meta.len() > 0 {
-                completed_segs.fetch_add(1, Ordering::Relaxed);
+                completed_units.fetch_add(1, Ordering::Relaxed);
                 bytes_total.fetch_add(meta.len(), Ordering::Relaxed);
                 continue;
             }
@@ -986,7 +1241,7 @@ async fn run_parallel_hls_download(
         if let Some(ref out_dir) = hls_output_dir {
             if let Ok(meta) = tokio::fs::metadata(out_dir.join(&job.name)).await {
                 if meta.is_file() && meta.len() > 0 {
-                    completed_segs.fetch_add(1, Ordering::Relaxed);
+                    completed_units.fetch_add(1, Ordering::Relaxed);
                     bytes_total.fetch_add(meta.len(), Ordering::Relaxed);
                     continue;
                 }
@@ -996,8 +1251,8 @@ async fn run_parallel_hls_download(
     }
 
     {
-        let done = completed_segs.load(Ordering::Relaxed);
-        let pct = ((done as f64 / total_segs as f64) * 95.0).clamp(0.0, 95.0);
+        let done = completed_units.load(Ordering::Relaxed);
+        let pct = ((done as f64 / total_work_units as f64) * 95.0).clamp(0.0, 95.0);
         rec_task.progress = pct;
         rec_task.bytes_written = bytes_total.load(Ordering::Relaxed);
         rec_task.updated_at = Utc::now().timestamp();
@@ -1015,9 +1270,160 @@ async fn run_parallel_hls_download(
     let session_expired_flag = Arc::new(AtomicBool::new(false));
     let rec_snapshot = Arc::new(Mutex::new(rec_task.clone()));
     let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let failed_audio_tracks: Arc<Mutex<HashSet<usize>>> = Arc::new(Mutex::new(HashSet::new()));
+    let expected_audio_arc = Arc::new(expected_audio);
     let ctrl_for_stream = ctrl_rx.clone();
     let content_id_owned = rec_task.content_id.clone();
     let audio_lang_owned = rec_task.audio_lang.clone();
+
+    // Download all subtitle tracks FIRST while freshly resolved CDN tokens are guaranteed valid
+    // (subtitles are tiny and finish in seconds, whereas video+audio can take many minutes).
+    // Failure of any single subtitle track is logged and skipped without failing the download.
+    let mut downloaded_subtitles: Vec<RemuxSubtitleTrack> = Vec::new();
+    if !subtitle_plans.is_empty() {
+        let mut used_sub_slugs = HashSet::new();
+        let planned_subs: Vec<(String, HlsMediaTrack)> = subtitle_plans
+            .into_iter()
+            .map(|sub| {
+                let slug = make_track_slug(&sub.lang, &sub.name, &mut used_sub_slugs);
+                (slug, sub)
+            })
+            .collect();
+
+        let active_referer = shared_referer.read().await.clone();
+        let ctrl_for_subs = ctrl_rx.clone();
+        let mut sub_stream = stream::iter(planned_subs)
+            .map(|(slug, sub_track)| {
+                let client = Arc::clone(&mgr.client);
+                let referer = active_referer.clone();
+                let stage_dir_c = stage_dir.clone();
+                let hls_out_c = hls_output_dir.clone();
+                let ctrl = ctrl_for_subs.clone();
+                let completed = Arc::clone(&completed_units);
+                let bytes = Arc::clone(&bytes_total);
+                let db = Arc::clone(&mgr.db);
+                let events = Arc::clone(&mgr.events);
+                let rec_arc = Arc::clone(&rec_snapshot);
+
+                async move {
+                    if *ctrl.borrow() != ControlSignal::Run {
+                        return None;
+                    }
+                    let id = format!("sub_{slug}");
+                    let filename = format!("{id}.vtt");
+                    let dest = stage_dir_c.join(&filename);
+                    let mut result = None;
+
+                    let existing_len = if let Ok(meta) = tokio::fs::metadata(&dest).await {
+                        if meta.is_file() && meta.len() > 0 {
+                            Some(meta.len())
+                        } else {
+                            None
+                        }
+                    } else if let Some(ref out_dir) = hls_out_c {
+                        tokio::fs::metadata(out_dir.join(&filename))
+                            .await
+                            .ok()
+                            .filter(|m| m.is_file() && m.len() > 0)
+                            .map(|m| m.len())
+                    } else {
+                        None
+                    };
+
+                    if let Some(len) = existing_len {
+                        bytes.fetch_add(len, Ordering::Relaxed);
+                        result = Some(RemuxSubtitleTrack {
+                            id,
+                            lang: sub_track.lang,
+                            name: sub_track.name,
+                            is_default: sub_track.is_default,
+                            forced: sub_track.forced,
+                            filename,
+                        });
+                    } else {
+                        match fetch_and_merge_subtitle_track(&client, &sub_track, &referer).await {
+                            Ok(vtt) => {
+                                let tmp = dest.with_extension("part");
+                                match tokio::fs::write(&tmp, vtt.as_bytes()).await {
+                                    Ok(()) => {
+                                        if tokio::fs::rename(&tmp, &dest).await.is_ok() {
+                                            bytes.fetch_add(vtt.len() as u64, Ordering::Relaxed);
+                                            result = Some(RemuxSubtitleTrack {
+                                                id,
+                                                lang: sub_track.lang,
+                                                name: sub_track.name,
+                                                is_default: sub_track.is_default,
+                                                forced: sub_track.forced,
+                                                filename,
+                                            });
+                                        } else {
+                                            let _ = tokio::fs::remove_file(&tmp).await;
+                                            tracing::warn!(
+                                                "Failed finalizing subtitle file '{}' for '{}'",
+                                                filename,
+                                                sub_track.name
+                                            );
+                                        }
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            "Failed writing subtitle '{}' ({}): {e}",
+                                            sub_track.name,
+                                            sub_track.lang
+                                        );
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    "Skipping subtitle track '{}' ({}): {e}",
+                                    sub_track.name,
+                                    sub_track.lang
+                                );
+                            }
+                        }
+                    }
+
+                    let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                    let total_b = bytes.load(Ordering::Relaxed);
+                    let pct = ((done as f64 / total_work_units as f64) * 95.0).clamp(1.0, 95.0);
+                    let mut r = rec_arc.lock().await;
+                    r.progress = pct;
+                    r.bytes_written = total_b;
+                    r.updated_at = Utc::now().timestamp();
+                    if *ctrl.borrow() == ControlSignal::Run
+                        && db.update_download_if_exists(&r).unwrap_or(false)
+                    {
+                        emit_typed(events.as_ref(), "download-updated", &*r);
+                    }
+
+                    result
+                }
+            })
+            .buffered(4);
+
+        loop {
+            tokio::select! {
+                item = sub_stream.next() => {
+                    match item {
+                        Some(Some(track)) => downloaded_subtitles.push(track),
+                        Some(None) => {}
+                        None => break,
+                    }
+                }
+                _ = wait_for_stop(ctrl_rx) => {
+                    break;
+                }
+            }
+        }
+        drop(sub_stream);
+
+        match *ctrl_rx.borrow() {
+            ControlSignal::Pause => return DownloadOutcome::Paused,
+            ControlSignal::Cancel => return DownloadOutcome::Cancelled,
+            ControlSignal::Run => {}
+        }
+    }
 
     let mut work = stream::iter(pending_jobs)
         .map(|job| {
@@ -1033,13 +1439,15 @@ async fn run_parallel_hls_download(
             let content_id = content_id_owned.clone();
             let audio_lang = audio_lang_owned.clone();
             let mut ctrl = ctrl_for_stream.clone();
-            let completed = Arc::clone(&completed_segs);
+            let completed = Arc::clone(&completed_units);
             let bytes = Arc::clone(&bytes_total);
             let last_emit = Arc::clone(&last_emit);
             let db = Arc::clone(&mgr.db);
             let events = Arc::clone(&mgr.events);
             let rec_arc = Arc::clone(&rec_snapshot);
             let first_err = Arc::clone(&first_error);
+            let failed_audio = Arc::clone(&failed_audio_tracks);
+            let expected_audio = Arc::clone(&expected_audio_arc);
 
             async move {
                 if *ctrl.borrow() != ControlSignal::Run {
@@ -1047,6 +1455,12 @@ async fn run_parallel_hls_download(
                 }
                 if expired_flag.load(Ordering::Relaxed) || first_err.lock().await.is_some() {
                     return;
+                }
+                if let SegOwner::Audio(track_idx) = job.owner {
+                    if failed_audio.lock().await.contains(&track_idx) {
+                        completed.fetch_add(1, Ordering::Relaxed);
+                        return;
+                    }
                 }
 
                 let mut last_err = String::new();
@@ -1058,6 +1472,13 @@ async fn run_parallel_hls_download(
                     if expired_flag.load(Ordering::Relaxed) || first_err.lock().await.is_some() {
                         return;
                     }
+                    if let SegOwner::Audio(track_idx) = job.owner {
+                        if failed_audio.lock().await.contains(&track_idx) {
+                            completed.fetch_add(1, Ordering::Relaxed);
+                            return;
+                        }
+                    }
+
                     let epoch_before = epoch_arc.load(Ordering::Acquire);
                     let seg_url = urls_arc
                         .read()
@@ -1065,6 +1486,13 @@ async fn run_parallel_hls_download(
                         .get(job.idx)
                         .cloned()
                         .unwrap_or_default();
+                    if seg_url.is_empty() {
+                        if let SegOwner::Audio(track_idx) = job.owner {
+                            failed_audio.lock().await.insert(track_idx);
+                            completed.fetch_add(1, Ordering::Relaxed);
+                        }
+                        return;
+                    }
                     let referer = ref_arc.read().await.clone();
 
                     match fetch_segment_to_file(&client, &seg_url, &referer, &job.dest).await {
@@ -1073,11 +1501,13 @@ async fn run_parallel_hls_download(
                             let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
                             let total_b = bytes.fetch_add(sz, Ordering::Relaxed) + sz;
                             let mut guard = last_emit.lock().await;
-                            if done == total_segs || guard.elapsed() >= Duration::from_millis(250) {
+                            if done == total_work_units
+                                || guard.elapsed() >= Duration::from_millis(250)
+                            {
                                 *guard = Instant::now();
                                 drop(guard);
-                                let pct =
-                                    ((done as f64 / total_segs as f64) * 95.0).clamp(1.0, 95.0);
+                                let pct = ((done as f64 / total_work_units as f64) * 95.0)
+                                    .clamp(1.0, 95.0);
                                 let mut r = rec_arc.lock().await;
                                 r.progress = pct;
                                 r.bytes_written = total_b;
@@ -1125,11 +1555,20 @@ async fn run_parallel_hls_download(
                                         Ok(fresh) if !fresh.needs_fallback => {
                                             match merge_refreshed_segment_urls(
                                                 fresh.video_segs,
-                                                fresh.audio_segs,
+                                                fresh.audio_tracks,
                                                 expected_video_count,
-                                                expected_audio_count,
+                                                &expected_audio,
                                             ) {
-                                                Ok(combined) => {
+                                                Ok((combined, dropped_audio)) => {
+                                                    if !dropped_audio.is_empty() {
+                                                        let mut fg = failed_audio.lock().await;
+                                                        for idx in dropped_audio {
+                                                            tracing::warn!(
+                                                                "Dropping audio track #{idx} after token refresh mismatch"
+                                                            );
+                                                            fg.insert(idx);
+                                                        }
+                                                    }
                                                     if !combined.is_empty() {
                                                         *urls_arc.write().await = combined;
                                                     }
@@ -1191,9 +1630,21 @@ async fn run_parallel_hls_download(
                         }
                     }
                 }
-                let mut err_guard = first_err.lock().await;
-                if err_guard.is_none() {
-                    *err_guard = Some(last_err);
+                match job.owner {
+                    SegOwner::Video => {
+                        let mut err_guard = first_err.lock().await;
+                        if err_guard.is_none() {
+                            *err_guard = Some(last_err);
+                        }
+                    }
+                    SegOwner::Audio(track_idx) => {
+                        tracing::warn!(
+                            "Audio track #{track_idx} segment '{}' failed ({last_err}); continuing without this audio track",
+                            job.name
+                        );
+                        failed_audio.lock().await.insert(track_idx);
+                        completed.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             }
         })
@@ -1233,20 +1684,46 @@ async fn run_parallel_hls_download(
         return DownloadOutcome::Failed(format!("Segment download failed: {err}"));
     }
 
+    let failed_audio_set = failed_audio_tracks.lock().await.clone();
+    let mut surviving_audio_tracks: Vec<RemuxAudioTrack> = planned_audio_tracks
+        .into_iter()
+        .enumerate()
+        .filter(|(idx, _)| !failed_audio_set.contains(idx))
+        .map(|(_, track)| track)
+        .collect();
+    if had_separate_audio && surviving_audio_tracks.is_empty() {
+        return DownloadOutcome::Failed("All audio tracks failed to download".into());
+    }
+    if !surviving_audio_tracks.is_empty()
+        && !surviving_audio_tracks.iter().any(|t| t.is_default)
+    {
+        surviving_audio_tracks[0].is_default = true;
+    }
+
     rec_task.progress = 96.0;
+    rec_task.bytes_written = bytes_total.load(Ordering::Relaxed);
     rec_task.updated_at = Utc::now().timestamp();
     mgr.persist_existing(rec_task);
 
     let req = RemuxRequest {
+        download_id: &rec_task.id,
         stage_dir: &stage_dir,
         video_segments: &video_files,
-        audio_segments: &audio_files,
-        audio_lang: &rec_task.audio_lang,
+        audio_tracks: &surviving_audio_tracks,
+        subtitle_tracks: &downloaded_subtitles,
         output_path: Path::new(&rec_task.file_path),
     };
 
     match mgr.remuxer.remux(req, ctrl_rx).await {
-        RemuxOutcome::Completed { final_path } => DownloadOutcome::Completed { final_path },
+        RemuxOutcome::Completed {
+            final_path,
+            audio_tracks,
+            subtitle_tracks,
+        } => DownloadOutcome::Completed {
+            final_path,
+            audio_tracks,
+            subtitle_tracks,
+        },
         RemuxOutcome::Paused => DownloadOutcome::Paused,
         RemuxOutcome::Cancelled => DownloadOutcome::Cancelled,
         RemuxOutcome::Failed(err) => DownloadOutcome::Failed(err),
@@ -1360,17 +1837,46 @@ mod tests {
         let out_dir = tmp.join("out");
         std::fs::create_dir_all(&stage).unwrap();
         std::fs::write(stage.join("v_00000.ts"), b"VIDEO0").unwrap();
-        std::fs::write(stage.join("a_00000.ts"), b"AUDIO0").unwrap();
+        std::fs::write(stage.join("a0_00000.ts"), b"AUDIO0").unwrap();
+        std::fs::write(stage.join("a1_00000.ts"), b"AUDIO1").unwrap();
+        std::fs::write(
+            stage.join("sub_0.vtt"),
+            b"WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello\n",
+        )
+        .unwrap();
 
         let remuxer = NoRemuxHlsRemuxer;
         let (_tx, mut rx) = tokio::sync::watch::channel(ControlSignal::Run);
         let outcome = remuxer
             .remux(
                 RemuxRequest {
+                    download_id: "dl-test",
                     stage_dir: &stage,
                     video_segments: &[(5.0, "v_00000.ts".into())],
-                    audio_segments: &[(5.0, "a_00000.ts".into())],
-                    audio_lang: "en",
+                    audio_tracks: &[
+                        RemuxAudioTrack {
+                            id: "audio_0".into(),
+                            lang: "en".into(),
+                            name: "English".into(),
+                            is_default: true,
+                            segments: vec![(5.0, "a0_00000.ts".into())],
+                        },
+                        RemuxAudioTrack {
+                            id: "audio_1".into(),
+                            lang: "hi".into(),
+                            name: "Hindi".into(),
+                            is_default: false,
+                            segments: vec![(5.0, "a1_00000.ts".into())],
+                        },
+                    ],
+                    subtitle_tracks: &[RemuxSubtitleTrack {
+                        id: "sub_0".into(),
+                        lang: "en".into(),
+                        name: "English".into(),
+                        is_default: true,
+                        forced: false,
+                        filename: "sub_0.vtt".into(),
+                    }],
                     output_path: &out_dir.join("master.m3u8"),
                 },
                 &mut rx,
@@ -1378,15 +1884,27 @@ mod tests {
             .await;
 
         match outcome {
-            RemuxOutcome::Completed { final_path } => {
+            RemuxOutcome::Completed {
+                final_path,
+                audio_tracks,
+                subtitle_tracks,
+            } => {
                 assert_eq!(final_path, out_dir.join("master.m3u8"));
                 assert!(final_path.is_file());
                 assert!(out_dir.join("video.m3u8").is_file());
-                assert!(out_dir.join("audio.m3u8").is_file());
+                assert!(out_dir.join("audio_0.m3u8").is_file());
+                assert!(out_dir.join("audio_1.m3u8").is_file());
+                assert!(out_dir.join("sub_0.m3u8").is_file());
+                assert!(out_dir.join("sub_0.vtt").is_file());
                 assert!(out_dir.join("v_00000.ts").is_file());
-                assert!(out_dir.join("a_00000.ts").is_file());
+                assert!(out_dir.join("a0_00000.ts").is_file());
+                assert!(out_dir.join("a1_00000.ts").is_file());
+                assert_eq!(audio_tracks.len(), 2);
+                assert_eq!(subtitle_tracks.len(), 1);
                 let master = std::fs::read_to_string(&final_path).unwrap();
-                assert!(master.contains("audio.m3u8"));
+                assert!(master.contains("audio_0.m3u8"));
+                assert!(master.contains("audio_1.m3u8"));
+                assert!(master.contains("sub_0.m3u8"));
                 assert!(master.contains("video.m3u8"));
             }
             _ => panic!("expected Completed"),
@@ -1396,42 +1914,103 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_refreshed_segment_urls_validates_counts_and_alignment() {
-        // Exact match aligns video then audio
-        let merged = merge_refreshed_segment_urls(
+    fn test_merge_refreshed_segment_urls_validates_counts_and_identity_alignment() {
+        let make_fresh = |lang: &str, name: &str, segs: Vec<&str>| ResolvedAudioPlan {
+            track: HlsMediaTrack {
+                group_id: "aac".into(),
+                lang: lang.into(),
+                name: name.into(),
+                is_default: false,
+                autoselect: true,
+                forced: false,
+                url: format!("https://cdn.example/{lang}.m3u8"),
+            },
+            segs: segs.into_iter().map(|s| (6.0, s.into())).collect(),
+        };
+        let make_exp = |lang: &str, name: &str, seg_count: usize| ExpectedAudioTrack {
+            lang: lang.into(),
+            name: name.into(),
+            seg_count,
+        };
+
+        // Exact match aligns video then multiple audio tracks
+        let (merged, dropped) = merge_refreshed_segment_urls(
             vec![(6.0, "v0".into()), (6.0, "v1".into())],
-            vec![(6.0, "a0".into())],
+            vec![
+                make_fresh("hin", "Hindi", vec!["a0"]),
+                make_fresh("eng", "English", vec!["b0", "b1"]),
+            ],
             2,
-            1,
+            &[make_exp("hin", "Hindi", 1), make_exp("eng", "English", 2)],
         )
         .unwrap();
-        assert_eq!(merged, vec!["v0", "v1", "a0"]);
+        assert_eq!(merged, vec!["v0", "v1", "a0", "b0", "b1"]);
+        assert!(dropped.is_empty());
+
+        // When a previously missing track reappears in the middle on refresh, identity matching
+        // prevents splicing English into Tamil!
+        let (reappeared, dropped_r) = merge_refreshed_segment_urls(
+            vec![(6.0, "v0".into())],
+            vec![
+                make_fresh("hin", "Hindi", vec!["hi0"]),
+                make_fresh("eng", "English", vec!["en0"]),
+                make_fresh("tam", "Tamil", vec!["ta0"]),
+            ],
+            1,
+            &[make_exp("hin", "Hindi", 1), make_exp("tam", "Tamil", 1)],
+        )
+        .unwrap();
+        assert_eq!(reappeared, vec!["v0", "hi0", "ta0"]);
+        assert!(dropped_r.is_empty());
+
+        // When track 0 disappears on refresh, track 0 is dropped without splicing track 1 into it
+        let (first_missing, dropped_0) = merge_refreshed_segment_urls(
+            vec![(6.0, "v0".into())],
+            vec![make_fresh("tam", "Tamil", vec!["ta0"])],
+            1,
+            &[make_exp("hin", "Hindi", 1), make_exp("tam", "Tamil", 1)],
+        )
+        .unwrap();
+        assert_eq!(first_missing, vec!["v0", "", "ta0"]);
+        assert_eq!(dropped_0, vec![0]);
 
         // Extra trailing segments in refreshed playlist preserve existing audio index alignment
-        let trimmed = merge_refreshed_segment_urls(
+        let (trimmed, dropped_t) = merge_refreshed_segment_urls(
             vec![(6.0, "v0".into()), (6.0, "v1".into()), (6.0, "v2".into())],
-            vec![(6.0, "a0".into()), (6.0, "a1".into())],
+            vec![make_fresh("eng", "English", vec!["a0", "a1"])],
             2,
-            1,
+            &[make_exp("eng", "English", 1)],
         )
         .unwrap();
         assert_eq!(trimmed, vec!["v0", "v1", "a0"]);
+        assert!(dropped_t.is_empty());
 
-        // Fewer video or audio segments than existing plan fails loudly
+        // Fewer video segments or ALL audio tracks failing returns Err
         assert!(merge_refreshed_segment_urls(
             vec![(6.0, "v0".into())],
-            vec![(6.0, "a0".into())],
+            vec![make_fresh("eng", "English", vec!["a0"])],
             2,
-            1,
+            &[make_exp("eng", "English", 1)],
         )
         .is_err());
         assert!(merge_refreshed_segment_urls(
             vec![(6.0, "v0".into()), (6.0, "v1".into())],
-            vec![],
+            vec![make_fresh("eng", "English", vec![])],
             2,
-            1,
+            &[make_exp("eng", "English", 1)],
         )
         .is_err());
+    }
+
+    #[test]
+    fn test_make_track_slug_is_deterministic_and_unique() {
+        let mut used = HashSet::new();
+        assert_eq!(make_track_slug("hin", "Hindi", &mut used), "hin_hindi");
+        assert_eq!(
+            make_track_slug("en-US.[CC]", "English [CC]", &mut used),
+            "en_us_cc_english_cc"
+        );
+        assert_eq!(make_track_slug("hin", "Hindi", &mut used), "hin_hindi_2");
     }
 
     #[tokio::test]
@@ -1443,20 +2022,27 @@ mod tests {
         std::fs::create_dir_all(&out_dir).unwrap();
 
         // Simulate a prior partial move where v_00000.ts is already in out_dir while v_00001.ts
-        // and a_00000.ts remain in stage_dir.
+        // and a0_00000.ts remain in stage_dir.
         std::fs::write(out_dir.join("v_00000.ts"), b"VIDEO0").unwrap();
         std::fs::write(stage.join("v_00001.ts"), b"VIDEO1").unwrap();
-        std::fs::write(stage.join("a_00000.ts"), b"AUDIO0").unwrap();
+        std::fs::write(stage.join("a0_00000.ts"), b"AUDIO0").unwrap();
 
         let remuxer = NoRemuxHlsRemuxer;
         let (_tx, mut rx) = tokio::sync::watch::channel(ControlSignal::Run);
         let outcome = remuxer
             .remux(
                 RemuxRequest {
+                    download_id: "dl-resume",
                     stage_dir: &stage,
                     video_segments: &[(5.0, "v_00000.ts".into()), (5.0, "v_00001.ts".into())],
-                    audio_segments: &[(5.0, "a_00000.ts".into())],
-                    audio_lang: "en",
+                    audio_tracks: &[RemuxAudioTrack {
+                        id: "audio_0".into(),
+                        lang: "en".into(),
+                        name: "English".into(),
+                        is_default: true,
+                        segments: vec![(5.0, "a0_00000.ts".into())],
+                    }],
+                    subtitle_tracks: &[],
                     output_path: &out_dir.join("master.m3u8"),
                 },
                 &mut rx,
@@ -1464,14 +2050,19 @@ mod tests {
             .await;
 
         match outcome {
-            RemuxOutcome::Completed { final_path } => {
+            RemuxOutcome::Completed {
+                final_path,
+                audio_tracks,
+                ..
+            } => {
                 assert_eq!(final_path, out_dir.join("master.m3u8"));
                 assert_eq!(std::fs::read(out_dir.join("v_00000.ts")).unwrap(), b"VIDEO0");
                 assert_eq!(std::fs::read(out_dir.join("v_00001.ts")).unwrap(), b"VIDEO1");
-                assert_eq!(std::fs::read(out_dir.join("a_00000.ts")).unwrap(), b"AUDIO0");
+                assert_eq!(std::fs::read(out_dir.join("a0_00000.ts")).unwrap(), b"AUDIO0");
                 assert!(out_dir.join("video.m3u8").is_file());
-                assert!(out_dir.join("audio.m3u8").is_file());
+                assert!(out_dir.join("audio_0.m3u8").is_file());
                 assert!(out_dir.join("master.m3u8").is_file());
+                assert_eq!(audio_tracks.len(), 1);
             }
             _ => panic!("expected Completed on resumed partial output dir"),
         }
@@ -1586,6 +2177,171 @@ video.m3u8\n"
         // Current generation 2 claims and removes its control entry
         assert!(mgr.claim_exit_gen("dl-1", 2).await);
         assert!(!mgr.is_current_gen("dl-1", 2).await);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_parallel_download_fetches_all_audio_and_subtitles_resilient_to_track_failures() {
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        use axum::Router;
+
+        let app = Router::new()
+            .route(
+                "/master.m3u8",
+                get(|| async {
+                    "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"eng\",NAME=\"1. English\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio_en.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"hin\",NAME=\"2. Hindi\",DEFAULT=NO,AUTOSELECT=YES,URI=\"audio_hi.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"tam\",NAME=\"3. Tamil\",DEFAULT=NO,AUTOSELECT=YES,URI=\"audio_broken.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",LANGUAGE=\"en\",NAME=\"1. English\",DEFAULT=YES,AUTOSELECT=YES,URI=\"sub_en.vtt\"\n\
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",LANGUAGE=\"hi\",NAME=\"2. Hindi\",DEFAULT=NO,AUTOSELECT=YES,URI=\"sub_hi.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",LANGUAGE=\"es\",NAME=\"3. Spanish\",DEFAULT=NO,AUTOSELECT=YES,URI=\"sub_broken.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1200000,AUDIO=\"aac\",SUBTITLES=\"subs\",RESOLUTION=1920x1080\n\
+video.m3u8\n"
+                }),
+            )
+            .route(
+                "/video.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:5.0,\nv0.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route("/v0.ts", get(|| async { b"VIDEO_SEG_0".as_slice() }))
+            .route(
+                "/audio_en.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:5.0,\na_en_0.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route("/a_en_0.ts", get(|| async { b"AUDIO_EN_0".as_slice() }))
+            .route(
+                "/audio_hi.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:5.0,\na_hi_0.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route("/a_hi_0.ts", get(|| async { b"AUDIO_HI_0".as_slice() }))
+            .route(
+                "/audio_broken.m3u8",
+                get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "broken audio") }),
+            )
+            .route(
+                "/sub_en.vtt",
+                get(|| async { "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello world\n" }),
+            )
+            .route(
+                "/sub_hi.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:5.0,\nsub_hi_0.vtt\n#EXT-X-ENDLIST\n" }),
+            )
+            .route(
+                "/sub_hi_0.vtt",
+                get(|| async { "WEBVTT\n\n00:00:02.000 --> 00:00:04.000\nNamaste\n" }),
+            )
+            .route(
+                "/sub_broken.m3u8",
+                get(|| async { (StatusCode::NOT_FOUND, "missing sub") }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("mirror-multi-dl-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let client = Arc::new(NetMirrorClient::with_base_url(format!(
+            "http://127.0.0.1:{port}/"
+        )));
+        let images = Arc::new(crate::cache::ImageCache::new(
+            tmp.join("imgs"),
+            client.stream_client().clone(),
+        ));
+        let proxy = crate::proxy::start_proxy_server(
+            Arc::clone(&client),
+            Arc::clone(&db),
+            images,
+        )
+        .await
+        .unwrap();
+        let events: Arc<dyn EventSink> = Arc::new(crate::events::NoopEventSink);
+        let mgr = Arc::new(DownloadManager::new(
+            Arc::clone(&db),
+            client,
+            proxy,
+            Arc::new(NoRemuxHlsRemuxer),
+            events,
+        ));
+
+        let out_master = tmp.join("Show [dl1]").join("master.m3u8");
+        let mut rec = DownloadRecord {
+            id: "dl-multi-1".into(),
+            ott: "nf".into(),
+            title_id: "t1".into(),
+            content_id: "c1".into(),
+            title: "Show".into(),
+            ep_label: "S1 E1".into(),
+            poster: String::new(),
+            quality: "best".into(),
+            audio_lang: "hi".into(),
+            status: "downloading".into(),
+            progress: 0.0,
+            bytes_written: 0,
+            file_path: out_master.to_string_lossy().to_string(),
+            file_exists: false,
+            error: String::new(),
+            created_at: 1,
+            updated_at: 1,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
+        };
+        db.upsert_download(&rec).unwrap();
+
+        let (_tx, mut rx) = tokio::sync::watch::channel(ControlSignal::Run);
+        let master_url = format!("http://127.0.0.1:{port}/master.m3u8");
+        let outcome = run_parallel_hls_download(
+            &mgr,
+            Ott::Nf,
+            &master_url,
+            "https://net52.cc",
+            &mut rec,
+            60.0,
+            &mut rx,
+        )
+        .await;
+
+        match outcome {
+            DownloadOutcome::Completed {
+                final_path,
+                audio_tracks,
+                subtitle_tracks,
+            } => {
+                assert_eq!(final_path, out_master);
+                // 2 surviving audio tracks (Hindi preferred first, then English; broken Tamil skipped)
+                assert_eq!(audio_tracks.len(), 2);
+                assert_eq!(audio_tracks[0].name, "Hindi");
+                assert!(audio_tracks[0].is_default);
+                assert_eq!(audio_tracks[1].name, "English");
+                assert!(!audio_tracks[1].is_default);
+
+                // 2 surviving subtitle tracks (English + Hindi; broken Spanish skipped)
+                assert_eq!(subtitle_tracks.len(), 2);
+                assert_eq!(subtitle_tracks[0].name, "English");
+                assert_eq!(subtitle_tracks[1].name, "Hindi");
+
+                let out_dir = final_path.parent().unwrap();
+                let master_txt = std::fs::read_to_string(&final_path).unwrap();
+                assert!(master_txt.contains("audio_0.m3u8"));
+                assert!(master_txt.contains("audio_1.m3u8"));
+                assert!(master_txt.contains("sub_0.m3u8"));
+                assert!(master_txt.contains("sub_1.m3u8"));
+                let sub0 = std::fs::read_to_string(out_dir.join(&subtitle_tracks[0].file_path))
+                    .unwrap();
+                assert!(sub0.contains("Hello world"));
+                let sub1 = std::fs::read_to_string(out_dir.join(&subtitle_tracks[1].file_path))
+                    .unwrap();
+                assert!(sub1.contains("Namaste"));
+            }
+            DownloadOutcome::Failed(err) => panic!("expected Completed, got Failed: {err}"),
+            _ => panic!("expected Completed"),
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

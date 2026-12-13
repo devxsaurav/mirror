@@ -367,6 +367,24 @@ export interface PlaybackSession {
   epTitle: string;
 }
 
+export interface DownloadedAudioTrack {
+  id: string;
+  lang: string;
+  name: string;
+  isDefault: boolean;
+  filePath: string;
+  streamIndex: number;
+}
+
+export interface DownloadedSubtitleTrack {
+  id: string;
+  lang: string;
+  name: string;
+  isDefault: boolean;
+  forced: boolean;
+  filePath: string;
+}
+
 export interface DownloadRecord {
   id: string;
   ott: Ott;
@@ -385,6 +403,8 @@ export interface DownloadRecord {
   error: string;
   createdAt: number;
   updatedAt: number;
+  audioTracks?: DownloadedAudioTrack[];
+  subtitleTracks?: DownloadedSubtitleTrack[];
 }
 
 export interface CastMember {
@@ -415,6 +435,9 @@ export interface ActivePlaybackTarget {
   backdrop: string;
   startSec: number;
   offlineDownloadId?: string;
+  offlineIsHls?: boolean;
+  offlineAudioTracks?: DownloadedAudioTrack[];
+  offlineSubtitleTracks?: DownloadedSubtitleTrack[];
   nextEpisode?: {
     contentId: string;
     seasonId: string;

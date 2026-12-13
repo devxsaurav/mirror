@@ -6,6 +6,7 @@ import {
   isNoTokenError,
   mapNativeAudioTracks,
   mapNativeTextTracks,
+  mergeOfflineAudioTracks,
   shouldLockNativeAutoSelect,
   type NativeAudioTrack,
   type NativeTextTrackLike,
@@ -184,6 +185,83 @@ describe("usePlaybackEngine pure helpers", () => {
           trackCount: 0,
         }),
       ).toBe(false);
+    });
+
+    it("deduplicates embedded tracks when includedTracks specifies offline sidecar tracks", () => {
+      const embeddedEn: NativeTextTrackLike = {
+        kind: "subtitles",
+        label: "English",
+        language: "eng",
+        mode: "disabled",
+      };
+      const sidecarEn: NativeTextTrackLike = {
+        kind: "subtitles",
+        label: "English",
+        language: "en",
+        mode: "disabled",
+      };
+      const sidecarHi: NativeTextTrackLike = {
+        kind: "subtitles",
+        label: "Hindi",
+        language: "hi",
+        mode: "disabled",
+      };
+      const raw: NativeTextTrackLike[] = [embeddedEn, sidecarEn, sidecarHi];
+      const included = new Set<NativeTextTrackLike>([sidecarEn, sidecarHi]);
+
+      const res = mapNativeTextTracks(raw, "hi", true, null, included);
+      expect(res.tracks).toEqual([
+        { id: 0, name: "English", lang: "en" },
+        { id: 1, name: "Hindi", lang: "hi" },
+      ]);
+      expect(res.rawIndices).toEqual([1, 2]);
+      expect(res.selectedIndex).toBe(1);
+      expect(res.matchedPreferred).toBe(true);
+    });
+  });
+
+  describe("mergeOfflineAudioTracks", () => {
+    it("enriches generic MP4 audio track labels and languages from persisted metadata", () => {
+      const raw: NativeAudioTrack[] = [
+        { label: "SoundHandler", language: "und", enabled: true },
+        { label: "Track 2", language: "", enabled: false },
+        { label: "Tamil", language: "tam", enabled: false },
+      ];
+      const persisted = [
+        {
+          id: "audio_0",
+          lang: "eng",
+          name: "English",
+          isDefault: true,
+          filePath: "",
+          streamIndex: 0,
+        },
+        {
+          id: "audio_1",
+          lang: "hin",
+          name: "Hindi",
+          isDefault: false,
+          filePath: "",
+          streamIndex: 1,
+        },
+        {
+          id: "audio_2",
+          lang: "tam",
+          name: "Tamil",
+          isDefault: false,
+          filePath: "",
+          streamIndex: 2,
+        },
+      ];
+
+      const res = mergeOfflineAudioTracks(raw, persisted, "hi", true);
+      expect(res.tracks).toEqual([
+        { id: 0, name: "English", lang: "eng" },
+        { id: 1, name: "Hindi", lang: "hin" },
+        { id: 2, name: "Tamil", lang: "tam" },
+      ]);
+      expect(res.selectedIndex).toBe(1);
+      expect(res.matchedPreferred).toBe(true);
     });
   });
 

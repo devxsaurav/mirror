@@ -22,7 +22,7 @@
         "fullscreen": false,
         "theme": "Dark",
         "backgroundColor": "#08080a",
-        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required"
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required --enable-blink-features=AudioVideoTracks"
       }
     ],
     "security": {

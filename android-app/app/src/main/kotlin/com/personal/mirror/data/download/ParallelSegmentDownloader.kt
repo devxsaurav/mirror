@@ -42,6 +42,7 @@ data class SegmentDownloadTask(
     val keyUri: String = "",
     val keyIvHex: String = "",
     val mediaSequence: Long = index.toLong(),
+    val audioTrackIndex: Int? = null,
 )
 
 data class SegmentBatchProgress(
@@ -132,6 +133,7 @@ class ParallelSegmentDownloader(
         concurrency: Int,
         checkStorageOk: () -> Boolean = { true },
         onRefreshUrls: (suspend () -> Pair<List<String>, String>)? = null,
+        failedAudioTracksOut: MutableSet<Int>? = null,
         onProgress: (SegmentBatchProgress) -> Unit,
     ): Long = withContext(Dispatchers.IO) {
         if (initialTasks.isEmpty()) return@withContext 0L
@@ -218,13 +220,33 @@ class ParallelSegmentDownloader(
                         if (!checkStorageOk()) throw LowStorageException()
                         activeWorkers.incrementAndGet()
                         try {
+                            val audioIdx = task.audioTrackIndex
+                            if (audioIdx != null && failedAudioTracksOut?.contains(audioIdx) == true) {
+                                completedCount.incrementAndGet()
+                                emitProgressIfDue(force = false)
+                                return@withPermit
+                            }
                             var attempt = 0
                             var success = false
                             var lastError: Throwable? = null
                             while (attempt < MAX_SEGMENT_ATTEMPTS && !success) {
                                 ensureActive()
+                                if (audioIdx != null && failedAudioTracksOut?.contains(audioIdx) == true) {
+                                    completedCount.incrementAndGet()
+                                    emitProgressIfDue(force = false)
+                                    return@withPermit
+                                }
                                 val epochBefore = refreshEpoch.get()
                                 val segUrl = currentUrls.get().getOrNull(task.index) ?: task.url
+                                if (segUrl.isBlank()) {
+                                    if (audioIdx != null && failedAudioTracksOut != null) {
+                                        failedAudioTracksOut.add(audioIdx)
+                                        completedCount.incrementAndGet()
+                                        emitProgressIfDue(force = false)
+                                        return@withPermit
+                                    }
+                                    throw IOException("Missing refreshed URL for segment ${task.index}")
+                                }
                                 val referer = currentReferer.get()
                                 try {
                                     val written = fetchAndWriteSegment(
@@ -288,7 +310,13 @@ class ParallelSegmentDownloader(
                                 }
                             }
                             if (!success) {
-                                throw lastError ?: IOException("Failed to download segment ${task.index}")
+                                if (audioIdx != null && failedAudioTracksOut != null && lastError !is TokenExpiredDownloadException) {
+                                    failedAudioTracksOut.add(audioIdx)
+                                    completedCount.incrementAndGet()
+                                    emitProgressIfDue(force = false)
+                                } else {
+                                    throw lastError ?: IOException("Failed to download segment ${task.index}")
+                                }
                             }
                         } finally {
                             activeWorkers.decrementAndGet()

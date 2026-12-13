@@ -999,6 +999,8 @@ mod tests {
             error: String::new(),
             created_at: 1,
             updated_at: 1,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
         }
     }
 

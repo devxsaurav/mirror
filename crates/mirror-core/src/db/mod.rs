@@ -201,6 +201,34 @@ pub struct TasteStats {
     pub learned_aspects: HashMap<String, f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedAudioTrack {
+    pub id: String,
+    pub lang: String,
+    pub name: String,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub file_path: String,
+    #[serde(default)]
+    pub stream_index: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedSubtitleTrack {
+    pub id: String,
+    pub lang: String,
+    pub name: String,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub forced: bool,
+    #[serde(default)]
+    pub file_path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadRecord {
@@ -222,6 +250,10 @@ pub struct DownloadRecord {
     pub error: String,
     pub created_at: i64,
     pub updated_at: i64,
+    #[serde(default)]
+    pub audio_tracks: Vec<DownloadedAudioTrack>,
+    #[serde(default)]
+    pub subtitle_tracks: Vec<DownloadedSubtitleTrack>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -370,7 +402,9 @@ impl AppDb {
                 file_path TEXT NOT NULL DEFAULT '',
                 error TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                audio_tracks_json TEXT NOT NULL DEFAULT '[]',
+                subtitle_tracks_json TEXT NOT NULL DEFAULT '[]'
             );
 
             CREATE TABLE IF NOT EXISTS skip_ranges (
@@ -422,6 +456,36 @@ impl AppDb {
             ",
         )?;
         Self::migrate_watch_progress(&conn)?;
+        Self::migrate_downloads(&conn)?;
+        Ok(())
+    }
+
+    /// In-place migration for legacy databases whose `downloads` table predates persisted
+    /// multi-audio and subtitle track metadata columns.
+    fn migrate_downloads(conn: &Connection) -> Result<(), DbError> {
+        let mut stmt = conn.prepare("PRAGMA table_info(downloads)")?;
+        let existing_cols: HashSet<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .flatten()
+            .collect();
+        drop(stmt);
+
+        let migrations = [
+            (
+                "audio_tracks_json",
+                "ALTER TABLE downloads ADD COLUMN audio_tracks_json TEXT NOT NULL DEFAULT '[]'",
+            ),
+            (
+                "subtitle_tracks_json",
+                "ALTER TABLE downloads ADD COLUMN subtitle_tracks_json TEXT NOT NULL DEFAULT '[]'",
+            ),
+        ];
+
+        for (col, ddl) in migrations {
+            if !existing_cols.contains(col) {
+                conn.execute(ddl, [])?;
+            }
+        }
         Ok(())
     }
 
@@ -988,18 +1052,25 @@ impl AppDb {
 
     pub fn upsert_download(&self, rec: &DownloadRecord) -> Result<(), DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let audio_tracks_json =
+            serde_json::to_string(&rec.audio_tracks).unwrap_or_else(|_| "[]".to_string());
+        let subtitle_tracks_json =
+            serde_json::to_string(&rec.subtitle_tracks).unwrap_or_else(|_| "[]".to_string());
         conn.execute(
             "INSERT INTO downloads (
                 id, ott, title_id, content_id, title, ep_label, poster, quality, audio_lang,
-                status, progress, bytes_written, file_path, error, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                status, progress, bytes_written, file_path, error, created_at, updated_at,
+                audio_tracks_json, subtitle_tracks_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
              ON CONFLICT(id) DO UPDATE SET
                 status = excluded.status,
                 progress = excluded.progress,
                 bytes_written = excluded.bytes_written,
                 file_path = excluded.file_path,
                 error = excluded.error,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                audio_tracks_json = excluded.audio_tracks_json,
+                subtitle_tracks_json = excluded.subtitle_tracks_json",
             params![
                 rec.id,
                 rec.ott,
@@ -1017,6 +1088,8 @@ impl AppDb {
                 rec.error,
                 rec.created_at,
                 rec.updated_at,
+                audio_tracks_json,
+                subtitle_tracks_json,
             ],
         )?;
         Ok(())
@@ -1026,6 +1099,10 @@ impl AppDb {
     /// Returns `Ok(true)` if the row existed and was updated.
     pub fn update_download_if_exists(&self, rec: &DownloadRecord) -> Result<bool, DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let audio_tracks_json =
+            serde_json::to_string(&rec.audio_tracks).unwrap_or_else(|_| "[]".to_string());
+        let subtitle_tracks_json =
+            serde_json::to_string(&rec.subtitle_tracks).unwrap_or_else(|_| "[]".to_string());
         let affected = conn.execute(
             "UPDATE downloads
              SET status = ?2,
@@ -1033,7 +1110,9 @@ impl AppDb {
                  bytes_written = ?4,
                  file_path = ?5,
                  error = ?6,
-                 updated_at = ?7
+                 updated_at = ?7,
+                 audio_tracks_json = ?8,
+                 subtitle_tracks_json = ?9
              WHERE id = ?1",
             params![
                 rec.id,
@@ -1043,6 +1122,8 @@ impl AppDb {
                 rec.file_path,
                 rec.error,
                 rec.updated_at,
+                audio_tracks_json,
+                subtitle_tracks_json,
             ],
         )?;
         Ok(affected > 0)
@@ -1052,7 +1133,8 @@ impl AppDb {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
         let mut stmt = conn.prepare(
             "SELECT id, ott, title_id, content_id, title, ep_label, poster, quality, audio_lang,
-                    status, progress, bytes_written, file_path, error, created_at, updated_at
+                    status, progress, bytes_written, file_path, error, created_at, updated_at,
+                    audio_tracks_json, subtitle_tracks_json
              FROM downloads ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], row_to_download)?;
@@ -1064,7 +1146,8 @@ impl AppDb {
         let rec = conn
             .query_row(
                 "SELECT id, ott, title_id, content_id, title, ep_label, poster, quality, audio_lang,
-                        status, progress, bytes_written, file_path, error, created_at, updated_at
+                        status, progress, bytes_written, file_path, error, created_at, updated_at,
+                        audio_tracks_json, subtitle_tracks_json
                  FROM downloads WHERE id = ?1",
                 params![id],
                 row_to_download,
@@ -1720,6 +1803,12 @@ fn row_to_download(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
     let file_path: String = r.get(12)?;
     let file_exists =
         status == "completed" && !file_path.is_empty() && Path::new(&file_path).exists();
+    let audio_tracks_raw: String = r.get(16)?;
+    let subtitle_tracks_raw: String = r.get(17)?;
+    let audio_tracks: Vec<DownloadedAudioTrack> =
+        serde_json::from_str(&audio_tracks_raw).unwrap_or_default();
+    let subtitle_tracks: Vec<DownloadedSubtitleTrack> =
+        serde_json::from_str(&subtitle_tracks_raw).unwrap_or_default();
     Ok(DownloadRecord {
         id: r.get(0)?,
         ott: r.get(1)?,
@@ -1738,6 +1827,8 @@ fn row_to_download(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
         error: r.get(13)?,
         created_at: r.get(14)?,
         updated_at: r.get(15)?,
+        audio_tracks,
+        subtitle_tracks,
     })
 }
 
@@ -2252,6 +2343,8 @@ mod tests {
             error: String::new(),
             created_at: 100,
             updated_at: 100,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
         };
         db.upsert_download(&rec).unwrap();
 
@@ -2263,5 +2356,120 @@ mod tests {
         rec.status = "cancelled".into();
         assert!(!db.update_download_if_exists(&rec).unwrap());
         assert!(db.get_download("dl-race-1").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_download_track_metadata_persistence_and_legacy_migration() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mirror-db-dl-mig-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("legacy.db");
+
+        // Create a legacy `downloads` table without audio_tracks_json / subtitle_tracks_json
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE downloads (
+                    id TEXT PRIMARY KEY,
+                    ott TEXT NOT NULL,
+                    title_id TEXT NOT NULL,
+                    content_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    ep_label TEXT NOT NULL DEFAULT '',
+                    poster TEXT NOT NULL DEFAULT '',
+                    quality TEXT NOT NULL DEFAULT 'best',
+                    audio_lang TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL,
+                    progress REAL NOT NULL DEFAULT 0,
+                    bytes_written INTEGER NOT NULL DEFAULT 0,
+                    file_path TEXT NOT NULL DEFAULT '',
+                    error TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO downloads (
+                    id, ott, title_id, content_id, title, status, progress, bytes_written,
+                    file_path, created_at, updated_at
+                ) VALUES ('legacy-1', 'nf', 't1', 'c1', 'Legacy Movie', 'completed', 100.0, 5000, '', 10, 10);",
+            )
+            .unwrap();
+        }
+
+        // Open with AppDb::open -> migration runs seamlessly and preserves legacy row
+        let db = AppDb::open(&db_path).unwrap();
+        let legacy = db.get_download("legacy-1").unwrap().expect("legacy row");
+        assert_eq!(legacy.title, "Legacy Movie");
+        assert!(legacy.audio_tracks.is_empty());
+        assert!(legacy.subtitle_tracks.is_empty());
+
+        // Persist a new download with multiple audio and subtitle tracks
+        let multi = DownloadRecord {
+            id: "multi-1".into(),
+            ott: "nf".into(),
+            title_id: "t2".into(),
+            content_id: "c2".into(),
+            title: "Multi Track Movie".into(),
+            ep_label: String::new(),
+            poster: String::new(),
+            quality: "best".into(),
+            audio_lang: "hi".into(),
+            status: "completed".into(),
+            progress: 100.0,
+            bytes_written: 123456,
+            file_path: "/tmp/multi.mp4".into(),
+            file_exists: false,
+            error: String::new(),
+            created_at: 20,
+            updated_at: 20,
+            audio_tracks: vec![
+                DownloadedAudioTrack {
+                    id: "audio_0".into(),
+                    lang: "hin".into(),
+                    name: "Hindi".into(),
+                    is_default: true,
+                    file_path: String::new(),
+                    stream_index: 0,
+                },
+                DownloadedAudioTrack {
+                    id: "audio_1".into(),
+                    lang: "eng".into(),
+                    name: "English".into(),
+                    is_default: false,
+                    file_path: String::new(),
+                    stream_index: 1,
+                },
+            ],
+            subtitle_tracks: vec![
+                DownloadedSubtitleTrack {
+                    id: "sub_0".into(),
+                    lang: "en".into(),
+                    name: "English".into(),
+                    is_default: true,
+                    forced: false,
+                    file_path: "sub_0.vtt".into(),
+                },
+                DownloadedSubtitleTrack {
+                    id: "sub_1".into(),
+                    lang: "hi".into(),
+                    name: "Hindi".into(),
+                    is_default: false,
+                    forced: false,
+                    file_path: "sub_1.vtt".into(),
+                },
+            ],
+        };
+        db.upsert_download(&multi).unwrap();
+
+        let loaded = db.get_download("multi-1").unwrap().expect("multi row");
+        assert_eq!(loaded.audio_tracks.len(), 2);
+        assert_eq!(loaded.audio_tracks[0].name, "Hindi");
+        assert_eq!(loaded.audio_tracks[1].stream_index, 1);
+        assert_eq!(loaded.subtitle_tracks.len(), 2);
+        assert_eq!(loaded.subtitle_tracks[0].file_path, "sub_0.vtt");
+        assert_eq!(loaded.subtitle_tracks[1].lang, "hi");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

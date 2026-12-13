@@ -192,6 +192,9 @@ export function DownloadsView({
       backdrop: prog?.backdrop || d.poster,
       startSec: prog && !isWatchProgressCompleted(prog) ? prog.positionSec : 0,
       offlineDownloadId: d.id,
+      offlineIsHls: d.filePath.toLowerCase().endsWith(".m3u8"),
+      offlineAudioTracks: d.audioTracks ?? [],
+      offlineSubtitleTracks: d.subtitleTracks ?? [],
       nextEpisode,
     };
   };

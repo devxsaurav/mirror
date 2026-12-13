@@ -489,7 +489,13 @@ export function App() {
           }
         }
         setActivePlayback({
-          target: { ...resolvedTarget, offlineDownloadId: localDownload.id },
+          target: {
+            ...resolvedTarget,
+            offlineDownloadId: localDownload.id,
+            offlineIsHls: localDownload.filePath.toLowerCase().endsWith(".m3u8"),
+            offlineAudioTracks: localDownload.audioTracks ?? [],
+            offlineSubtitleTracks: localDownload.subtitleTracks ?? [],
+          },
           session: null,
         });
         return;

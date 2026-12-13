@@ -141,6 +141,27 @@ describe("download helpers", () => {
     });
   });
 
+  it("propagates offline audio, subtitle, and HLS metadata onto playback targets", () => {
+    const mp4 = makeDownload({
+      id: "d-mp4",
+      filePath: "/Downloads/Dark [d-mp4].mp4",
+      audioTracks: [
+        { id: "audio_0", lang: "eng", name: "English", isDefault: true, filePath: "", streamIndex: 0 },
+        { id: "audio_1", lang: "hin", name: "Hindi", isDefault: false, filePath: "", streamIndex: 1 },
+      ],
+      subtitleTracks: [
+        { id: "sub_0", lang: "en", name: "English", isDefault: true, forced: false, filePath: "sub_0.vtt" },
+      ],
+    });
+    const target = buildOfflinePlaybackTarget(mp4, [mp4], []);
+    expect(target.offlineIsHls).toBe(false);
+    expect(target.offlineAudioTracks).toHaveLength(2);
+    expect(target.offlineSubtitleTracks).toHaveLength(1);
+
+    const hls = makeDownload({ id: "d-hls", filePath: "/Downloads/Dark/master.m3u8" });
+    expect(buildOfflinePlaybackTarget(hls, [hls], []).offlineIsHls).toBe(true);
+  });
+
   it("picks initial season using Up Next season when last episode completed", () => {
     const seasons: Season[] = [
       { id: "s1", number: 1, label: "Season 1", episodes: 8 },

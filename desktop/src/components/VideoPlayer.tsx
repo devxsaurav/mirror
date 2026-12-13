@@ -1673,6 +1673,21 @@ export function VideoPlayer({
         }}
         className="player-video-layer w-full h-full object-contain"
       >
+        {target.offlineDownloadId &&
+          !target.offlineIsHls &&
+          (target.offlineSubtitleTracks ?? []).map((sub) => (
+            <track
+              key={`${target.offlineDownloadId}-${sub.id}`}
+              data-mirror-offline-sub="true"
+              kind="subtitles"
+              label={sub.name}
+              srcLang={sub.lang || undefined}
+              src={`${proxyBaseUrl}/offline/${target.offlineDownloadId}/sub/${encodeURIComponent(sub.id)}.vtt`}
+              onLoad={() => {
+                syncCustomSubtitles();
+              }}
+            />
+          ))}
         {externalSubUrl && (
           <track
             key={externalSubUrl}
