@@ -23,6 +23,17 @@ private struct OpenExternalUrlArgs: Decodable {
   let url: String
 }
 
+/// Main-thread-confined holder for a `UIBackgroundTaskIdentifier`; `end()` is idempotent.
+private final class BackgroundTaskBox {
+  var id: UIBackgroundTaskIdentifier = .invalid
+
+  func end() {
+    guard id != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(id)
+    id = .invalid
+  }
+}
+
 final class MirrorWidgetsPlugin: Plugin {
   private static let defaultAppGroupId = "group.com.netmirror.ios"
   private static let maxArtworkPixelWidth: CGFloat = 640
@@ -40,7 +51,23 @@ final class MirrorWidgetsPlugin: Plugin {
       return
     }
 
+    // Keep the process alive long enough to write snapshot.json and reload timelines even if the
+    // user leaves the app right after closing the player; otherwise iOS can suspend us mid-write
+    // and the widgets stay stale until the next launch. UIApplication must be touched on main.
+    let backgroundTask = BackgroundTaskBox()
+    let beginTask = {
+      backgroundTask.id = UIApplication.shared.beginBackgroundTask(withName: "mirror.widgets.sync") {
+        backgroundTask.end()
+      }
+    }
+    if Thread.isMainThread {
+      beginTask()
+    } else {
+      DispatchQueue.main.sync(execute: beginTask)
+    }
+
     workQueue.async { [weak self] in
+      defer { DispatchQueue.main.async { backgroundTask.end() } }
       guard let self = self else {
         invoke.resolve()
         return

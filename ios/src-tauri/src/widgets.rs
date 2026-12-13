@@ -548,6 +548,14 @@ pub fn snapshot_signature(
         out.push(':');
         out.push(if is_up_next { '1' } else { '0' });
         out.push(':');
+        // Whole minutes watched/remaining drive the "24m left" label and `S1 · E3 · 28:14`
+        // subtitle, which change well before the percentage does on long titles.
+        out.push_str(&(pos_ms / 60_000).to_string());
+        out.push(':');
+        out.push_str(row.title.trim());
+        out.push(':');
+        out.push_str(row.ep_label.trim());
+        out.push(':');
         out.push_str(&art);
         out.push(';');
     }
@@ -781,38 +789,98 @@ async fn run_widget_sync(
         .iter()
         .map(|art| art.file_name.clone())
         .collect();
+    let snapshot_json = serde_json::to_string(&snapshot).map_err(|e| e.to_string())?;
 
-    // Warm uncached artworks concurrently under bounded concurrency and a bounded overall timeout
-    // so `sync_lock` is never blocked by sequential fetches.
+    // Phase 1: publish the snapshot immediately using only artwork already on disk. The widget's
+    // text/progress must never wait on artwork network fetches: iOS suspends the app shortly after
+    // it leaves the foreground (e.g. player closed -> Home Screen), so a slow fetch here would
+    // leave the Continue Watching widget stale until the next launch.
+    let (ready, missing) = split_ready_artwork(&artwork_refs, images_dir).await;
+    app.mirror_widgets()
+        .sync_snapshot_async(SyncWidgetsRequest {
+            snapshot_json: snapshot_json.clone(),
+            artwork: ready.clone(),
+            active_artwork_files: active_artwork_files.clone(),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if let Ok(mut prev) = last_signature.lock() {
+        *prev = sig;
+    }
+
+    // Phase 2: warm any missing artwork (bounded) and re-publish once so images appear.
+    if missing.is_empty() {
+        return Ok(());
+    }
+    warm_artwork(images, images_dir, &missing).await;
+    let (ready_now, _) = split_ready_artwork(&artwork_refs, images_dir).await;
+    if ready_now.len() > ready.len() {
+        app.mirror_widgets()
+            .sync_snapshot_async(SyncWidgetsRequest {
+                snapshot_json,
+                artwork: ready_now,
+                active_artwork_files,
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
+}
+
+async fn artwork_ready_on_disk(bin_path: &std::path::Path) -> bool {
+    tokio::fs::metadata(bin_path)
+        .await
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false)
+}
+
+/// Splits artwork refs into transfers already cached on disk and refs still needing a fetch.
+async fn split_ready_artwork(
+    refs: &[WidgetArtworkRef],
+    images_dir: &std::path::Path,
+) -> (Vec<WidgetArtworkTransfer>, Vec<WidgetArtworkRef>) {
+    let mut ready = Vec::new();
+    let mut missing = Vec::new();
+    for art in refs {
+        let bin_path = images_dir.join(format!("{}.bin", image_cache_hex_key(&art.url)));
+        if artwork_ready_on_disk(&bin_path).await {
+            ready.push(WidgetArtworkTransfer {
+                file_name: art.file_name.clone(),
+                source_path: bin_path.to_string_lossy().to_string(),
+            });
+        } else {
+            missing.push(art.clone());
+        }
+    }
+    (ready, missing)
+}
+
+/// Warms uncached artworks concurrently under bounded concurrency and a bounded overall timeout.
+async fn warm_artwork(
+    images: &Arc<ImageCache>,
+    images_dir: &std::path::Path,
+    refs: &[WidgetArtworkRef],
+) {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
     let mut warm_tasks = tokio::task::JoinSet::new();
-    for art in &artwork_refs {
+    for art in refs {
         let hex_key = image_cache_hex_key(&art.url);
         let bin_path = images_dir.join(format!("{hex_key}.bin"));
         let url = art.url.clone();
         let images = Arc::clone(images);
-        let images_dir = images_dir.clone();
+        let images_dir = images_dir.to_path_buf();
         let semaphore = Arc::clone(&semaphore);
 
         warm_tasks.spawn(async move {
-            let has_disk_file = tokio::fs::metadata(&bin_path)
-                .await
-                .map(|m| m.is_file() && m.len() > 0)
-                .unwrap_or(false);
-            if has_disk_file {
-                return;
-            }
             let Ok(_permit) = semaphore.acquire_owned().await else {
                 return;
             };
             if let Ok(Ok((bytes, _ct))) =
                 tokio::time::timeout(Duration::from_secs(6), images.get_or_fetch(&url, false)).await
             {
-                let exists_now = tokio::fs::metadata(&bin_path)
-                    .await
-                    .map(|m| m.is_file() && m.len() > 0)
-                    .unwrap_or(false);
-                if !exists_now && !bytes.is_empty() {
+                if !artwork_ready_on_disk(&bin_path).await && !bytes.is_empty() {
                     let _ = tokio::fs::create_dir_all(&images_dir).await;
                     let tmp = bin_path.with_extension("wtmp");
                     if tokio::fs::write(&tmp, &bytes).await.is_ok() {
@@ -828,38 +896,6 @@ async fn run_widget_sync(
     })
     .await;
     warm_tasks.abort_all();
-
-    let mut artwork_transfers = Vec::with_capacity(artwork_refs.len());
-    for art in artwork_refs {
-        let hex_key = image_cache_hex_key(&art.url);
-        let bin_path = images_dir.join(format!("{hex_key}.bin"));
-        let ready = tokio::fs::metadata(&bin_path)
-            .await
-            .map(|m| m.is_file() && m.len() > 0)
-            .unwrap_or(false);
-        if ready {
-            artwork_transfers.push(WidgetArtworkTransfer {
-                file_name: art.file_name,
-                source_path: bin_path.to_string_lossy().to_string(),
-            });
-        }
-    }
-
-    let snapshot_json = serde_json::to_string(&snapshot).map_err(|e| e.to_string())?;
-    app.mirror_widgets()
-        .sync_snapshot_async(SyncWidgetsRequest {
-            snapshot_json,
-            artwork: artwork_transfers,
-            active_artwork_files,
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-
-    if let Ok(mut prev) = last_signature.lock() {
-        *prev = sig;
-    }
-
-    Ok(())
 }
 
 /// Wraps an inner `EventSink` so background Up Next updates (`progress-updated`) and completed
@@ -1121,6 +1157,26 @@ mod tests {
 
         let sig_done = snapshot_signature(&[cw_a], &[], &[dl_done]);
         assert_ne!(sig_a, sig_done, "download completion must change signature");
+    }
+
+    #[test]
+    fn snapshot_signature_changes_when_minute_label_changes_within_same_percent() {
+        // 1% of a very long title spans many minutes; the "Xm left" label must still refresh.
+        let early = sample_movie_progress("nf", "m1", "Dune", 600_000, 100_000_000, 100);
+        let same_minute = sample_movie_progress("nf", "m1", "Dune", 630_000, 100_000_000, 150);
+        let next_minute = sample_movie_progress("nf", "m1", "Dune", 661_000, 100_000_000, 200);
+
+        let sig_early = snapshot_signature(&[early], &[], &[]);
+        assert_eq!(
+            sig_early,
+            snapshot_signature(&[same_minute], &[], &[]),
+            "sub-minute ticks must keep signature stable"
+        );
+        assert_ne!(
+            sig_early,
+            snapshot_signature(&[next_minute], &[], &[]),
+            "whole-minute change must change signature"
+        );
     }
 
     #[test]

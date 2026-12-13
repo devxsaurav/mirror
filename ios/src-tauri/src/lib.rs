@@ -1190,6 +1190,21 @@ pub fn run() {
         .expect("error while building Mirror iOS application");
 
     app.run(|app_handle, event| {
+        // Re-publish the widget snapshot whenever the app becomes active again: iOS may have
+        // suspended or killed in-flight sync work (player closed -> Home Screen), leaving widgets
+        // stale. (Focus is used because `RunEvent::Resumed` is only a tao poll tick on iOS.)
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        if matches!(
+            event,
+            tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::Focused(true),
+                ..
+            }
+        ) {
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                state.widgets.trigger(true);
+            }
+        }
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         if let tauri::RunEvent::Opened { urls } = event {
             for url in urls {
