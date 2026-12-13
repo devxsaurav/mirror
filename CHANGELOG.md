@@ -2,6 +2,21 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, Android TV, and iOS / iPadOS) are documented in this file.
 
+## [desktop-v0.4.1 / android-v0.3.5 / ios-v0.1.1] - 2026-12-13
+
+### Multi-Audio & Subtitle Offline Downloads (Desktop, iOS & Android Mobile)
+- **Complete Multi-Track Download Pipeline (`mirror-core` + `@mirror/client`):** Offline downloads now capture all available HLS audio renditions and subtitle tracks (both HLS `#EXT-X-MEDIA:TYPE=SUBTITLES` and sidecar `.vtt`/`.srt` tracks), persist track metadata (`audio_tracks_json`, `subtitle_tracks_json`) in SQLite with automatic in-place schema migration, and remove sidecar subtitle directories cleanly when a download is deleted.
+- **Desktop Multi-Audio MP4 Remux & Sidecar Subtitle Playback (`desktop/`):** Updated `remux_ffmpeg` to mux all downloaded audio tracks with ISO 639-2 language, title, and default disposition metadata alongside embedded `mov_text` and sidecar WebVTT subtitles; added the `/offline/{download_id}/sub/{sub_id}` proxy route (with SRT-to-VTT conversion), enabled `--enable-blink-features=AudioVideoTracks` in `tauri.conf.json`, merged MP4 audio track metadata and deduplicated sidecar `<track>` captions in `VideoPlayer` / `usePlaybackEngine`, and prevented offline HLS playback errors from falsely triggering online OTP recovery.
+- **iOS Offline Multi-Track HLS (`mirror-core` `NoRemuxHlsRemuxer`):** Generates local multi-audio and multi-subtitle HLS master playlists (`hls::build_local_master_playlist`) with deduplicated track labels and a single default rendition so native `AVPlayer` switches audio and subtitles seamlessly offline.
+- **Android Mobile Multi-Audio Downloads (`android-app/app`):** Updated `DownloadManager`, `HlsManifestParser`, and `ParallelSegmentDownloader` to download all available HLS audio tracks with unique track slugs, per-track failure tolerance, identity-aligned mid-download stream token refresh recovery, multi-track storage size estimates, and multi-language labels.
+
+### iOS Home Screen Widget Sync Reliability (`ios/` + `tauri-plugin-mirror-widgets`)
+- **Two-Phase Non-Blocking Snapshot Publishing (`ios/src-tauri/src/widgets.rs`):** Publishes `snapshot.json` and reloads WidgetKit timelines immediately with already-cached on-disk artwork before warming missing artwork in a second pass, preventing iOS app suspension after closing the player from leaving widgets stale.
+- **Background Task Guard & Foreground Recovery:** Wrapped `MirrorWidgetsPlugin.syncSnapshot` in a main-thread-safe `UIApplication.shared.beginBackgroundTask` (`BackgroundTaskBox`) so snapshot writes and timeline reloads finish before suspension, and re-triggered widget sync on foreground focus (`WindowEvent::Focused(true)`) in `ios/src-tauri/src/lib.rs`.
+- **Minute-Granular Refresh Signatures:** Included whole-minute playback position, title, and episode label in `snapshot_signature` so `"Xm left"` and episode timestamp labels refresh promptly even when percentage hasn't changed on long titles.
+
+---
+
 ## [desktop-v0.4.0 / ios-v0.1.0] - 2026-12-11
 
 ### New: Mirror iOS & iPadOS Sideload Client (`ios/`)
