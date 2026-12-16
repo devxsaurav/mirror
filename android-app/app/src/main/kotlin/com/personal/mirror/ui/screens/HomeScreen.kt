@@ -5,6 +5,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,10 +32,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Cast
-import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,6 +58,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +79,7 @@ import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
+import com.personal.mirror.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,10 +98,7 @@ fun HomeScreen(
     onRemoveHistory: (WatchHistoryEntry) -> Unit,
     onResolveNextEpisode: (WatchHistoryEntry) -> Unit = {},
     onToggleHeroBookmark: (HeroSlide) -> Unit,
-    onOpenSettings: () -> Unit,
-    hasUpdateBadge: Boolean = false,
-    isTvConnected: Boolean = false,
-    onOpenCast: () -> Unit = {},
+    onOpenSearch: () -> Unit,
     contentPadding: PaddingValues,
 ) {
     var feed by remember(selectedOtt) { mutableStateOf<HomeFeed?>(null) }
@@ -185,11 +186,24 @@ fun HomeScreen(
                             modifier = Modifier.padding(top = 20.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(
-                                text = "Continue Watching",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.padding(horizontal = MirrorDimens.ScreenHorizontal),
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = MirrorDimens.ScreenHorizontal),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Continue Watching",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    text = "${activeContinue.size}",
+                                    style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
+                                        color = MirrorColors.TextTertiary,
+                                    ),
+                                )
+                            }
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = MirrorDimens.ScreenHorizontal),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -213,6 +227,7 @@ fun HomeScreen(
                                         onResume = { onResumeHistory(entry) },
                                         onOpenDetails = { onOpenTitle(entry.ott, entry.titleId) },
                                         onLongPress = { actionTarget = entry },
+                                        onRemove = { onRemoveHistory(entry) },
                                         isDownloaded = offlineReady,
                                     )
                                 }
@@ -259,14 +274,11 @@ fun HomeScreen(
             }
         }
 
-        // Top floating OTT switcher + Cast & Settings icons
+        // Top floating OTT switcher + Search action
         TopOttHeader(
             selectedOtt = selectedOtt,
             onSelectOtt = onSelectOtt,
-            isTvConnected = isTvConnected,
-            onOpenCast = onOpenCast,
-            onOpenSettings = onOpenSettings,
-            hasUpdateBadge = hasUpdateBadge,
+            onOpenSearch = onOpenSearch,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth(),
@@ -323,10 +335,7 @@ fun HomeScreen(
 private fun TopOttHeader(
     selectedOtt: Ott,
     onSelectOtt: (Ott) -> Unit,
-    isTvConnected: Boolean,
-    onOpenCast: () -> Unit,
-    onOpenSettings: () -> Unit,
-    hasUpdateBadge: Boolean = false,
+    onOpenSearch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -341,98 +350,64 @@ private fun TopOttHeader(
             .statusBarsPadding()
             .padding(horizontal = MirrorDimens.ScreenHorizontal, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xCC131317))
-                .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(12.dp))
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Ott.entries.forEach { ott ->
-                val active = ott == selectedOtt
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (active) MirrorColors.Surface3 else Color.Transparent)
-                        .clickable { onSelectOtt(ott) }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xCC131317))
+                    .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(12.dp))
+                    .horizontalScroll(rememberScrollState())
+                    .selectableGroup()
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Ott.entries.forEach { ott ->
+                    val active = ott == selectedOtt
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (active) MirrorColors.ottDot(ott)
-                                else MirrorColors.TextTertiary.copy(alpha = 0.5f),
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (active) MirrorColors.ActionPrimaryBg else Color.Transparent)
+                            .selectable(
+                                selected = active,
+                                role = Role.Tab,
+                                onClick = { onSelectOtt(ott) },
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = ott.displayName.substringBefore(" "),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = if (active) MirrorColors.ActionPrimaryFg else MirrorColors.TextSecondary,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             ),
-                    )
-                    Text(
-                        text = ott.displayName.substringBefore(" "),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            color = if (active) MirrorColors.TextPrimary else MirrorColors.TextSecondary,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                    )
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        IconButton(
+            onClick = onOpenSearch,
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color(0xCC131317))
+                .border(0.75.dp, MirrorColors.Hairline, CircleShape),
         ) {
-            IconButton(
-                onClick = onOpenCast,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(if (isTvConnected) MirrorColors.AccentMuted else Color(0xCC131317))
-                    .border(
-                        0.75.dp,
-                        if (isTvConnected) MirrorColors.Accent else MirrorColors.Hairline,
-                        CircleShape,
-                    ),
-            ) {
-                Icon(
-                    imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-                    contentDescription = if (isTvConnected) "Mirror TV connected" else "Connect to Mirror TV",
-                    tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-
-            Box {
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xCC131317))
-                        .border(0.75.dp, MirrorColors.Hairline, CircleShape),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = if (hasUpdateBadge) "Settings — update available" else "Settings",
-                        tint = MirrorColors.TextPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                if (hasUpdateBadge) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(2.dp)
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(MirrorColors.Accent),
-                    )
-                }
-            }
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = "Search catalog",
+                tint = MirrorColors.TextPrimary,
+                modifier = Modifier.size(21.dp),
+            )
         }
     }
 }
@@ -497,12 +472,19 @@ private fun HeroCarousel(
                     if (slide.logo.isNotEmpty()) {
                         AsyncImage(
                             model = slide.logo,
-                            contentDescription = null,
+                            contentDescription = slide.title.ifBlank { null },
                             contentScale = ContentScale.Fit,
                             alignment = Alignment.CenterStart,
                             modifier = Modifier
                                 .height(54.dp)
                                 .fillMaxWidth(0.72f),
+                        )
+                    } else if (slide.title.isNotEmpty()) {
+                        Text(
+                            text = slide.title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     if (slide.rating.isNotEmpty()) {
@@ -630,8 +612,9 @@ private fun CatalogRowSection(
             ) { item ->
                 PosterCard(
                     imageUrl = item.poster,
-                    contentDescriptionText = row.title,
+                    contentDescriptionText = item.title.ifBlank { row.title },
                     isPortrait = row.isPortrait,
+                    titleBelow = item.title.takeIf { it.isNotBlank() },
                     onClick = { onOpenTitle(item) },
                 )
             }

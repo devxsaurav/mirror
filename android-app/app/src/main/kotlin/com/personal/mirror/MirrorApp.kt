@@ -10,6 +10,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.personal.mirror.cast.MobileCastManager
+import com.personal.mirror.data.anime.AnimeService
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.download.DownloadManager
 import com.personal.mirror.data.download.MobileAppPrefs
@@ -71,6 +72,7 @@ class MirrorApp : Application(), ImageLoaderFactory {
             configProvider = { prefs.currentApiConfig() },
             tokenProvider = { prefs.currentToken() },
             http = httpClient,
+            animeService = AnimeService.createDefault(httpClient),
         )
         database = MobileMirrorDatabase(this)
         local = LocalRepository(database)
@@ -122,9 +124,15 @@ class MirrorApp : Application(), ImageLoaderFactory {
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .addInterceptor { chain ->
-                val req = chain.request().newBuilder()
-                    .header("Referer", prefs.currentApiConfig().streamReferer)
-                    .build()
+                val original = chain.request()
+                val cfg = prefs.currentApiConfig()
+                val req = if (shouldAttachNetMirrorReferer(original.url.host, cfg.baseUrl)) {
+                    original.newBuilder()
+                        .header("Referer", cfg.streamReferer)
+                        .build()
+                } else {
+                    original
+                }
                 chain.proceed(req)
             }
             .build()
@@ -145,6 +153,18 @@ class MirrorApp : Application(), ImageLoaderFactory {
                     .build()
             }
             .build()
+    }
+
+    private fun shouldAttachNetMirrorReferer(imageHost: String?, apiBaseUrl: String): Boolean {
+        val host = imageHost?.lowercase()?.trim().orEmpty()
+        if (host.isEmpty()) return false
+        if (host.contains("imgcdn") || host.contains("netmirror") || host.contains("net52") || host.contains("net22")) {
+            return true
+        }
+        val apiHost = runCatching {
+            java.net.URI(apiBaseUrl).host?.lowercase().orEmpty()
+        }.getOrDefault("")
+        return apiHost.isNotEmpty() && (host == apiHost || host.endsWith(".$apiHost"))
     }
 
     companion object {

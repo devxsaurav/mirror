@@ -1,5 +1,7 @@
 package com.personal.mirror.player
 
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
@@ -37,6 +39,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -146,9 +150,15 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.personal.mirror.MirrorApp
+import com.personal.mirror.data.anime.AnimeAudioSwitchTracker
+import com.personal.mirror.data.anime.AnimeCanonicalId
+import com.personal.mirror.data.anime.AnimeConfig
+import com.personal.mirror.data.anime.AnimeEpisodeUxLogic
+import com.personal.mirror.data.anime.AnimePlaybackPrefs
 import com.personal.mirror.data.api.EpisodeItem
 import com.personal.mirror.data.api.NetMirrorException
 import com.personal.mirror.data.api.Ott
+import com.personal.mirror.data.api.StreamInfo
 import com.personal.mirror.data.local.NextEpisodeRef
 import com.personal.mirror.data.local.PlaybackLaunchTarget
 import com.personal.mirror.data.local.PlaybackResumeResolver
@@ -205,7 +215,7 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var audioManager: AudioManager
 
     // Playback context state
-    private var ott: Ott = Ott.NF
+    private var ott by mutableStateOf(Ott.NF)
     private var titleId: String = ""
     private var titleName: String = ""
     private var isSeries: Boolean = false
@@ -232,7 +242,19 @@ class PlayerActivity : ComponentActivity() {
     private var loadedSubCues by mutableStateOf<List<VttCue>>(emptyList())
     private var subtitleOffsetMs by mutableLongStateOf(0L)
     private var activeCues by mutableStateOf<List<String>>(emptyList())
+    private var currentStream: StreamInfo? = null
     private var currentStreamReferer: String = ""
+    private var currentStreamHeaders: Map<String, String> = emptyMap()
+    private var currentStreamUserAgent: String = ""
+    private var currentProviderLabel by mutableStateOf("")
+    private val segmentSkipper = SegmentSkipper()
+    private var activeSkipSegment by mutableStateOf<SkipSegmentKind?>(null)
+    private var skipEnrichmentJob: Job? = null
+    private var skipEnrichedForContentId: String = ""
+    private val animeFailedProviders = mutableListOf<String>()
+    private var animeRecoveryInFlight = false
+    private val animePrefs by lazy { AnimePlaybackPrefs.get(this) }
+    private val animeAudioSwitchTracker = AnimeAudioSwitchTracker()
     private val subtitleFetcher by lazy { SubtitleFetcher(app.httpClient) }
     private var resizeChoice by mutableStateOf(ResizeChoice.FIT)
     private var playbackSpeed by mutableFloatStateOf(1.0f)
@@ -284,12 +306,11 @@ class PlayerActivity : ComponentActivity() {
         val intentTarget = parseIntent(intent)
         val savedState = restoreSavedState(savedInstanceState)
         applyInitialPreviewState(intentTarget, savedState)
-        playbackSpeed = app.prefs.currentTrackPrefs().playbackSpeed
+        playbackSpeed = app.prefs.currentTrackPrefs().playbackSpeed.takeIf { it in 0.25f..4f } ?: 1f
 
-        player = StreamingConfig.createExoPlayer(this, app.bandwidthMeter).apply {
-            addListener(playerListener)
-            playbackParameters = PlaybackParameters(playbackSpeed)
-        }
+        player = StreamingConfig.createExoPlayer(this, app.bandwidthMeter)
+        player.playbackParameters = PlaybackParameters(playbackSpeed)
+        player.addListener(playerListener)
 
         startProgressLoop()
         resolveAndStartInitialPlayback(
@@ -331,6 +352,7 @@ class PlayerActivity : ComponentActivity() {
         super.onNewIntent(intent)
         initialLoadJob?.cancel()
         streamLoadJob?.cancel()
+        skipEnrichmentJob?.cancel()
         persistProgressNow(force = true)
         setIntent(intent)
         durationMs = 0L
@@ -382,6 +404,7 @@ class PlayerActivity : ComponentActivity() {
         persistProgressNow(force = true)
         initialLoadJob?.cancel()
         streamLoadJob?.cancel()
+        skipEnrichmentJob?.cancel()
         player.removeListener(playerListener)
         player.release()
         super.onDestroy()
@@ -646,6 +669,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun loadCurrentStream(seekMs: Long, isRecovery: Boolean = false) {
         streamLoadJob?.cancel()
+        skipEnrichmentJob?.cancel()
         if (currentContentId.isEmpty()) {
             errorMessage = "Missing content ID"
             isBuffering = false
@@ -656,6 +680,11 @@ class PlayerActivity : ComponentActivity() {
         if (!isRecovery) {
             tokenRetryCount = 0
             lastTokenRefreshAtMs = 0L
+            animeFailedProviders.clear()
+            animeRecoveryInFlight = false
+            if (ott == Ott.ANIME) {
+                animeAudioSwitchTracker.onContentStarted(currentContentId)
+            }
         }
         isBuffering = true
         activeCues = emptyList()
@@ -663,6 +692,14 @@ class PlayerActivity : ComponentActivity() {
         selectedSubTrack = null
         loadedSubCues = emptyList()
         subtitleOffsetMs = 0L
+        currentStream = null
+        currentStreamReferer = ""
+        currentStreamHeaders = emptyMap()
+        currentStreamUserAgent = ""
+        currentProviderLabel = ""
+        activeSkipSegment = null
+        skipEnrichedForContentId = ""
+        segmentSkipper.reset()
         endedReported = false
         hasPreparedCurrentStream = false
         lastSavedContentId = ""
@@ -737,61 +774,15 @@ class PlayerActivity : ComponentActivity() {
             runCatching { app.api.resolve(ott, capturedContentId) }
                 .onSuccess { stream ->
                     if (capturedContentId != currentContentId) return@onSuccess
-                    currentStreamReferer = stream.referer
-                    val cfg = app.prefs.currentApiConfig()
-                    val mediaSource = StreamingConfig.createMediaSource(
-                        streamUrl = stream.url,
-                        referer = stream.referer,
-                        userAgent = cfg.userAgent,
-                        streamHttpClient = app.streamHttpClient,
-                        mediaCache = app.mediaCache,
-                    )
-                    // Disable Media3's internal HLS text renderer — NetMirror's WebVTT segments lack
-                    // X-TIMESTAMP-MAP so Media3 shifts timestamps on seek; we render WebVTT directly.
-                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                        .clearVideoSizeConstraints()
-                        .setMinVideoSize(0, 0)
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                        .build()
-                    if (pendingSeekMs > 0L) {
-                        player.setMediaSource(mediaSource, pendingSeekMs)
-                    } else {
-                        player.setMediaSource(mediaSource)
-                    }
-                    player.prepare()
-                    player.playbackParameters = PlaybackParameters(playbackSpeed)
-                    player.playWhenReady = true
-
-                    // Fetch external WebVTT subtitle tracks after giving the initial HLS video chunk a head start
-                    launch {
-                        delay(500L)
-                        if (capturedContentId != currentContentId) return@launch
-                        val tracks = subtitleFetcher.fetchTracksFromMaster(
-                            masterUrl = stream.url,
-                            referer = stream.referer,
-                            userAgent = cfg.userAgent,
-                        )
-                        if (capturedContentId != currentContentId) return@launch
-                        externalSubTracks = tracks
-                        val prefs = app.prefs.currentTrackPrefs()
-                        if (!prefs.subtitlesOff && tracks.isNotEmpty()) {
-                            val pref = prefs.preferredSubtitle
-                            val chosen = pref?.let { p ->
-                                tracks.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, p) }
-                            } ?: tracks.firstOrNull { it.isDefault }
-                                ?: tracks.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, "en") }
-                            if (chosen != null) {
-                                loadExternalSubtitleTrack(chosen, savePreference = false)
-                            }
-                        }
-                    }
+                    applyResolvedStream(capturedContentId, stream)
                 }
                 .onFailure { err ->
                     if (capturedContentId != currentContentId) return@onFailure
+                    if (ott == Ott.ANIME) {
+                        animeAudioSwitchTracker.onPlaybackFailed(capturedContentId)
+                    }
                     isBuffering = false
-                    if (err is NetMirrorException.NoToken) {
+                    if (err is NetMirrorException.NoToken && ott.requiresToken) {
                         isSessionExpiredError = true
                         errorMessage = "Your playback session expired. Verify once to continue watching."
                         if (!isInPip) openOtpPrompt()
@@ -801,6 +792,215 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
         }
+    }
+
+    private fun applyResolvedStream(capturedContentId: String, stream: StreamInfo) {
+        try {
+            prepareResolvedStream(capturedContentId, stream)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: RuntimeException) {
+            Log.w("MirrorPlayer", "Stream setup failed: ${error.javaClass.simpleName}")
+            if (ott == Ott.ANIME && tryRecoverAnimeStream()) return
+            if (ott == Ott.ANIME) {
+                animeAudioSwitchTracker.onPlaybackFailed(capturedContentId)
+            }
+            isBuffering = false
+            isSessionExpiredError = false
+            errorMessage = "Couldn’t start this stream. Please retry."
+        }
+    }
+
+    private fun prepareResolvedStream(capturedContentId: String, stream: StreamInfo) {
+        val cfg = app.prefs.currentApiConfig()
+        val userAgent = if (ott == Ott.ANIME) AnimeConfig.BROWSER_USER_AGENT else cfg.userAgent
+        val referer = stream.referer.ifBlank { if (ott == Ott.ANIME) "" else cfg.streamReferer }
+        currentStream = stream
+        currentStreamReferer = referer
+        currentStreamHeaders = stream.headers
+        currentStreamUserAgent = userAgent
+        currentProviderLabel = stream.provider
+        stream.failedProviders.forEach { fp ->
+            if (fp.isNotBlank() && fp !in animeFailedProviders) animeFailedProviders.add(fp)
+        }
+
+        val trackPrefsNow = app.prefs.currentTrackPrefs()
+        segmentSkipper.load(
+            episodeKey = capturedContentId,
+            ranges = stream.skipRanges,
+            introMode = trackPrefsNow.introSkipMode,
+            outroMode = trackPrefsNow.outroSkipMode,
+        )
+        activeSkipSegment = null
+        skipEnrichedForContentId = ""
+
+        val mediaSource = StreamingConfig.createMediaSource(
+            streamUrl = stream.url,
+            referer = referer,
+            userAgent = userAgent,
+            streamHttpClient = app.streamHttpClient,
+            mediaCache = if (ott == Ott.ANIME) null else app.mediaCache,
+            headers = stream.headers,
+            mimeType = stream.mimeType,
+        )
+        // Disable Media3's internal HLS text renderer — NetMirror's WebVTT segments lack
+        // X-TIMESTAMP-MAP so Media3 shifts timestamps on seek; we render WebVTT/SRT/ASS directly.
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .clearVideoSizeConstraints()
+            .setMinVideoSize(0, 0)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .build()
+        if (pendingSeekMs > 0L) {
+            player.setMediaSource(mediaSource, pendingSeekMs)
+        } else {
+            player.setMediaSource(mediaSource)
+        }
+        player.prepare()
+        player.playbackParameters = PlaybackParameters(playbackSpeed)
+        player.playWhenReady = true
+
+        val directSubs = stream.subtitles
+        val capturedUrl = stream.url
+        val capturedMime = stream.mimeType
+        val isHls = StreamingConfig.isHlsStream(capturedUrl, capturedMime)
+        lifecycleScope.launch {
+            delay(if (!isHls && directSubs.isNotEmpty()) 200L else 500L)
+            if (capturedContentId != currentContentId || currentStream?.url != capturedUrl) return@launch
+            val hlsTracks = if (isHls) {
+                subtitleFetcher.fetchTracksFromMaster(
+                    masterUrl = capturedUrl,
+                    referer = referer,
+                    userAgent = userAgent,
+                    headers = stream.headers,
+                )
+            } else {
+                emptyList()
+            }
+            if (capturedContentId != currentContentId || currentStream?.url != capturedUrl) return@launch
+            val tracks = ExternalSubtitleTrack.mergeUnique(directSubs, hlsTracks)
+            externalSubTracks = tracks
+            val prefs = app.prefs.currentTrackPrefs()
+            if (!prefs.subtitlesOff && tracks.isNotEmpty()) {
+                val pref = prefs.preferredSubtitle
+                val chosen = pref?.let { p ->
+                    tracks.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, p) }
+                } ?: tracks.firstOrNull { it.isDefault }
+                    ?: tracks.firstOrNull { TrackLogic.matchesLanguage(it.lang, it.label, "en") }
+                if (chosen != null) {
+                    loadExternalSubtitleTrack(chosen, savePreference = false)
+                }
+            }
+        }
+    }
+
+    private fun maybeEnrichSkipTimes(durMs: Long) {
+        val stream = currentStream ?: return
+        if (ott != Ott.ANIME || durMs <= 0L) return
+        if (skipEnrichedForContentId == currentContentId) return
+        skipEnrichedForContentId = currentContentId
+        val capturedContentId = currentContentId
+        skipEnrichmentJob?.cancel()
+        skipEnrichmentJob = lifecycleScope.launch {
+            val enriched = runCatching {
+                app.api.skipTimes(ott, capturedContentId, stream, durMs)
+            }.getOrNull() ?: return@launch
+            if (currentContentId != capturedContentId) return@launch
+            val prefs = app.prefs.currentTrackPrefs()
+            segmentSkipper.update(enriched, prefs.introSkipMode, prefs.outroSkipMode)
+        }
+    }
+
+    private fun skipActiveSegment() {
+        val kind = activeSkipSegment
+        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
+        val current = player.currentPosition.coerceAtLeast(0L)
+        val target = segmentSkipper.skip(current, dur) ?: return
+        awaitingInitialSeek = false
+        pendingSeekMs = target
+        player.seekTo(target)
+        positionMs = target
+        recordKnownPosition(target)
+        activeSkipSegment = null
+        if (kind != null) {
+            hudBanner = if (kind == SkipSegmentKind.INTRO) "Skipped Intro" else "Skipped Outro"
+        }
+    }
+
+    private fun dismissActiveSkipSegment() {
+        val kind = activeSkipSegment ?: return
+        segmentSkipper.dismiss(kind)
+        activeSkipSegment = null
+    }
+
+    private fun switchAnimeAudio(targetAudio: String) {
+        if (ott != Ott.ANIME) return
+        val normalizedTarget = AnimeCanonicalId.normalizeAudio(targetAudio)
+        val currentAudio = AnimeCanonicalId.audioOf(currentContentId)
+        if (currentAudio == normalizedTarget && errorMessage == null) return
+        val resumePos = bestKnownPositionMs()
+        persistProgressNow(force = true)
+        player.stop()
+        player.clearMediaItems()
+        val nextContentId = AnimeCanonicalId.withAudio(currentContentId, normalizedTarget)
+        currentContentId = nextContentId
+        if (seasonId.isNotBlank()) {
+            seasonId = AnimeCanonicalId.withAudio(seasonId, normalizedTarget)
+        }
+        queue = AnimeEpisodeUxLogic.remapEpisodesToAudio(queue, normalizedTarget)
+        animeAudioSwitchTracker.onUserRequestedAudioSwitch(nextContentId, normalizedTarget)
+        resetKnownPosition(currentContentId, resumePos)
+        syncIntentExtras(resumePos)
+        hudBanner = "Switching to ${AnimeEpisodeUxLogic.audioLabel(normalizedTarget)}…"
+        loadCurrentStream(resumePos)
+        ensureQueueLoaded()
+    }
+
+    private fun tryRecoverAnimeStream(): Boolean {
+        val failedProvider = currentStream?.provider?.trim().orEmpty()
+        if (failedProvider.isNotEmpty() && failedProvider !in animeFailedProviders) {
+            animeFailedProviders.add(failedProvider)
+        }
+        if (animeRecoveryInFlight || animeFailedProviders.size >= 5) return false
+        animeRecoveryInFlight = true
+        val capturedContentId = currentContentId
+        val resumeAt = bestKnownPositionMs()
+        streamLoadJob?.cancel()
+        skipEnrichmentJob?.cancel()
+        errorMessage = null
+        isSessionExpiredError = false
+        isBuffering = true
+        hasPreparedCurrentStream = false
+        pendingSeekMs = resumeAt
+        awaitingInitialSeek = resumeAt > 5_000L
+        initialSeekRetried = false
+        initialSeekWaitTicks = 0
+        activeSkipSegment = null
+        player.stop()
+        player.clearMediaItems()
+        hudBanner = "Switching anime source…"
+
+        val excluded = animeFailedProviders.toList()
+        streamLoadJob = lifecycleScope.launch {
+            runCatching { app.api.recoverStream(Ott.ANIME, capturedContentId, excluded) }
+                .onSuccess { fallbackStream ->
+                    animeRecoveryInFlight = false
+                    if (capturedContentId == currentContentId) {
+                        applyResolvedStream(capturedContentId, fallbackStream)
+                    }
+                }
+                .onFailure { err ->
+                    animeRecoveryInFlight = false
+                    if (capturedContentId == currentContentId) {
+                        animeAudioSwitchTracker.onPlaybackFailed(capturedContentId)
+                        isBuffering = false
+                        isSessionExpiredError = false
+                        errorMessage = err.message ?: "No working anime sources available for this episode."
+                    }
+                }
+        }
+        return true
     }
 
     private fun loadExternalSubtitleTrack(track: ExternalSubtitleTrack?, savePreference: Boolean) {
@@ -829,8 +1029,9 @@ class PlayerActivity : ComponentActivity() {
             } else {
                 subtitleFetcher.fetchCues(
                     track = track,
-                    referer = currentStreamReferer.ifEmpty { cfg.streamReferer },
-                    userAgent = cfg.userAgent,
+                    referer = currentStreamReferer.ifEmpty { if (ott == Ott.ANIME) "" else cfg.streamReferer },
+                    userAgent = currentStreamUserAgent.ifBlank { cfg.userAgent },
+                    headers = currentStreamHeaders,
                 )
             }
             if (capturedContentId == currentContentId && selectedSubTrack?.id == capturedTrackId) {
@@ -954,6 +1155,17 @@ class PlayerActivity : ComponentActivity() {
                         emptyList()
                     }
 
+                    // Intro / outro skip evaluation (only when not actively scrubbing)
+                    if (segmentSkipper.hasRanges() && dur > 0L && !isUserScrubbing) {
+                        val prompt = segmentSkipper.activePrompt(rawPos, dur)
+                        activeSkipSegment = prompt
+                        if (prompt != null && player.isPlaying && segmentSkipper.shouldAutoSkip(prompt)) {
+                            skipActiveSegment()
+                        }
+                    } else if (activeSkipSegment != null) {
+                        activeSkipSegment = null
+                    }
+
                     // Guard against NetMirror's understated #EXTINF duration causing 60s Media3 hang.
                     if (player.isPlaying && dur > 0L && rawPos >= dur) {
                         player.playWhenReady = false
@@ -1001,6 +1213,7 @@ class PlayerActivity : ComponentActivity() {
         val clamped = targetMs.coerceIn(0L, maxDur.takeIf { it > 0L } ?: Long.MAX_VALUE)
         awaitingInitialSeek = false
         pendingSeekMs = clamped
+        segmentSkipper.manualSeek(clamped)
         player.seekTo(clamped)
         positionMs = clamped
         recordKnownPosition(clamped)
@@ -1326,7 +1539,12 @@ class PlayerActivity : ComponentActivity() {
             val params = PictureInPictureParams.Builder()
                 .setAspectRatio(Rational(16, 9))
                 .build()
-            enterPictureInPictureMode(params)
+            if (isFinishing || isDestroyed || isInPictureInPictureMode) return
+            try {
+                enterPictureInPictureMode(params)
+            } catch (error: IllegalStateException) {
+                Log.w("MirrorPlayer", "Picture-in-picture unavailable")
+            }
         }
     }
 
@@ -1337,8 +1555,15 @@ class PlayerActivity : ComponentActivity() {
                 errorMessage = null
                 isSessionExpiredError = false
                 tokenRetryCount = 0
+                if (ott == Ott.ANIME) {
+                    animeAudioSwitchTracker.onPlaybackReady(currentContentId, animePrefs)
+                }
                 val currentPos = player.currentPosition.coerceAtLeast(0L)
                 val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
+                if (dur > 0L) {
+                    durationMs = dur
+                    maybeEnrichSkipTimes(dur)
+                }
                 if (awaitingInitialSeek && pendingSeekMs > 5_000L && currentPos < 2_000L && (dur <= 0L || dur > 5_000L)) {
                     if (!initialSeekRetried) {
                         initialSeekRetried = true
@@ -1380,6 +1605,14 @@ class PlayerActivity : ComponentActivity() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (ott == Ott.ANIME) {
+                if (tryRecoverAnimeStream()) return
+                animeAudioSwitchTracker.onPlaybackFailed(currentContentId)
+                isBuffering = false
+                isSessionExpiredError = false
+                errorMessage = error.message ?: "Anime playback error (${error.errorCodeName})"
+                return
+            }
             var httpCode = 0
             var cause: Throwable? = error
             while (cause != null) {
@@ -1418,6 +1651,7 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    @kotlin.OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun PlayerScreenContent() {
         val trackPrefs by app.prefs.trackPrefs.collectAsState()
@@ -1858,6 +2092,26 @@ class PlayerActivity : ComponentActivity() {
                                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                                             )
                                         }
+                                        if (ott == Ott.ANIME) {
+                                            val audioBadge = AnimeCanonicalId.audioOf(currentContentId)?.uppercase()
+                                            if (audioBadge != null) {
+                                                Text(
+                                                    text = audioBadge,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        color = MirrorColors.Accent,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    ),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(MirrorColors.AccentMuted)
+                                                        .clickable {
+                                                            tracksInitialTab = 0
+                                                            openPanel = SidePanel.TRACKS
+                                                        }
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
                                         if (tracksState.activeVideoHeight > 0) {
                                             Text(
                                                 text = TrackLogic.formatQualityLabel(tracksState.activeVideoHeight),
@@ -2149,6 +2403,61 @@ class PlayerActivity : ComponentActivity() {
                 }
             }
 
+            // Floating Skip Intro / Skip Outro pill (lifts smoothly above controls when visible)
+            val skipBottomPadding by animateDpAsState(
+                targetValue = if (controlsVisible && !locked && openPanel == SidePanel.NONE) 118.dp else 28.dp,
+                animationSpec = tween(220),
+                label = "skipPillLift",
+            )
+            val skipKind = activeSkipSegment
+            AnimatedVisibility(
+                visible = skipKind != null && !isInPip && !locked && errorMessage == null && openPanel == SidePanel.NONE && countdownSeconds <= 0,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(160)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
+                    .padding(end = 22.dp, bottom = skipBottomPadding),
+            ) {
+                if (skipKind != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xEB131317))
+                            .border(1.dp, MirrorColors.ActionPrimaryBg.copy(alpha = 0.8f), RoundedCornerShape(10.dp))
+                            .clickable { skipActiveSegment() }
+                            .padding(start = 14.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = null,
+                            tint = MirrorColors.Accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = skipKind.label,
+                            style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.TextPrimary),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable { dismissActiveSkipSegment() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Dismiss ${skipKind.label}",
+                                tint = MirrorColors.TextSecondary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             // Auto-Next 10s countdown card
             val nextEp = nextEpisode()
             AnimatedVisibility(
@@ -2262,6 +2571,12 @@ class PlayerActivity : ComponentActivity() {
                             initialTab = tracksInitialTab,
                             isOffline = isPlayingOffline,
                             isBuffering = isBuffering,
+                            animeAudioCode = if (ott == Ott.ANIME) AnimeCanonicalId.audioOf(currentContentId) else null,
+                            animeProviderLabel = currentProviderLabel,
+                            onSwitchAnimeAudio = { code ->
+                                openPanel = SidePanel.NONE
+                                switchAnimeAudio(code)
+                            },
                             onSelectAudio = { selectAudioTrack(it) },
                             onSelectSubtitle = { loadExternalSubtitleTrack(it, savePreference = true) },
                             onAdjustSubtitleOffset = { delta -> subtitleOffsetMs = (subtitleOffsetMs + delta).coerceIn(-10_000L, 10_000L) },
@@ -2299,6 +2614,8 @@ class PlayerActivity : ComponentActivity() {
 
             // Error Recovery Overlay
             if (errorMessage != null && !isInPip) {
+                val activeAnimeAudio = if (ott == Ott.ANIME) AnimeCanonicalId.audioOf(currentContentId) else null
+                val altAnimeAudio = activeAnimeAudio?.let { AnimeEpisodeUxLogic.alternateAudio(it) }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -2308,14 +2625,29 @@ class PlayerActivity : ComponentActivity() {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(32.dp),
+                        modifier = Modifier
+                            .widthIn(max = 460.dp)
+                            .padding(32.dp),
                     ) {
                         Text(
                             if (isSessionExpiredError) "Session Expired" else "Playback Interrupted",
                             style = MaterialTheme.typography.titleLarge,
                         )
-                        Text(errorMessage.orEmpty(), style = MaterialTheme.typography.bodyMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (activeAnimeAudio != null) {
+                            Text(
+                                text = "Edition · ${AnimeEpisodeUxLogic.audioLabel(activeAnimeAudio)}",
+                                style = MaterialTheme.typography.labelMedium.copy(color = MirrorColors.Accent),
+                            )
+                        }
+                        Text(
+                            text = errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             OutlinedButton(onClick = { finish() }) {
                                 Text("Close", color = MirrorColors.TextPrimary)
                             }
@@ -2332,9 +2664,27 @@ class PlayerActivity : ComponentActivity() {
                                 ) {
                                     Text("Verify & Resume", color = MirrorColors.ActionPrimaryFg)
                                 }
+                            } else if (altAnimeAudio != null) {
+                                OutlinedButton(onClick = { loadCurrentStream(bestKnownPositionMs()) }) {
+                                    Text("Retry", color = MirrorColors.TextPrimary)
+                                }
+                                Button(
+                                    onClick = { switchAnimeAudio(altAnimeAudio) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MirrorColors.ActionPrimaryBg,
+                                        contentColor = MirrorColors.ActionPrimaryFg,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = AnimeEpisodeUxLogic.switchToAudioActionLabel(altAnimeAudio),
+                                        color = MirrorColors.ActionPrimaryFg,
+                                    )
+                                }
                             } else {
-                                OutlinedButton(onClick = { openOtpPrompt() }) {
-                                    Text("Verify Session", color = MirrorColors.Accent)
+                                if (ott.requiresToken) {
+                                    OutlinedButton(onClick = { openOtpPrompt() }) {
+                                        Text("Verify Session", color = MirrorColors.Accent)
+                                    }
                                 }
                                 Button(
                                     onClick = { loadCurrentStream(bestKnownPositionMs()) },
@@ -2645,6 +2995,9 @@ class PlayerActivity : ComponentActivity() {
         initialTab: Int,
         isOffline: Boolean,
         isBuffering: Boolean,
+        animeAudioCode: String? = null,
+        animeProviderLabel: String = "",
+        onSwitchAnimeAudio: (String) -> Unit = {},
         onSelectAudio: (TrackOption) -> Unit,
         onSelectSubtitle: (ExternalSubtitleTrack?) -> Unit,
         onAdjustSubtitleOffset: (Long) -> Unit,
@@ -2715,7 +3068,34 @@ class PlayerActivity : ComponentActivity() {
             ) {
                 when (tab) {
                     0 -> {
-                        if (state.audio.isEmpty()) {
+                        if (animeAudioCode != null) {
+                            item {
+                                Text("ANIME EDITION", style = MaterialTheme.typography.labelSmall)
+                                Spacer(Modifier.height(6.dp))
+                                SidePanelOptionRow("Subtitled", animeAudioCode == "sub") {
+                                    onSwitchAnimeAudio("sub")
+                                }
+                                SidePanelOptionRow("English dub", animeAudioCode == "dub") {
+                                    onSwitchAnimeAudio("dub")
+                                }
+                                if (animeProviderLabel.isNotBlank()) {
+                                    Text(
+                                        text = "Source · $animeProviderLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MirrorColors.TextTertiary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                                if (state.audio.isNotEmpty()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    HorizontalDivider(color = MirrorColors.Hairline)
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("STREAM AUDIO TRACKS", style = MaterialTheme.typography.labelSmall)
+                                    Spacer(Modifier.height(4.dp))
+                                }
+                            }
+                        }
+                        if (state.audio.isEmpty() && animeAudioCode == null) {
                             item {
                                 Text(
                                     "Default audio track",

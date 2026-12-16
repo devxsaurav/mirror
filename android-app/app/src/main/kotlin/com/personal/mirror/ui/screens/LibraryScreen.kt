@@ -1,5 +1,6 @@
 package com.personal.mirror.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,18 +28,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkRemove
-import androidx.compose.material.icons.rounded.Cast
-import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,8 +61,9 @@ import coil.compose.AsyncImage
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.local.BookmarkEntry
 import com.personal.mirror.data.local.WatchHistoryEntry
+import com.personal.mirror.data.mal.MalImportedEntry
+import com.personal.mirror.data.mal.MalWatchStatus
 import com.personal.mirror.player.TrackLogic
-import com.personal.mirror.ui.components.OttDotBadge
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
@@ -72,15 +78,32 @@ fun LibraryScreen(
     onResumeHistory: (WatchHistoryEntry) -> Unit,
     onRemoveHistory: (WatchHistoryEntry) -> Unit,
     onClearHistory: () -> Unit,
-    onOpenSettings: () -> Unit = {},
-    hasUpdateBadge: Boolean = false,
-    isTvConnected: Boolean = false,
-    onOpenCast: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
     onBrowseHome: () -> Unit = {},
     contentPadding: PaddingValues,
+    malImported: List<MalImportedEntry> = emptyList(),
+    onOpenMalImport: () -> Unit = {},
+    onRemoveMalImported: (MalImportedEntry) -> Unit = {},
+    onClearMalImported: () -> Unit = {},
+    selectedTabOverride: Int? = null,
+    onConsumeTabOverride: () -> Unit = {},
 ) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Bookmarks, 1 = History
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Bookmarks, 1 = History, 2 = MAL Imported
+    var malStatusFilter by rememberSaveable { mutableIntStateOf(0) } // 0 = All, 1 = Watching, 2 = Completed
     var confirmClearHistory by remember { mutableStateOf(false) }
+    var confirmClearMalImported by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedTabOverride, malImported.isNotEmpty()) {
+        if (selectedTabOverride != null) {
+            selectedTab = if (selectedTabOverride == 2 && malImported.isEmpty()) 0 else selectedTabOverride.coerceIn(0, 2)
+            onConsumeTabOverride()
+        } else if (selectedTab == 2 && malImported.isEmpty()) {
+            selectedTab = 0
+        }
+    }
+
+    val showClearAction = (selectedTab == 1 && history.isNotEmpty()) ||
+        (selectedTab == 2 && malImported.isNotEmpty())
 
     Column(
         modifier = Modifier
@@ -109,57 +132,75 @@ fun LibraryScreen(
                         TextButton(onClick = { confirmClearHistory = true }) {
                             Text("Clear All", color = MirrorColors.TextSecondary)
                         }
+                    } else if (selectedTab == 2 && malImported.isNotEmpty()) {
+                        TextButton(onClick = { confirmClearMalImported = true }) {
+                            Text("Clear All", color = MirrorColors.TextSecondary)
+                        }
                     }
-                    IconButton(
-                        onClick = onOpenCast,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(if (isTvConnected) MirrorColors.AccentMuted else MirrorColors.Surface1)
-                            .border(
-                                0.75.dp,
-                                if (isTvConnected) MirrorColors.Accent else MirrorColors.Hairline,
-                                CircleShape,
-                            ),
-                    ) {
-                        Icon(
-                            imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-                            contentDescription = if (isTvConnected) "Mirror TV connected" else "Connect to Mirror TV",
-                            tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Box {
+                    if (showClearAction) {
                         IconButton(
-                            onClick = onOpenSettings,
+                            onClick = onOpenMalImport,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .background(MirrorColors.Surface1)
                                 .border(0.75.dp, MirrorColors.Hairline, CircleShape),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = if (hasUpdateBadge) "Settings — update available" else "Settings",
+                                imageVector = Icons.Rounded.UploadFile,
+                                contentDescription = "Import MyAnimeList export",
                                 tint = MirrorColors.TextPrimary,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
-                        if (hasUpdateBadge) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(2.dp)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(MirrorColors.Accent),
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 44.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(MirrorColors.Surface1)
+                                .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(22.dp))
+                                .clickable(role = Role.Button, onClick = onOpenMalImport)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.UploadFile,
+                                contentDescription = null,
+                                tint = MirrorColors.Accent,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Text(
+                                text = "Import MAL",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    color = MirrorColors.TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
+                    }
+                    IconButton(
+                        onClick = onOpenSearch,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(MirrorColors.Surface1)
+                            .border(0.75.dp, MirrorColors.Hairline, CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search catalog",
+                            tint = MirrorColors.TextPrimary,
+                            modifier = Modifier.size(21.dp),
+                        )
                     }
                 }
             }
 
-            // Segmented control: Bookmarks / History
+            // Segmented control: Bookmarks / History (/ MAL when imported entries exist)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -167,6 +208,7 @@ fun LibraryScreen(
                     .background(MirrorColors.Surface1)
                     .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(11.dp))
                     .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 SegmentButton(
                     label = "Bookmarks (${bookmarks.size})",
@@ -180,17 +222,52 @@ fun LibraryScreen(
                     onClick = { selectedTab = 1 },
                     modifier = Modifier.weight(1f),
                 )
+                if (malImported.isNotEmpty()) {
+                    SegmentButton(
+                        label = "MAL (${malImported.size})",
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
 
         if (selectedTab == 0) {
             if (bookmarks.isEmpty()) {
-                StateMessageBlock(
-                    title = "No bookmarks yet",
-                    subtitle = "Save movies and series from Home, Search, or any title page to build your list.",
-                    actionLabel = "Browse Home",
-                    onAction = onBrowseHome,
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    StateMessageBlock(
+                        title = "No bookmarks yet",
+                        subtitle = "Save movies and series from Home, Search, or any title page, or import your MyAnimeList export.",
+                        actionLabel = "Browse Home",
+                        onAction = onBrowseHome,
+                    )
+                    OutlinedButton(
+                        onClick = onOpenMalImport,
+                        shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                        border = BorderStroke(0.75.dp, MirrorColors.Hairline),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = MirrorColors.Surface1,
+                            contentColor = MirrorColors.TextPrimary,
+                        ),
+                        modifier = Modifier.height(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.UploadFile,
+                            contentDescription = null,
+                            tint = MirrorColors.Accent,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Import from MyAnimeList",
+                            style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.TextPrimary),
+                        )
+                    }
+                }
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
@@ -216,7 +293,7 @@ fun LibraryScreen(
                     }
                 }
             }
-        } else {
+        } else if (selectedTab == 1) {
             if (history.isEmpty()) {
                 StateMessageBlock(
                     title = "Nothing watched yet",
@@ -245,6 +322,86 @@ fun LibraryScreen(
                             onOpenDetail = { onOpenTitle(entry.ott, entry.titleId) },
                             onRemove = { onRemoveHistory(entry) },
                         )
+                    }
+                }
+            }
+        } else {
+            val watchingCount = remember(malImported) {
+                malImported.count { it.status == MalWatchStatus.WATCHING }
+            }
+            val completedCount = remember(malImported) {
+                malImported.count { it.status == MalWatchStatus.COMPLETED }
+            }
+            val filteredImported = remember(malImported, malStatusFilter) {
+                when (malStatusFilter) {
+                    1 -> malImported.filter { it.status == MalWatchStatus.WATCHING }
+                    2 -> malImported.filter { it.status == MalWatchStatus.COMPLETED }
+                    else -> malImported
+                }
+            }
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MirrorDimens.ScreenHorizontal)
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MalFilterChip(
+                        label = "All (${malImported.size})",
+                        selected = malStatusFilter == 0,
+                        onClick = { malStatusFilter = 0 },
+                    )
+                    MalFilterChip(
+                        label = "Watching ($watchingCount)",
+                        selected = malStatusFilter == 1,
+                        onClick = { malStatusFilter = 1 },
+                    )
+                    MalFilterChip(
+                        label = "Completed ($completedCount)",
+                        selected = malStatusFilter == 2,
+                        onClick = { malStatusFilter = 2 },
+                    )
+                }
+
+                Text(
+                    text = "Imported from MyAnimeList · Local Watch History is unchanged",
+                    style = MaterialTheme.typography.labelSmall.copy(color = MirrorColors.TextTertiary),
+                    modifier = Modifier
+                        .padding(horizontal = MirrorDimens.ScreenHorizontal)
+                        .padding(bottom = 8.dp),
+                )
+
+                if (filteredImported.isEmpty()) {
+                    StateMessageBlock(
+                        title = "No titles in this filter",
+                        subtitle = "Switch filters or import another MyAnimeList export.",
+                        actionLabel = "Show All",
+                        onAction = { malStatusFilter = 0 },
+                    )
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(
+                            start = MirrorDimens.ScreenHorizontal,
+                            end = MirrorDimens.ScreenHorizontal,
+                            top = 4.dp,
+                            bottom = contentPadding.calculateBottomPadding() + 24.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(
+                            items = filteredImported,
+                            key = { "mal:${it.anilistId}" },
+                        ) { entry ->
+                            MalImportedRowCard(
+                                entry = entry,
+                                onOpenDetail = { onOpenTitle(Ott.ANIME, entry.anilistId) },
+                                onRemove = { onRemoveMalImported(entry) },
+                            )
+                        }
                     }
                 }
             }
@@ -279,6 +436,35 @@ fun LibraryScreen(
             },
         )
     }
+
+    if (confirmClearMalImported) {
+        AlertDialog(
+            onDismissRequest = { confirmClearMalImported = false },
+            containerColor = MirrorColors.Surface1,
+            title = { Text("Clear imported MAL list?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    "This removes imported Watching and Completed anime entries. Your Bookmarks and local Watch History stay untouched.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearMalImported = false
+                        onClearMalImported()
+                    },
+                ) {
+                    Text("Clear All", color = MirrorColors.Danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearMalImported = false }) {
+                    Text("Cancel", color = MirrorColors.TextSecondary)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -290,10 +476,11 @@ private fun SegmentButton(
 ) {
     Box(
         modifier = modifier
+            .defaultMinSize(minHeight = 38.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(if (selected) MirrorColors.Surface3 else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(vertical = 9.dp),
+            .clickable(role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -302,7 +489,145 @@ private fun SegmentButton(
                 color = if (selected) MirrorColors.TextPrimary else MirrorColors.TextSecondary,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             ),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun MalFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 36.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (selected) MirrorColors.Surface3 else MirrorColors.Surface1)
+            .border(
+                width = 0.75.dp,
+                color = if (selected) MirrorColors.Accent.copy(alpha = 0.6f) else MirrorColors.Hairline,
+                shape = RoundedCornerShape(18.dp),
+            )
+            .clickable(role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
+                color = if (selected) MirrorColors.TextPrimary else MirrorColors.TextSecondary,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun MalImportedRowCard(
+    entry: MalImportedEntry,
+    onOpenDetail: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val isWatching = entry.status == MalWatchStatus.WATCHING
+    val badgeBg = if (isWatching) MirrorColors.AccentMuted else MirrorColors.Success.copy(alpha = 0.16f)
+    val badgeFg = if (isWatching) MirrorColors.Accent else MirrorColors.Success
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MirrorColors.Surface1)
+            .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpenDetail)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(52.dp)
+                .height(74.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(MirrorColors.Surface2),
+        ) {
+            AsyncImage(
+                model = entry.poster.ifEmpty { entry.backdrop },
+                contentDescription = entry.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = entry.status.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = badgeFg,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                }
+                Text(
+                    text = entry.episodeProgressLabel(),
+                    style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
+                        color = MirrorColors.TextPrimary,
+                    ),
+                    maxLines = 1,
+                )
+            }
+
+            Text(
+                text = entry.title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            val meta = buildList {
+                if (entry.year.isNotEmpty()) add(entry.year)
+                if (entry.malScore > 0) add("MAL ${entry.malScore}/10")
+            }.joinToString(" · ")
+            if (meta.isNotEmpty()) {
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
+                        color = MirrorColors.TextTertiary,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+
+        IconButton(
+            onClick = onRemove,
+            modifier = Modifier.size(44.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = "Remove ${entry.title} from imported MAL list",
+                tint = MirrorColors.TextTertiary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -331,13 +656,6 @@ private fun BookmarkCard(
                 contentDescription = entry.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-            )
-            OttDotBadge(
-                ott = entry.ott,
-                compact = true,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp),
             )
             Box(
                 modifier = Modifier
@@ -453,23 +771,17 @@ private fun HistoryRowCard(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                OttDotBadge(ott = entry.ott, compact = true)
-                if (completed) {
-                    val statusLabel = if (entry.isSeries && entry.nextEpisodeNum > 0) {
-                        val sTag = if (entry.nextSeasonNum > 0) "S${entry.nextSeasonNum} · " else ""
-                        "Up next · ${sTag}E${entry.nextEpisodeNum}"
-                    } else {
-                        "Watched"
-                    }
-                    Text(
-                        text = statusLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(color = MirrorColors.Accent),
-                    )
+            if (completed) {
+                val statusLabel = if (entry.isSeries && entry.nextEpisodeNum > 0) {
+                    val sTag = if (entry.nextSeasonNum > 0) "S${entry.nextSeasonNum} · " else ""
+                    "Up next · ${sTag}E${entry.nextEpisodeNum}"
+                } else {
+                    "Watched"
                 }
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(color = MirrorColors.Accent),
+                )
             }
             Text(
                 text = entry.title,

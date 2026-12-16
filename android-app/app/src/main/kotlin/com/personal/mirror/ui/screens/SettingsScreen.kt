@@ -111,6 +111,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.annotation.ExperimentalCoilApi
@@ -123,10 +124,12 @@ import com.personal.mirror.data.download.DownloadPrefs
 import com.personal.mirror.data.download.StorageStats
 import com.personal.mirror.data.update.UpdateInfo
 import com.personal.mirror.data.update.UpdateState
+import com.personal.mirror.player.SkipMode
 import com.personal.mirror.player.SubtitleSize
 import com.personal.mirror.player.SubtitleStyle
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.player.TrackPrefs
+import com.personal.mirror.ui.components.DiscordMarkIcon
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
@@ -184,6 +187,10 @@ fun SettingsScreen(
     onClearSearchHistory: () -> Unit,
     onClearCatalogCache: () -> Unit,
     onBack: () -> Unit,
+    showRootBackButton: Boolean = true,
+    contentBottomPadding: Dp = 0.dp,
+    discordInviteAvailable: Boolean = true,
+    onOpenDiscord: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -239,15 +246,22 @@ fun SettingsScreen(
         }
     }
 
-    BackHandler(onBack = ::navigateBack)
+    BackHandler(enabled = showRootBackButton || currentRoute != SettingsRoute.HUB, onBack = ::navigateBack)
 
     Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = contentBottomPadding),
         containerColor = MirrorColors.Canvas,
         topBar = {
             SettingsTopBar(
                 route = currentRoute,
+                showRootBackButton = showRootBackButton,
                 isCustomEndpoint = isCustomEndpoint,
                 isEndpointDirty = endpointDirty,
+                isTvConnected = activeTv != null && isTvReachable,
+                activeTvName = activeTv?.name,
+                onOpenCast = onOpenCast,
                 onBack = ::navigateBack,
             )
         },
@@ -255,7 +269,7 @@ fun SettingsScreen(
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
-                    .navigationBarsPadding()
+                    .then(if (contentBottomPadding == 0.dp) Modifier.navigationBarsPadding() else Modifier)
                     .imePadding()
                     .padding(horizontal = MirrorDimens.ScreenHorizontal, vertical = 12.dp),
             ) { data ->
@@ -314,6 +328,8 @@ fun SettingsScreen(
                     onDownloadUpdate = onDownloadUpdate,
                     onInstallUpdate = onInstallUpdate,
                     onOpenReleaseUrl = onOpenReleaseUrl,
+                    discordInviteAvailable = discordInviteAvailable,
+                    onOpenDiscord = onOpenDiscord,
                 )
 
                 SettingsRoute.PLAYBACK -> PlaybackSettingsContent(
@@ -325,6 +341,8 @@ fun SettingsScreen(
                                 maxHeight = 0,
                                 playbackSpeed = 1.0f,
                                 autoNext = true,
+                                introSkipMode = SkipMode.MANUAL,
+                                outroSkipMode = SkipMode.MANUAL,
                             )
                         }
                         showToastMessage("Playback defaults restored")
@@ -420,6 +438,8 @@ fun SettingsScreen(
                     onDownloadUpdate = onDownloadUpdate,
                     onInstallUpdate = onInstallUpdate,
                     onOpenReleaseUrl = onOpenReleaseUrl,
+                    discordInviteAvailable = discordInviteAvailable,
+                    onOpenDiscord = onOpenDiscord,
                 )
             }
         }
@@ -526,10 +546,15 @@ fun SettingsScreen(
 @Composable
 private fun SettingsTopBar(
     route: SettingsRoute,
+    showRootBackButton: Boolean,
     isCustomEndpoint: Boolean,
     isEndpointDirty: Boolean,
+    isTvConnected: Boolean,
+    activeTvName: String?,
+    onOpenCast: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val showBack = route != SettingsRoute.HUB || showRootBackButton
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -540,7 +565,7 @@ private fun SettingsTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(60.dp)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = if (showBack) 6.dp else MirrorDimens.ScreenHorizontal),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -548,21 +573,27 @@ private fun SettingsTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f),
             ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = if (route == SettingsRoute.HUB) "Close settings" else "Back to settings",
-                        tint = MirrorColors.TextPrimary,
-                        modifier = Modifier.size(22.dp),
-                    )
+                if (showBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = if (route == SettingsRoute.HUB) "Close settings" else "Back to settings",
+                            tint = MirrorColors.TextPrimary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
                 }
-                Spacer(Modifier.width(4.dp))
                 Text(
                     text = route.title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = if (route == SettingsRoute.HUB && !showBack) {
+                        MaterialTheme.typography.headlineMedium
+                    } else {
+                        MaterialTheme.typography.titleLarge
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() },
@@ -570,20 +601,50 @@ private fun SettingsTopBar(
             }
 
             if (route == SettingsRoute.HUB) {
-                Box(
-                    modifier = Modifier
-                        .padding(end = 10.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MirrorColors.Surface1)
-                        .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(end = if (showBack) 10.dp else 0.dp),
                 ) {
-                    Text(
-                        text = "v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
-                            color = MirrorColors.TextSecondary,
-                        ),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MirrorColors.Surface1)
+                            .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
+                                color = MirrorColors.TextSecondary,
+                            ),
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenCast,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(if (isTvConnected) MirrorColors.AccentMuted else MirrorColors.Surface1)
+                            .border(
+                                0.75.dp,
+                                if (isTvConnected) MirrorColors.Accent else MirrorColors.Hairline,
+                                CircleShape,
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                            contentDescription = if (isTvConnected && !activeTvName.isNullOrBlank()) {
+                                "Mirror TV connected: $activeTvName"
+                            } else if (isTvConnected) {
+                                "Mirror TV connected"
+                            } else {
+                                "Connect to Mirror TV"
+                            },
+                            tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             } else if (route == SettingsRoute.NETWORK && (isEndpointDirty || isCustomEndpoint)) {
                 Box(
@@ -633,6 +694,8 @@ private fun SettingsHubContent(
     onDownloadUpdate: (UpdateInfo) -> Unit,
     onInstallUpdate: (File) -> Unit,
     onOpenReleaseUrl: (String) -> Unit,
+    discordInviteAvailable: Boolean,
+    onOpenDiscord: () -> Unit,
 ) {
     val isCustomEndpoint = remember(apiConfig) { SettingsCatalog.isCustomApiConfig(apiConfig) }
     val hasActionableUpdate = updateState is UpdateState.Available ||
@@ -673,6 +736,15 @@ private fun SettingsHubContent(
             )
         }
 
+        // P0: Quick-access Mirror TV & Cast Card (relocated accessibly above the fold)
+        item(key = "hub_cast_card") {
+            MirrorTvCastCard(
+                activeTv = activeTv,
+                isTvReachable = isTvReachable,
+                onOpenCast = onOpenCast,
+            )
+        }
+
         // Group 1: Playback & Media
         item(key = "hub_group_media") {
             SettingsSectionGroup(label = "PLAYBACK & MEDIA") {
@@ -699,23 +771,9 @@ private fun SettingsHubContent(
             }
         }
 
-        // Group 2: Devices & Network
+        // Group 2: Network
         item(key = "hub_group_network") {
-            val tvSummary = when {
-                activeTv != null && isTvReachable -> "${activeTv.name} · Connected"
-                activeTv != null -> "${activeTv.name} · Saved"
-                else -> "Pair or cast to Android TV"
-            }
-            SettingsSectionGroup(label = "DEVICES & NETWORK") {
-                SettingsNavRow(
-                    icon = if (activeTv != null && isTvReachable) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-                    iconTint = if (activeTv != null && isTvReachable) MirrorColors.Accent else MirrorColors.TextPrimary,
-                    title = "Mirror TV & Cast",
-                    summary = tvSummary,
-                    statusDotColor = if (activeTv != null && isTvReachable) MirrorColors.Success else null,
-                    onClick = onOpenCast,
-                )
-                SettingsInsetDivider()
+            SettingsSectionGroup(label = "NETWORK") {
                 SettingsNavRow(
                     icon = Icons.Rounded.Tune,
                     title = "Server & Endpoint",
@@ -764,6 +822,18 @@ private fun SettingsHubContent(
                     },
                     onClick = { onOpenRoute(SettingsRoute.UPDATES) },
                 )
+                SettingsInsetDivider()
+                SettingsNavRow(
+                    icon = DiscordMarkIcon,
+                    iconTint = if (discordInviteAvailable) Color(0xFFA5AEFF) else MirrorColors.TextTertiary,
+                    title = "Mirror Discord",
+                    summary = if (discordInviteAvailable) {
+                        "Updates, recommendations, movie talks & bug reports"
+                    } else {
+                        "Invite link unavailable"
+                    },
+                    onClick = onOpenDiscord,
+                )
             }
         }
 
@@ -777,6 +847,94 @@ private fun SettingsHubContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MirrorTvCastCard(
+    activeTv: SavedTvDevice?,
+    isTvReachable: Boolean,
+    onOpenCast: () -> Unit,
+) {
+    val connected = activeTv != null && isTvReachable
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CardRadius))
+            .background(MirrorColors.Surface1)
+            .border(
+                width = 0.75.dp,
+                color = if (connected) MirrorColors.Accent.copy(alpha = 0.5f) else MirrorColors.Hairline,
+                shape = RoundedCornerShape(CardRadius),
+            )
+            .clickable(role = Role.Button, onClick = onOpenCast)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (connected) MirrorColors.AccentMuted else MirrorColors.Surface2)
+                .border(
+                    0.75.dp,
+                    if (connected) MirrorColors.Accent.copy(alpha = 0.45f) else MirrorColors.Hairline,
+                    RoundedCornerShape(10.dp),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (connected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                contentDescription = null,
+                tint = if (connected) MirrorColors.Accent else MirrorColors.TextPrimary,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = "Mirror TV & Cast",
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = when {
+                    connected -> "${activeTv!!.name} · Connected"
+                    activeTv != null -> "${activeTv.name} · Tap to reconnect"
+                    else -> "Pair or control Android TV"
+                },
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = if (connected) MirrorColors.Accent else MirrorColors.TextSecondary,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(100.dp))
+                .background(if (connected) MirrorColors.Success.copy(alpha = 0.14f) else MirrorColors.Surface2)
+                .border(
+                    0.75.dp,
+                    if (connected) MirrorColors.Success.copy(alpha = 0.35f) else MirrorColors.Hairline,
+                    RoundedCornerShape(100.dp),
+                )
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+            Text(
+                text = if (connected) "Remote" else if (activeTv != null) "Saved" else "Pair",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    color = if (connected) MirrorColors.Success else MirrorColors.TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                ),
             )
         }
     }
@@ -1123,7 +1281,9 @@ private fun PlaybackSettingsContent(
 ) {
     val isCustomized = trackPrefs.maxHeight != 0 ||
         trackPrefs.playbackSpeed != 1.0f ||
-        !trackPrefs.autoNext
+        !trackPrefs.autoNext ||
+        trackPrefs.introSkipMode != SkipMode.MANUAL ||
+        trackPrefs.outroSkipMode != SkipMode.MANUAL
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1202,6 +1362,9 @@ private fun PlaybackSettingsContent(
         }
 
         item(key = "playback_up_next") {
+            val skipOptions = remember {
+                SkipMode.entries.map { SettingsOption(it, it.label) }
+            }
             SettingsSectionGroup(label = "EPISODES") {
                 SettingsToggleRow(
                     title = "Auto-play next episode",
@@ -1211,6 +1374,37 @@ private fun PlaybackSettingsContent(
                         onUpdateTrackPrefs { it.copy(autoNext = enabled) }
                     },
                 )
+                SettingsInsetDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Intro & outro skip",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = when (trackPrefs.introSkipMode) {
+                                SkipMode.MANUAL -> "Shows a Skip button when anime intros or outros are detected"
+                                SkipMode.AUTO -> "Automatically skips detected intros and outros"
+                                SkipMode.OFF -> "Disables intro and outro skip prompts"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    SettingsSegmentedRow(
+                        options = skipOptions,
+                        selectedValue = trackPrefs.introSkipMode,
+                        onSelect = { mode ->
+                            onUpdateTrackPrefs {
+                                it.copy(introSkipMode = mode, outroSkipMode = mode)
+                            }
+                        },
+                    )
+                }
             }
         }
 
@@ -1827,6 +2021,8 @@ private fun UpdatesAboutSettingsContent(
     onDownloadUpdate: (UpdateInfo) -> Unit,
     onInstallUpdate: (File) -> Unit,
     onOpenReleaseUrl: (String) -> Unit,
+    discordInviteAvailable: Boolean,
+    onOpenDiscord: () -> Unit,
 ) {
     var notesExpanded by remember { mutableStateOf(false) }
 
@@ -2126,6 +2322,35 @@ private fun UpdatesAboutSettingsContent(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                             contentDescription = "Open GitHub repository",
+                            tint = MirrorColors.TextTertiary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                SettingsInsetDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 52.dp)
+                        .clickable(role = Role.Button, onClick = onOpenDiscord)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Discord community", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = if (discordInviteAvailable) "Join server" else "Unavailable",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                color = if (discordInviteAvailable) MirrorColors.TextSecondary else MirrorColors.TextTertiary,
+                            ),
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = "Open Discord community invitation",
                             tint = MirrorColors.TextTertiary,
                             modifier = Modifier.size(16.dp),
                         )

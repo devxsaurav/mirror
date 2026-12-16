@@ -63,7 +63,6 @@ import com.personal.mirror.data.download.LiveDownloadMetrics
 import com.personal.mirror.data.download.StorageStats
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.player.TrackLogic
-import com.personal.mirror.ui.components.OttDotBadge
 import com.personal.mirror.ui.components.SessionExpiredDownloadBanner
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.components.downloadStatusInlineSummary
@@ -464,13 +463,6 @@ private fun ActiveDownloadCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
-                OttDotBadge(
-                    ott = entry.ott,
-                    compact = true,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(4.dp),
-                )
             }
 
             Column(
@@ -651,13 +643,6 @@ private fun CompletedMovieCard(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            OttDotBadge(
-                ott = entry.ott,
-                compact = true,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(5.dp),
-            )
             if (frac > 0.01f) {
                 Box(
                     modifier = Modifier
@@ -767,13 +752,6 @@ private fun CompletedSeriesCard(
                     contentDescription = group.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
-                )
-                OttDotBadge(
-                    ott = group.ott,
-                    compact = true,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(4.dp),
                 )
             }
 

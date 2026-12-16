@@ -47,6 +47,14 @@ android {
                 "proguard-rules.pro"
             )
         }
+        create("beta") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".beta"
+            versionNameSuffix = "-beta"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release", "debug")
+            manifestPlaceholders["appLabel"] = "Mirror Beta"
+        }
     }
 
     buildFeatures {

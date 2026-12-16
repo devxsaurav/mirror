@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,7 +35,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
@@ -64,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -97,14 +98,7 @@ fun OttDotBadge(
             .border(0.5.dp, MirrorColors.Hairline, RoundedCornerShape(6.dp))
             .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(MirrorColors.ottDot(ott)),
-        )
         Text(
             text = if (compact) ott.shortLabel else ott.displayName,
             style = MaterialTheme.typography.labelSmall.copy(
@@ -123,7 +117,7 @@ fun PosterCard(
     isPortrait: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    ottBadge: Ott? = null,
+    @Suppress("UNUSED_PARAMETER") ottBadge: Ott? = null,
     titleBelow: String? = null,
 ) {
     val shape = RoundedCornerShape(MirrorDimens.PosterRadius)
@@ -146,15 +140,6 @@ fun PosterCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-            if (ottBadge != null) {
-                OttDotBadge(
-                    ott = ottBadge,
-                    compact = true,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp),
-                )
-            }
         }
         if (!titleBelow.isNullOrBlank()) {
             Spacer(Modifier.height(6.dp))
@@ -180,28 +165,34 @@ fun ContinueWatchingCard(
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
     isDownloaded: Boolean = false,
+    onRemove: () -> Unit = onLongPress,
 ) {
     val isUpNext = entry.isSeries && TrackLogic.isCompleted(entry.positionMs, entry.durationMs)
     val progress = if (isUpNext) 0f else TrackLogic.progressFraction(entry.positionMs, entry.durationMs)
-    val badgeText = if (isUpNext) "Up next" else TrackLogic.remainingLabel(entry.positionMs, entry.durationMs)
-    val imageUrl = entry.backdrop.ifEmpty { entry.poster }
-    val shape = RoundedCornerShape(MirrorDimens.PosterRadius)
+    val imageUrl = if (isUpNext && entry.nextStillUrl.isNotEmpty()) {
+        entry.nextStillUrl
+    } else {
+        entry.backdrop.ifEmpty { entry.poster }
+    }
+    val cardShape = RoundedCornerShape(12.dp)
 
     Column(
         modifier = modifier
-            .width(214.dp)
-            .clip(shape)
-            .combinedClickable(
-                onClick = onResume,
-                onLongClick = onLongPress,
-            ),
+            .width(240.dp)
+            .clip(cardShape)
+            .background(MirrorColors.Surface1)
+            .border(0.75.dp, MirrorColors.Hairline, cardShape),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .clip(shape)
-                .background(MirrorColors.Surface2),
+                .background(MirrorColors.Surface2)
+                .combinedClickable(
+                    onClick = onResume,
+                    onLongClick = onLongPress,
+                    onClickLabel = if (isUpNext) "Play next episode of ${entry.title}" else "Resume ${entry.title}",
+                ),
         ) {
             AsyncImage(
                 model = imageUrl,
@@ -215,102 +206,100 @@ fun ContinueWatchingCard(
                     .background(
                         Brush.verticalGradient(
                             0f to Color.Transparent,
-                            0.55f to Color(0x22000000),
-                            1f to Color(0xCC0B0B0D),
+                            0.45f to Color.Transparent,
+                            1f to Color(0xBF000000),
                         ),
                     ),
             )
-            OttDotBadge(
-                ott = entry.ott,
-                compact = true,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(8.dp),
-            )
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (isDownloaded) {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xCC111116))
-                            .border(0.5.dp, MirrorColors.Accent.copy(alpha = 0.6f), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DownloadDone,
-                            contentDescription = "Available offline",
-                            tint = MirrorColors.Accent,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
+            if (isUpNext) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onOpenDetails),
-                    contentAlignment = Alignment.Center,
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MirrorColors.Accent)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xCC111116))
-                            .border(0.5.dp, Color(0x44F3F2EE), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = "Details for ${entry.title}",
-                            tint = MirrorColors.TextPrimary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+                    Text(
+                        text = "Up Next",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = MirrorColors.Canvas,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.5.sp,
+                        ),
+                    )
                 }
             }
             Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(38.dp)
+                    .align(Alignment.TopEnd)
+                    .padding(2.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
-                    .background(Color(0xB80B0B0D))
-                    .border(0.75.dp, Color(0x55F3F2EE), CircleShape),
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Remove ${entry.title} from Continue Watching",
+                        onClick = onRemove,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xB3000000)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Remove ${entry.title} from Continue Watching",
+                        tint = MirrorColors.TextPrimary.copy(alpha = 0.88f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, bottom = 10.dp)
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(MirrorColors.ActionPrimaryBg),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
                     contentDescription = null,
-                    tint = MirrorColors.TextPrimary,
-                    modifier = Modifier.size(22.dp),
+                    tint = MirrorColors.ActionPrimaryFg,
+                    modifier = Modifier.size(18.dp),
                 )
             }
-            if (badgeText.isNotEmpty()) {
-                Text(
-                    text = badgeText,
-                    style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
-                        color = if (isUpNext) MirrorColors.Accent else MirrorColors.TextPrimary,
-                        fontWeight = if (isUpNext) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
+            if (isDownloaded) {
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 8.dp, bottom = 9.dp),
-                )
+                        .padding(end = 10.dp, bottom = 10.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xB80B0B0D))
+                        .border(0.5.dp, MirrorColors.Accent.copy(alpha = 0.65f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DownloadDone,
+                        contentDescription = "Available offline",
+                        tint = MirrorColors.Accent,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
             }
-            // Progress bar flush at the bottom edge of thumbnail (omitted for unstarted Up Next episodes).
-            if (!isUpNext) {
+            if (!isUpNext && progress > 0f) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
                         .height(3.dp)
-                        .background(Color(0x44FFFFFF)),
+                        .background(Color(0x33FFFFFF)),
                 ) {
                     Box(
                         modifier = Modifier
@@ -321,49 +310,60 @@ fun ContinueWatchingCard(
                 }
             }
         }
-        Spacer(Modifier.height(7.dp))
-        Text(
-            text = entry.title,
-            style = MaterialTheme.typography.bodySmall.copy(
-                color = MirrorColors.TextPrimary,
-                fontWeight = FontWeight.Medium,
-                fontSize = 13.sp,
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        val sub = when {
-            isUpNext && entry.nextEpisodeNum > 0 -> {
-                val sTag = if (entry.nextSeasonNum > 0) "S${entry.nextSeasonNum} · " else ""
-                "Up next · ${sTag}E${entry.nextEpisodeNum}"
-            }
-            isUpNext && entry.lastEpisodeNum > 0 -> {
-                val sTag = if (entry.lastSeasonNum > 0) "S${entry.lastSeasonNum} · " else ""
-                "Watched ${sTag}E${entry.lastEpisodeNum} · Next up"
-            }
-            entry.isSeries && entry.lastEpisodeNum > 0 -> {
-                val sTag = if (entry.lastSeasonNum > 0) "S${entry.lastSeasonNum} · " else ""
-                val epTag = "E${entry.lastEpisodeNum}"
-                val posTag = if (entry.durationMs > 0) {
-                    " · ${TrackLogic.formatTimeMs(entry.positionMs)}"
-                } else {
-                    ""
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .combinedClickable(
+                    onClick = onOpenDetails,
+                    onLongClick = onLongPress,
+                    onClickLabel = "Open details for ${entry.title}",
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = entry.title,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = MirrorColors.TextPrimary,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.5.sp,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val sub = when {
+                isUpNext && entry.nextEpisodeNum > 0 -> {
+                    val sTag = if (entry.nextSeasonNum > 0) "S${entry.nextSeasonNum} " else ""
+                    "Up next · ${sTag}E${entry.nextEpisodeNum}"
                 }
-                "$sTag$epTag$posTag"
+                isUpNext && entry.lastEpisodeNum > 0 -> {
+                    val sTag = if (entry.lastSeasonNum > 0) "S${entry.lastSeasonNum} " else ""
+                    "Up next · after ${sTag}E${entry.lastEpisodeNum}"
+                }
+                entry.isSeries && entry.lastEpisodeNum > 0 -> {
+                    val sTag = if (entry.lastSeasonNum > 0) "S${entry.lastSeasonNum} " else ""
+                    val epTag = "E${entry.lastEpisodeNum}"
+                    val posTag = if (entry.durationMs > 0) {
+                        " · ${TrackLogic.formatTimeMs(entry.positionMs)}"
+                    } else {
+                        ""
+                    }
+                    "$sTag$epTag$posTag"
+                }
+                entry.durationMs > 0 -> TrackLogic.formatTimeMs(entry.positionMs)
+                else -> if (entry.isSeries) "Series" else "Movie"
             }
-            entry.durationMs > 0 -> {
-                "${TrackLogic.formatTimeMs(entry.positionMs)} / ${TrackLogic.formatTimeMs(entry.durationMs)}"
-            }
-            else -> entry.ott.displayName
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
+                    color = MirrorColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Text(
-            text = sub,
-            style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
-                color = MirrorColors.TextSecondary,
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

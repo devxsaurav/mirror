@@ -16,6 +16,18 @@ class MobileAppPrefs(context: Context) : AppPrefs(context) {
 
     fun currentDownloadPrefs(): DownloadPrefs = _downloadPrefs.value
 
+    fun shouldShowDiscordInvite(versionKey: String): Boolean {
+        val clean = versionKey.trim()
+        if (clean.isEmpty()) return false
+        return prefs.getString(KEY_DISCORD_INVITE_SEEN_VERSION, "").orEmpty() != clean
+    }
+
+    fun markDiscordInviteSeen(versionKey: String) {
+        val clean = versionKey.trim()
+        if (clean.isEmpty()) return
+        prefs.edit().putString(KEY_DISCORD_INVITE_SEEN_VERSION, clean).apply()
+    }
+
     fun updateDownloadPrefs(update: (DownloadPrefs) -> DownloadPrefs) {
         val next = update(_downloadPrefs.value).let { p ->
             p.copy(maxConcurrentDownloads = p.maxConcurrentDownloads.coerceIn(1, 3))
@@ -44,5 +56,6 @@ class MobileAppPrefs(context: Context) : AppPrefs(context) {
         private const val KEY_DL_CONCURRENCY = "pref_dl_concurrency"
         private const val KEY_DL_EXPORT_GALLERY = "pref_dl_export_gallery"
         private const val KEY_DL_AUTO_DELETE = "pref_dl_auto_delete"
+        private const val KEY_DISCORD_INVITE_SEEN_VERSION = "pref_discord_invite_seen_version"
     }
 }

@@ -43,11 +43,13 @@ object MirrorColors {
     val OttNetflix = Color(0xFFD93B3B)
     val OttPrime = Color(0xFF3A9BD5)
     val OttHotstar = Color(0xFF4F82E2)
+    val OttAnime = Color(0xFFD86BA0)
 
     fun ottDot(ott: Ott): Color = when (ott) {
         Ott.NF -> OttNetflix
         Ott.PV -> OttPrime
         Ott.HS -> OttHotstar
+        Ott.ANIME -> OttAnime
     }
 }
 

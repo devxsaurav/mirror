@@ -29,12 +29,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cast
-import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,7 +64,6 @@ import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SearchItem
 import com.personal.mirror.data.api.UnifiedSearchResult
-import com.personal.mirror.ui.components.OttDotBadge
 import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.theme.MirrorColors
@@ -83,19 +80,23 @@ fun SearchScreen(
     onDeleteSearch: (String) -> Unit,
     onClearSearches: () -> Unit,
     onOpenTitle: (Ott, String) -> Unit,
-    onOpenSettings: () -> Unit = {},
-    hasUpdateBadge: Boolean = false,
-    isTvConnected: Boolean = false,
-    onOpenCast: () -> Unit = {},
+    onBack: (() -> Unit)? = null,
+    initialQuery: String = "",
+    onQueryChanged: (String) -> Unit = {},
     contentPadding: PaddingValues,
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf(initialQuery) }
     var filterOtt by rememberSaveable { mutableStateOf<Ott?>(null) }
     var retryNonce by remember { mutableIntStateOf(0) }
     var searching by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<UnifiedSearchResult?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
+
+    fun updateQuery(next: String) {
+        query = next
+        onQueryChanged(next)
+    }
 
     LaunchedEffect(query, retryNonce) {
         val trimmed = query.trim()
@@ -139,68 +140,34 @@ fun SearchScreen(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Search", style = MaterialTheme.typography.headlineMedium)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                if (onBack != null) {
                     IconButton(
-                        onClick = onOpenCast,
+                        onClick = onBack,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
-                            .background(if (isTvConnected) MirrorColors.AccentMuted else MirrorColors.Surface1)
-                            .border(
-                                0.75.dp,
-                                if (isTvConnected) MirrorColors.Accent else MirrorColors.Hairline,
-                                CircleShape,
-                            ),
+                            .background(MirrorColors.Surface1)
+                            .border(0.75.dp, MirrorColors.Hairline, CircleShape),
                     ) {
                         Icon(
-                            imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-                            contentDescription = if (isTvConnected) "Mirror TV connected" else "Connect to Mirror TV",
-                            tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
-                            modifier = Modifier.size(20.dp),
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MirrorColors.TextPrimary,
+                            modifier = Modifier.size(21.dp),
                         )
                     }
-                    Box {
-                        IconButton(
-                            onClick = onOpenSettings,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(MirrorColors.Surface1)
-                                .border(0.75.dp, MirrorColors.Hairline, CircleShape),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = if (hasUpdateBadge) "Settings — update available" else "Settings",
-                                tint = MirrorColors.TextPrimary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        if (hasUpdateBadge) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(2.dp)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(MirrorColors.Accent),
-                            )
-                        }
-                    }
                 }
+                Text("Search", style = MaterialTheme.typography.headlineMedium)
             }
 
             OutlinedTextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = ::updateQuery,
                 placeholder = {
                     Text(
-                        "Movies & shows across Netflix, Prime, Hotstar",
+                        "Movies, shows & anime across all catalogs",
                         style = MaterialTheme.typography.bodyMedium.copy(color = MirrorColors.TextTertiary),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -220,7 +187,7 @@ fun SearchScreen(
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(18.dp),
                         )
-                        query.isNotEmpty() -> IconButton(onClick = { query = "" }) {
+                        query.isNotEmpty() -> IconButton(onClick = { updateQuery("") }) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Clear search",
@@ -263,7 +230,6 @@ fun SearchScreen(
                     FilterChipItem(
                         label = "All",
                         count = result!!.items.size,
-                        dotColor = null,
                         selected = filterOtt == null,
                         onClick = { filterOtt = null },
                     )
@@ -273,7 +239,6 @@ fun SearchScreen(
                             FilterChipItem(
                                 label = ott.displayName.substringBefore(" "),
                                 count = count,
-                                dotColor = MirrorColors.ottDot(ott),
                                 selected = filterOtt == ott,
                                 onClick = { filterOtt = if (filterOtt == ott) null else ott },
                             )
@@ -292,8 +257,8 @@ fun SearchScreen(
             query.trim().length < 2 -> {
                 if (recentSearches.isEmpty()) {
                     StateMessageBlock(
-                        title = "One search for all three catalogs",
-                        subtitle = "Type at least two letters to search Netflix, Prime Video, and Hotstar together.",
+                        title = "One search for all four catalogs",
+                        subtitle = "Type at least two letters to search Netflix, Prime Video, Hotstar, and Anime together.",
                     )
                 } else {
                     Column(
@@ -323,7 +288,7 @@ fun SearchScreen(
                                         .background(MirrorColors.Surface1)
                                         .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(10.dp))
                                         .clickable {
-                                            query = item
+                                            updateQuery(item)
                                             focusManager.clearFocus()
                                         }
                                         .padding(start = 10.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
@@ -447,7 +412,6 @@ fun SearchScreen(
 private fun FilterChipItem(
     label: String,
     count: Int,
-    dotColor: Color?,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -463,16 +427,7 @@ private fun FilterChipItem(
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        if (dotColor != null) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
-        }
         Text(
             text = "$label · $count",
             style = MaterialTheme.typography.labelMedium.merge(TabularNumberStyle).copy(
@@ -507,13 +462,6 @@ private fun SearchResultCard(
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-            )
-            OttDotBadge(
-                ott = item.ott,
-                compact = true,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp),
             )
         }
         Spacer(Modifier.height(6.dp))

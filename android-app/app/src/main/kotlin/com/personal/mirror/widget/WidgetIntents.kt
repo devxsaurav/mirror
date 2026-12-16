@@ -154,6 +154,7 @@ internal object WidgetIntents {
         Ott.NF -> R.drawable.widget_ott_dot_nf
         Ott.PV -> R.drawable.widget_ott_dot_pv
         Ott.HS -> R.drawable.widget_ott_dot_hs
+        Ott.ANIME -> R.drawable.widget_ott_dot_anime
     }
 
     private fun requestCode(base: Int, appWidgetId: Int, slot: Int): Int =
