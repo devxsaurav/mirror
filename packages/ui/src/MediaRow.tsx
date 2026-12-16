@@ -24,7 +24,8 @@ export const MediaRow = memo(function MediaRow({
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const hasOnlyLandscapeUrls =
     row.items.length > 0 && row.items.every((item) => KNOWN_LANDSCAPE_POSTER_RE.test(item.poster));
-  const isVertical = vertical ?? (row.layout === "v" && !hasOnlyLandscapeUrls);
+  const isAnimeRow = row.items.length > 0 && row.items.every((item) => item.ott === "anime");
+  const isVertical = vertical ?? ((row.layout === "v" || isAnimeRow) && !hasOnlyLandscapeUrls);
 
   const scrollBy = (dir: number) => {
     const el = scrollerRef.current;

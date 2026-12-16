@@ -1,3 +1,4 @@
+import { findSeasonForSelection } from "./anime.ts";
 import { isCompletedMs } from "./tracks.ts";
 import type { ActivePlaybackTarget, Episode, Ott, Season, WatchProgress } from "./types.ts";
 
@@ -187,11 +188,11 @@ export function pickInitialSeasonId(
     if (
       isWatchProgressCompleted(latest) &&
       latest.nextSeasonId &&
-      seasons.some((s) => s.id === latest!.nextSeasonId)
+      findSeasonForSelection(seasons, latest.nextSeasonId)
     ) {
       return latest.nextSeasonId;
     }
-    if (latest.seasonId && seasons.some((s) => s.id === latest!.seasonId)) {
+    if (latest.seasonId && findSeasonForSelection(seasons, latest.seasonId)) {
       return latest.seasonId;
     }
     const m = latest.epLabel.match(/^S(\d+)/i);

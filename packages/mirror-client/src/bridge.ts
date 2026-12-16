@@ -1,4 +1,11 @@
 import type {
+  AnimeAudioEdition,
+} from "./anime.ts";
+import type {
+  AnimeProviderInfo,
+  AnimeSkipMode,
+  AnimeSkipRanges,
+  AnimeSkipTimesRequest,
   AppSettings,
   BootstrapInfo,
   CacheStats,
@@ -12,11 +19,14 @@ import type {
   DownloadRecord,
   EnrichedMetadata,
   EpisodePage,
+  ExternalSubtitleTrack,
   Home,
   InstalledUpdate,
+  MalBatchMapResponse,
   Ott,
   PlaybackSession,
   RecommendFilterOptions,
+  ResolveAnimePlaybackRequest,
   SavedTvDevice,
   SearchItem,
   SemanticModelStatus,
@@ -66,6 +76,7 @@ export const MIRROR_EVENTS = {
   NATIVE_PLAYER_ENDED: "mirror-player-ended",
   NATIVE_PLAYER_ERROR: "mirror-player-error",
   NATIVE_PLAYER_CLOSED: "mirror-player-closed",
+  NATIVE_PLAYER_AUDIO_SWITCH: "mirror-player-audio-switch",
 } as const;
 
 export interface NativePlayerContext {
@@ -89,6 +100,15 @@ export interface OpenNativePlayerRequest {
   preferredAudioLang?: string | null;
   preferredSubLang?: string | null;
   context?: NativePlayerContext | null;
+  skipIntroStartMs?: number | null;
+  skipIntroEndMs?: number | null;
+  skipOutroStartMs?: number | null;
+  skipOutroEndMs?: number | null;
+  skipIntroMode?: AnimeSkipMode | null;
+  skipOutroMode?: AnimeSkipMode | null;
+  subtitles?: ExternalSubtitleTrack[] | null;
+  animeAudioEdition?: AnimeAudioEdition | null;
+  reuseActivePlayer?: boolean;
 }
 
 export interface PlayNativeRequest {
@@ -105,6 +125,22 @@ export interface PlayNativeRequest {
   offlineDownloadId?: string | null;
   preferredAudioLang?: string | null;
   preferredSubLang?: string | null;
+  provider?: string | null;
+  excludeProviders?: string[] | null;
+  skipIntroMode?: AnimeSkipMode | null;
+  skipOutroMode?: AnimeSkipMode | null;
+  preservePosition?: boolean;
+  reuseActivePlayer?: boolean;
+}
+
+export interface NativeAudioSwitchFeedbackRequest {
+  audioEdition?: AnimeAudioEdition | null;
+  errorMessage?: string | null;
+}
+
+export interface ResolvePlaybackOptions {
+  provider?: string | null;
+  excludeProviders?: string[];
 }
 
 export interface NativePlayerProgressEvent {
@@ -130,6 +166,12 @@ export interface NativePlayerClosedEvent {
   durationMs: number;
 }
 
+export interface NativePlayerAudioSwitchEvent {
+  audioEdition: AnimeAudioEdition | string;
+  positionMs: number;
+  durationMs: number;
+}
+
 export interface ProxyNoTokenEvent {
   sessionId: string;
   reason: string;
@@ -151,6 +193,8 @@ export interface PlayInMpvRequest {
   hwAccel: boolean;
   audioLang: string | null;
   subLang: string | null;
+  headers?: Record<string, string>;
+  subtitles?: ExternalSubtitleTrack[];
 }
 
 export interface EnqueueDownloadRequest {
@@ -199,6 +243,8 @@ export function createMirrorApi(transport: MirrorTransport) {
       invoke<void>("plugin:mirror-player|open", { payload }),
     closeNativePlayer: () => invoke<void>("plugin:mirror-player|close"),
     playNative: (req: PlayNativeRequest) => invoke<void>("play_native", { req }),
+    setNativeAudioSwitchFeedback: (req: NativeAudioSwitchFeedbackRequest) =>
+      invoke<void>("set_native_audio_switch_feedback", { req }),
     getHome: (ott: Ott, forceRefresh = false) =>
       invoke<Home>("get_home", { ott, forceRefresh }),
     searchCatalog: (ott: Ott | "all", query: string) =>
@@ -223,6 +269,13 @@ export function createMirrorApi(transport: MirrorTransport) {
       invoke<EnrichedMetadata | null>("get_enriched_metadata", { title, year, kind }),
     resolvePlayback: (ott: Ott, contentId: string) =>
       invoke<PlaybackSession>("resolve_playback", { ott, contentId }),
+    listAnimeProviders: () => invoke<AnimeProviderInfo[]>("list_anime_providers"),
+    resolveAnimePlayback: (req: ResolveAnimePlaybackRequest) =>
+      invoke<PlaybackSession>("resolve_anime_playback", { req }),
+    getAnimeSkipTimes: (req: AnimeSkipTimesRequest) =>
+      invoke<AnimeSkipRanges>("get_anime_skip_times", { req }),
+    mapMalIds: (malIds: number[]) =>
+      invoke<MalBatchMapResponse>("map_mal_ids", { malIds }),
     getOtpImage: () => invoke<string>("get_otp_image"),
     submitOtp: (code: string) => invoke<TokenStatus>("submit_otp", { code }),
     getContinueWatching: () => invoke<WatchProgress[]>("get_continue_watching"),
@@ -234,6 +287,7 @@ export function createMirrorApi(transport: MirrorTransport) {
     removeContinueWatching: (ott: Ott, titleId: string) =>
       invoke<void>("remove_continue_watching", { ott, titleId }),
     getWatchlist: () => invoke<WatchlistItem[]>("get_watchlist"),
+    addWatchlist: (item: WatchlistItem) => invoke<boolean>("add_watchlist", { item }),
     toggleWatchlist: (item: WatchlistItem) => invoke<boolean>("toggle_watchlist", { item }),
     saveTrackPref: (pref: TrackPref) => invoke<void>("save_track_pref", { pref }),
     saveSkipRange: (range: SkipRange) => invoke<void>("save_skip_range", { range }),

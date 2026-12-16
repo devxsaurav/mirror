@@ -23,6 +23,7 @@ export const PosterCard = memo(function PosterCard({
   ariaLabel,
 }: PosterCardProps) {
   const label = ariaLabel ?? (item.title?.trim() || `${item.ott.toUpperCase()} title`);
+  const showAnimeCaption = item.ott === "anime" && Boolean(item.title?.trim());
 
   return (
     <button
@@ -34,7 +35,19 @@ export const PosterCard = memo(function PosterCard({
         vertical ? "w-[140px] sm:w-[164px] aspect-[2/3]" : "w-[216px] sm:w-[244px] aspect-[16/9]"
       } ${className}`}
     >
-      <MediaImage proxyBaseUrl={proxyBaseUrl} src={item.poster} />
+      <MediaImage
+        proxyBaseUrl={proxyBaseUrl}
+        src={item.poster}
+        fallbackLabel={item.title}
+        className={vertical ? "object-top" : undefined}
+      />
+      {showAnimeCaption && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#08080a]/95 via-[#08080a]/65 to-transparent px-2.5 pt-8 pb-2.5 text-left">
+          <p className="text-[12px] font-medium leading-snug text-[#f4f4f6] line-clamp-2 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+            {item.title}
+          </p>
+        </div>
+      )}
       <div className="card-overlay absolute inset-0 bg-black/30 flex items-end justify-end p-2.5">
         <span className="card-overlay-pill h-8 w-8 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
           <Play className="h-3.5 w-3.5 fill-current translate-x-[1px]" />

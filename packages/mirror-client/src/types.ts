@@ -1,4 +1,6 @@
-export type Ott = "nf" | "pv" | "hs";
+export type Ott = "nf" | "pv" | "hs" | "anime";
+
+export type AnimeSkipMode = "manual" | "auto" | "off";
 
 export interface SystemTheme {
   source: string;
@@ -78,6 +80,10 @@ export interface AppSettings {
   personalizeRecommendations: boolean;
   autoUpdate: boolean;
   apiConfig?: ApiConfig;
+  animeAudioPref?: "sub" | "dub";
+  animeProvider?: string;
+  animeSkipIntro?: AnimeSkipMode;
+  animeSkipOutro?: AnimeSkipMode;
 }
 
 export type AspectRating = -1 | 0 | 1 | 2;
@@ -250,11 +256,18 @@ export interface Lang {
   label: string;
 }
 
+export interface SeasonEdition {
+  id: string;
+  code: string;
+  label: string;
+}
+
 export interface Season {
   id: string;
   number: number;
   label: string;
   episodes: number;
+  editions?: SeasonEdition[];
 }
 
 export interface Episode {
@@ -342,11 +355,85 @@ export interface TrackPref {
   subOffsetMs: number;
 }
 
+export interface ExternalSubtitleTrack {
+  url: string;
+  directUrl?: string;
+  label: string;
+  language: string;
+  lang?: string;
+  mimeType: string;
+  default: boolean;
+}
+
+export type PlaybackSubtitle = ExternalSubtitleTrack;
+
+export interface SkipSegment {
+  startMs: number;
+  endMs: number;
+  source: string;
+}
+
+export interface SkipTimeRange {
+  start?: number;
+  end?: number;
+  startMs?: number;
+  endMs?: number;
+  startSec?: number;
+  endSec?: number;
+  source?: string;
+}
+
+export interface AnimeSkipRanges {
+  intro?: (SkipSegment & SkipTimeRange) | SkipTimeRange | null;
+  outro?: (SkipSegment & SkipTimeRange) | SkipTimeRange | null;
+}
+
+export interface AnimeProviderInfo {
+  name: string;
+  label: string;
+  supportsSub: boolean;
+  supportsDub: boolean;
+  configured: boolean;
+}
+
+export interface ResolveAnimePlaybackRequest {
+  contentId: string;
+  provider?: string | null;
+  excludeProviders?: string[];
+}
+
+export interface AnimeSkipTimesRequest {
+  contentId: string;
+  durationMs: number;
+  sessionId?: string | null;
+}
+
+export interface MalMappedAnime {
+  malId: number;
+  anilistId: number;
+  title: string;
+  year: string;
+  poster: string;
+  backdrop: string;
+  episodes: number | null;
+  format: string;
+}
+
+export interface MalBatchMapResponse {
+  matched: MalMappedAnime[];
+  rateLimited: boolean;
+  retryAfterSec: number | null;
+  rateLimitRemaining: number | null;
+}
+
 export interface SkipRange {
   ott: Ott;
   titleId: string;
   introStart: number;
   introEnd: number;
+  outroStart?: number;
+  outroEnd?: number;
+  source?: string;
 }
 
 export interface TitleBundle {
@@ -365,6 +452,13 @@ export interface PlaybackSession {
   title: string;
   ep: string;
   epTitle: string;
+  mimeType?: string;
+  provider?: string;
+  availableProviders?: string[];
+  failedProviders?: string[];
+  subtitles?: ExternalSubtitleTrack[];
+  skipRanges?: AnimeSkipRanges | null;
+  headers?: Record<string, string>;
 }
 
 export interface DownloadedAudioTrack {
@@ -446,6 +540,11 @@ export interface ActivePlaybackTarget {
   };
   trackPref?: TrackPref | null;
   skipRange?: SkipRange | null;
+  animeProvider?: string | null;
+  animeExcludeProviders?: string[];
+  animeSkipRanges?: AnimeSkipRanges | null;
+  /** Preserves exact `startSec` on in-playback switches instead of clamping forward to older DB resume progress. */
+  preservePosition?: boolean;
 }
 
 export interface DiscoveredTv {

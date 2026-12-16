@@ -97,6 +97,7 @@ export const useCatalogStore = create<CatalogState>((set, get) => ({
     delete latestHomeRequestByOtt.nf;
     delete latestHomeRequestByOtt.pv;
     delete latestHomeRequestByOtt.hs;
+    delete latestHomeRequestByOtt.anime;
     set({ homes: {}, discoverShelves: [], discoverLoaded: false });
   },
 
@@ -105,6 +106,7 @@ export const useCatalogStore = create<CatalogState>((set, get) => ({
     delete latestHomeRequestByOtt.nf;
     delete latestHomeRequestByOtt.pv;
     delete latestHomeRequestByOtt.hs;
+    delete latestHomeRequestByOtt.anime;
     set({ ...INITIAL_STATE });
   },
 }));

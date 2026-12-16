@@ -14,3 +14,4 @@ export {
   type GenrePillsProps,
 } from "./DetailFacts.tsx";
 export { EpisodeList, type EpisodeListProps } from "./EpisodeList.tsx";
+export { MalImportSection, type MalImportSectionProps } from "./MalImportSection.tsx";

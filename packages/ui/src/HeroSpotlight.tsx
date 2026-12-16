@@ -1,7 +1,6 @@
 import { memo, useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Info, Loader2, Play } from "lucide-react";
 import { proxyImg, type Ott, type Slide } from "@mirror/client";
-import { OttBadge } from "./OttBadge.tsx";
 
 export interface HeroSpotlightProps {
   slides: Slide[];
@@ -102,7 +101,6 @@ export const HeroSpotlight = memo(function HeroSpotlight({
         className="animate-hero-copy absolute inset-y-0 left-0 max-w-[580px] px-8 pb-12 pt-24 flex flex-col justify-end gap-4"
       >
         <div className="flex items-center gap-2">
-          <OttBadge ott={activeSlide.ott} />
           {activeSlide.rating && (
             <span className="px-1.5 py-0.5 rounded text-[11px] font-mono-num bg-[#08080a]/85 border border-white/[0.1] text-[#d4d4dc]">
               {activeSlide.rating}

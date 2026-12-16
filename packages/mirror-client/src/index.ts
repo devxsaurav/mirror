@@ -1,4 +1,6 @@
 export * from "./types.ts";
+export * from "./anime.ts";
+export * from "./malImport.ts";
 export * from "./capabilities.ts";
 export * from "./downloads.ts";
 export * from "./resume.ts";
