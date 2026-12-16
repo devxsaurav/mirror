@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,11 +54,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -85,9 +88,12 @@ import com.personal.mirror.cast.CastPairingUri
 import com.personal.mirror.cast.TvTokenSyncState
 import com.personal.mirror.data.CommunityConfig
 import com.personal.mirror.data.api.EpisodeItem
+import com.personal.mirror.data.api.HomeFeed
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SeasonInfo
 import com.personal.mirror.data.api.TitleDetail
+import com.personal.mirror.data.discovery.DiscoveryMode
+import com.personal.mirror.data.discovery.DiscoveryMovie
 import com.personal.mirror.data.download.DownloadEntry
 import com.personal.mirror.data.download.DownloadForegroundService
 import com.personal.mirror.data.download.DownloadStatus
@@ -110,6 +116,7 @@ import com.personal.mirror.ui.components.DownloadOptionsBottomSheet
 import com.personal.mirror.ui.components.MalImportBottomSheet
 import com.personal.mirror.ui.components.OtpBottomSheet
 import com.personal.mirror.ui.components.UpdateBanner
+import com.personal.mirror.ui.discovery.DiscoveryQueryKey
 import com.personal.mirror.ui.screens.DetailScreen
 import com.personal.mirror.ui.screens.DownloadsScreen
 import com.personal.mirror.ui.screens.HomeScreen
@@ -136,6 +143,8 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
 }
 
 private data class DetailRoute(val ott: Ott, val id: String)
+
+private data class HomeScrollPosition(val index: Int = 0, val offset: Int = 0)
 
 private sealed class PendingDownloadRequest {
     data class Movie(val detail: TitleDetail) : PendingDownloadRequest()
@@ -250,6 +259,14 @@ private fun MirrorRoot(
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val detailStack = remember { mutableStateListOf<DetailRoute>() }
+
+    // Preserve Home feeds, scroll offsets, and global movie discovery state across Detail & tab navigation.
+    val homeFeeds = remember { mutableStateMapOf<Ott, HomeFeed>() }
+    val homeScrollPositions = remember { mutableStateMapOf<Ott, HomeScrollPosition>() }
+    var discoveryMode by rememberSaveable { mutableStateOf(DiscoveryMode.TRENDING) }
+    var discoveryGenre by rememberSaveable { mutableStateOf<String?>(null) }
+    val discoveryCache = remember { mutableStateMapOf<DiscoveryQueryKey, List<DiscoveryMovie>>() }
+    var discoveryRowScrollPosition by remember { mutableStateOf(HomeScrollPosition()) }
 
     val discordVersionKey = remember {
         CommunityConfig.discordInviteVersionKey(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
@@ -1000,42 +1017,100 @@ private fun MirrorRoot(
             },
         ) { innerPadding ->
             when (currentTab) {
-                MainTab.HOME -> HomeScreen(
-                    api = app.api,
-                    selectedOtt = selectedOtt,
-                    onSelectOtt = { selectedOtt = it },
-                    continueWatching = watchHistory,
-                    bookmarks = bookmarks,
-                    downloadedContentKeys = completedKeys,
-                    isOnline = isOnline,
-                    onOpenDownloads = { currentTab = MainTab.DOWNLOADS },
-                    onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
-                    onResumeHistory = ::resumeHistory,
-                    onRemoveHistory = { entry ->
-                        scope.launch { app.local.removeHistory(entry.ott, entry.titleId) }
-                    },
-                    onResolveNextEpisode = ::resolveNextInBackground,
-                    onToggleHeroBookmark = { slide ->
-                        scope.launch {
-                            val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
-                            if (detail != null) {
-                                app.local.toggleBookmark(detail)
-                            } else {
-                                app.local.toggleBookmarkSimple(
-                                    ott = slide.ott,
-                                    titleId = slide.id,
-                                    title = "Saved Title",
-                                    isSeries = false,
-                                    poster = slide.img,
-                                    backdrop = slide.img,
-                                    rating = slide.rating,
-                                )
+                MainTab.HOME -> {
+                    val initialHomePos = homeScrollPositions[selectedOtt] ?: HomeScrollPosition()
+                    val homeListState = remember {
+                        LazyListState(
+                            firstVisibleItemIndex = initialHomePos.index,
+                            firstVisibleItemScrollOffset = initialHomePos.offset,
+                        )
+                    }
+                    val discoveryRowListState = remember {
+                        LazyListState(
+                            firstVisibleItemIndex = discoveryRowScrollPosition.index,
+                            firstVisibleItemScrollOffset = discoveryRowScrollPosition.offset,
+                        )
+                    }
+                    var lastSavedOtt by remember { mutableStateOf(selectedOtt) }
+                    LaunchedEffect(selectedOtt) {
+                        if (lastSavedOtt != selectedOtt) {
+                            homeScrollPositions[lastSavedOtt] = HomeScrollPosition(
+                                index = homeListState.firstVisibleItemIndex,
+                                offset = homeListState.firstVisibleItemScrollOffset,
+                            )
+                            lastSavedOtt = selectedOtt
+                            val target = homeScrollPositions[selectedOtt] ?: HomeScrollPosition()
+                            if (
+                                homeListState.firstVisibleItemIndex != target.index ||
+                                homeListState.firstVisibleItemScrollOffset != target.offset
+                            ) {
+                                homeListState.scrollToItem(target.index, target.offset)
                             }
                         }
-                    },
-                    onOpenSearch = { showSearch = true },
-                    contentPadding = innerPadding,
-                )
+                    }
+                    DisposableEffect(homeListState, discoveryRowListState) {
+                        onDispose {
+                            homeScrollPositions[lastSavedOtt] = HomeScrollPosition(
+                                index = homeListState.firstVisibleItemIndex,
+                                offset = homeListState.firstVisibleItemScrollOffset,
+                            )
+                            discoveryRowScrollPosition = HomeScrollPosition(
+                                index = discoveryRowListState.firstVisibleItemIndex,
+                                offset = discoveryRowListState.firstVisibleItemScrollOffset,
+                            )
+                        }
+                    }
+                    HomeScreen(
+                        api = app.api,
+                        selectedOtt = selectedOtt,
+                        onSelectOtt = { selectedOtt = it },
+                        cachedFeed = homeFeeds[selectedOtt],
+                        onFeedLoaded = { ott, loaded -> homeFeeds[ott] = loaded },
+                        listState = homeListState,
+                        discoveryMode = discoveryMode,
+                        onDiscoveryModeChange = { discoveryMode = it },
+                        discoveryGenre = discoveryGenre,
+                        onDiscoveryGenreChange = { discoveryGenre = it },
+                        discoveryCache = discoveryCache,
+                        onDiscoveryMoviesLoaded = { key, movies -> discoveryCache[key] = movies },
+                        discoveryRowListState = discoveryRowListState,
+                        continueWatching = watchHistory,
+                        bookmarks = bookmarks,
+                        downloadedContentKeys = completedKeys,
+                        isOnline = isOnline,
+                        onOpenDownloads = { currentTab = MainTab.DOWNLOADS },
+                        onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                        onResumeHistory = ::resumeHistory,
+                        onRemoveHistory = { entry ->
+                            scope.launch { app.local.removeHistory(entry.ott, entry.titleId) }
+                        },
+                        onResolveNextEpisode = ::resolveNextInBackground,
+                        onToggleHeroBookmark = { slide ->
+                            scope.launch {
+                                val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
+                                if (detail != null) {
+                                    app.local.toggleBookmark(detail)
+                                } else {
+                                    app.local.toggleBookmarkSimple(
+                                        ott = slide.ott,
+                                        titleId = slide.id,
+                                        title = "Saved Title",
+                                        isSeries = false,
+                                        poster = slide.img,
+                                        backdrop = slide.img,
+                                        rating = slide.rating,
+                                    )
+                                }
+                            }
+                        },
+                        onOpenSearch = { showSearch = true },
+                        onOpenSearchWithQuery = { q ->
+                            searchQuery = q
+                            showSearch = true
+                        },
+                        contentPadding = innerPadding,
+                    )
+                }
 
                 MainTab.DOWNLOADS -> DownloadsScreen(
                     downloads = downloads,
@@ -1163,7 +1238,11 @@ private fun MirrorRoot(
                     },
                     onClearHistory = { scope.launch { app.local.clearHistory() } },
                     onClearSearchHistory = { scope.launch { app.local.clearSearchHistory() } },
-                    onClearCatalogCache = { app.api.clearCache() },
+                    onClearCatalogCache = {
+                        app.api.clearCache()
+                        homeFeeds.clear()
+                        discoveryCache.clear()
+                    },
                     onBack = { currentTab = MainTab.HOME },
                     showRootBackButton = false,
                     contentBottomPadding = innerPadding.calculateBottomPadding(),

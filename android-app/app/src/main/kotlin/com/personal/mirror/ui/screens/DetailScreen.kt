@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -99,6 +100,7 @@ import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SeasonInfo
 import com.personal.mirror.data.api.TitleDetail
+import com.personal.mirror.data.discovery.MovieDiscovery
 import com.personal.mirror.data.download.DownloadEntry
 import com.personal.mirror.data.download.DownloadFormatters
 import com.personal.mirror.data.download.DownloadStatus
@@ -120,9 +122,11 @@ import com.personal.mirror.ui.components.SessionExpiredDownloadBanner
 import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.components.downloadStatusInlineSummary
+import com.personal.mirror.ui.discovery.MovieDiscoveryLogic
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 typealias PlayRequest = com.personal.mirror.player.PlayRequest
@@ -191,6 +195,7 @@ fun DetailScreen(
     val defaultAnimeAudio by animePrefs.defaultAudio.collectAsState()
 
     var detail by remember(ott, titleId) { mutableStateOf<TitleDetail?>(null) }
+    var imdbRating by remember(ott, titleId) { mutableStateOf<Double?>(null) }
     var loading by remember(ott, titleId) { mutableStateOf(true) }
     var error by remember(ott, titleId) { mutableStateOf<String?>(null) }
 
@@ -334,6 +339,24 @@ fun DetailScreen(
                     }
                 }
             }
+        }
+    }
+
+    LaunchedEffect(detail?.ott, detail?.id, detail?.isSeries) {
+        val current = detail ?: return@LaunchedEffect
+        if (current.isSeries || current.ott == Ott.ANIME) {
+            imdbRating = null
+            return@LaunchedEffect
+        }
+        val resolved = try {
+            MovieDiscovery.imdbRating(current)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+        if (detail?.ott == current.ott && detail?.id == current.id) {
+            imdbRating = resolved
         }
     }
 
@@ -809,16 +832,22 @@ fun DetailScreen(
                                 style = MaterialTheme.typography.headlineMedium,
                             )
 
+                            val imdbLabel = if (MovieDiscoveryLogic.shouldShowDetailImdbRating(d, imdbRating)) {
+                                MovieDiscoveryLogic.formatDetailImdbLabel(imdbRating)
+                            } else {
+                                null
+                            }
                             val metaItems = listOfNotNull(
                                 d.year.takeIf { it.isNotEmpty() },
-                                d.rating.takeIf { it.isNotEmpty() },
+                                d.rating.takeIf { it.isNotEmpty() && (imdbLabel == null || !MovieDiscoveryLogic.hasExistingNumericRating(d.rating)) },
                                 d.runtime.takeIf { it.isNotEmpty() },
                                 d.quality.takeIf { it.isNotEmpty() },
                             )
-                            if (metaItems.isNotEmpty()) {
-                                Row(
+                            if (metaItems.isNotEmpty() || imdbLabel != null) {
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     metaItems.forEachIndexed { idx, part ->
                                         if (idx > 0) {
@@ -830,6 +859,29 @@ fun DetailScreen(
                                                 color = MirrorColors.TextSecondary,
                                             ),
                                         )
+                                    }
+                                    if (imdbLabel != null) {
+                                        if (metaItems.isNotEmpty()) {
+                                            Text("·", style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Star,
+                                                contentDescription = null,
+                                                tint = MirrorColors.Accent,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = imdbLabel,
+                                                style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle).copy(
+                                                    color = MirrorColors.TextPrimary,
+                                                    fontWeight = FontWeight.Medium,
+                                                ),
+                                            )
+                                        }
                                     }
                                 }
                             }
