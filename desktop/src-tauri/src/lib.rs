@@ -33,6 +33,7 @@ use mirror_core::db::{
     AppDb, AppSettings, DownloadRecord, SkipRange, TasteStats, TrackPref, WatchProgress,
     WatchlistItem,
 };
+use mirror_core::discovery::{DiscoveryMode, DiscoveryMovie, DiscoveryService};
 use mirror_core::downloader::{DownloadManager, EnqueueDownloadRequest, Remuxer};
 use mirror_core::events::EventSink;
 use mirror_core::metadata::{fetch_tmdb_metadata, EnrichedMetadata};
@@ -114,6 +115,7 @@ pub struct AppState {
     #[cfg(desktop)]
     pub media_controls: Arc<OsMediaControls>,
     pub recommender: Arc<Recommender>,
+    pub discovery: Arc<DiscoveryService>,
     pub pending_update: Arc<updater::PendingUpdateState>,
     pub cast: Arc<DesktopCastManager>,
     pub event_sink: Arc<dyn EventSink>,
@@ -567,6 +569,27 @@ async fn get_enriched_metadata(
 }
 
 #[tauri::command]
+async fn get_discovery_movies(
+    state: State<'_, AppState>,
+    mode: DiscoveryMode,
+    genre: Option<String>,
+) -> Result<Vec<DiscoveryMovie>, String> {
+    state
+        .discovery
+        .get_discovery_movies(mode, genre.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn get_movie_imdb_rating(
+    state: State<'_, AppState>,
+    title: String,
+    year: String,
+) -> Result<Option<f64>, String> {
+    Ok(state.discovery.get_movie_imdb_rating(&title, &year).await)
+}
+
+#[tauri::command]
 async fn resolve_playback(
     state: State<'_, AppState>,
     ott: String,
@@ -934,6 +957,7 @@ async fn clear_caches(state: State<'_, AppState>) -> Result<CacheStats, String> 
     state.images.clear()?;
     state.db.clear_catalog_cache().map_err(|e| e.to_string())?;
     state.recommender.invalidate_all_caches();
+    state.discovery.clear_cache();
     Ok(state.images.stats())
 }
 
@@ -1373,6 +1397,7 @@ pub fn run() {
             Arc::clone(&db),
             &data_dir,
         ));
+        let discovery = Arc::new(DiscoveryService::new(Arc::clone(&db)));
 
         let (proxy, cast) = tauri::async_runtime::block_on(async {
             let proxy = start_proxy_server_with_config(
@@ -1436,6 +1461,7 @@ pub fn run() {
             #[cfg(desktop)]
             media_controls,
             recommender,
+            discovery,
             pending_update,
             cast,
             event_sink,
@@ -1482,6 +1508,8 @@ pub fn run() {
             prefetch_title,
             get_season,
             get_enriched_metadata,
+            get_discovery_movies,
+            get_movie_imdb_rating,
             resolve_playback,
             list_anime_providers,
             resolve_anime_playback,

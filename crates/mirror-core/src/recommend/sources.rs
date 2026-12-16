@@ -7,10 +7,11 @@ use serde_json::Value;
 
 use crate::db::AppDb;
 
-const CINEMETA_BASE: &str = "https://v3-cinemeta.strem.io";
+pub(crate) const CINEMETA_BASE: &str = "https://v3-cinemeta.strem.io";
 const WIKI_API: &str = "https://en.wikipedia.org/w/api.php";
 const WIKIDATA_SPARQL: &str = "https://query.wikidata.org/sparql";
-const PUBLIC_UA: &str = "MirrorDesktop/0.1 (local media recommender; contact@mirror.local)";
+pub(crate) const PUBLIC_UA: &str =
+    "MirrorDesktop/0.1 (local media recommender; contact@mirror.local)";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -205,7 +206,7 @@ fn parse_cinemeta_item(v: &Value, default_kind: &str) -> Option<CandidateMeta> {
     })
 }
 
-fn parse_str_array(v: Option<&Value>) -> Vec<String> {
+pub(crate) fn parse_str_array(v: Option<&Value>) -> Vec<String> {
     match v {
         Some(Value::Array(arr)) => arr
             .iter()

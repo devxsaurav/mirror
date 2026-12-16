@@ -1057,6 +1057,24 @@ impl AppDb {
         Ok(val)
     }
 
+    /// Reads a catalog cache entry even if expired, returning `(payload, is_fresh)`.
+    pub fn get_catalog_cache_with_stale(&self, key: &str) -> Result<Option<(String, bool)>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let now = Utc::now().timestamp();
+        let val = conn
+            .query_row(
+                "SELECT payload, expires_at FROM catalog_cache WHERE cache_key = ?1",
+                params![key],
+                |r| {
+                    let payload: String = r.get(0)?;
+                    let expires_at: i64 = r.get(1)?;
+                    Ok((payload, expires_at > now))
+                },
+            )
+            .optional()?;
+        Ok(val)
+    }
+
     pub fn set_catalog_cache(&self, key: &str, payload: &str, ttl_sec: i64) -> Result<(), DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
         let exp = Utc::now().timestamp() + ttl_sec;

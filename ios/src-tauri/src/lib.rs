@@ -26,6 +26,7 @@ use mirror_core::db::{
     WatchlistItem,
 };
 use mirror_core::device::DeviceNameProvider;
+use mirror_core::discovery::{DiscoveryMode, DiscoveryMovie, DiscoveryService};
 use mirror_core::downloader::{
     DownloadManager, EnqueueDownloadRequest, NoRemuxHlsRemuxer, Remuxer,
 };
@@ -84,6 +85,7 @@ pub struct AppState {
     pub proxy: ProxyState,
     pub downloader: Arc<DownloadManager>,
     pub recommender: Arc<Recommender>,
+    pub discovery: Arc<DiscoveryService>,
     pub event_sink: Arc<dyn EventSink>,
     pub device_name: Arc<dyn DeviceNameProvider>,
     pub prefetch_inflight: Arc<Mutex<HashSet<String>>>,
@@ -539,6 +541,27 @@ async fn get_enriched_metadata(
         &kind,
     )
     .await
+}
+
+#[tauri::command]
+async fn get_discovery_movies(
+    state: State<'_, AppState>,
+    mode: DiscoveryMode,
+    genre: Option<String>,
+) -> Result<Vec<DiscoveryMovie>, String> {
+    state
+        .discovery
+        .get_discovery_movies(mode, genre.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn get_movie_imdb_rating(
+    state: State<'_, AppState>,
+    title: String,
+    year: String,
+) -> Result<Option<f64>, String> {
+    Ok(state.discovery.get_movie_imdb_rating(&title, &year).await)
 }
 
 #[tauri::command]
@@ -1073,6 +1096,7 @@ async fn clear_caches(state: State<'_, AppState>) -> Result<CacheStats, String> 
     state.images.clear()?;
     state.db.clear_catalog_cache().map_err(|e| e.to_string())?;
     state.recommender.invalidate_all_caches();
+    state.discovery.clear_cache();
     Ok(state.images.stats())
 }
 
@@ -1378,6 +1402,7 @@ pub fn run() {
                 Arc::clone(&db),
                 &data_dir,
             ));
+            let discovery = Arc::new(DiscoveryService::new(Arc::clone(&db)));
 
             let proxy = tauri::async_runtime::block_on(async {
                 start_proxy_server_with_config(
@@ -1589,6 +1614,7 @@ pub fn run() {
                 proxy,
                 downloader,
                 recommender,
+                discovery,
                 event_sink,
                 device_name,
                 prefetch_inflight: Arc::new(Mutex::new(HashSet::new())),
@@ -1609,6 +1635,8 @@ pub fn run() {
             prefetch_title,
             get_season,
             get_enriched_metadata,
+            get_discovery_movies,
+            get_movie_imdb_rating,
             resolve_playback,
             list_anime_providers,
             resolve_anime_playback,

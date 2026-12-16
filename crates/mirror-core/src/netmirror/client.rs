@@ -462,7 +462,7 @@ impl NetMirrorClient {
                 continue;
             }
             let kl = md.k.0.to_lowercase();
-            if kl.contains("imdb rating") && imdb_rating.is_empty() {
+            if (kl == "imdb" || kl.contains("imdb rating")) && imdb_rating.is_empty() {
                 imdb_rating = md.v.0.clone();
             } else if kl.contains("genre") && genres.is_empty() {
                 genres =
@@ -860,5 +860,67 @@ mod tests {
         }
         .normalized();
         assert_eq!(bad_ref.stream_referer, STREAM_REFERER);
+    }
+
+    #[tokio::test]
+    async fn test_title_preserves_explicit_provider_imdb_without_confusing_other_ratings() {
+        use axum::extract::Query;
+        use axum::routing::get;
+        use axum::Router;
+
+        let router = Router::new().route(
+            "/post.php",
+            get(|Query(params): Query<HashMap<String, String>>| async move {
+                match params.get("id").map(String::as_str) {
+                    Some("pv_with_imdb") => serde_json::json!({
+                        "main_id": "pv_with_imdb",
+                        "title": "Obsession",
+                        "type": "m",
+                        "year": "2026",
+                        "ua": "U/A 18+ [A]",
+                        "runtime": "1h 50m",
+                        "hdsd": "HD",
+                        "desc": "Thriller.",
+                        "moredetails": [
+                            {"k": "IMDB Rating", "v": "8"},
+                            {"k": "IMDB Genres", "v": "Horror, Thriller"},
+                            {"k": "Rating", "v": "95%"}
+                        ]
+                    })
+                    .to_string(),
+                    _ => serde_json::json!({
+                        "main_id": "nf_no_imdb",
+                        "title": "No Imdb Movie",
+                        "type": "m",
+                        "year": "2024",
+                        "ua": "U/A 16+",
+                        "runtime": "2h",
+                        "hdsd": "HD",
+                        "desc": "Drama.",
+                        "moredetails": [
+                            {"k": "Rating", "v": "92%"},
+                            {"k": "Genre", "v": "Drama"}
+                        ]
+                    })
+                    .to_string(),
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let client = NetMirrorClient::with_base_url(format!("http://127.0.0.1:{port}/"));
+
+        let with_imdb = client.title(Ott::Pv, "pv_with_imdb").await.unwrap();
+        assert_eq!(with_imdb.imdb_rating, "8");
+        assert_eq!(with_imdb.rating, "U/A 18+ [A]");
+
+        let without_imdb = client.title(Ott::Nf, "nf_no_imdb").await.unwrap();
+        assert_eq!(without_imdb.imdb_rating, "");
+        assert_eq!(without_imdb.rating, "U/A 16+");
     }
 }

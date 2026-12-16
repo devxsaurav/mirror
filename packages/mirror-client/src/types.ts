@@ -140,6 +140,39 @@ export interface DiscoverShelf {
   items: RecommendedTitle[];
 }
 
+export type DiscoveryMovie = {
+  imdbId: string;
+  title: string;
+  year: string;
+  poster: string;
+  genres: string[];
+  imdbRating: number | null;
+  overview: string;
+};
+
+export type DiscoveryMode = "trending" | "topRated";
+
+export const DISCOVERY_GENRES: readonly string[] = [
+  "Action",
+  "Adventure",
+  "Animation",
+  "Biography",
+  "Comedy",
+  "Crime",
+  "Documentary",
+  "Drama",
+  "Family",
+  "Fantasy",
+  "History",
+  "Horror",
+  "Mystery",
+  "Romance",
+  "Sci-Fi",
+  "Thriller",
+  "War",
+  "Western",
+] as const;
+
 export interface TasteStats {
   ratedTitles: number;
   dismissedTitles: number;

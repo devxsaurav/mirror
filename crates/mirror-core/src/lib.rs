@@ -7,6 +7,7 @@ pub mod capabilities;
 pub mod cast;
 pub mod db;
 pub mod device;
+pub mod discovery;
 pub mod downloader;
 pub mod events;
 pub mod hls;

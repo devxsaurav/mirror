@@ -16,6 +16,8 @@ import type {
   CastSnapshot,
   DependencyStatus,
   DiscoverShelf,
+  DiscoveryMode,
+  DiscoveryMovie,
   DownloadRecord,
   EnrichedMetadata,
   EpisodePage,
@@ -267,6 +269,10 @@ export function createMirrorApi(transport: MirrorTransport) {
       invoke<EpisodePage>("get_season", { ott, seasonId, page }),
     getEnrichedMetadata: (title: string, year: string, kind: string) =>
       invoke<EnrichedMetadata | null>("get_enriched_metadata", { title, year, kind }),
+    getDiscoveryMovies: (mode: DiscoveryMode, genre: string | null): Promise<DiscoveryMovie[]> =>
+      invoke<DiscoveryMovie[]>("get_discovery_movies", { mode, genre }),
+    getMovieImdbRating: (title: string, year: string): Promise<number | null> =>
+      invoke<number | null>("get_movie_imdb_rating", { title, year }),
     resolvePlayback: (ott: Ott, contentId: string) =>
       invoke<PlaybackSession>("resolve_playback", { ott, contentId }),
     listAnimeProviders: () => invoke<AnimeProviderInfo[]>("list_anime_providers"),
