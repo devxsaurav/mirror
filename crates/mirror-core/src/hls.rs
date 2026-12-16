@@ -799,6 +799,209 @@ pub fn srt_to_vtt(srt: &str) -> String {
     format!("WEBVTT\n\n{converted}")
 }
 
+/// Converts SubStation Alpha (.ass / .ssa) dialogue events to WebVTT (.vtt).
+pub fn ass_to_vtt(ass: &str) -> String {
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let tag_re = TAG_RE.get_or_init(|| Regex::new(r"\{[^}]*\}").expect("valid ass tag regex"));
+
+    let normalized = ass
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let mut cues: Vec<String> = Vec::new();
+    let mut start_idx: usize = 1;
+    let mut end_idx: usize = 2;
+    let mut text_idx: usize = 9;
+    let mut in_events = false;
+
+    for raw_line in normalized.lines() {
+        let line = raw_line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_events = line.eq_ignore_ascii_case("[Events]");
+            continue;
+        }
+        if !in_events {
+            if let Some(rest) = line.strip_prefix("Dialogue:") {
+                if let Some(cue) = parse_ass_dialogue(rest, start_idx, end_idx, text_idx, tag_re) {
+                    cues.push(cue);
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("Format:") {
+            let fields: Vec<String> = rest
+                .split(',')
+                .map(|f| f.trim().to_ascii_lowercase())
+                .collect();
+            if let Some(i) = fields.iter().position(|f| f == "start") {
+                start_idx = i;
+            }
+            if let Some(i) = fields.iter().position(|f| f == "end") {
+                end_idx = i;
+            }
+            if let Some(i) = fields.iter().position(|f| f == "text") {
+                text_idx = i;
+            }
+        } else if let Some(rest) = line.strip_prefix("Dialogue:") {
+            if let Some(cue) = parse_ass_dialogue(rest, start_idx, end_idx, text_idx, tag_re) {
+                cues.push(cue);
+            }
+        }
+    }
+
+    if cues.is_empty() {
+        return "WEBVTT\n\n".to_string();
+    }
+    format!("WEBVTT\n\n{}\n", cues.join("\n\n"))
+}
+
+fn parse_ass_dialogue(
+    rest: &str,
+    start_idx: usize,
+    end_idx: usize,
+    text_idx: usize,
+    tag_re: &Regex,
+) -> Option<String> {
+    let parts: Vec<&str> = rest.splitn(text_idx + 1, ',').collect();
+    let start = format_ass_time(parts.get(start_idx)?.trim())?;
+    let end = format_ass_time(parts.get(end_idx)?.trim())?;
+    let raw_text = parts.get(text_idx)?.trim();
+    let cleaned = tag_re
+        .replace_all(raw_text, "")
+        .replace(r"\N", "\n")
+        .replace(r"\n", "\n")
+        .replace(r"\h", " ");
+    let text = cleaned.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(format!("{start} --> {end}\n{text}"))
+}
+
+fn format_ass_time(raw: &str) -> Option<String> {
+    // ASS timestamp: H:MM:SS.cc (centiseconds)
+    let mut parts = raw.split(':');
+    let hours: u32 = parts.next()?.trim().parse().ok()?;
+    let mins: u32 = parts.next()?.trim().parse().ok()?;
+    let sec_part = parts.next()?.trim();
+    let (secs_s, frac_s) = sec_part.split_once('.').unwrap_or((sec_part, "00"));
+    let secs: u32 = secs_s.parse().ok()?;
+    let ms: u32 = match frac_s.len() {
+        0 => 0,
+        1 => frac_s.parse::<u32>().ok()? * 100,
+        2 => frac_s.parse::<u32>().ok()? * 10,
+        _ => frac_s[..3].parse::<u32>().ok()?,
+    };
+    Some(format!("{hours:02}:{mins:02}:{secs:02}.{ms:03}"))
+}
+
+/// Converts raw WebVTT, SRT, or ASS/SSA subtitle text into normalized WebVTT.
+pub fn normalize_subtitle_to_vtt(raw: &str) -> String {
+    let clean = raw.trim_start_matches('\u{feff}');
+    let trimmed = clean.trim_start();
+    if trimmed.starts_with("WEBVTT") {
+        clean.to_string()
+    } else if trimmed.starts_with("[Script Info]")
+        || trimmed.contains("\nDialogue:")
+        || trimmed.starts_with("Dialogue:")
+    {
+        ass_to_vtt(clean)
+    } else {
+        srt_to_vtt(clean)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HlsExternalSubtitle {
+    pub label: String,
+    pub language: String,
+    pub is_default: bool,
+}
+
+/// Generates a single-segment VOD WebVTT subtitle playlist for proxied external anime subtitles
+/// so iOS AVPlayer (and other native HLS players) expose external tracks in the native picker.
+pub fn build_external_subtitle_playlist(proxy_sub_url: &str) -> String {
+    format!(
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:7200\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:7200.000,\n{proxy_sub_url}\n#EXT-X-ENDLIST\n"
+    )
+}
+
+/// Injects external subtitle tracks into an already-rewritten HLS playlist so native players
+/// (such as iOS AVPlayer) surface them automatically alongside video renditions.
+///
+/// - If `rewritten_m3u8` is a media playlist (`#EXTINF:` without `#EXT-X-STREAM-INF:`), wraps it
+///   in a synthetic master playlist referencing `/hls/{session_id}/media-variant.m3u8`.
+/// - If `rewritten_m3u8` is already a master playlist without `TYPE=SUBTITLES`, appends
+///   `#EXT-X-MEDIA:TYPE=SUBTITLES` lines and attaches `SUBTITLES="ext-subs"` to variants that
+///   do not declare a `SUBTITLES=` attribute.
+pub fn inject_external_subtitles_into_m3u8(
+    rewritten_m3u8: &str,
+    proxy_base: &str,
+    session_id: &str,
+    subtitles: &[HlsExternalSubtitle],
+) -> String {
+    if subtitles.is_empty() {
+        return rewritten_m3u8.to_string();
+    }
+    let clean_base = proxy_base.trim_end_matches('/');
+    let mut media_lines = String::new();
+    let default_idx = subtitles.iter().position(|s| s.is_default);
+    let mut seen_names = std::collections::HashSet::new();
+
+    for (idx, sub) in subtitles.iter().enumerate() {
+        let lang = if sub.language.trim().is_empty() {
+            "und"
+        } else {
+            sub.language.trim()
+        };
+        let raw_name = if sub.label.trim().is_empty() {
+            lang
+        } else {
+            sub.label.trim()
+        };
+        let name = unique_hls_name(raw_name, &mut seen_names);
+        let is_default = default_idx == Some(idx);
+        media_lines.push_str(&format!(
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"ext-subs\",NAME=\"{name}\",LANGUAGE=\"{}\",DEFAULT={},AUTOSELECT=YES,URI=\"{clean_base}/hls/{session_id}/ext-sub/{idx}.m3u8\"\n",
+            escape_hls_quoted(lang),
+            if is_default { "YES" } else { "NO" },
+        ));
+    }
+
+    let is_media_playlist = rewritten_m3u8.contains("#EXTINF:")
+        && !rewritten_m3u8.contains("#EXT-X-STREAM-INF:");
+    if is_media_playlist {
+        return format!(
+            "#EXTM3U\n#EXT-X-VERSION:3\n{media_lines}#EXT-X-STREAM-INF:BANDWIDTH=4000000,SUBTITLES=\"ext-subs\"\n{clean_base}/hls/{session_id}/media-variant.m3u8\n"
+        );
+    }
+
+    if rewritten_m3u8.contains("TYPE=SUBTITLES") {
+        return rewritten_m3u8.to_string();
+    }
+
+    let mut out = String::with_capacity(rewritten_m3u8.len() + media_lines.len() + 128);
+    let mut inserted_media = false;
+    for line in rewritten_m3u8.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("#EXT-X-STREAM-INF:") && !trimmed.contains("SUBTITLES=") {
+            out.push_str(trimmed);
+            out.push_str(",SUBTITLES=\"ext-subs\"\n");
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+        if !inserted_media && trimmed == "#EXTM3U" {
+            out.push_str(&media_lines);
+            inserted_media = true;
+        }
+    }
+    if !inserted_media {
+        return format!("#EXTM3U\n{media_lines}{out}");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1091,5 +1294,28 @@ mod tests {
         assert!(master.contains("NAME=\"English (2)\",LANGUAGE=\"en\",DEFAULT=NO,AUTOSELECT=YES,URI=\"audio_1.m3u8\""));
         assert!(master.contains("NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,URI=\"sub_0.m3u8\""));
         assert!(master.contains("NAME=\"English (2)\",LANGUAGE=\"en\",DEFAULT=NO,AUTOSELECT=YES,FORCED=NO,URI=\"sub_1.m3u8\""));
+    }
+
+    #[test]
+    fn test_ass_to_vtt_and_external_subtitle_m3u8_injection() {
+        let ass = "[Script Info]\nTitle: Anime\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.50,0:00:04.25,Default,,0,0,0,,{\\i1}Hello{\\i0}\\NWorld\n";
+        let vtt = normalize_subtitle_to_vtt(ass);
+        assert!(vtt.starts_with("WEBVTT\n\n"));
+        assert!(vtt.contains("00:00:01.500 --> 00:00:04.250\nHello\nWorld"));
+
+        let media_only = "#EXTM3U\n#EXTINF:6.0,\nhttp://127.0.0.1:9999/hls/s1/seg.ts?u=abc\n";
+        let wrapped = inject_external_subtitles_into_m3u8(
+            media_only,
+            "http://127.0.0.1:9999",
+            "s1",
+            &[HlsExternalSubtitle {
+                label: "English".into(),
+                language: "en".into(),
+                is_default: true,
+            }],
+        );
+        assert!(wrapped.contains("TYPE=SUBTITLES,GROUP-ID=\"ext-subs\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES"));
+        assert!(wrapped.contains("http://127.0.0.1:9999/hls/s1/ext-sub/0.m3u8"));
+        assert!(wrapped.contains("http://127.0.0.1:9999/hls/s1/media-variant.m3u8"));
     }
 }

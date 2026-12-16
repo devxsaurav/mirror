@@ -163,9 +163,12 @@ impl DownloadManager {
         let mut created = Vec::new();
 
         for req in requests {
-            let Some(_ott) = Ott::from_str_opt(&req.ott) else {
+            let Some(ott) = Ott::from_str_opt(&req.ott) else {
                 continue;
             };
+            if ott.is_anime() {
+                continue;
+            }
 
             if let Some(prev) = existing
                 .iter()
@@ -393,7 +396,7 @@ impl DownloadManager {
                 return;
             }
 
-            let Some(ott) = Ott::from_str_opt(&rec_task.ott) else {
+            let Some(ott) = Ott::from_str_opt(&rec_task.ott).filter(|o| !o.is_anime()) else {
                 mgr.claim_exit_gen(&rec_task.id, generation).await;
                 return;
             };
@@ -1077,12 +1080,12 @@ async fn run_parallel_hls_download(
     if plan.needs_fallback {
         let (_sess_id, local_master_url) = mgr
             .proxy
-            .register_session(StreamSession {
+            .register_session(StreamSession::netmirror(
                 ott,
-                content_id: rec_task.content_id.clone(),
-                master_url: master_url.to_string(),
-                referer: plan.referer.clone(),
-            })
+                rec_task.content_id.clone(),
+                master_url.to_string(),
+                plan.referer.clone(),
+            ))
             .await;
 
         let db = Arc::clone(&mgr.db);

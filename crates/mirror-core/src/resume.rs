@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::anime::AnimeService;
 use crate::db::{AppDb, DbError, WatchProgress};
 use crate::events::{emit_typed, EventSink};
 use crate::netmirror::{
@@ -58,15 +59,32 @@ impl EpisodeCatalogSource for NetMirrorClient {
     }
 }
 
-/// Catalog source that consults SQLite's `catalog_cache` before hitting `NetMirrorClient`.
+/// Catalog source that consults SQLite's `catalog_cache` before hitting `NetMirrorClient` or `AnimeService`.
 pub struct CachedEpisodeSource {
     client: Arc<NetMirrorClient>,
     db: Arc<AppDb>,
+    anime: Option<Arc<AnimeService>>,
 }
 
 impl CachedEpisodeSource {
     pub fn new(client: Arc<NetMirrorClient>, db: Arc<AppDb>) -> Self {
-        Self { client, db }
+        Self {
+            client,
+            db,
+            anime: None,
+        }
+    }
+
+    pub fn with_anime(
+        client: Arc<NetMirrorClient>,
+        db: Arc<AppDb>,
+        anime: Arc<AnimeService>,
+    ) -> Self {
+        Self {
+            client,
+            db,
+            anime: Some(anime),
+        }
     }
 }
 
@@ -83,7 +101,17 @@ impl EpisodeCatalogSource for CachedEpisodeSource {
                     return Ok(detail);
                 }
             }
-            let fresh = self.client.title(ott, title_id).await?;
+            let fresh = if ott.is_anime() {
+                let Some(anime) = &self.anime else {
+                    return Err(NetMirrorError::InvalidOtt("anime".into()));
+                };
+                anime
+                    .title(title_id)
+                    .await
+                    .map_err(|e| NetMirrorError::Upstream(e.to_string()))?
+            } else {
+                self.client.title(ott, title_id).await?
+            };
             if let Ok(json) = serde_json::to_string(&fresh) {
                 let _ = self.db.set_catalog_cache(&cache_key, &json, 1800);
             }
@@ -97,7 +125,19 @@ impl EpisodeCatalogSource for CachedEpisodeSource {
         season_id: &'a str,
         page: i32,
     ) -> BoxFuture<'a, Result<EpisodePage, NetMirrorError>> {
-        Box::pin(self.client.season(ott, season_id, page))
+        Box::pin(async move {
+            if ott.is_anime() {
+                let Some(anime) = &self.anime else {
+                    return Err(NetMirrorError::InvalidOtt("anime".into()));
+                };
+                anime
+                    .season(season_id, page)
+                    .await
+                    .map_err(|e| NetMirrorError::Upstream(e.to_string()))
+            } else {
+                self.client.season(ott, season_id, page).await
+            }
+        })
     }
 }
 
@@ -456,7 +496,10 @@ pub async fn resolve_next_episode_from_source(
     let current_season_idx = if !last_season_id.is_empty() {
         ordered_seasons
             .iter()
-            .position(|s| s.id == last_season_id)
+            .position(|s| {
+                s.id == last_season_id
+                    || s.editions.iter().any(|ed| ed.id == last_season_id)
+            })
             .or_else(|| {
                 if last_season_num > 0 {
                     ordered_seasons
@@ -479,20 +522,34 @@ pub async fn resolve_next_episode_from_source(
     };
 
     let current_season = &ordered_seasons[current_season_idx];
-    let first_page = if detail.season_id == current_season.id {
-        if let Some(ep_page) = detail.episodes.clone() {
-            ep_page
-        } else {
-            let Ok(p) = source.fetch_season(ott, &current_season.id, 1).await else {
-                return NextEpisodeResolution::Unknown;
-            };
-            p
-        }
+    // Preserve audio edition (e.g. "<id>:dub") when advancing anime episodes.
+    let active_edition_code = current_season
+        .editions
+        .iter()
+        .find(|ed| ed.id == last_season_id)
+        .map(|ed| ed.code.as_str());
+    let current_season_fetch_id = if !last_season_id.is_empty() && active_edition_code.is_some() {
+        last_season_id
     } else {
-        let Ok(p) = source.fetch_season(ott, &current_season.id, 1).await else {
+        current_season.id.as_str()
+    };
+
+    // Jump directly to the current anime episode, even past the sequential lookup limit.
+    let start_page = if ott.is_anime() && last_episode_num > 0 {
+        (last_episode_num - 1) / crate::anime::episodes::EPISODES_PER_PAGE + 1
+    } else {
+        1
+    };
+    let cached_page = detail.episodes.as_ref().filter(|_| {
+        start_page == 1 && detail.season_id == current_season_fetch_id
+    });
+    let first_page = if let Some(page) = cached_page {
+        page.clone()
+    } else {
+        let Ok(page) = source.fetch_season(ott, current_season_fetch_id, start_page).await else {
             return NextEpisodeResolution::Unknown;
         };
-        p
+        page
     };
 
     let mut loaded = first_page.items;
@@ -505,7 +562,7 @@ pub async fn resolve_next_episode_from_source(
             return NextEpisodeResolution::Next {
                 next: NextEpisodeRef {
                     content_id: next_ep.id,
-                    season_id: current_season.id.clone(),
+                    season_id: current_season_fetch_id.to_string(),
                     season_num: current_season.number,
                     episode_num: next_ep.num,
                     episode_title: next_ep.title,
@@ -521,7 +578,7 @@ pub async fn resolve_next_episode_from_source(
             return NextEpisodeResolution::Unknown;
         }
         let Ok(page) = source
-            .fetch_season(ott, &current_season.id, page_to_load)
+            .fetch_season(ott, current_season_fetch_id, page_to_load)
             .await
         else {
             return NextEpisodeResolution::Unknown;
@@ -545,17 +602,22 @@ pub async fn resolve_next_episode_from_source(
         return NextEpisodeResolution::SeriesFinished;
     };
 
-    let next_season_page = if detail.season_id == next_season.id {
+    let next_season_fetch_id = active_edition_code
+        .and_then(|code| next_season.editions.iter().find(|ed| ed.code == code))
+        .map(|ed| ed.id.as_str())
+        .unwrap_or(next_season.id.as_str());
+
+    let next_season_page = if detail.season_id == next_season_fetch_id {
         if let Some(ep_page) = detail.episodes {
             ep_page
         } else {
-            let Ok(p) = source.fetch_season(ott, &next_season.id, 1).await else {
+            let Ok(p) = source.fetch_season(ott, next_season_fetch_id, 1).await else {
                 return NextEpisodeResolution::Unknown;
             };
             p
         }
     } else {
-        let Ok(p) = source.fetch_season(ott, &next_season.id, 1).await else {
+        let Ok(p) = source.fetch_season(ott, next_season_fetch_id, 1).await else {
             return NextEpisodeResolution::Unknown;
         };
         p
@@ -567,7 +629,7 @@ pub async fn resolve_next_episode_from_source(
     NextEpisodeResolution::Next {
         next: NextEpisodeRef {
             content_id: first_ep.id,
-            season_id: next_season.id.clone(),
+            season_id: next_season_fetch_id.to_string(),
             season_num: next_season.number,
             episode_num: first_ep.num,
             episode_title: first_ep.title,
@@ -1264,6 +1326,7 @@ mod tests {
             number: 2,
             label: "Season 2".into(),
             episodes: 8,
+            editions: Vec::new(),
         }
     }
 
@@ -1594,12 +1657,14 @@ mod tests {
                             number: 1,
                             label: "Season 1".into(),
                             episodes: 2,
+                            editions: Vec::new(),
                         },
                         Season {
                             id: "s2".into(),
                             number: 2,
                             label: "Season 2".into(),
                             episodes: 1,
+                            editions: Vec::new(),
                         },
                     ],
                     season_id: "s1".into(),
@@ -1692,6 +1757,32 @@ mod tests {
                 });
             Box::pin(async move { res })
         }
+    }
+
+    #[tokio::test]
+    async fn anime_up_next_after_jump_fetches_only_current_and_following_pages() {
+        let mut source = MockEpisodeSource::sample_show();
+        let mut detail = source.titles.remove(&("nf".into(), "show1".into())).unwrap();
+        detail.season_id = "21:dub".into();
+        detail.seasons[0].id = detail.season_id.clone();
+        let mut ep = detail.episodes.as_ref().unwrap().items[0].clone();
+        source.titles.insert(("anime".into(), "21".into()), detail);
+        for (page, num, next_page) in [(21, 1050, Some(22)), (22, 1051, None)] {
+            ep.id = format!("21:dub:{num}");
+            ep.num = num;
+            source.seasons.insert(
+                ("anime".into(), "21:dub".into(), page),
+                EpisodePage { items: vec![ep.clone()], next_page },
+            );
+        }
+        let result = resolve_next_episode_from_source(
+            &source, Ott::Anime, "21", "21:dub", 1, "21:dub:1050", 1050,
+        ).await;
+        let NextEpisodeResolution::Next { next, .. } = result else {
+            panic!("expected next episode on page 22");
+        };
+        assert_eq!(next.content_id, "21:dub:1051");
+        assert_eq!(source.call_count(), 3);
     }
 
     struct RecordingEventSink {
@@ -1925,6 +2016,7 @@ mod tests {
             number: 1,
             label: "Season 1".into(),
             episodes: 2,
+            editions: Vec::new(),
         };
         let eps = vec![
             Episode {

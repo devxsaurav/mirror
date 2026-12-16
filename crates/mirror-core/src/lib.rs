@@ -1,5 +1,6 @@
 //! Platform-neutral core library for Mirror clients (Desktop, iOS, and future targets).
 
+pub mod anime;
 pub mod cache;
 pub mod capabilities;
 #[cfg(feature = "cast")]

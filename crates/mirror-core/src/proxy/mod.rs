@@ -19,13 +19,16 @@ use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use url::Url;
 use uuid::Uuid;
 
+use crate::anime::SkipRanges;
 use crate::cache::ImageCache;
 use crate::db::AppDb;
 use crate::downloader::sidecar_subs_dir_for;
 use crate::events::{emit_typed, EventSink};
 use crate::hls::{
-    decode_proxy_url, find_candidate_variants_for_segment, find_matching_variant, resolve_rel_url,
-    rewrite_local_m3u8, rewrite_m3u8, srt_to_vtt,
+    build_external_subtitle_playlist, decode_proxy_url, encode_proxy_url,
+    find_candidate_variants_for_segment, find_matching_variant,
+    inject_external_subtitles_into_m3u8, normalize_subtitle_to_vtt, resolve_rel_url,
+    rewrite_local_m3u8, rewrite_m3u8, srt_to_vtt, HlsExternalSubtitle,
 };
 use crate::netmirror::{NetMirrorClient, NetMirrorError, Ott};
 
@@ -102,11 +105,43 @@ impl ProxyConfig {
 }
 
 #[derive(Debug, Clone)]
+pub struct ProxyExternalSubtitle {
+    pub url: String,
+    pub label: String,
+    pub language: String,
+    pub mime_type: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct StreamSession {
     pub ott: Ott,
     pub content_id: String,
     pub master_url: String,
     pub referer: String,
+    pub headers: HashMap<String, String>,
+    pub mime_type: String,
+    pub external_subtitles: Vec<ProxyExternalSubtitle>,
+    pub provider: Option<String>,
+    pub chapter_url: Option<String>,
+    pub skip_ranges: Option<SkipRanges>,
+}
+
+impl StreamSession {
+    pub fn netmirror(ott: Ott, content_id: String, master_url: String, referer: String) -> Self {
+        Self {
+            ott,
+            content_id,
+            master_url,
+            referer,
+            headers: HashMap::new(),
+            mime_type: crate::anime::MIME_HLS.to_string(),
+            external_subtitles: Vec::new(),
+            provider: None,
+            chapter_url: None,
+            skip_ranges: None,
+        }
+    }
 }
 
 type RefreshedSegmentsMap = HashMap<String, (u64, HashMap<String, String>)>;
@@ -146,6 +181,7 @@ impl ProxyState {
 
     pub async fn register_session(&self, session: StreamSession) -> (String, String) {
         let id = Uuid::new_v4().to_string();
+        let is_mp4 = session.mime_type.eq_ignore_ascii_case("video/mp4");
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         {
             let mut guard = self.sessions.write().await;
@@ -160,8 +196,28 @@ impl ProxyState {
             guard.insert(id.clone(), (session, seq));
         }
         *self.no_token_at.lock().await = None;
-        let local_master = format!("{}/hls/{}/master.m3u8", self.base_url(), id);
-        (id, local_master)
+        let local_entry = if is_mp4 {
+            format!("{}/media/{}", self.base_url(), id)
+        } else {
+            format!("{}/hls/{}/master.m3u8", self.base_url(), id)
+        };
+        (id, local_entry)
+    }
+
+    pub async fn get_session(&self, session_id: &str) -> Option<StreamSession> {
+        self.sessions
+            .read()
+            .await
+            .get(session_id)
+            .map(|(s, _)| s.clone())
+    }
+
+    pub fn proxy_subtitle_url(&self, session_id: &str, upstream_url: &str) -> String {
+        format!(
+            "{}/hls/{session_id}/sub.vtt?u={}",
+            self.base_url(),
+            encode_proxy_url(upstream_url)
+        )
     }
 
     pub async fn register_local_subtitle(&self, content: String, is_srt: bool) -> String {
@@ -236,12 +292,21 @@ pub async fn start_proxy_server_with_config(
 
     let app = Router::new()
         .route("/hls/{session_id}/master.m3u8", get(handle_master))
+        .route(
+            "/hls/{session_id}/media-variant.m3u8",
+            get(handle_media_variant),
+        )
+        .route(
+            "/hls/{session_id}/ext-sub/{sub_idx}",
+            get(handle_external_subtitle_playlist),
+        )
         .route("/hls/{session_id}/manifest.m3u8", get(handle_manifest))
         .route("/hls/{session_id}/manifest", get(handle_manifest))
         .route("/hls/{session_id}/seg.ts", get(handle_segment))
         .route("/hls/{session_id}/seg", get(handle_segment))
         .route("/hls/{session_id}/sub.vtt", get(handle_subtitle))
         .route("/hls/{session_id}/sub", get(handle_subtitle))
+        .route("/media/{session_id}", get(handle_direct_media))
         .route("/local-sub/{sub_id}", get(handle_local_subtitle))
         .route("/img", get(handle_image))
         .route("/offline/{download_id}", get(handle_offline_file))
@@ -280,12 +345,20 @@ async fn handle_master(
         return (StatusCode::NOT_FOUND, "unknown stream session").into_response();
     };
 
-    let mut fetched = fetch_text(&state.client, &sess.master_url, &sess.referer).await;
-    if fetched.is_err() {
+    let mut fetched =
+        fetch_text_with_headers(&state.client, &sess.master_url, &sess.referer, &sess.headers)
+            .await;
+    if fetched.is_err() && !sess.ott.is_anime() {
         match try_refresh_session(&state, &session_id, &sess).await {
             Ok(refreshed) => {
                 sess = refreshed;
-                fetched = fetch_text(&state.client, &sess.master_url, &sess.referer).await;
+                fetched = fetch_text_with_headers(
+                    &state.client,
+                    &sess.master_url,
+                    &sess.referer,
+                    &sess.headers,
+                )
+                .await;
             }
             Err(RefreshError::NoToken) => {
                 state.emit_no_token(&session_id);
@@ -300,7 +373,60 @@ async fn handle_master(
 
     match fetched {
         Ok((text, final_url)) => {
-            let rewritten = rewrite_m3u8(&text, &final_url, &state.base_url(), &session_id, true);
+            let is_media_playlist =
+                text.contains("#EXTINF:") && !text.contains("#EXT-X-STREAM-INF:");
+            let rewritten = rewrite_m3u8(
+                &text,
+                &final_url,
+                &state.base_url(),
+                &session_id,
+                !is_media_playlist,
+            );
+            let final_m3u8 = if !sess.external_subtitles.is_empty() {
+                let ext_subs: Vec<HlsExternalSubtitle> = sess
+                    .external_subtitles
+                    .iter()
+                    .map(|s| HlsExternalSubtitle {
+                        label: s.label.clone(),
+                        language: s.language.clone(),
+                        is_default: s.is_default,
+                    })
+                    .collect();
+                inject_external_subtitles_into_m3u8(
+                    &rewritten,
+                    &state.base_url(),
+                    &session_id,
+                    &ext_subs,
+                )
+            } else {
+                rewritten
+            };
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                final_m3u8,
+            )
+                .into_response()
+        }
+        Err((code, msg)) => (code, msg).into_response(),
+    }
+}
+
+async fn handle_media_variant(
+    State(state): State<ProxyState>,
+    Path(session_id): Path<String>,
+) -> Response {
+    let Some((sess, _)) = state.sessions.read().await.get(&session_id).cloned() else {
+        return (StatusCode::NOT_FOUND, "unknown stream session").into_response();
+    };
+    match fetch_text_with_headers(&state.client, &sess.master_url, &sess.referer, &sess.headers)
+        .await
+    {
+        Ok((text, final_url)) => {
+            let rewritten = rewrite_m3u8(&text, &final_url, &state.base_url(), &session_id, false);
             (
                 StatusCode::OK,
                 [
@@ -315,6 +441,101 @@ async fn handle_master(
     }
 }
 
+async fn handle_external_subtitle_playlist(
+    State(state): State<ProxyState>,
+    Path((session_id, sub_idx)): Path<(String, String)>,
+) -> Response {
+    let Some((sess, _)) = state.sessions.read().await.get(&session_id).cloned() else {
+        return (StatusCode::NOT_FOUND, "unknown stream session").into_response();
+    };
+    let clean = sub_idx.trim_end_matches(".m3u8");
+    let Ok(idx) = clean.parse::<usize>() else {
+        return (StatusCode::BAD_REQUEST, "invalid subtitle index").into_response();
+    };
+    let Some(sub) = sess.external_subtitles.get(idx) else {
+        return (StatusCode::NOT_FOUND, "subtitle track not found").into_response();
+    };
+    let sub_url = state.proxy_subtitle_url(&session_id, &sub.url);
+    let playlist = build_external_subtitle_playlist(&sub_url);
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        playlist,
+    )
+        .into_response()
+}
+
+async fn handle_direct_media(
+    State(state): State<ProxyState>,
+    Path(session_id): Path<String>,
+    req_headers: HeaderMap,
+) -> Response {
+    let Some((sess, _)) = state.sessions.read().await.get(&session_id).cloned() else {
+        return (StatusCode::NOT_FOUND, "unknown stream session").into_response();
+    };
+
+    let mut req = state.client.stream_client().get(&sess.master_url);
+    req = apply_session_headers(req, &sess.referer, &sess.headers);
+    if let Some(range) = req_headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        req = req.header(reqwest::header::RANGE, range);
+    }
+
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::BAD_GATEWAY, format!("media proxy error: {e}")).into_response(),
+    };
+
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if !status.is_success() && status != StatusCode::PARTIAL_CONTENT {
+        return (status, "upstream media error").into_response();
+    }
+
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or("video/mp4")
+        .to_string();
+    let content_len = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    let content_range = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    let accept_ranges = resp
+        .headers()
+        .get(reqwest::header::ACCEPT_RANGES)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("bytes")
+        .to_string();
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, ct)
+        .header(header::ACCEPT_RANGES, accept_ranges)
+        .header(header::CACHE_CONTROL, "no-store");
+    if let Some(len) = content_len {
+        builder = builder.header(header::CONTENT_LENGTH, len);
+    }
+    if let Some(cr) = content_range {
+        builder = builder.header(header::CONTENT_RANGE, cr);
+    }
+
+    builder
+        .body(Body::from_stream(resp.bytes_stream()))
+        .unwrap_or_else(|_| {
+            (StatusCode::INTERNAL_SERVER_ERROR, "media body error").into_response()
+        })
+}
+
 async fn handle_manifest(
     State(state): State<ProxyState>,
     Path(session_id): Path<String>,
@@ -327,7 +548,7 @@ async fn handle_manifest(
         return (StatusCode::NOT_FOUND, "unknown stream session").into_response();
     };
 
-    match fetch_text(&state.client, &target, &sess.referer).await {
+    match fetch_text_with_headers(&state.client, &target, &sess.referer, &sess.headers).await {
         Ok((text, final_url)) => {
             let rewritten = rewrite_m3u8(&text, &final_url, &state.base_url(), &session_id, false);
             (
@@ -340,17 +561,29 @@ async fn handle_manifest(
             )
                 .into_response()
         }
-        Err((StatusCode::FORBIDDEN | StatusCode::GONE | StatusCode::UNAUTHORIZED, _)) => {
+        Err((StatusCode::FORBIDDEN | StatusCode::GONE | StatusCode::UNAUTHORIZED, _))
+            if !sess.ott.is_anime() =>
+        {
             match try_refresh_session(&state, &session_id, &sess).await {
                 Ok(refreshed) => {
-                    if let Ok((master_text, master_final)) =
-                        fetch_text(&state.client, &refreshed.master_url, &refreshed.referer).await
+                    if let Ok((master_text, master_final)) = fetch_text_with_headers(
+                        &state.client,
+                        &refreshed.master_url,
+                        &refreshed.referer,
+                        &refreshed.headers,
+                    )
+                    .await
                     {
                         if let Some(matched_url) =
                             find_matching_variant(&master_text, &master_final, &target)
                         {
-                            if let Ok((text, final_url)) =
-                                fetch_text(&state.client, &matched_url, &refreshed.referer).await
+                            if let Ok((text, final_url)) = fetch_text_with_headers(
+                                &state.client,
+                                &matched_url,
+                                &refreshed.referer,
+                                &refreshed.headers,
+                            )
+                            .await
                             {
                                 let rewritten = rewrite_m3u8(
                                     &text,
@@ -401,10 +634,15 @@ async fn handle_segment(
     };
     let target_path = Url::parse(&target).ok().map(|u| u.path().to_string());
     let sess_entry = state.sessions.read().await.get(&session_id).cloned();
+    let is_anime = sess_entry.as_ref().is_some_and(|(s, _)| s.ott.is_anime());
     let mut referer = sess_entry
         .as_ref()
         .map(|(s, _)| s.referer.clone())
         .unwrap_or_else(|| state.client.stream_referer());
+    let extra_headers = sess_entry
+        .as_ref()
+        .map(|(s, _)| s.headers.clone())
+        .unwrap_or_default();
 
     let mut active_url = if let Some(ref path) = target_path {
         state
@@ -418,15 +656,12 @@ async fn handle_segment(
         target.clone()
     };
 
-    let mut resp = match state
-        .client
-        .stream_client()
-        .get(&active_url)
-        .header(REFERER, &referer)
-        .header(USER_AGENT, STREAM_UA)
-        .send()
-        .await
-    {
+    let req = apply_session_headers(
+        state.client.stream_client().get(&active_url),
+        &referer,
+        &extra_headers,
+    );
+    let mut resp = match req.send().await {
         Ok(r) => r,
         Err(e) => return (StatusCode::BAD_GATEWAY, format!("segment error: {e}")).into_response(),
     };
@@ -434,24 +669,23 @@ async fn handle_segment(
     let mut status =
         StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
 
-    if matches!(
-        status,
-        StatusCode::FORBIDDEN | StatusCode::GONE | StatusCode::UNAUTHORIZED
-    ) {
+    if !is_anime
+        && matches!(
+            status,
+            StatusCode::FORBIDDEN | StatusCode::GONE | StatusCode::UNAUTHORIZED
+        )
+    {
         if let (Some((sess, seq_before)), Some(path)) = (sess_entry, target_path.as_ref()) {
             match try_refresh_segment_url(&state, &session_id, &sess, seq_before, path).await {
                 Ok(Some((fresh_url, fresh_referer))) => {
                     active_url = fresh_url;
                     referer = fresh_referer;
-                    if let Ok(retry_resp) = state
-                        .client
-                        .stream_client()
-                        .get(&active_url)
-                        .header(REFERER, &referer)
-                        .header(USER_AGENT, STREAM_UA)
-                        .send()
-                        .await
-                    {
+                    let retry_req = apply_session_headers(
+                        state.client.stream_client().get(&active_url),
+                        &referer,
+                        &extra_headers,
+                    );
+                    if let Ok(retry_resp) = retry_req.send().await {
                         status = StatusCode::from_u16(retry_resp.status().as_u16())
                             .unwrap_or(StatusCode::BAD_GATEWAY);
                         resp = retry_resp;
@@ -480,16 +714,19 @@ async fn handle_segment(
         .unwrap_or("video/mp2t")
         .to_lowercase();
 
-    let ct = if upstream_ct.contains("font")
+    let lower_target = target.to_ascii_lowercase();
+    let ct = if is_anime && (upstream_ct.contains("mp4") || lower_target.contains(".m4s") || lower_target.contains(".mp4")) {
+        "video/mp4"
+    } else if upstream_ct.contains("font")
         || upstream_ct.contains("image")
         || upstream_ct.contains("javascript")
         || upstream_ct.contains("octet-stream")
-        || target.contains(".woff2")
-        || target.contains(".jpg")
-        || target.contains(".js")
+        || lower_target.contains(".woff2")
+        || lower_target.contains(".jpg")
+        || lower_target.contains(".js")
     {
         "video/mp2t"
-    } else if upstream_ct.contains("vtt") || target.contains(".vtt") {
+    } else if upstream_ct.contains("vtt") || lower_target.contains(".vtt") {
         "text/vtt; charset=utf-8"
     } else {
         "video/mp2t"
@@ -514,22 +751,16 @@ async fn handle_subtitle(
     let Some(target) = decode_proxy_url(&q.u) else {
         return (StatusCode::BAD_REQUEST, "invalid sub url").into_response();
     };
-    let referer = state
-        .sessions
-        .read()
-        .await
-        .get(&session_id)
-        .map(|(s, _)| s.referer.clone())
+    let sess = state.sessions.read().await.get(&session_id).map(|(s, _)| s.clone());
+    let referer = sess
+        .as_ref()
+        .map(|s| s.referer.clone())
         .unwrap_or_else(|| state.client.stream_referer());
+    let extra_headers = sess.map(|s| s.headers).unwrap_or_default();
 
-    match fetch_text(&state.client, &target, &referer).await {
+    match fetch_text_with_headers(&state.client, &target, &referer, &extra_headers).await {
         Ok((text, _)) => {
-            let clean = text.trim_start_matches('\u{feff}');
-            let body = if clean.trim_start().starts_with("WEBVTT") {
-                clean.to_string()
-            } else {
-                srt_to_vtt(clean)
-            };
+            let body = normalize_subtitle_to_vtt(&text);
             (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, "text/vtt; charset=utf-8")],
@@ -897,16 +1128,48 @@ fn parse_byte_range(hdr: &str, size: u64) -> Option<(u64, u64)> {
     }
 }
 
+fn apply_session_headers(
+    mut req: reqwest::RequestBuilder,
+    referer: &str,
+    extra: &HashMap<String, String>,
+) -> reqwest::RequestBuilder {
+    let has_ua = extra
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("user-agent"));
+    let has_ref = extra.keys().any(|k| k.eq_ignore_ascii_case("referer"));
+    if !has_ua {
+        req = req.header(USER_AGENT, STREAM_UA);
+    }
+    if !has_ref && !referer.trim().is_empty() {
+        req = req.header(REFERER, referer);
+    }
+    for (k, v) in extra {
+        if let (Ok(name), Ok(val)) = (
+            reqwest::header::HeaderName::from_bytes(k.trim().as_bytes()),
+            reqwest::header::HeaderValue::from_str(v),
+        ) {
+            req = req.header(name, val);
+        }
+    }
+    req
+}
+
 async fn fetch_text(
     client: &NetMirrorClient,
     url: &str,
     referer: &str,
 ) -> Result<(String, String), (StatusCode, String)> {
-    let resp = client
-        .http_client()
-        .get(url)
-        .header(REFERER, referer)
-        .header(USER_AGENT, STREAM_UA)
+    fetch_text_with_headers(client, url, referer, &HashMap::new()).await
+}
+
+async fn fetch_text_with_headers(
+    client: &NetMirrorClient,
+    url: &str,
+    referer: &str,
+    extra_headers: &HashMap<String, String>,
+) -> Result<(String, String), (StatusCode, String)> {
+    let req = apply_session_headers(client.http_client().get(url), referer, extra_headers);
+    let resp = req
         .send()
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, format!("upstream error: {e}")))?;
@@ -977,6 +1240,12 @@ async fn try_refresh_session_locked(
         content_id: old.content_id.clone(),
         master_url: resolved.url,
         referer: resolved.referer,
+        headers: old.headers.clone(),
+        mime_type: old.mime_type.clone(),
+        external_subtitles: old.external_subtitles.clone(),
+        provider: old.provider.clone(),
+        chapter_url: old.chapter_url.clone(),
+        skip_ranges: old.skip_ranges.clone(),
     };
     let seq = state.seq.fetch_add(1, Ordering::Relaxed);
     state
@@ -1213,12 +1482,12 @@ mod tests {
         .unwrap();
 
         let (session_id, _) = proxy
-            .register_session(StreamSession {
-                ott: Ott::Nf,
-                content_id: "c1".into(),
-                master_url: format!("http://127.0.0.1:{up_port}/master.m3u8"),
-                referer: "https://net52.cc".into(),
-            })
+            .register_session(StreamSession::netmirror(
+                Ott::Nf,
+                "c1".into(),
+                format!("http://127.0.0.1:{up_port}/master.m3u8"),
+                "https://net52.cc".into(),
+            ))
             .await;
 
         let mut handles = Vec::new();
@@ -1321,6 +1590,199 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing_resp.status(), 404);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_proxy_anime_headers_subtitles_mp4_range_and_no_otp_event() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct CountingSink(AtomicUsize);
+        impl EventSink for CountingSink {
+            fn emit_json(&self, event: &str, _payload: serde_json::Value) {
+                if event == EVENT_PROXY_NO_TOKEN {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let upstream = Router::new()
+            .route(
+                "/anime/master.m3u8",
+                get(|headers: HeaderMap| async move {
+                    if headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        != Some("Bearer anime-tok")
+                    {
+                        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1500000\n720p.m3u8\n",
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/anime/en.ass",
+                get(|| async {
+                    "[Script Info]\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,Anime line\n"
+                }),
+            )
+            .route(
+                "/anime/video.mp4",
+                get(|headers: HeaderMap| async move {
+                    if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+                        if range == "bytes=0-3" {
+                            return Response::builder()
+                                .status(StatusCode::PARTIAL_CONTENT)
+                                .header(header::CONTENT_TYPE, "video/mp4")
+                                .header(header::CONTENT_RANGE, "bytes 0-3/8")
+                                .header(header::CONTENT_LENGTH, "4")
+                                .body(Body::from("ftyp"))
+                                .unwrap();
+                        }
+                    }
+                    (StatusCode::OK, [(header::CONTENT_TYPE, "video/mp4")], "ftypisom")
+                        .into_response()
+                }),
+            )
+            .route(
+                "/anime/403.m3u8",
+                get(|| async { (StatusCode::FORBIDDEN, "forbidden") }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("mirror-anime-proxy-{}", Uuid::new_v4()));
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let client = Arc::new(NetMirrorClient::new());
+        let images = Arc::new(ImageCache::new(
+            tmp.join("imgs"),
+            client.stream_client().clone(),
+        ));
+        let sink = Arc::new(CountingSink(AtomicUsize::new(0)));
+        let sink_dyn: Arc<dyn EventSink> = sink.clone();
+        let proxy = start_proxy_server_with_config(
+            Arc::clone(&client),
+            Arc::clone(&db),
+            images,
+            ProxyConfig::default().with_event_sink(sink_dyn),
+        )
+        .await
+        .unwrap();
+
+        let mut hdrs = HashMap::new();
+        hdrs.insert("Authorization".into(), "Bearer anime-tok".into());
+        let (hls_id, hls_url) = proxy
+            .register_session(StreamSession {
+                ott: Ott::Anime,
+                content_id: "1:sub:1".into(),
+                master_url: format!("http://127.0.0.1:{up_port}/anime/master.m3u8"),
+                referer: "https://anime.example/".into(),
+                headers: hdrs,
+                mime_type: crate::anime::MIME_HLS.into(),
+                external_subtitles: vec![ProxyExternalSubtitle {
+                    url: format!("http://127.0.0.1:{up_port}/anime/en.ass"),
+                    label: "English".into(),
+                    language: "en".into(),
+                    mime_type: "text/x-ssa".into(),
+                    is_default: true,
+                }],
+                provider: Some("animeonsen".into()),
+                chapter_url: None,
+                skip_ranges: None,
+            })
+            .await;
+
+        let master = client
+            .http_client()
+            .get(&hls_url)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(master.contains("TYPE=SUBTITLES,GROUP-ID=\"ext-subs\""));
+        assert!(master.contains(&format!("/hls/{hls_id}/ext-sub/0.m3u8")));
+
+        let ext_sub_pl = client
+            .http_client()
+            .get(format!("{}/hls/{hls_id}/ext-sub/0.m3u8", proxy.base_url()))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(ext_sub_pl.contains(&format!("/hls/{hls_id}/sub.vtt?u=")));
+
+        let sub_vtt = client
+            .http_client()
+            .get(proxy.proxy_subtitle_url(
+                &hls_id,
+                &format!("http://127.0.0.1:{up_port}/anime/en.ass"),
+            ))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(sub_vtt.starts_with("WEBVTT\n\n"));
+        assert!(sub_vtt.contains("Anime line"));
+
+        // Direct MP4 proxy with Range support
+        let (_mp4_id, mp4_url) = proxy
+            .register_session(StreamSession {
+                ott: Ott::Anime,
+                content_id: "1:sub:2".into(),
+                master_url: format!("http://127.0.0.1:{up_port}/anime/video.mp4"),
+                referer: "https://animegg.example/".into(),
+                headers: HashMap::new(),
+                mime_type: crate::anime::MIME_MP4.into(),
+                external_subtitles: Vec::new(),
+                provider: Some("animegg".into()),
+                chapter_url: None,
+                skip_ranges: None,
+            })
+            .await;
+        assert!(mp4_url.contains("/media/"));
+        let partial = client
+            .http_client()
+            .get(&mp4_url)
+            .header(reqwest::header::RANGE, "bytes=0-3")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(partial.status(), 206);
+        assert_eq!(partial.text().await.unwrap(), "ftyp");
+
+        // Anime 403 must never emit EVENT_PROXY_NO_TOKEN
+        let (_err_id, err_url) = proxy
+            .register_session(StreamSession {
+                ott: Ott::Anime,
+                content_id: "1:sub:3".into(),
+                master_url: format!("http://127.0.0.1:{up_port}/anime/403.m3u8"),
+                referer: String::new(),
+                headers: HashMap::new(),
+                mime_type: crate::anime::MIME_HLS.into(),
+                external_subtitles: Vec::new(),
+                provider: Some("anizone".into()),
+                chapter_url: None,
+                skip_ranges: None,
+            })
+            .await;
+        let forbidden = client.http_client().get(&err_url).send().await.unwrap();
+        assert_eq!(forbidden.status(), 403);
+        assert_eq!(sink.0.load(Ordering::Relaxed), 0);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

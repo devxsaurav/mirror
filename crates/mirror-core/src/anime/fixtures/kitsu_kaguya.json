@@ -1,0 +1,74 @@
+{
+  "data": [
+    {
+      "attributes": {
+        "canonicalTitle": "Kaguya-sama",
+        "titles": { "en": "Kaguya-sama: Love is War" },
+        "nsfw": false,
+        "ageRating": "PG",
+        "posterImage": {
+          "large": "https://media.kitsu.example/kaguya-large.jpg",
+          "medium": "https://media.kitsu.example/kaguya-medium.jpg"
+        }
+      },
+      "relationships": {
+        "mappings": {
+          "data": [{ "id": "mal" }, { "id": "al" }]
+        }
+      }
+    },
+    {
+      "attributes": {
+        "canonicalTitle": "Unmapped result",
+        "titles": {},
+        "nsfw": false
+      },
+      "relationships": {
+        "mappings": {
+          "data": [{ "id": "mal" }]
+        }
+      }
+    },
+    {
+      "attributes": {
+        "canonicalTitle": "Duplicate",
+        "titles": {},
+        "nsfw": false
+      },
+      "relationships": {
+        "mappings": {
+          "data": [{ "id": "al" }]
+        }
+      }
+    },
+    {
+      "attributes": {
+        "canonicalTitle": "NSFW Entry",
+        "titles": {},
+        "nsfw": true
+      },
+      "relationships": {
+        "mappings": {
+          "data": [{ "id": "al-nsfw" }]
+        }
+      }
+    }
+  ],
+  "included": [
+    {
+      "id": "mal",
+      "type": "mappings",
+      "attributes": { "externalSite": "myanimelist/anime", "externalId": "37999" }
+    },
+    {
+      "id": "al",
+      "type": "mappings",
+      "attributes": { "externalSite": "anilist/anime", "externalId": "101921" }
+    },
+    {
+      "id": "al-nsfw",
+      "type": "mappings",
+      "attributes": { "externalSite": "anilist/anime", "externalId": "999999" }
+    }
+  ]
+}

@@ -139,6 +139,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_anime_audio_pref() -> String {
+    "sub".to_string()
+}
+
+fn default_anime_skip_mode() -> String {
+    "manual".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -159,6 +167,14 @@ pub struct AppSettings {
     pub auto_update: bool,
     #[serde(default)]
     pub api_config: ApiConfig,
+    #[serde(default = "default_anime_audio_pref")]
+    pub anime_audio_pref: String, // "sub" | "dub"
+    #[serde(default)]
+    pub anime_provider: String, // "" (auto) or provider slug
+    #[serde(default = "default_anime_skip_mode")]
+    pub anime_skip_intro: String, // "manual" | "auto" | "off"
+    #[serde(default = "default_anime_skip_mode")]
+    pub anime_skip_outro: String, // "manual" | "auto" | "off"
 }
 
 impl Default for AppSettings {
@@ -177,6 +193,10 @@ impl Default for AppSettings {
             personalize_recommendations: true,
             auto_update: true,
             api_config: ApiConfig::default(),
+            anime_audio_pref: default_anime_audio_pref(),
+            anime_provider: String::new(),
+            anime_skip_intro: default_anime_skip_mode(),
+            anime_skip_outro: default_anime_skip_mode(),
         }
     }
 }
@@ -917,6 +937,20 @@ impl AppDb {
             })
         })?;
         Ok(rows.flatten().collect())
+    }
+
+    /// Imports may finish after a user has bookmarked the same title in another view.
+    pub fn add_watchlist(&self, item: &WatchlistItem) -> Result<bool, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        Ok(conn.execute(
+            "INSERT INTO watchlist (ott, title_id, kind, title, year, poster, backdrop, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(ott, title_id) DO NOTHING",
+            params![
+                item.ott, item.title_id, item.kind, item.title, item.year,
+                item.poster, item.backdrop, Utc::now().timestamp(),
+            ],
+        )? == 1)
     }
 
     pub fn toggle_watchlist(&self, item: &WatchlistItem) -> Result<bool, DbError> {
@@ -1922,10 +1956,13 @@ mod tests {
             backdrop: "b.jpg".into(),
             added_at: 0,
         };
-        assert!(db.toggle_watchlist(&item).unwrap());
+        assert!(db.add_watchlist(&item).unwrap());
+        assert!(!db.add_watchlist(&item).unwrap());
         assert!(db.is_in_watchlist("pv", "abc").unwrap());
         assert!(!db.toggle_watchlist(&item).unwrap());
         assert!(!db.is_in_watchlist("pv", "abc").unwrap());
+        assert!(db.toggle_watchlist(&item).unwrap());
+        assert!(!db.toggle_watchlist(&item).unwrap());
 
         db.save_track_pref(&TrackPref {
             ott: "pv".into(),

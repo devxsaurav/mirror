@@ -1,0 +1,21 @@
+{
+  "mappings": { "anilist_id": 1 },
+  "episodes": {
+    "1": {
+      "title": { "en": "Asteroid Blues" },
+      "episodeNumber": 14,
+      "summary": "Correct summary",
+      "overview": "Wrong TVDB summary",
+      "image": "https://wrong.example/still.jpg",
+      "length": 25
+    },
+    "2": {
+      "title": { "en": "Stray Dog Strut" },
+      "episodeNumber": 2,
+      "summary": "",
+      "overview": "Matched TVDB overview",
+      "image": "https://correct.example/still.jpg",
+      "length": 24
+    }
+  }
+}

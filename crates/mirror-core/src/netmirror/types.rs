@@ -6,6 +6,7 @@ pub enum Ott {
     Nf,
     Pv,
     Hs,
+    Anime,
 }
 
 impl Ott {
@@ -14,6 +15,7 @@ impl Ott {
             Ott::Nf => "nf",
             Ott::Pv => "pv",
             Ott::Hs => "hs",
+            Ott::Anime => "anime",
         }
     }
 
@@ -22,20 +24,30 @@ impl Ott {
             Ott::Nf => "Netflix",
             Ott::Pv => "Prime Video",
             Ott::Hs => "Hotstar",
+            Ott::Anime => "Anime",
         }
     }
 
     pub fn from_str_opt(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
+        match s.trim().to_ascii_lowercase().as_str() {
             "nf" | "netflix" => Some(Ott::Nf),
             "pv" | "prime" | "primevideo" => Some(Ott::Pv),
             "hs" | "hotstar" => Some(Ott::Hs),
+            "anime" => Some(Ott::Anime),
             _ => None,
         }
     }
 
-    pub fn all() -> [Ott; 3] {
+    pub fn is_anime(self) -> bool {
+        matches!(self, Ott::Anime)
+    }
+
+    pub fn netmirror_all() -> [Ott; 3] {
         [Ott::Nf, Ott::Pv, Ott::Hs]
+    }
+
+    pub fn all() -> [Ott; 4] {
+        [Ott::Nf, Ott::Pv, Ott::Hs, Ott::Anime]
     }
 }
 
@@ -56,6 +68,8 @@ pub struct Slide {
     pub logo: String,
     pub desc: String,
     pub rating: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +86,8 @@ pub struct Poster {
     pub id: String,
     pub ott: String,
     pub poster: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +138,14 @@ pub struct Lang {
     pub label: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeasonEdition {
+    pub id: String,
+    pub code: String,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Season {
@@ -129,6 +153,8 @@ pub struct Season {
     pub number: i32,
     pub label: String,
     pub episodes: i32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editions: Vec<SeasonEdition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

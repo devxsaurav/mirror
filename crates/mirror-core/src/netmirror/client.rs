@@ -123,6 +123,8 @@ impl ApiConfig {
 
 #[derive(Debug, Error)]
 pub enum NetMirrorError {
+    #[error("upstream error: {0}")]
+    Upstream(String),
     #[error("network error on {route}: {source}")]
     Http {
         route: String,
@@ -301,6 +303,9 @@ impl NetMirrorClient {
     }
 
     pub async fn home(&self, ott: Ott) -> Result<Home, NetMirrorError> {
+        if ott.is_anime() {
+            return Err(NetMirrorError::InvalidOtt(ott.as_str().to_string()));
+        }
         let ott_s = ott.as_str();
         let raw: RawHome = self.get_json(Some(ott_s), "main.php", &[], &[]).await?;
         let wide = if !raw.imgcdn_h.0.is_empty() {
@@ -320,6 +325,7 @@ impl NetMirrorClient {
                 logo: s.namelogo.0,
                 desc: s.desc.0,
                 rating: s.ua.0,
+                title: None,
             })
             .collect();
 
@@ -340,6 +346,7 @@ impl NetMirrorClient {
                     id: id.to_string(),
                     ott: ott_s.to_string(),
                     poster: fill_template(tmpl, id),
+                    title: None,
                 })
                 .collect();
             if !items.is_empty() {
@@ -359,6 +366,9 @@ impl NetMirrorClient {
     }
 
     pub async fn search(&self, ott: Ott, query: &str) -> Result<Vec<SearchItem>, NetMirrorError> {
+        if ott.is_anime() {
+            return Err(NetMirrorError::InvalidOtt(ott.as_str().to_string()));
+        }
         let ott_s = ott.as_str();
         let raw: RawSearch = self
             .get_json(Some(ott_s), "search.php", &[("s", query)], &[])
@@ -404,6 +414,9 @@ impl NetMirrorClient {
     }
 
     pub async fn title(&self, ott: Ott, id: &str) -> Result<TitleDetail, NetMirrorError> {
+        if ott.is_anime() {
+            return Err(NetMirrorError::InvalidOtt(ott.as_str().to_string()));
+        }
         let ott_s = ott.as_str();
         let raw: RawPost = self
             .get_json(Some(ott_s), "post.php", &[("id", id)], &[])
@@ -475,6 +488,7 @@ impl NetMirrorClient {
                 poster: fill_template(&raw.morelike_poster.0, &s.id.0),
                 id: s.id.0,
                 ott: ott_s.to_string(),
+                title: None,
             })
             .collect();
 
@@ -493,6 +507,7 @@ impl NetMirrorClient {
                     number,
                     label,
                     episodes: ep_count,
+                    editions: Vec::new(),
                 });
             }
             if season_id.is_empty() {
@@ -537,6 +552,9 @@ impl NetMirrorClient {
         season_id: &str,
         page: i32,
     ) -> Result<EpisodePage, NetMirrorError> {
+        if ott.is_anime() {
+            return Err(NetMirrorError::InvalidOtt(ott.as_str().to_string()));
+        }
         let ott_s = ott.as_str();
         let page_str = page.max(1).to_string();
         let raw: RawEpisodesResp = self
@@ -569,6 +587,9 @@ impl NetMirrorClient {
         content_id: &str,
         usertoken: &str,
     ) -> Result<ResolvedStream, NetMirrorError> {
+        if ott.is_anime() {
+            return Err(NetMirrorError::InvalidOtt(ott.as_str().to_string()));
+        }
         if usertoken.trim().is_empty() {
             return Err(NetMirrorError::NoToken);
         }
