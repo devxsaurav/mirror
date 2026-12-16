@@ -48,9 +48,9 @@ enum class DiscoveryMode {
 }
 
 /**
- * Thread-safe, keyless global movie discovery and IMDb rating lookup backed by Cinemeta.
- * Uses a dedicated [OkHttpClient] with no app credentials or NetMirror headers so discovery
- * remains independent of NetMirror catalog loading and authentication state.
+ * Thread-safe, keyless global movie discovery and IMDb rating lookup (movies & series) backed by
+ * Cinemeta. Uses a dedicated [OkHttpClient] with no app credentials or NetMirror headers so
+ * discovery and rating enrichment remain independent of NetMirror catalog loading and auth state.
  */
 object MovieDiscovery {
     val genres: List<String> = listOf(
@@ -88,6 +88,12 @@ object MovieDiscovery {
     ): List<DiscoveryMovie> =
         client().movies(mode, genre, forceRefresh)
 
+    fun explicitImdbRating(detail: TitleDetail): Double? =
+        if (detail.ott == Ott.ANIME) null else MovieDiscoveryClient.normalizeImdbRating(detail.imdbRating)
+
+    fun cachedImdbRating(detail: TitleDetail): Double? =
+        client().cachedImdbRating(detail)
+
     suspend fun imdbRating(detail: TitleDetail): Double? =
         client().imdbRating(detail)
 
@@ -124,6 +130,7 @@ internal class MovieDiscoveryClient(
     )
 
     private data class RatingCacheKey(
+        val mediaType: String,
         val normalizedTitle: String,
         val year: Int,
     )
@@ -138,9 +145,17 @@ internal class MovieDiscoveryClient(
         val imdbId: String,
         val title: String,
         val yearInt: Int?,
+        val hasDateInfo: Boolean,
+        val hasYearConflict: Boolean,
         val imdbRating: Double?,
         val isAdult: Boolean,
     )
+
+    private sealed interface MetaVerification {
+        data class Matched(val candidate: SearchCandidate) : MetaVerification
+        data object RuledOut : MetaVerification
+        data object Uncertain : MetaVerification
+    }
 
     private val moviesCache = ConcurrentHashMap<MoviesCacheKey, CachedEntry<List<DiscoveryMovie>>>()
     private val feedCache = ConcurrentHashMap<FeedCacheKey, CachedEntry<List<DiscoveryMovie>>>()
@@ -194,44 +209,55 @@ internal class MovieDiscoveryClient(
         }
     }
 
+    fun cachedImdbRating(detail: TitleDetail): Double? {
+        if (detail.ott == Ott.ANIME) return null
+        normalizeImdbRating(detail.imdbRating)?.let { return it }
+
+        val mediaType = mediaTypeFor(detail)
+        val normTitle = normalizeTitle(detail.title)
+        if (normTitle.isEmpty()) return null
+        val targetYear = parseYearInt(detail.year, allowRange = detail.isSeries) ?: return null
+
+        val now = clockMs()
+        if (targetYear > currentUtcYmd(now).first) return null
+
+        val cached = ratingCache[RatingCacheKey(mediaType = mediaType, normalizedTitle = normTitle, year = targetYear)]
+        return if (cached != null && now < cached.expiresAtMs) cached.value else null
+    }
+
     suspend fun imdbRating(detail: TitleDetail): Double? {
         // Anime titles carry AniList scores, never IMDb scores.
         if (detail.ott == Ott.ANIME) return null
 
-        // 1. Prefer existing explicit IMDb rating parsed from more_details (never detail.rating / ua).
+        // 1. Prefer existing explicit IMDb rating parsed from detail payload (never detail.rating / ua).
         normalizeImdbRating(detail.imdbRating)?.let { return it }
 
-        // 2. Fallback to strict Cinemeta lookup only for movies with exact normalized title + exact year.
-        if (detail.isSeries) return null
+        // 2. Fallback to strict Cinemeta lookup for movies & series with exact media type,
+        //    exact normalized title, and exact start year.
+        val mediaType = mediaTypeFor(detail)
         val normTitle = normalizeTitle(detail.title)
         if (normTitle.isEmpty()) return null
-        val targetYear = parseYearInt(detail.year) ?: return null
+        val targetYear = parseYearInt(detail.year, allowRange = detail.isSeries) ?: return null
 
         val now = clockMs()
         val nowYmd = currentUtcYmd(now)
         if (targetYear > nowYmd.first) return null
 
-        val cacheKey = RatingCacheKey(normalizedTitle = normTitle, year = targetYear)
+        val cacheKey = RatingCacheKey(mediaType = mediaType, normalizedTitle = normTitle, year = targetYear)
         val cached = ratingCache[cacheKey]
         if (cached != null && now < cached.expiresAtMs) {
             return cached.value
         }
 
         return try {
-            val json = getJsonObject(searchUrl(detail.title))
-            val match = resolveStrictMovieMatch(
+            val json = getJsonObject(searchUrl(detail.title, mediaType))
+            val resolved = resolveImdbRatingFromSearch(
                 metas = json.optJSONArray("metas"),
+                mediaType = mediaType,
                 targetNormalizedTitle = normTitle,
                 targetYear = targetYear,
+                nowYmd = nowYmd,
             )
-            // Cinemeta search typically returns only identity and artwork.
-            val resolved = match?.imdbRating ?: match?.let { candidate ->
-                val meta = getJsonObject("$normalizedBaseUrl/meta/movie/${candidate.imdbId}.json")
-                    .optJSONObject("meta") ?: return@let null
-                resolveStrictMovieMatch(JSONArray().put(meta), normTitle, targetYear)
-                    ?.takeIf { it.imdbId == candidate.imdbId }
-                    ?.imdbRating
-            }
             val ttl = if (resolved != null) RATING_HIT_TTL_MS else RATING_MISS_TTL_MS
             putBounded(
                 cache = ratingCache,
@@ -249,6 +275,95 @@ internal class MovieDiscoveryClient(
             throw ce
         } catch (_: Throwable) {
             cached?.value
+        }
+    }
+
+    private suspend fun resolveImdbRatingFromSearch(
+        metas: JSONArray?,
+        mediaType: String,
+        targetNormalizedTitle: String,
+        targetYear: Int,
+        nowYmd: Triple<Int, Int, Int>,
+    ): Double? {
+        val candidates = collectTitleTypeCandidates(
+            metas = metas,
+            mediaType = mediaType,
+            targetNormalizedTitle = targetNormalizedTitle,
+            nowYmd = nowYmd,
+        )
+        if (candidates.isEmpty()) return null
+
+        val exactYearMatches = ArrayList<SearchCandidate>()
+        val undatedCandidates = ArrayList<SearchCandidate>()
+        for (candidate in candidates) {
+            when {
+                candidate.hasYearConflict -> return null
+                candidate.yearInt == targetYear -> exactYearMatches.add(candidate)
+                candidate.yearInt == null && !candidate.hasDateInfo -> undatedCandidates.add(candidate)
+            }
+        }
+
+        // Multiple distinct entries already match exact title + start year -> ambiguous.
+        if (exactYearMatches.size > 1) return null
+
+        // Too many undated sparse candidates to verify unambiguity safely -> omit uncertain match.
+        if (undatedCandidates.size > MAX_SPARSE_META_LOOKUPS) return null
+
+        val verifiedById = LinkedHashMap<String, SearchCandidate>()
+        for (match in exactYearMatches) {
+            verifiedById[match.imdbId.lowercase(Locale.ROOT)] = match
+        }
+        val metaFetchedIds = HashSet<String>()
+
+        for (candidate in undatedCandidates) {
+            val idKey = candidate.imdbId.lowercase(Locale.ROOT)
+            metaFetchedIds.add(idKey)
+            val meta = getJsonObject(metaUrl(candidate.imdbId, mediaType)).optJSONObject("meta")
+                ?: return null
+            when (
+                val outcome = evaluateMetaCandidate(
+                    meta = meta,
+                    expectedImdbId = candidate.imdbId,
+                    mediaType = mediaType,
+                    targetNormalizedTitle = targetNormalizedTitle,
+                    targetYear = targetYear,
+                    nowYmd = nowYmd,
+                )
+            ) {
+                is MetaVerification.Matched -> {
+                    verifiedById[idKey] = outcome.candidate.copy(
+                        isAdult = candidate.isAdult || outcome.candidate.isAdult,
+                    )
+                }
+                MetaVerification.RuledOut -> Unit
+                MetaVerification.Uncertain -> return null
+            }
+        }
+
+        // Require an unambiguous single distinct match for exact type + normalized title + start year.
+        if (verifiedById.size != 1) return null
+        val single = verifiedById.values.first()
+        if (single.isAdult) return null
+        if (single.imdbRating != null) return single.imdbRating
+
+        // Cinemeta search often returns only identity/releaseInfo without imdbRating.
+        val singleKey = single.imdbId.lowercase(Locale.ROOT)
+        if (singleKey in metaFetchedIds) return null
+        val meta = getJsonObject(metaUrl(single.imdbId, mediaType)).optJSONObject("meta") ?: return null
+        return when (
+            val outcome = evaluateMetaCandidate(
+                meta = meta,
+                expectedImdbId = single.imdbId,
+                mediaType = mediaType,
+                targetNormalizedTitle = targetNormalizedTitle,
+                targetYear = targetYear,
+                nowYmd = nowYmd,
+            )
+        ) {
+            is MetaVerification.Matched -> {
+                if (single.isAdult || outcome.candidate.isAdult) null else outcome.candidate.imdbRating
+            }
+            MetaVerification.RuledOut, MetaVerification.Uncertain -> null
         }
     }
 
@@ -359,8 +474,11 @@ internal class MovieDiscoveryClient(
         }
     }
 
-    internal fun searchUrl(query: String): String =
-        "$normalizedBaseUrl/catalog/movie/top/search=${pathSegmentEncode(query.trim())}.json"
+    internal fun searchUrl(query: String, mediaType: String = MEDIA_TYPE_MOVIE): String =
+        "$normalizedBaseUrl/catalog/$mediaType/top/search=${pathSegmentEncode(query.trim())}.json"
+
+    internal fun metaUrl(imdbId: String, mediaType: String = MEDIA_TYPE_MOVIE): String =
+        "$normalizedBaseUrl/meta/$mediaType/$imdbId.json"
 
     private suspend fun getJsonObject(url: String): JSONObject = withContext(Dispatchers.IO) {
         val request = Request.Builder()
@@ -436,8 +554,11 @@ internal class MovieDiscoveryClient(
 
         private const val CATALOG_TOP = "top"
         private const val CATALOG_IMDB_RATING = "imdbRating"
+        internal const val MEDIA_TYPE_MOVIE = "movie"
+        internal const val MEDIA_TYPE_SERIES = "series"
         private const val PAGE_STEP = 48
         private const val MAX_DISCOVERY_ITEMS = 60
+        private const val MAX_SPARSE_META_LOOKUPS = 4
         private const val TOP_RATED_MIN_RATING = 7.0
         private const val MIN_VALID_IMDB_RATING = 1.0
         private const val MAX_VALID_IMDB_RATING = 10.0
@@ -455,10 +576,14 @@ internal class MovieDiscoveryClient(
 
         private val imdbIdRe = Regex("""tt[0-9]{7,12}""")
         private val strictRatingRe = Regex(
-            """^(?:imdb\s*:?\s*)?(\d{1,2}(?:\.\d{1,2})?)(?:\s*/\s*10(?:\.0)?)?$""",
+            """^(?:imdb\s*:?\s*)?(?:[★⭐]\s*)?(\d{1,2}(?:\.\d{1,2})?)(?:\s*/\s*10(?:\.0)?)?(?:\s*[★⭐])?$""",
             RegexOption.IGNORE_CASE,
         )
-        private val yearRe = Regex("""\b(\d{4})\b""")
+        private val singleYearOrIsoRe = Regex("""^\s*(\d{4})(?:-\d{2}-\d{2}(?:[T\s].*)?)?\s*$""")
+        private val yearRangeRe = Regex(
+            """^\s*(\d{4})(?:\s*[-\u2013\u2014\u2212]\s*(?:(\d{4})|present|now)?)?\s*$""",
+            RegexOption.IGNORE_CASE,
+        )
         private val isoDateRe = Regex("""^(\d{4})-(\d{2})-(\d{2})""")
         private val htmlTagRe = Regex("<[^>]*>")
         private val htmlEntityRe = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);")
@@ -566,11 +691,42 @@ internal class MovieDiscoveryClient(
             return sb.toString().trim()
         }
 
-        internal fun parseYearInt(raw: String?): Int? {
+        internal fun mediaTypeFor(detail: TitleDetail): String =
+            if (detail.isSeries) MEDIA_TYPE_SERIES else MEDIA_TYPE_MOVIE
+
+        internal fun parseYearInt(raw: String?, allowRange: Boolean = false): Int? {
             if (raw.isNullOrBlank()) return null
-            val match = yearRe.find(raw) ?: return null
-            val year = match.groupValues[1].toIntOrNull() ?: return null
-            return year.takeIf { it in 1888..2100 }
+            val trimmed = raw.trim()
+            singleYearOrIsoRe.matchEntire(trimmed)?.let { match ->
+                val year = match.groupValues[1].toIntOrNull() ?: return null
+                return year.takeIf { it in 1888..2100 }
+            }
+            if (!allowRange) return null
+            val match = yearRangeRe.matchEntire(trimmed) ?: return null
+            val startYear = match.groupValues[1].toIntOrNull() ?: return null
+            if (startYear !in 1888..2100) return null
+            val endRaw = match.groupValues[2]
+            if (endRaw.isNotEmpty()) {
+                val endYear = endRaw.toIntOrNull() ?: return null
+                if (endYear !in 1888..2100 || endYear < startYear) return null
+            }
+            return startYear
+        }
+
+        private fun extractStartYear(obj: JSONObject, isSeries: Boolean): Int? {
+            val yearRaw = looseString(obj, "year")
+            val releaseInfoRaw = looseString(obj, "releaseInfo")
+            val yearParsed = parseYearInt(yearRaw, allowRange = isSeries)
+            val releaseInfoParsed = parseYearInt(releaseInfoRaw, allowRange = isSeries)
+            if (yearParsed != null && releaseInfoParsed != null && yearParsed != releaseInfoParsed) {
+                return null
+            }
+            if (yearParsed != null) return yearParsed
+            if (releaseInfoParsed != null) return releaseInfoParsed
+            if (yearRaw.isEmpty() && releaseInfoRaw.isEmpty()) {
+                return parseYearInt(looseString(obj, "released"), allowRange = false)
+            }
+            return null
         }
 
         internal fun currentUtcYmd(nowMs: Long): Triple<Int, Int, Int> {
@@ -667,26 +823,34 @@ internal class MovieDiscoveryClient(
             )
         }
 
-        private fun resolveStrictMovieMatch(
+        private fun collectTitleTypeCandidates(
             metas: JSONArray?,
+            mediaType: String,
             targetNormalizedTitle: String,
-            targetYear: Int,
-        ): SearchCandidate? {
-            if (metas == null) return null
+            nowYmd: Triple<Int, Int, Int>,
+        ): List<SearchCandidate> {
+            if (metas == null) return emptyList()
+            val isSeries = mediaType == MEDIA_TYPE_SERIES
             val matchedById = LinkedHashMap<String, SearchCandidate>()
             for (i in 0 until metas.length()) {
                 val obj = metas.optJSONObject(i) ?: continue
                 val type = looseString(obj, "type")
-                if (type.isNotEmpty() && !type.equals("movie", ignoreCase = true)) continue
+                if (type.isNotEmpty() && !type.equals(mediaType, ignoreCase = true)) continue
 
                 val imdbId = looseString(obj, "imdb_id").ifEmpty { looseString(obj, "id") }
                 val title = plainText(looseString(obj, "name").ifEmpty { looseString(obj, "title") })
                 if (!imdbIdRe.matches(imdbId) || title.isEmpty()) continue
-
                 if (normalizeTitle(title) != targetNormalizedTitle) continue
-                val rawYear = looseString(obj, "year").ifEmpty { looseString(obj, "releaseInfo") }
-                val yearInt = parseYearInt(rawYear) ?: continue
-                if (yearInt != targetYear) continue
+
+                val status = looseString(obj, "status").lowercase(Locale.ROOT)
+                if (status in UNRELEASED_STATUSES) continue
+                val releasedRaw = looseString(obj, "released")
+                if (isFutureIsoDate(releasedRaw, nowYmd)) continue
+
+                val yearRaw = looseString(obj, "year")
+                val releaseInfoRaw = looseString(obj, "releaseInfo")
+                val hasDateInfo = yearRaw.isNotEmpty() || releaseInfoRaw.isNotEmpty() || releasedRaw.isNotEmpty()
+                val yearInt = extractStartYear(obj, isSeries)
 
                 val genres = parseGenres(obj)
                 val adult = isAdultItem(obj, genres)
@@ -698,22 +862,69 @@ internal class MovieDiscoveryClient(
                         imdbId = imdbId,
                         title = title,
                         yearInt = yearInt,
+                        hasDateInfo = hasDateInfo,
+                        hasYearConflict = false,
                         imdbRating = rating,
                         isAdult = adult,
                     )
                 } else {
+                    val conflict = existing.hasYearConflict ||
+                        (existing.yearInt != null && yearInt != null && existing.yearInt != yearInt)
                     matchedById[key] = existing.copy(
+                        yearInt = existing.yearInt ?: yearInt,
+                        hasDateInfo = existing.hasDateInfo || hasDateInfo,
+                        hasYearConflict = conflict,
                         imdbRating = existing.imdbRating ?: rating,
                         isAdult = existing.isAdult || adult,
                     )
                 }
             }
+            return matchedById.values.toList()
+        }
 
-            // Require an unambiguous single distinct movie match for exact normalized title + year.
-            if (matchedById.size != 1) return null
-            val single = matchedById.values.first()
-            if (single.isAdult) return null
-            return single
+        private fun evaluateMetaCandidate(
+            meta: JSONObject,
+            expectedImdbId: String,
+            mediaType: String,
+            targetNormalizedTitle: String,
+            targetYear: Int,
+            nowYmd: Triple<Int, Int, Int>,
+        ): MetaVerification {
+            val isSeries = mediaType == MEDIA_TYPE_SERIES
+            val type = looseString(meta, "type")
+            if (type.isEmpty()) return MetaVerification.Uncertain
+            if (!type.equals(mediaType, ignoreCase = true)) return MetaVerification.RuledOut
+
+            val imdbId = looseString(meta, "imdb_id").ifEmpty { looseString(meta, "id") }
+            if (!imdbIdRe.matches(imdbId) || !imdbId.equals(expectedImdbId, ignoreCase = true)) {
+                return MetaVerification.Uncertain
+            }
+
+            val title = plainText(looseString(meta, "name").ifEmpty { looseString(meta, "title") })
+            if (title.isEmpty()) return MetaVerification.Uncertain
+            if (normalizeTitle(title) != targetNormalizedTitle) return MetaVerification.RuledOut
+
+            val status = looseString(meta, "status").lowercase(Locale.ROOT)
+            if (status in UNRELEASED_STATUSES) return MetaVerification.RuledOut
+            if (isFutureIsoDate(looseString(meta, "released"), nowYmd)) return MetaVerification.RuledOut
+
+            val yearInt = extractStartYear(meta, isSeries) ?: return MetaVerification.Uncertain
+            if (yearInt != targetYear) return MetaVerification.RuledOut
+
+            val genres = parseGenres(meta)
+            val adult = isAdultItem(meta, genres)
+            val rating = normalizeImdbRating(meta.opt("imdbRating"))
+            return MetaVerification.Matched(
+                SearchCandidate(
+                    imdbId = imdbId,
+                    title = title,
+                    yearInt = yearInt,
+                    hasDateInfo = true,
+                    hasYearConflict = false,
+                    imdbRating = rating,
+                    isAdult = adult,
+                ),
+            )
         }
 
         private fun deduplicateAndMerge(movies: List<DiscoveryMovie>): List<DiscoveryMovie> {

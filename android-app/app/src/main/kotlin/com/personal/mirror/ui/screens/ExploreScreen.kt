@@ -177,6 +177,7 @@ fun ExploreScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (normalizedGenre != null) {
+                        val clearDescription = ExploreDiscoveryLogic.clearGenreFilterDescription(normalizedGenre)
                         Row(
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 40.dp)
@@ -184,7 +185,7 @@ fun ExploreScreen(
                                 .background(MirrorColors.Surface2)
                                 .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(20.dp))
                                 .semantics {
-                                    contentDescription = "Clear $normalizedGenre filter and show all genres"
+                                    contentDescription = clearDescription
                                 }
                                 .clickable(role = Role.Button) { onGenreChange(null) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -198,7 +199,7 @@ fun ExploreScreen(
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
-                                text = "All genres",
+                                text = ExploreDiscoveryLogic.CLEAR_GENRE_FILTER_LABEL,
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     color = MirrorColors.TextPrimary,
                                     fontWeight = FontWeight.SemiBold,
@@ -548,7 +549,14 @@ private fun ExploreShelfSection(
                 } else {
                     "Try another genre or refresh."
                 }
-                val actionLabel = if (selectedGenre != null) "All genres" else "Retry"
+                val actionLabel = if (selectedGenre != null) {
+                    ExploreDiscoveryLogic.CLEAR_GENRE_FILTER_LABEL
+                } else {
+                    "Retry"
+                }
+                val actionContentDescription = selectedGenre?.let {
+                    ExploreDiscoveryLogic.clearGenreFilterDescription(it)
+                }
                 DiscoveryInlineMessageCard(
                     title = emptyTitle,
                     subtitle = emptySubtitle,
@@ -556,6 +564,7 @@ private fun ExploreShelfSection(
                     onPrimaryAction = {
                         if (selectedGenre != null) onResetGenre() else retryNonce++
                     },
+                    primaryActionContentDescription = actionContentDescription,
                 )
             }
 

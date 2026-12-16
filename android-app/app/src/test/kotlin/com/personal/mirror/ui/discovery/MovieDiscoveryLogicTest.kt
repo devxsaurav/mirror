@@ -155,9 +155,48 @@ class MovieDiscoveryLogicTest {
         assertTrue(MovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(rating = "★ 8.5"), 8.1))
         assertTrue(MovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(rating = "8.1"), 8.1))
 
-        // Series and anime details do not show movie IMDb enrichment.
-        assertFalse(MovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(isSeries = true, rating = "U/A 16+"), 8.1))
+        // Non-anime series also show IMDb ratings; anime details never show IMDb enrichment.
+        assertTrue(MovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(isSeries = true, rating = "U/A 16+"), 8.1))
         assertFalse(MovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(ott = Ott.ANIME, rating = ""), 8.1))
+        assertFalse(MovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(ott = Ott.ANIME, isSeries = true, rating = "8.6 / 10"), 8.1))
+    }
+
+    @Test
+    fun buildDetailMetaLayoutPlacesImdbImmediatelyBesideYearAndKeepsCertificatesDistinct() {
+        val movieLayout = MovieDiscoveryLogic.buildDetailMetaLayout(
+            detail = sampleDetail(isSeries = false, rating = "U/A 13+"),
+            imdbRating = 8.0,
+        )
+        assertEquals("2021", movieLayout.year)
+        assertEquals("IMDb 8.0/10", movieLayout.imdbLabel)
+        assertEquals(listOf("U/A 13+", "2h 35m", "HD"), movieLayout.trailingItems)
+
+        val seriesLayout = MovieDiscoveryLogic.buildDetailMetaLayout(
+            detail = sampleDetail(ott = Ott.PV, isSeries = true, rating = "U/A 16+").copy(
+                year = "2025",
+                runtime = "1 Season",
+            ),
+            imdbRating = 7.2,
+        )
+        assertEquals("2025", seriesLayout.year)
+        assertEquals("IMDb 7.2/10", seriesLayout.imdbLabel)
+        assertEquals(listOf("U/A 16+", "1 Season", "HD"), seriesLayout.trailingItems)
+
+        // Existing numeric rating is not duplicated when IMDb label is displayed.
+        val dedupedLayout = MovieDiscoveryLogic.buildDetailMetaLayout(
+            detail = sampleDetail(rating = "IMDb 8.0/10"),
+            imdbRating = 8.0,
+        )
+        assertEquals("IMDb 8.0/10", dedupedLayout.imdbLabel)
+        assertEquals(listOf("2h 35m", "HD"), dedupedLayout.trailingItems)
+
+        // Anime omits IMDb label and preserves its AniList score in trailing items.
+        val animeLayout = MovieDiscoveryLogic.buildDetailMetaLayout(
+            detail = sampleDetail(ott = Ott.ANIME, isSeries = true, rating = "8.6 / 10"),
+            imdbRating = 8.9,
+        )
+        assertNull(animeLayout.imdbLabel)
+        assertTrue("8.6 / 10" in animeLayout.trailingItems)
     }
 
     @Test

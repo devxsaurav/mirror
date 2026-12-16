@@ -126,10 +126,44 @@ object TvMovieDiscoveryLogic {
         return false
     }
 
+    data class TvDetailMetaLayout(
+        val certificate: String?,
+        val year: String?,
+        val imdbLabel: String?,
+        val trailingItems: List<String>,
+    )
+
     fun shouldShowDetailImdbRating(detail: TitleDetail, imdbRating: Double?): Boolean {
-        if (detail.isSeries || detail.ott == Ott.ANIME) return false
+        if (detail.ott == Ott.ANIME) return false
         if (formatImdbScore(imdbRating) == null) return false
         return true
+    }
+
+    fun buildDetailMetaLayout(detail: TitleDetail, imdbRating: Double?): TvDetailMetaLayout {
+        val imdbLabel = if (shouldShowDetailImdbRating(detail, imdbRating)) {
+            formatDetailImdbLabel(imdbRating)
+        } else {
+            null
+        }
+        val certificate = detail.rating.trim().takeIf {
+            it.isNotEmpty() && (imdbLabel == null || !hasExistingNumericRating(it))
+        }
+        val year = detail.year.trim().takeIf { it.isNotEmpty() }
+        val trailing = listOfNotNull(
+            detail.runtime.trim().takeIf { it.isNotEmpty() },
+            if (detail.isSeries && detail.seasons.isNotEmpty()) {
+                if (detail.seasons.size == 1) "1 Season" else "${detail.seasons.size} Seasons"
+            } else {
+                null
+            },
+            detail.quality.trim().takeIf { it.isNotEmpty() },
+        )
+        return TvDetailMetaLayout(
+            certificate = certificate,
+            year = year,
+            imdbLabel = imdbLabel,
+            trailingItems = trailing,
+        )
     }
 
     fun accessibleMovieLabel(movie: DiscoveryMovie, index: Int = -1, total: Int = 0): String {

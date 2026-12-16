@@ -206,6 +206,7 @@ internal fun DiscoveryInlineMessageCard(
     subtitle: String,
     primaryActionLabel: String,
     onPrimaryAction: () -> Unit,
+    primaryActionContentDescription: String? = null,
 ) {
     val cardShape = RoundedCornerShape(12.dp)
     Row(
@@ -241,7 +242,15 @@ internal fun DiscoveryInlineMessageCard(
             onClick = onPrimaryAction,
             shape = RoundedCornerShape(MirrorDimens.ControlRadius),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-            modifier = Modifier.height(36.dp),
+            modifier = Modifier
+                .height(36.dp)
+                .then(
+                    if (!primaryActionContentDescription.isNullOrBlank()) {
+                        Modifier.semantics { contentDescription = primaryActionContentDescription }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             Text(
                 text = primaryActionLabel,
@@ -250,6 +259,11 @@ internal fun DiscoveryInlineMessageCard(
                     fontWeight = FontWeight.SemiBold,
                 ),
                 maxLines = 1,
+                modifier = if (!primaryActionContentDescription.isNullOrBlank()) {
+                    Modifier.clearAndSetSemantics {}
+                } else {
+                    Modifier
+                },
             )
         }
     }

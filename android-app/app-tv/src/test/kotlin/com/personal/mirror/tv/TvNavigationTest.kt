@@ -597,7 +597,8 @@ class TvNavigationTest {
         rule.onNode(hasText("Action") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)).assertIsSelected()
         rule.onNodeWithText("Trending in Action").assertExists()
         rule.onNodeWithText("Highly rated in Action").assertExists()
-        rule.onNodeWithContentDescription("Clear Action filter and show all genres").assertExists()
+        rule.onNodeWithText("All genres").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Clear Action filter").assertExists()
 
         // Selecting All resets both rankings cleanly
         press(Key.DirectionLeft)

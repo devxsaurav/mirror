@@ -124,9 +124,48 @@ class TvMovieDiscoveryLogicTest {
         assertTrue(TvMovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(rating = "U/A 13+"), 8.7))
         assertTrue(TvMovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(rating = "IMDb 8.7/10"), 8.7))
         assertTrue(TvMovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(rating = "8.7/10"), 8.7))
-        assertFalse(TvMovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(isSeries = true, rating = "PG-13"), 8.7))
+        assertTrue(TvMovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(isSeries = true, rating = "PG-13"), 8.7))
         assertFalse(TvMovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(ott = Ott.ANIME, rating = ""), 8.7))
+        assertFalse(TvMovieDiscoveryLogic.shouldShowDetailImdbRating(sampleDetail(ott = Ott.ANIME, isSeries = true, rating = "8.6 / 10"), 8.7))
         assertNull(TvMovieDiscoveryLogic.formatImdbScore(-1.0))
+    }
+
+    @Test
+    fun buildDetailMetaLayoutPlacesImdbImmediatelyBesideYearForMoviesAndSeries() {
+        val movieLayout = TvMovieDiscoveryLogic.buildDetailMetaLayout(
+            detail = sampleDetail(ott = Ott.PV, isSeries = false, rating = "PG-13"),
+            imdbRating = 8.7,
+        )
+        assertEquals("PG-13", movieLayout.certificate)
+        assertEquals("2014", movieLayout.year)
+        assertEquals("IMDb 8.7/10", movieLayout.imdbLabel)
+        assertEquals(listOf("2h 49m", "4K"), movieLayout.trailingItems)
+
+        val seriesLayout = TvMovieDiscoveryLogic.buildDetailMetaLayout(
+            detail = sampleDetail(ott = Ott.HS, isSeries = true, rating = "U/A 16+").copy(
+                year = "2025",
+                runtime = "",
+            ),
+            imdbRating = 7.5,
+        )
+        assertEquals("U/A 16+", seriesLayout.certificate)
+        assertEquals("2025", seriesLayout.year)
+        assertEquals("IMDb 7.5/10", seriesLayout.imdbLabel)
+        assertEquals(listOf("4K"), seriesLayout.trailingItems)
+
+        val dedupedLayout = TvMovieDiscoveryLogic.buildDetailMetaLayout(
+            detail = sampleDetail(rating = "IMDb 8.7/10"),
+            imdbRating = 8.7,
+        )
+        assertNull(dedupedLayout.certificate)
+        assertEquals("IMDb 8.7/10", dedupedLayout.imdbLabel)
+
+        val animeLayout = TvMovieDiscoveryLogic.buildDetailMetaLayout(
+            detail = sampleDetail(ott = Ott.ANIME, isSeries = true, rating = "8.6 / 10"),
+            imdbRating = 8.9,
+        )
+        assertEquals("8.6 / 10", animeLayout.certificate)
+        assertNull(animeLayout.imdbLabel)
     }
 
     @Test

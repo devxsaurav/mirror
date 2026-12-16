@@ -44,11 +44,82 @@ class MovieDiscoveryTest {
                     return MockResponse().setResponseCode(500).setBody("upstream down")
                 }
                 val path = request.requestUrl?.encodedPath.orEmpty()
-                if (path == "/catalog/movie/top/search=The%20Matrix.json") {
-                    return MockResponse().setBody("""{"metas":[{"type":"movie","id":"tt0133093","name":"The Matrix","releaseInfo":"1999"}]}""")
-                }
-                if (path == "/meta/movie/tt0133093.json") {
-                    return MockResponse().setBody("""{"meta":{"type":"movie","id":"tt0133093","name":"The Matrix","year":"1999","imdbRating":"8.7"}}""")
+                when (path) {
+                    "/catalog/movie/top/search=The%20Matrix.json" -> {
+                        return MockResponse().setBody("""{"metas":[{"type":"movie","id":"tt0133093","name":"The Matrix","releaseInfo":"1999"}]}""")
+                    }
+                    "/meta/movie/tt0133093.json" -> {
+                        return MockResponse().setBody("""{"meta":{"type":"movie","id":"tt0133093","name":"The Matrix","year":"1999","imdbRating":"8.7"}}""")
+                    }
+                    "/catalog/movie/top/search=Undated%20Matrix.json" -> {
+                        return MockResponse().setBody("""{"metas":[{"type":"movie","id":"tt0133094","name":"Undated Matrix"}]}""")
+                    }
+                    "/meta/movie/tt0133094.json" -> {
+                        return MockResponse().setBody("""{"meta":{"type":"movie","id":"tt0133094","name":"Undated Matrix","releaseInfo":"1999","imdbRating":"8.7"}}""")
+                    }
+                    "/catalog/movie/top/search=Sparse%20Dune.json" -> {
+                        return MockResponse().setBody(
+                            """{"metas":[
+                                {"type":"movie","id":"tt1160419","name":"Sparse Dune"},
+                                {"type":"movie","id":"tt0087182","name":"Sparse Dune"}
+                            ]}""",
+                        )
+                    }
+                    "/meta/movie/tt1160419.json" -> {
+                        return MockResponse().setBody("""{"meta":{"type":"movie","id":"tt1160419","name":"Sparse Dune","releaseInfo":"2021","imdbRating":"8.0"}}""")
+                    }
+                    "/meta/movie/tt0087182.json" -> {
+                        return MockResponse().setBody("""{"meta":{"type":"movie","id":"tt0087182","name":"Sparse Dune","releaseInfo":"1984","imdbRating":"6.3"}}""")
+                    }
+                    "/catalog/movie/top/search=Sparse%20Ambiguous.json" -> {
+                        return MockResponse().setBody(
+                            """{"metas":[
+                                {"type":"movie","id":"tt3330001","name":"Sparse Ambiguous"},
+                                {"type":"movie","id":"tt3330002","name":"Sparse Ambiguous"}
+                            ]}""",
+                        )
+                    }
+                    "/meta/movie/tt3330001.json" -> {
+                        return MockResponse().setBody("""{"meta":{"type":"movie","id":"tt3330001","name":"Sparse Ambiguous","releaseInfo":"2023","imdbRating":"7.1"}}""")
+                    }
+                    "/meta/movie/tt3330002.json" -> {
+                        return MockResponse().setBody("""{"meta":{"type":"movie","id":"tt3330002","name":"Sparse Ambiguous","releaseInfo":"2023","imdbRating":"6.4"}}""")
+                    }
+                    "/catalog/movie/top/search=Too%20Many%20Undated.json" -> {
+                        return MockResponse().setBody(
+                            """{"metas":[
+                                {"type":"movie","id":"tt4440001","name":"Too Many Undated"},
+                                {"type":"movie","id":"tt4440002","name":"Too Many Undated"},
+                                {"type":"movie","id":"tt4440003","name":"Too Many Undated"},
+                                {"type":"movie","id":"tt4440004","name":"Too Many Undated"},
+                                {"type":"movie","id":"tt4440005","name":"Too Many Undated"}
+                            ]}""",
+                        )
+                    }
+                    "/catalog/movie/top/search=Wrong%20Meta%20Type.json" -> {
+                        return MockResponse().setBody("""{"metas":[{"id":"tt5550001","name":"Wrong Meta Type","releaseInfo":"2020"}]}""")
+                    }
+                    "/meta/movie/tt5550001.json" -> {
+                        return MockResponse().setBody("""{"meta":{"type":"series","id":"tt5550001","name":"Wrong Meta Type","releaseInfo":"2020","imdbRating":"8.8"}}""")
+                    }
+                    "/catalog/series/top/search=Breaking%20Bad.json" -> {
+                        return MockResponse().setBody("""{"metas":[{"type":"series","id":"tt0903747","name":"Breaking Bad","releaseInfo":"2008\u20132013"}]}""")
+                    }
+                    "/meta/series/tt0903747.json" -> {
+                        return MockResponse().setBody("""{"meta":{"type":"series","id":"tt0903747","name":"Breaking Bad","releaseInfo":"2008\u20132013","imdbRating":"9.5"}}""")
+                    }
+                    "/catalog/series/top/search=Stranger%20Things.json" -> {
+                        return MockResponse().setBody("""{"metas":[{"type":"series","id":"tt4574334","name":"Stranger Things","releaseInfo":"2016\u2013"}]}""")
+                    }
+                    "/meta/series/tt4574334.json" -> {
+                        return MockResponse().setBody("""{"meta":{"type":"series","id":"tt4574334","name":"Stranger Things","releaseInfo":"2016-","imdbRating":"8.7"}}""")
+                    }
+                    "/catalog/series/top/search=Dune.json" -> {
+                        return MockResponse().setBody(loadFixture("search_dune.json"))
+                    }
+                    "/catalog/series/top/search=Am%C3%A9lie%20%26%20Co..json" -> {
+                        return MockResponse().setBody(loadFixture("search_mixed_types.json"))
+                    }
                 }
                 val fixture = when (path) {
                     "/catalog/movie/top.json" -> "top_all.json"
@@ -273,20 +344,129 @@ class MovieDiscoveryTest {
     fun imdbRatingPrefersMoreDetailsAndRejectsAnimeAndCertificates() = runTest {
         // Explicit IMDb rating from more_details returns immediately without Cinemeta call.
         val pvMovie = sampleDetail(ott = Ott.PV, isSeries = false, title = "Obsession", year = "2026", rating = "U/A 18+ [A]", imdbRating = "8")
+        assertEquals(8.0, MovieDiscovery.explicitImdbRating(pvMovie)!!, 0.001)
+        assertEquals(8.0, MovieDiscovery.cachedImdbRating(pvMovie)!!, 0.001)
         assertEquals(8.0, MovieDiscovery.imdbRating(pvMovie)!!, 0.001)
 
         val pvSeries = sampleDetail(ott = Ott.PV, isSeries = true, title = "Gram Chikitsalay", year = "2025", rating = "U/A 16+", imdbRating = "7.2")
+        assertEquals(7.2, MovieDiscovery.explicitImdbRating(pvSeries)!!, 0.001)
+        assertEquals(7.2, MovieDiscovery.cachedImdbRating(pvSeries)!!, 0.001)
         assertEquals(7.2, MovieDiscovery.imdbRating(pvSeries)!!, 0.001)
 
-        // Anime titles never return IMDb scores (even when AniList score is in detail.rating).
+        // Anime titles never return IMDb scores (even when AniList score is in detail.rating or imdbRating is populated).
         val anime = sampleDetail(ott = Ott.ANIME, isSeries = true, title = "Cowboy Bebop", year = "1998", rating = "8.6 / 10", imdbRating = "8.9")
+        assertNull(MovieDiscovery.explicitImdbRating(anime))
+        assertNull(MovieDiscovery.cachedImdbRating(anime))
         assertNull(MovieDiscovery.imdbRating(anime))
 
-        // Non-anime series without explicit IMDb rating do not query movie catalog.
+        assertEquals(0, requests.size)
+
+        // Series lookup queries /catalog/series/ and never matches movie-only entries of the same title/year.
         val nfSeries = sampleDetail(ott = Ott.NF, isSeries = true, title = "Dune", year = "2021", rating = "U/A 16+", imdbRating = "")
         assertNull(MovieDiscovery.imdbRating(nfSeries))
+        assertEquals(1, requests.size)
+        assertEquals("/catalog/series/top/search=Dune.json", requests.single().requestUrl?.encodedPath)
+    }
 
-        assertEquals(0, requests.size)
+    @Test
+    fun seriesLookupHandlesReleaseInfoRangesSparseMetaFollowUpAndExactStartYear() = runTest {
+        val breakingBad = sampleDetail(ott = Ott.NF, isSeries = true, title = "Breaking Bad", year = "2008", rating = "U/A 18+")
+        assertEquals(9.5, MovieDiscovery.imdbRating(breakingBad)!!, 0.001)
+        assertEquals(2, requests.size)
+        assertEquals(
+            listOf("/catalog/series/top/search=Breaking%20Bad.json", "/meta/series/tt0903747.json"),
+            requests.map { it.requestUrl?.encodedPath },
+        )
+        // Series requests stay keyless with no NetMirror credentials.
+        requests.forEach { req ->
+            assertNull(req.getHeader("x-requested-with"))
+            assertNull(req.getHeader("ott"))
+            assertNull(req.getHeader("usertoken"))
+        }
+
+        // Cached synchronously and reused without extra network requests (even with range year).
+        assertEquals(9.5, MovieDiscovery.cachedImdbRating(breakingBad)!!, 0.001)
+        val breakingBadRange = breakingBad.copy(year = "2008\u20132013")
+        assertEquals(9.5, MovieDiscovery.cachedImdbRating(breakingBadRange)!!, 0.001)
+        assertEquals(9.5, MovieDiscovery.imdbRating(breakingBadRange)!!, 0.001)
+        assertEquals(2, requests.size)
+
+        // End year (2013) does NOT match start year (2008) of 2008-2013 series.
+        val wrongEndYear = breakingBad.copy(year = "2013")
+        assertNull(MovieDiscovery.imdbRating(wrongEndYear))
+
+        // Ongoing series range ("2016–" / "2016-") resolves start year cleanly.
+        val strangerThings = sampleDetail(ott = Ott.NF, isSeries = true, title = "Stranger Things", year = "2016", rating = "U/A 16+")
+        assertEquals(8.7, MovieDiscovery.imdbRating(strangerThings)!!, 0.001)
+    }
+
+    @Test
+    fun sparseUndatedSearchVerifiesViaBoundedMetaFollowUpAndOmitsUncertainMatches() = runTest {
+        // Single undated sparse search entry resolves via verified /meta/movie/{id}.json.
+        val undatedSingle = sampleDetail(title = "Undated Matrix", year = "1999")
+        assertEquals(8.7, MovieDiscovery.imdbRating(undatedSingle)!!, 0.001)
+
+        // Two undated entries sharing a title disambiguate cleanly by exact start year in /meta/.
+        val sparseDune2021 = sampleDetail(title = "Sparse Dune", year = "2021")
+        assertEquals(8.0, MovieDiscovery.imdbRating(sparseDune2021)!!, 0.001)
+        val sparseDune1984 = sampleDetail(title = "Sparse Dune", year = "1984")
+        assertEquals(6.3, MovieDiscovery.imdbRating(sparseDune1984)!!, 0.001)
+
+        // Two undated entries with identical verified year remain ambiguous and are omitted.
+        val sparseAmbiguous = sampleDetail(title = "Sparse Ambiguous", year = "2023")
+        assertNull(MovieDiscovery.imdbRating(sparseAmbiguous))
+
+        // Exceeding bounded undated candidate limit omits without fanning out metadata calls.
+        val beforeTooMany = requests.size
+        assertNull(MovieDiscovery.imdbRating(sampleDetail(title = "Too Many Undated", year = "2022")))
+        assertEquals(beforeTooMany + 1, requests.size)
+
+        // Meta follow-up with mismatched media type (series instead of movie) is rejected.
+        assertNull(MovieDiscovery.imdbRating(sampleDetail(title = "Wrong Meta Type", year = "2020")))
+    }
+
+    @Test
+    fun movieAndSeriesSharingTitleAndYearUseSeparateLookupsAndCaches() = runTest {
+        val movie = sampleDetail(isSeries = false, title = "Amélie & Co.", year = "2001", rating = "U/A 7+")
+        val series = sampleDetail(isSeries = true, title = "Amélie & Co.", year = "2001", rating = "U/A 7+")
+
+        assertEquals(8.3, MovieDiscovery.imdbRating(movie)!!, 0.001)
+        assertEquals(9.1, MovieDiscovery.imdbRating(series)!!, 0.001)
+        assertEquals(2, requests.size)
+        assertEquals(
+            listOf(
+                "/catalog/movie/top/search=Am%C3%A9lie%20%26%20Co..json",
+                "/catalog/series/top/search=Am%C3%A9lie%20%26%20Co..json",
+            ),
+            requests.map { it.requestUrl?.encodedPath },
+        )
+
+        // Subsequent lookups read separate cache entries without cross-contamination or extra calls.
+        assertEquals(8.3, MovieDiscovery.cachedImdbRating(movie)!!, 0.001)
+        assertEquals(9.1, MovieDiscovery.cachedImdbRating(series)!!, 0.001)
+        assertEquals(8.3, MovieDiscovery.imdbRating(movie)!!, 0.001)
+        assertEquals(9.1, MovieDiscovery.imdbRating(series)!!, 0.001)
+        assertEquals(2, requests.size)
+    }
+
+    @Test
+    fun yearParserHandlesSeriesRangesAndRejectsMalformedOrMovieRanges() {
+        assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008", allowRange = false))
+        assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008-01-20T00:00:00.000Z", allowRange = false))
+        assertNull(MovieDiscoveryClient.parseYearInt("2008-2013", allowRange = false))
+
+        assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008", allowRange = true))
+        assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008-2013", allowRange = true))
+        assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008\u20132013", allowRange = true))
+        assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008\u20142013", allowRange = true))
+        assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008-", allowRange = true))
+        assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008\u2013", allowRange = true))
+        assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008 - present", allowRange = true))
+
+        assertNull(MovieDiscoveryClient.parseYearInt("-2013", allowRange = true))
+        assertNull(MovieDiscoveryClient.parseYearInt("\u20132013", allowRange = true))
+        assertNull(MovieDiscoveryClient.parseYearInt("2013-2008", allowRange = true))
+        assertNull(MovieDiscoveryClient.parseYearInt("TBD", allowRange = true))
     }
 
     @Test

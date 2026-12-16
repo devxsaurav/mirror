@@ -123,10 +123,37 @@ object MovieDiscoveryLogic {
         return false
     }
 
+    data class DetailMetaLayout(
+        val year: String?,
+        val imdbLabel: String?,
+        val trailingItems: List<String>,
+    )
+
     fun shouldShowDetailImdbRating(detail: TitleDetail, imdbRating: Double?): Boolean {
-        if (detail.isSeries || detail.ott == Ott.ANIME) return false
+        if (detail.ott == Ott.ANIME) return false
         if (formatImdbScore(imdbRating) == null) return false
         return true
+    }
+
+    fun buildDetailMetaLayout(detail: TitleDetail, imdbRating: Double?): DetailMetaLayout {
+        val imdbLabel = if (shouldShowDetailImdbRating(detail, imdbRating)) {
+            formatDetailImdbLabel(imdbRating)
+        } else {
+            null
+        }
+        val year = detail.year.trim().takeIf { it.isNotEmpty() }
+        val trailing = listOfNotNull(
+            detail.rating.trim().takeIf {
+                it.isNotEmpty() && (imdbLabel == null || !hasExistingNumericRating(it))
+            },
+            detail.runtime.trim().takeIf { it.isNotEmpty() },
+            detail.quality.trim().takeIf { it.isNotEmpty() },
+        )
+        return DetailMetaLayout(
+            year = year,
+            imdbLabel = imdbLabel,
+            trailingItems = trailing,
+        )
     }
 
     fun accessibleMovieLabel(movie: DiscoveryMovie, index: Int = -1, total: Int = 0): String {

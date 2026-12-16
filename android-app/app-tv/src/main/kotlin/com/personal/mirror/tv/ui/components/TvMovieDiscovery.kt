@@ -238,6 +238,7 @@ internal fun TvDiscoveryInlineCard(
     actionIcon: androidx.compose.ui.graphics.vector.ImageVector?,
     onAction: () -> Unit,
     actionModifier: Modifier = Modifier,
+    actionContentDescription: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -274,6 +275,7 @@ internal fun TvDiscoveryInlineCard(
             icon = actionIcon,
             onClick = onAction,
             modifier = actionModifier,
+            contentDescription = actionContentDescription,
         )
     }
 }

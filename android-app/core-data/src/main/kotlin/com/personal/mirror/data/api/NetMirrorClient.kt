@@ -409,7 +409,7 @@ class NetMirrorClient(
         private val runtimeRe = Regex("""^(\d+h\s*)?(\d+m)?$""")
         private val imdbKeySeparatorRe = Regex("""[_\-\s]+""")
         private val explicitImdbValueRe = Regex(
-            """^(?:imdb\s*:?\s*)?(\d{1,2}(?:\.\d{1,2})?)(?:\s*/\s*10(?:\.0)?)?$""",
+            """^(?:imdb\s*:?\s*)?(?:[★⭐]\s*)?(\d{1,2}(?:\.\d{1,2})?)(?:\s*/\s*10(?:\.0)?)?(?:\s*[★⭐])?$""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -463,15 +463,23 @@ class NetMirrorClient(
             }
 
             fun isExplicitImdbKey(rawKey: String): Boolean {
-                val norm = imdbKeySeparatorRe.replace(rawKey.trim().lowercase(Locale.US), " ")
-                return norm == "imdb" || norm == "imdb rating" || norm == "imdb score" || norm == "imdb ratings"
+                val norm = imdbKeySeparatorRe.replace(rawKey.trim().trimEnd(':').lowercase(Locale.US), " ")
+                return norm == "imdb" ||
+                    norm == "imdb rating" ||
+                    norm == "imdbrating" ||
+                    norm == "imdb score" ||
+                    norm == "imdbscore" ||
+                    norm == "imdb ratings" ||
+                    norm == "imdbratings"
             }
 
             val arr = json.optJSONArray("moredetails") ?: json.optJSONArray("more_details")
             if (arr != null) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val key = obj.looseString("k").ifEmpty { obj.looseString("key") }
+                    val key = obj.looseString("k")
+                        .ifEmpty { obj.looseString("key") }
+                        .ifEmpty { obj.looseString("label") }
                     if (!isExplicitImdbKey(key)) continue
                     val value = obj.looseString("v").ifEmpty { obj.looseString("value") }
                     validValue(value)?.let { return it }
@@ -485,6 +493,12 @@ class NetMirrorClient(
                     if (!isExplicitImdbKey(key)) continue
                     validValue(mapObj.looseString(key))?.let { return it }
                 }
+            }
+            val topKeys = json.keys()
+            while (topKeys.hasNext()) {
+                val key = topKeys.next()
+                if (!isExplicitImdbKey(key)) continue
+                validValue(json.looseString(key))?.let { return it }
             }
             return ""
         }

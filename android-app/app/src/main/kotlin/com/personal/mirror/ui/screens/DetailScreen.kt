@@ -342,12 +342,18 @@ fun DetailScreen(
         }
     }
 
-    LaunchedEffect(detail?.ott, detail?.id, detail?.isSeries) {
+    LaunchedEffect(detail?.ott, detail?.id, detail?.isSeries, detail?.imdbRating) {
         val current = detail ?: return@LaunchedEffect
-        if (current.isSeries || current.ott == Ott.ANIME) {
+        if (current.ott == Ott.ANIME) {
             imdbRating = null
             return@LaunchedEffect
         }
+        val explicit = MovieDiscovery.explicitImdbRating(current)
+        if (explicit != null) {
+            imdbRating = explicit
+            return@LaunchedEffect
+        }
+        imdbRating = MovieDiscovery.cachedImdbRating(current)
         val resolved = try {
             MovieDiscovery.imdbRating(current)
         } catch (ce: CancellationException) {
@@ -832,36 +838,29 @@ fun DetailScreen(
                                 style = MaterialTheme.typography.headlineMedium,
                             )
 
-                            val imdbLabel = if (MovieDiscoveryLogic.shouldShowDetailImdbRating(d, imdbRating)) {
-                                MovieDiscoveryLogic.formatDetailImdbLabel(imdbRating)
-                            } else {
-                                null
+                            val immediateImdbRating = remember(d.ott, d.id, d.isSeries, d.title, d.year, d.imdbRating) {
+                                MovieDiscovery.cachedImdbRating(d)
                             }
-                            val metaItems = listOfNotNull(
-                                d.year.takeIf { it.isNotEmpty() },
-                                d.rating.takeIf { it.isNotEmpty() && (imdbLabel == null || !MovieDiscoveryLogic.hasExistingNumericRating(d.rating)) },
-                                d.runtime.takeIf { it.isNotEmpty() },
-                                d.quality.takeIf { it.isNotEmpty() },
-                            )
-                            if (metaItems.isNotEmpty() || imdbLabel != null) {
+                            val effectiveImdbRating = imdbRating ?: immediateImdbRating
+                            val metaLayout = MovieDiscoveryLogic.buildDetailMetaLayout(d, effectiveImdbRating)
+                            if (metaLayout.year != null || metaLayout.imdbLabel != null || metaLayout.trailingItems.isNotEmpty()) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                     itemVerticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    metaItems.forEachIndexed { idx, part ->
-                                        if (idx > 0) {
-                                            Text("·", style = MaterialTheme.typography.bodySmall)
-                                        }
+                                    var hasPrevious = false
+                                    if (metaLayout.year != null) {
                                         Text(
-                                            text = part,
+                                            text = metaLayout.year,
                                             style = MaterialTheme.typography.bodySmall.copy(
                                                 color = MirrorColors.TextSecondary,
                                             ),
                                         )
+                                        hasPrevious = true
                                     }
-                                    if (imdbLabel != null) {
-                                        if (metaItems.isNotEmpty()) {
+                                    if (metaLayout.imdbLabel != null) {
+                                        if (hasPrevious) {
                                             Text("·", style = MaterialTheme.typography.bodySmall)
                                         }
                                         Row(
@@ -875,13 +874,26 @@ fun DetailScreen(
                                                 modifier = Modifier.size(13.dp),
                                             )
                                             Text(
-                                                text = imdbLabel,
+                                                text = metaLayout.imdbLabel,
                                                 style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle).copy(
                                                     color = MirrorColors.TextPrimary,
                                                     fontWeight = FontWeight.Medium,
                                                 ),
                                             )
                                         }
+                                        hasPrevious = true
+                                    }
+                                    metaLayout.trailingItems.forEach { part ->
+                                        if (hasPrevious) {
+                                            Text("·", style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        Text(
+                                            text = part,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                color = MirrorColors.TextSecondary,
+                                            ),
+                                        )
+                                        hasPrevious = true
                                     }
                                 }
                             }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -103,7 +105,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun TvDetailScreen(
     ott: Ott,
@@ -382,12 +384,18 @@ fun TvDetailScreen(
         loading = false
     }
 
-    LaunchedEffect(detail?.ott, detail?.id, detail?.isSeries) {
+    LaunchedEffect(detail?.ott, detail?.id, detail?.isSeries, detail?.imdbRating) {
         val current = detail ?: return@LaunchedEffect
-        if (current.isSeries || current.ott == Ott.ANIME) {
+        if (current.ott == Ott.ANIME) {
             imdbRating = null
             return@LaunchedEffect
         }
+        val explicit = MovieDiscovery.explicitImdbRating(current)
+        if (explicit != null) {
+            imdbRating = explicit
+            return@LaunchedEffect
+        }
+        imdbRating = MovieDiscovery.cachedImdbRating(current)
         val resolved = try {
             MovieDiscovery.imdbRating(current)
         } catch (ce: CancellationException) {
@@ -657,32 +665,24 @@ fun TvDetailScreen(
                         modifier = Modifier.semantics { heading() },
                     )
 
-                    val meta = listOfNotNull(
-                        d.year.takeIf { it.isNotBlank() },
-                        d.runtime.takeIf { it.isNotBlank() },
-                        if (d.isSeries && d.seasons.isNotEmpty()) {
-                            if (d.seasons.size == 1) "1 Season" else "${d.seasons.size} Seasons"
-                        } else {
-                            null
-                        },
-                        d.quality.takeIf { it.isNotBlank() },
-                    ).joinToString("  ·  ")
-                    val imdbLabel = if (TvMovieDiscoveryLogic.shouldShowDetailImdbRating(d, imdbRating)) {
-                        TvMovieDiscoveryLogic.formatDetailImdbLabel(imdbRating)
-                    } else {
-                        null
+                    val immediateImdbRating = remember(d.ott, d.id, d.isSeries, d.title, d.year, d.imdbRating) {
+                        MovieDiscovery.cachedImdbRating(d)
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    val effectiveImdbRating = imdbRating ?: immediateImdbRating
+                    val metaLayout = TvMovieDiscoveryLogic.buildDetailMetaLayout(d, effectiveImdbRating)
+                    val trailingMeta = metaLayout.trailingItems.joinToString("  ·  ")
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = d.ott.displayName.uppercase(),
                             style = MaterialTheme.typography.labelSmall.copy(color = TvColors.TextPrimary),
                         )
-                        if (d.rating.isNotBlank() && (imdbLabel == null || !TvMovieDiscoveryLogic.hasExistingNumericRating(d.rating))) {
+                        if (metaLayout.certificate != null) {
                             Text(
-                                text = d.rating,
+                                text = metaLayout.certificate,
                                 style = MaterialTheme.typography.labelSmall.copy(color = TvColors.TextSecondary),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
@@ -690,11 +690,15 @@ fun TvDetailScreen(
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
-                        if (meta.isNotBlank()) {
-                            Text(text = meta, style = MaterialTheme.typography.labelMedium, color = TvColors.TextSecondary)
+                        if (metaLayout.year != null) {
+                            Text(
+                                text = metaLayout.year,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TvColors.TextSecondary,
+                            )
                         }
-                        if (imdbLabel != null) {
-                            if (meta.isNotBlank()) {
+                        if (metaLayout.imdbLabel != null) {
+                            if (metaLayout.year != null) {
                                 Text(text = "·", style = MaterialTheme.typography.labelMedium, color = TvColors.TextTertiary)
                             }
                             Row(
@@ -708,11 +712,17 @@ fun TvDetailScreen(
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
-                                    text = imdbLabel,
+                                    text = metaLayout.imdbLabel,
                                     style = MaterialTheme.typography.labelMedium.merge(TvTabularStyle),
                                     color = TvColors.TextPrimary,
                                 )
                             }
+                        }
+                        if (trailingMeta.isNotBlank()) {
+                            if (metaLayout.year != null || metaLayout.imdbLabel != null) {
+                                Text(text = "·", style = MaterialTheme.typography.labelMedium, color = TvColors.TextTertiary)
+                            }
+                            Text(text = trailingMeta, style = MaterialTheme.typography.labelMedium, color = TvColors.TextSecondary)
                         }
                     }
 

@@ -27,6 +27,12 @@ object ExploreDiscoveryLogic {
     const val MIN_GENRE_SHELF_ITEMS = 6
     const val MAX_CACHED_SHELVES = 32
     const val MAX_CONCURRENT_SHELF_LOADS = 3
+    const val CLEAR_GENRE_FILTER_LABEL = "Clear filter"
+
+    fun clearGenreFilterDescription(genre: String): String {
+        val clean = genre.trim()
+        return if (clean.isEmpty()) CLEAR_GENRE_FILTER_LABEL else "Clear $clean filter"
+    }
 
     /**
      * Ordered subset of popular genres stacked below Trending & Highly rated in the default

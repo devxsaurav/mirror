@@ -176,4 +176,12 @@ class ExploreDiscoveryLogicTest {
         assertEquals(10, cache["a"])
         assertEquals(3, cache["c"])
     }
+
+    @Test
+    fun clearGenreFilterUsesConciseLabelAndSelectedGenreAccessibleName() {
+        assertEquals("Clear filter", ExploreDiscoveryLogic.CLEAR_GENRE_FILTER_LABEL)
+        assertEquals("Clear Action filter", ExploreDiscoveryLogic.clearGenreFilterDescription("Action"))
+        assertEquals("Clear Sci-Fi filter", ExploreDiscoveryLogic.clearGenreFilterDescription(" Sci-Fi "))
+        assertEquals("Clear filter", ExploreDiscoveryLogic.clearGenreFilterDescription("   "))
+    }
 }

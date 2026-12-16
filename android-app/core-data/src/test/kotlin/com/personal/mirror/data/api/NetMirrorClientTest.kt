@@ -229,5 +229,38 @@ class NetMirrorClientTest {
                 ),
             ),
         )
+        assertEquals(
+            "8.3",
+            NetMirrorClient.extractExplicitImdbRating(
+                org.json.JSONObject(
+                    """{"more_details":{"imdbRating":"8.3"}}""",
+                ),
+            ),
+        )
+        assertEquals(
+            "7.8",
+            NetMirrorClient.extractExplicitImdbRating(
+                org.json.JSONObject(
+                    """{"imdb_rating":"7.8","ua":"U/A 16+"}""",
+                ),
+            ),
+        )
+        assertEquals(
+            "★ 8.2/10",
+            NetMirrorClient.extractExplicitImdbRating(
+                org.json.JSONObject(
+                    """{"moredetails":[{"label":"IMDb:","value":"★ 8.2/10"}]}""",
+                ),
+            ),
+        )
+        // Never confuse maturity, age rating, or generic numeric fields with an IMDb rating.
+        assertEquals(
+            "",
+            NetMirrorClient.extractExplicitImdbRating(
+                org.json.JSONObject(
+                    """{"ua":"7","rating":"8.5","moredetails":[{"k":"Maturity Rating","v":"7"},{"k":"Age Rating","v":"10"}]}""",
+                ),
+            ),
+        )
     }
 }

@@ -327,6 +327,7 @@ fun TvActionButton(
     primary: Boolean = false,
     danger: Boolean = false,
     enabled: Boolean = true,
+    contentDescription: String? = null,
     stateDescription: String? = null,
 ) {
     val bgUnfocused = when {
@@ -357,6 +358,7 @@ fun TvActionButton(
         scaleOnFocus = 1.04f,
         enabled = enabled,
         role = Role.Button,
+        contentDescription = contentDescription,
         stateDescription = stateDescription,
     ) { focused ->
         val contentColor = when {
@@ -388,6 +390,11 @@ fun TvActionButton(
                 color = contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = if (!contentDescription.isNullOrBlank()) {
+                    Modifier.clearAndSetSemantics {}
+                } else {
+                    Modifier
+                },
             )
         }
     }

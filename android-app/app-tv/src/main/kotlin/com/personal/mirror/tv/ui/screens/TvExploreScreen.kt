@@ -192,6 +192,7 @@ fun TvExploreScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (normalizedGenre != null) {
+                        val clearDescription = ExploreDiscoveryLogic.clearGenreFilterDescription(normalizedGenre)
                         TvFocusableSurface(
                             onClick = ::resetToAllGenres,
                             modifier = Modifier
@@ -204,7 +205,7 @@ fun TvExploreScreen(
                             focusedBorderColor = TvColors.FocusRing,
                             scaleOnFocus = 1.03f,
                             role = Role.Button,
-                            contentDescription = "Clear $normalizedGenre filter and show all genres",
+                            contentDescription = clearDescription,
                         ) { focused ->
                             Row(
                                 modifier = Modifier
@@ -220,7 +221,7 @@ fun TvExploreScreen(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
-                                    text = "All genres",
+                                    text = ExploreDiscoveryLogic.CLEAR_GENRE_FILTER_LABEL,
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
                                     maxLines = 1,
@@ -338,7 +339,6 @@ fun TvExploreScreen(
                     )
                     TvActionButton(
                         label = "Show all genres",
-                        icon = Icons.Rounded.Close,
                         onClick = ::resetToAllGenres,
                         modifier = leftToRail,
                     )
@@ -524,7 +524,14 @@ private fun TvExploreShelfSection(
                 } else {
                     "Try another genre or refresh."
                 }
-                val actionLabel = if (selectedGenre != null) "All genres" else "Retry"
+                val actionLabel = if (selectedGenre != null) {
+                    ExploreDiscoveryLogic.CLEAR_GENRE_FILTER_LABEL
+                } else {
+                    "Retry"
+                }
+                val actionContentDescription = selectedGenre?.let {
+                    ExploreDiscoveryLogic.clearGenreFilterDescription(it)
+                }
                 TvDiscoveryInlineCard(
                     title = emptyTitle,
                     subtitle = emptySubtitle,
@@ -534,6 +541,7 @@ private fun TvExploreShelfSection(
                         if (selectedGenre != null) onResetGenre() else retryNonce++
                     },
                     actionModifier = leftToRail,
+                    actionContentDescription = actionContentDescription,
                 )
             }
 
