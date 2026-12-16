@@ -97,6 +97,7 @@ data class TitleDetail(
     val episodes: EpisodePage?,
     val suggest: List<PosterItem>,
     val epPosterTemplate: String,
+    val imdbRating: String = "",
 )
 
 data class LangOption(

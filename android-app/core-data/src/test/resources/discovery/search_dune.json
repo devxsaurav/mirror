@@ -1,0 +1,36 @@
+{
+  "metas": [
+    {
+      "id": "tt1160419",
+      "imdb_id": "tt1160419",
+      "type": "movie",
+      "name": "Dune",
+      "releaseInfo": "2021",
+      "imdbRating": "8.0"
+    },
+    {
+      "id": "tt0087182",
+      "imdb_id": "tt0087182",
+      "type": "movie",
+      "name": "Dune",
+      "releaseInfo": "1984",
+      "imdbRating": "6.3"
+    },
+    {
+      "id": "tt15239678",
+      "imdb_id": "tt15239678",
+      "type": "movie",
+      "name": "Dune: Part Two",
+      "releaseInfo": "2024",
+      "imdbRating": "8.5"
+    },
+    {
+      "id": "tt0142032",
+      "imdb_id": "tt0142032",
+      "type": "series",
+      "name": "Dune",
+      "releaseInfo": "2000",
+      "imdbRating": "7.0"
+    }
+  ]
+}

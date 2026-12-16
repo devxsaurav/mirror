@@ -1,0 +1,38 @@
+{
+  "metas": [
+    {"id":"tt0133093","type":"movie","name":"Unrelated result","year":"1999","genres":["Drama"],"imdbRating":"9.8"},
+    {
+      "id": "tt2911666",
+      "imdb_id": "tt2911666",
+      "type": "movie",
+      "name": "John Wick",
+      "releaseInfo": "2014",
+      "poster": "https://images.metahub.space/poster/small/tt2911666/img",
+      "genres": ["Action", "Crime", "Thriller"],
+      "imdbRating": "7.4",
+      "description": "An ex-hitman comes out of retirement."
+    },
+    {
+      "id": "tt1392190",
+      "imdb_id": "tt1392190",
+      "type": "movie",
+      "name": "Mad Max: Fury Road",
+      "releaseInfo": "2015",
+      "poster": "https://images.metahub.space/poster/small/tt1392190/img",
+      "genres": ["Action", "Adventure", "Sci-Fi"],
+      "imdbRating": "8.1",
+      "description": "In a post-apocalyptic wasteland, a woman rebels against a tyrant."
+    },
+    {
+      "id": "tt2000001",
+      "imdb_id": "tt2000001",
+      "type": "movie",
+      "name": "Weak Action",
+      "releaseInfo": "2021",
+      "poster": "https://images.metahub.space/poster/small/tt2000001/img",
+      "genres": ["Action"],
+      "imdbRating": "5.9",
+      "description": "Below top-rated threshold."
+    }
+  ]
+}

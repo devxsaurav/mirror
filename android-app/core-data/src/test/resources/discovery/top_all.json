@@ -1,0 +1,161 @@
+{
+  "metas": [
+    {
+      "id": "tt15239678",
+      "imdb_id": "tt15239678",
+      "type": "movie",
+      "name": "Dune: Part Two",
+      "releaseInfo": "2024",
+      "poster": "https://images.metahub.space/poster/small/tt15239678/img",
+      "genres": ["Action", "Adventure", "Drama"],
+      "imdbRating": "8.5",
+      "description": "Paul Atreides unites with the Fremen while on a warpath of revenge."
+    },
+    {
+      "id": "tt0816692",
+      "imdb_id": "tt0816692",
+      "type": "movie",
+      "name": "Interstellar",
+      "year": 2014,
+      "poster": "",
+      "genres": ["Adventure", "Drama", "Sci-Fi"],
+      "imdbRating": "8.7",
+      "description": ""
+    },
+    {
+      "id": "tt2027001",
+      "imdb_id": "tt2027001",
+      "type": "movie",
+      "name": "Future Epic",
+      "releaseInfo": "2027",
+      "poster": "https://images.metahub.space/poster/small/tt2027001/img",
+      "genres": ["Sci-Fi"],
+      "imdbRating": "8.9",
+      "description": "Not released yet."
+    },
+    {
+      "id": "tt2026001",
+      "imdb_id": "tt2026001",
+      "type": "movie",
+      "name": "Upcoming Hype 2026",
+      "releaseInfo": "2026",
+      "poster": "https://images.metahub.space/poster/small/tt2026001/img",
+      "genres": ["Action"],
+      "imdbRating": "",
+      "description": "No IMDb rating yet."
+    },
+    {
+      "id": "tt2026002",
+      "imdb_id": "tt2026002",
+      "type": "movie",
+      "name": "Late Year Premiere",
+      "releaseInfo": "2026",
+      "released": "2026-12-25T00:00:00.000Z",
+      "poster": "https://images.metahub.space/poster/small/tt2026002/img",
+      "genres": ["Drama"],
+      "imdbRating": "8.1",
+      "description": "Future release date within current year."
+    },
+    {
+      "id": "tt2026003",
+      "imdb_id": "tt2026003",
+      "type": "movie",
+      "name": "Released 2026 Hit",
+      "releaseInfo": "2026",
+      "released": "2026-03-10T00:00:00.000Z",
+      "poster": "https://images.metahub.space/poster/small/tt2026003/img",
+      "genres": ["Thriller"],
+      "imdbRating": "7.44",
+      "description": "Released earlier in 2026."
+    },
+    {
+      "id": "tt9990001",
+      "imdb_id": "tt9990001",
+      "type": "movie",
+      "name": "Adult Flagged Film",
+      "releaseInfo": "2023",
+      "adult": true,
+      "poster": "https://images.metahub.space/poster/small/tt9990001/img",
+      "genres": ["Drama"],
+      "imdbRating": "8.2",
+      "description": "Flagged adult."
+    },
+    {
+      "id": "tt9990002",
+      "imdb_id": "tt9990002",
+      "type": "movie",
+      "name": "Adult Genre Film",
+      "releaseInfo": "2022",
+      "poster": "https://images.metahub.space/poster/small/tt9990002/img",
+      "genres": ["Drama", "Adult"],
+      "imdbRating": "8.1",
+      "description": "Adult genre."
+    },
+    {
+      "id": "tt9990003",
+      "imdb_id": "tt9990003",
+      "type": "movie",
+      "name": "NC17 Film",
+      "releaseInfo": "2021",
+      "certification": "NC-17",
+      "poster": "https://images.metahub.space/poster/small/tt9990003/img",
+      "genres": ["Drama"],
+      "imdbRating": "7.9",
+      "description": "NC-17 certification."
+    },
+    {
+      "id": "TT15239678",
+      "type": "movie",
+      "name": "Dune: Part Two",
+      "releaseInfo": "2024",
+      "poster": "https://images.metahub.space/poster/small/tt15239678/img",
+      "genres": ["Action"],
+      "imdbRating": "8.5",
+      "description": "Duplicate entry."
+    },
+    {
+      "id": "tt0903747",
+      "imdb_id": "tt0903747",
+      "type": "series",
+      "name": "Breaking Bad",
+      "releaseInfo": "2008-2013",
+      "poster": "https://images.metahub.space/poster/small/tt0903747/img",
+      "genres": ["Crime", "Drama"],
+      "imdbRating": "9.5",
+      "description": "A series should be excluded from movie discovery."
+    },
+    {
+      "id": "tt1000001",
+      "imdb_id": "tt1000001",
+      "type": "movie",
+      "name": "Popcorn Flick",
+      "releaseInfo": "2024",
+      "poster": "https://images.metahub.space/poster/small/tt1000001/img",
+      "genres": ["Comedy"],
+      "imdbRating": "6.4",
+      "description": "Fun crowd-pleaser."
+    },
+    {
+      "id": "tt1000002",
+      "imdb_id": "tt1000002",
+      "type": "movie",
+      "name": "Older Unrated Indie",
+      "releaseInfo": "2023",
+      "poster": "https://images.metahub.space/poster/small/tt1000002/img",
+      "genres": ["Drama"],
+      "imdbRating": "N/A",
+      "description": "Festival release."
+    },
+    {
+      "id": "tt1000003",
+      "imdb_id": "tt1000003",
+      "type": "movie",
+      "name": "Bad Cert Rating",
+      "releaseInfo": "2022",
+      "poster": "https://images.metahub.space/poster/small/tt1000003/img",
+      "genres": ["Mystery"],
+      "imdbRating": "U/A 16+",
+      "description": "A <b>bold</b> &amp; sharp story."
+    }
+  ]
+}

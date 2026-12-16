@@ -1,0 +1,37 @@
+{
+  "metas": [
+    {
+      "id": "tt0095016",
+      "imdb_id": "tt0095016",
+      "type": "movie",
+      "name": "Die Hard",
+      "releaseInfo": "1988",
+      "poster": "https://images.metahub.space/poster/small/tt0095016/img",
+      "genres": ["Action", "Thriller"],
+      "imdbRating": "8.2",
+      "description": "A New York City police officer saves hostages in a Los Angeles skyscraper."
+    },
+    {
+      "id": "tt0468569",
+      "imdb_id": "tt0468569",
+      "type": "movie",
+      "name": "The Dark Knight",
+      "releaseInfo": "2008",
+      "poster": "https://images.metahub.space/poster/small/tt0468569/img",
+      "genres": ["Action", "Crime", "Drama"],
+      "imdbRating": "9.0",
+      "description": "Batman faces the Joker in Gotham City."
+    },
+    {
+      "id": "tt2911666",
+      "imdb_id": "tt2911666",
+      "type": "movie",
+      "name": "John Wick",
+      "releaseInfo": "2014",
+      "poster": "https://images.metahub.space/poster/small/tt2911666/img",
+      "genres": ["Action", "Crime", "Thriller"],
+      "imdbRating": "7.4",
+      "description": "An ex-hitman comes out of retirement."
+    }
+  ]
+}

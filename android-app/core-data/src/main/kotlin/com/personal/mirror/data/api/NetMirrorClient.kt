@@ -12,6 +12,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -260,6 +261,7 @@ class NetMirrorClient(
             episodes = episodes,
             suggest = suggest,
             epPosterTemplate = epPosterTmpl,
+            imdbRating = extractExplicitImdbRating(json),
         )
     }
 
@@ -405,6 +407,11 @@ class NetMirrorClient(
         private val seasonLabelRe = Regex("""^(.*?)\s*\((\d+)\s*EP\)\s*$""")
         private val seasonNumRe = Regex("""(\d+)""")
         private val runtimeRe = Regex("""^(\d+h\s*)?(\d+m)?$""")
+        private val imdbKeySeparatorRe = Regex("""[_\-\s]+""")
+        private val explicitImdbValueRe = Regex(
+            """^(?:imdb\s*:?\s*)?(\d{1,2}(?:\.\d{1,2})?)(?:\s*/\s*10(?:\.0)?)?$""",
+            RegexOption.IGNORE_CASE,
+        )
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
@@ -444,6 +451,42 @@ class NetMirrorClient(
             if (last == null || last === JSONObject.NULL) return ""
             val str = last.toString().trim()
             return if (str.isNotEmpty() && runtimeRe.matches(str)) str else ""
+        }
+
+        internal fun extractExplicitImdbRating(json: JSONObject): String {
+            fun validValue(raw: String): String? {
+                val trimmed = raw.trim()
+                val match = explicitImdbValueRe.matchEntire(trimmed) ?: return null
+                val score = match.groupValues[1].toDoubleOrNull() ?: return null
+                if (!score.isFinite() || score < 1.0 || score > 10.0) return null
+                return trimmed
+            }
+
+            fun isExplicitImdbKey(rawKey: String): Boolean {
+                val norm = imdbKeySeparatorRe.replace(rawKey.trim().lowercase(Locale.US), " ")
+                return norm == "imdb" || norm == "imdb rating" || norm == "imdb score" || norm == "imdb ratings"
+            }
+
+            val arr = json.optJSONArray("moredetails") ?: json.optJSONArray("more_details")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val key = obj.looseString("k").ifEmpty { obj.looseString("key") }
+                    if (!isExplicitImdbKey(key)) continue
+                    val value = obj.looseString("v").ifEmpty { obj.looseString("value") }
+                    validValue(value)?.let { return it }
+                }
+            }
+            val mapObj = json.optJSONObject("moredetails") ?: json.optJSONObject("more_details")
+            if (mapObj != null) {
+                val keys = mapObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (!isExplicitImdbKey(key)) continue
+                    validValue(mapObj.looseString(key))?.let { return it }
+                }
+            }
+            return ""
         }
 
         private fun JSONObject.looseString(key: String): String {

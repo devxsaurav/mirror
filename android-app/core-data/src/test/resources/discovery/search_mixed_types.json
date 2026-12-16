@@ -1,0 +1,29 @@
+{
+  "metas": [
+    {
+      "id": "tt7770001",
+      "imdb_id": "tt7770001",
+      "type": "series",
+      "name": "Amélie & Co.",
+      "releaseInfo": "2001",
+      "imdbRating": "9.1"
+    },
+    {
+      "id": "tt7770002",
+      "imdb_id": "tt7770002",
+      "type": "movie",
+      "name": "Amelie and Co",
+      "releaseInfo": "2001",
+      "imdbRating": "8.3"
+    },
+    {
+      "id": "tt7770003",
+      "imdb_id": "tt7770003",
+      "type": "movie",
+      "name": "Adult Exact",
+      "releaseInfo": "2022",
+      "adult": true,
+      "imdbRating": "7.7"
+    }
+  ]
+}

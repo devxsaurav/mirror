@@ -130,11 +130,13 @@ class NetMirrorClientTest {
         assertEquals("2026", movie.year)
         assertEquals("3h 52m", movie.runtime)
         assertEquals(5, movie.langs.size)
+        assertEquals("", movie.imdbRating)
         assertNull(movie.episodes)
 
         val pvMovie = c.title(Ott.PV, "0M1G8W35R6LZYZ25OYBKKX3PBF")
         assertFalse(pvMovie.isSeries)
         assertEquals("Obsession", pvMovie.title)
+        assertEquals("8", pvMovie.imdbRating)
 
         val series = c.title(Ott.NF, "70136120")
         assertTrue(series.isSeries)
@@ -159,10 +161,12 @@ class NetMirrorClientTest {
         val c = client()
         val pv = c.title(Ott.PV, "0O0Y3RM5NIGN9SMVL6098UHNBR")
         assertEquals("38m", pv.episodes?.items?.first()?.runtime)
+        assertEquals("7.2", pv.imdbRating)
 
         val hs = c.title(Ott.HS, "1271643838")
         assertEquals("36m", hs.episodes?.items?.first()?.runtime)
         assertEquals("Punishment Posting", hs.episodes?.items?.first()?.title)
+        assertEquals("7.5", hs.imdbRating)
     }
 
     @Test
@@ -197,5 +201,33 @@ class NetMirrorClientTest {
         assertFalse(NetMirrorClient.hasValidStreamToken("https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8?in="))
         assertFalse(NetMirrorClient.hasValidStreamToken("https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8?in=unknown::ni"))
         assertFalse(NetMirrorClient.hasValidStreamToken("https://tv.imgcdn.kim/newtv/hls/nf/123.m3u8?in=UNKNOWN::ni"))
+    }
+
+    @Test
+    fun extractExplicitImdbRatingParsesMoreDetailsAndRejectsCertificates() {
+        assertEquals(
+            "8.1",
+            NetMirrorClient.extractExplicitImdbRating(
+                org.json.JSONObject(
+                    """{"more_details":[{"k":"IMDB Genres","v":"Drama"},{"k":"IMDB Rating","v":"8.1"}]}""",
+                ),
+            ),
+        )
+        assertEquals(
+            "",
+            NetMirrorClient.extractExplicitImdbRating(
+                org.json.JSONObject(
+                    """{"moredetails":[{"k":"IMDB Rating","v":"U/A 16+"},{"k":"Maturity Desc","v":"7+"}]}""",
+                ),
+            ),
+        )
+        assertEquals(
+            "7.4",
+            NetMirrorClient.extractExplicitImdbRating(
+                org.json.JSONObject(
+                    """{"more_details":{"imdb_rating":"7.4"}}""",
+                ),
+            ),
+        )
     }
 }

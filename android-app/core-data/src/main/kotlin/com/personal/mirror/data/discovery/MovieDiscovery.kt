@@ -1,0 +1,824 @@
+package com.personal.mirror.data.discovery
+
+import com.personal.mirror.data.api.NetMirrorException
+import com.personal.mirror.data.api.Ott
+import com.personal.mirror.data.api.TitleDetail
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.URLEncoder
+import java.text.Normalizer
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.math.round
+
+data class DiscoveryMovie(
+    val imdbId: String,
+    val title: String,
+    val year: String,
+    val poster: String,
+    val genres: List<String>,
+    val imdbRating: Double?,
+    val overview: String,
+)
+
+enum class DiscoveryMode {
+    TRENDING,
+    TOP_RATED,
+}
+
+/**
+ * Thread-safe, keyless global movie discovery and IMDb rating lookup backed by Cinemeta.
+ * Uses a dedicated [OkHttpClient] with no app credentials or NetMirror headers so discovery
+ * remains independent of NetMirror catalog loading and authentication state.
+ */
+object MovieDiscovery {
+    val genres: List<String> = listOf(
+        "Action",
+        "Adventure",
+        "Animation",
+        "Biography",
+        "Comedy",
+        "Crime",
+        "Documentary",
+        "Drama",
+        "Family",
+        "Fantasy",
+        "History",
+        "Horror",
+        "Mystery",
+        "Romance",
+        "Sci-Fi",
+        "Thriller",
+        "War",
+        "Western",
+    )
+
+    private val defaultClient: MovieDiscoveryClient by lazy { MovieDiscoveryClient() }
+
+    @Volatile
+    private var overrideClient: MovieDiscoveryClient? = null
+
+    private fun client(): MovieDiscoveryClient = overrideClient ?: defaultClient
+
+    suspend fun movies(mode: DiscoveryMode, genre: String? = null): List<DiscoveryMovie> =
+        client().movies(mode, genre)
+
+    suspend fun imdbRating(detail: TitleDetail): Double? =
+        client().imdbRating(detail)
+
+    internal fun configureForTesting(client: MovieDiscoveryClient) {
+        overrideClient = client
+    }
+
+    internal fun resetForTesting() {
+        overrideClient = null
+        defaultClient.clearCache()
+    }
+}
+
+internal class MovieDiscoveryClient(
+    baseUrl: String = DEFAULT_BASE_URL,
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+) {
+    private val normalizedBaseUrl: String = baseUrl.trim().trimEnd('/')
+
+    private data class MoviesCacheKey(
+        val mode: DiscoveryMode,
+        val genre: String?,
+    )
+
+    private data class FeedCacheKey(
+        val catalog: String,
+        val genre: String?,
+        val skip: Int,
+    )
+
+    private data class RatingCacheKey(
+        val normalizedTitle: String,
+        val year: Int,
+    )
+
+    private data class CachedEntry<T>(
+        val value: T,
+        val fetchedAtMs: Long,
+        val expiresAtMs: Long,
+    )
+
+    private data class SearchCandidate(
+        val imdbId: String,
+        val title: String,
+        val yearInt: Int?,
+        val imdbRating: Double?,
+        val isAdult: Boolean,
+    )
+
+    private val moviesCache = ConcurrentHashMap<MoviesCacheKey, CachedEntry<List<DiscoveryMovie>>>()
+    private val feedCache = ConcurrentHashMap<FeedCacheKey, CachedEntry<List<DiscoveryMovie>>>()
+    private val ratingCache = ConcurrentHashMap<RatingCacheKey, CachedEntry<Double?>>()
+
+    fun clearCache() {
+        moviesCache.clear()
+        feedCache.clear()
+        ratingCache.clear()
+    }
+
+    suspend fun movies(mode: DiscoveryMode, genre: String? = null): List<DiscoveryMovie> {
+        val rawGenre = genre?.trim().orEmpty()
+        if (rawGenre.isNotEmpty() && isAdultGenre(rawGenre)) {
+            return emptyList()
+        }
+        val canonicalGenre = canonicalGenre(genre)
+        val cacheKey = MoviesCacheKey(mode = mode, genre = canonicalGenre)
+        val now = clockMs()
+        val cached = moviesCache[cacheKey]
+        if (cached != null && now < cached.expiresAtMs) {
+            return cached.value
+        }
+
+        return try {
+            val fresh = when (mode) {
+                DiscoveryMode.TRENDING -> fetchTrending(canonicalGenre, now)
+                DiscoveryMode.TOP_RATED -> fetchTopRated(canonicalGenre, now)
+            }
+            putBounded(
+                cache = moviesCache,
+                key = cacheKey,
+                entry = CachedEntry(
+                    value = fresh,
+                    fetchedAtMs = now,
+                    expiresAtMs = now + DISCOVERY_TTL_MS,
+                ),
+                maxEntries = MAX_MOVIES_CACHE_ENTRIES,
+                nowMs = now,
+            )
+            fresh
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            if (cached != null) return cached.value
+            throw e
+        }
+    }
+
+    suspend fun imdbRating(detail: TitleDetail): Double? {
+        // Anime titles carry AniList scores, never IMDb scores.
+        if (detail.ott == Ott.ANIME) return null
+
+        // 1. Prefer existing explicit IMDb rating parsed from more_details (never detail.rating / ua).
+        normalizeImdbRating(detail.imdbRating)?.let { return it }
+
+        // 2. Fallback to strict Cinemeta lookup only for movies with exact normalized title + exact year.
+        if (detail.isSeries) return null
+        val normTitle = normalizeTitle(detail.title)
+        if (normTitle.isEmpty()) return null
+        val targetYear = parseYearInt(detail.year) ?: return null
+
+        val now = clockMs()
+        val nowYmd = currentUtcYmd(now)
+        if (targetYear > nowYmd.first) return null
+
+        val cacheKey = RatingCacheKey(normalizedTitle = normTitle, year = targetYear)
+        val cached = ratingCache[cacheKey]
+        if (cached != null && now < cached.expiresAtMs) {
+            return cached.value
+        }
+
+        return try {
+            val json = getJsonObject(searchUrl(detail.title))
+            val match = resolveStrictMovieMatch(
+                metas = json.optJSONArray("metas"),
+                targetNormalizedTitle = normTitle,
+                targetYear = targetYear,
+            )
+            // Cinemeta search typically returns only identity and artwork.
+            val resolved = match?.imdbRating ?: match?.let { candidate ->
+                val meta = getJsonObject("$normalizedBaseUrl/meta/movie/${candidate.imdbId}.json")
+                    .optJSONObject("meta") ?: return@let null
+                resolveStrictMovieMatch(JSONArray().put(meta), normTitle, targetYear)
+                    ?.takeIf { it.imdbId == candidate.imdbId }
+                    ?.imdbRating
+            }
+            val ttl = if (resolved != null) RATING_HIT_TTL_MS else RATING_MISS_TTL_MS
+            putBounded(
+                cache = ratingCache,
+                key = cacheKey,
+                entry = CachedEntry(
+                    value = resolved,
+                    fetchedAtMs = now,
+                    expiresAtMs = now + ttl,
+                ),
+                maxEntries = MAX_RATING_CACHE_ENTRIES,
+                nowMs = now,
+            )
+            resolved
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            cached?.value
+        }
+    }
+
+    private suspend fun fetchTrending(genre: String?, nowMs: Long): List<DiscoveryMovie> {
+        val items = fetchFeed(FeedCacheKey(CATALOG_TOP, genre, 0), nowMs).getOrThrow()
+        return deduplicateAndMerge(items).take(MAX_DISCOVERY_ITEMS)
+    }
+
+    private suspend fun fetchTopRated(genre: String?, nowMs: Long): List<DiscoveryMovie> = coroutineScope {
+        val specs = listOf(
+            FeedCacheKey(CATALOG_TOP, genre, 0),
+            FeedCacheKey(CATALOG_TOP, genre, PAGE_STEP),
+            FeedCacheKey(CATALOG_IMDB_RATING, genre, 0),
+            FeedCacheKey(CATALOG_IMDB_RATING, genre, PAGE_STEP),
+        )
+        val results = specs.map { spec ->
+            async { fetchFeed(spec, nowMs) }
+        }.awaitAll()
+
+        val combined = ArrayList<DiscoveryMovie>()
+        var succeeded = 0
+        var firstError: Throwable? = null
+        for (result in results) {
+            result.fold(
+                onSuccess = { list ->
+                    succeeded++
+                    combined.addAll(list)
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    if (firstError == null) firstError = err
+                },
+            )
+        }
+        if (succeeded == 0) {
+            throw firstError ?: IOException("Cinemeta discovery feeds unavailable")
+        }
+
+        deduplicateAndMerge(combined)
+            .filter { movie ->
+                val score = movie.imdbRating
+                score != null && score >= TOP_RATED_MIN_RATING
+            }
+            .withIndex()
+            .sortedWith(
+                compareByDescending<IndexedValue<DiscoveryMovie>> { it.value.imdbRating ?: 0.0 }
+                    .thenBy { it.index },
+            )
+            .map { it.value }
+            .take(MAX_DISCOVERY_ITEMS)
+    }
+
+    private suspend fun fetchFeed(key: FeedCacheKey, nowMs: Long): Result<List<DiscoveryMovie>> {
+        val cached = feedCache[key]
+        if (cached != null && nowMs < cached.expiresAtMs) {
+            return Result.success(cached.value)
+        }
+        return try {
+            val json = getJsonObject(catalogUrl(key.catalog, key.genre, key.skip))
+            val nowYmd = currentUtcYmd(nowMs)
+            val parsed = parseCatalogMetas(json.optJSONArray("metas"), nowYmd).filter { movie ->
+                key.genre == null || movie.genres.any { it.equals(key.genre, ignoreCase = true) }
+            }
+            putBounded(
+                cache = feedCache,
+                key = key,
+                entry = CachedEntry(
+                    value = parsed,
+                    fetchedAtMs = nowMs,
+                    expiresAtMs = nowMs + DISCOVERY_TTL_MS,
+                ),
+                maxEntries = MAX_FEED_CACHE_ENTRIES,
+                nowMs = nowMs,
+            )
+            Result.success(parsed)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+    }
+
+    internal fun catalogUrl(catalog: String, genre: String?, skip: Int): String {
+        val params = buildList {
+            if (!genre.isNullOrBlank()) {
+                add("genre=${pathSegmentEncode(genre)}")
+            }
+            if (skip > 0) {
+                add("skip=$skip")
+            }
+        }
+        return if (params.isEmpty()) {
+            "$normalizedBaseUrl/catalog/movie/$catalog.json"
+        } else {
+            "$normalizedBaseUrl/catalog/movie/$catalog/${params.joinToString("&")}.json"
+        }
+    }
+
+    internal fun searchUrl(query: String): String =
+        "$normalizedBaseUrl/catalog/movie/top/search=${pathSegmentEncode(query.trim())}.json"
+
+    private suspend fun getJsonObject(url: String): JSONObject = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+        val call = httpClient.newCall(request)
+        call.awaitResponse().use { response ->
+            if (!response.isSuccessful) {
+                throw NetMirrorException.Upstream(
+                    response.code,
+                    "Cinemeta request failed with HTTP ${response.code}",
+                )
+            }
+            val text = readBoundedBody(response).trim()
+            if (!text.startsWith("{")) {
+                throw IOException("Cinemeta returned non-JSON payload")
+            }
+            try {
+                JSONObject(text)
+            } catch (e: JSONException) {
+                throw IOException("Cinemeta returned invalid JSON", e)
+            }
+        }
+    }
+
+    private fun readBoundedBody(response: Response): String {
+        val body = response.body ?: return ""
+        val input = body.byteStream()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > MAX_RESPONSE_BYTES) {
+                throw IOException("Cinemeta response exceeded ${MAX_RESPONSE_BYTES / (1024 * 1024)} MiB limit")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private fun <K, V> putBounded(
+        cache: ConcurrentHashMap<K, CachedEntry<V>>,
+        key: K,
+        entry: CachedEntry<V>,
+        maxEntries: Int,
+        nowMs: Long,
+    ) {
+        if (cache.size >= maxEntries && !cache.containsKey(key)) {
+            val iter = cache.entries.iterator()
+            while (iter.hasNext()) {
+                if (nowMs >= iter.next().value.expiresAtMs) {
+                    iter.remove()
+                }
+            }
+            if (cache.size >= maxEntries) {
+                val oldestKey = cache.entries.minByOrNull { it.value.fetchedAtMs }?.key
+                if (oldestKey != null) {
+                    cache.remove(oldestKey)
+                }
+            }
+        }
+        cache[key] = entry
+    }
+
+    companion object {
+        const val DEFAULT_BASE_URL = "https://v3-cinemeta.strem.io"
+
+        private const val CATALOG_TOP = "top"
+        private const val CATALOG_IMDB_RATING = "imdbRating"
+        private const val PAGE_STEP = 48
+        private const val MAX_DISCOVERY_ITEMS = 60
+        private const val TOP_RATED_MIN_RATING = 7.0
+        private const val MIN_VALID_IMDB_RATING = 1.0
+        private const val MAX_VALID_IMDB_RATING = 10.0
+
+        internal const val DISCOVERY_TTL_MS = 30 * 60 * 1000L
+        internal const val RATING_HIT_TTL_MS = 6 * 60 * 60 * 1000L
+        internal const val RATING_MISS_TTL_MS = 30 * 60 * 1000L
+
+        private const val MAX_MOVIES_CACHE_ENTRIES = 64
+        private const val MAX_FEED_CACHE_ENTRIES = 128
+        private const val MAX_RATING_CACHE_ENTRIES = 256
+        private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+
+        private const val USER_AGENT = "MirrorDiscovery/1.0"
+
+        private val imdbIdRe = Regex("""tt[0-9]{7,12}""")
+        private val strictRatingRe = Regex(
+            """^(?:imdb\s*:?\s*)?(\d{1,2}(?:\.\d{1,2})?)(?:\s*/\s*10(?:\.0)?)?$""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val yearRe = Regex("""\b(\d{4})\b""")
+        private val isoDateRe = Regex("""^(\d{4})-(\d{2})-(\d{2})""")
+        private val htmlTagRe = Regex("<[^>]*>")
+        private val htmlEntityRe = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);")
+        private val whitespaceRe = Regex("""\s+""")
+
+        private val ADULT_GENRES = setOf(
+            "adult",
+            "porn",
+            "pornography",
+            "erotica",
+            "erotic",
+            "hentai",
+            "x-rated",
+            "xxx",
+        )
+
+        private val ADULT_CERTIFICATIONS = setOf(
+            "nc-17",
+            "nc17",
+            "x",
+            "xxx",
+            "18x",
+            "ao",
+            "r18",
+            "r18+",
+            "adults only",
+            "adult",
+        )
+
+        private val UNRELEASED_STATUSES = setOf(
+            "upcoming",
+            "unreleased",
+            "in production",
+            "post production",
+            "planned",
+            "rumored",
+            "announced",
+        )
+
+        internal fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+
+        internal fun canonicalGenre(raw: String?): String? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty() || trimmed.equals("all", ignoreCase = true)) return null
+            return MovieDiscovery.genres.firstOrNull { it.equals(trimmed, ignoreCase = true) } ?: trimmed
+        }
+
+        internal fun isAdultGenre(raw: String?): Boolean {
+            val lower = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            return lower in ADULT_GENRES
+        }
+
+        internal fun normalizeImdbRating(raw: Any?): Double? {
+            if (raw == null || raw === JSONObject.NULL) return null
+            val parsed = when (raw) {
+                is Number -> raw.toDouble()
+                is String -> {
+                    val trimmed = raw.trim()
+                    if (trimmed.isEmpty()) return null
+                    val match = strictRatingRe.matchEntire(trimmed) ?: return null
+                    match.groupValues[1].toDoubleOrNull() ?: return null
+                }
+                else -> return null
+            }
+            if (!parsed.isFinite() || parsed < MIN_VALID_IMDB_RATING || parsed > MAX_VALID_IMDB_RATING) {
+                return null
+            }
+            return round(parsed * 10.0) / 10.0
+        }
+
+        internal fun normalizeTitle(raw: String): String {
+            val plain = plainText(raw)
+            if (plain.isEmpty()) return ""
+            val decomposed = Normalizer.normalize(plain, Normalizer.Form.NFD)
+            val sb = StringBuilder(decomposed.length)
+            var lastWasSpace = true
+            for (ch in decomposed) {
+                when {
+                    Character.getType(ch) == Character.NON_SPACING_MARK.toInt() -> continue
+                    ch == '\'' || ch == '\u2019' || ch == '\u2018' || ch == '`' -> continue
+                    ch == '&' -> {
+                        if (!lastWasSpace) sb.append(' ')
+                        sb.append("and")
+                        sb.append(' ')
+                        lastWasSpace = true
+                    }
+                    Character.isLetterOrDigit(ch) -> {
+                        sb.append(ch.lowercaseChar())
+                        lastWasSpace = false
+                    }
+                    else -> {
+                        if (!lastWasSpace) {
+                            sb.append(' ')
+                            lastWasSpace = true
+                        }
+                    }
+                }
+            }
+            return sb.toString().trim()
+        }
+
+        internal fun parseYearInt(raw: String?): Int? {
+            if (raw.isNullOrBlank()) return null
+            val match = yearRe.find(raw) ?: return null
+            val year = match.groupValues[1].toIntOrNull() ?: return null
+            return year.takeIf { it in 1888..2100 }
+        }
+
+        internal fun currentUtcYmd(nowMs: Long): Triple<Int, Int, Int> {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+            cal.timeInMillis = nowMs
+            return Triple(
+                cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH) + 1,
+                cal.get(Calendar.DAY_OF_MONTH),
+            )
+        }
+
+        private fun isFutureIsoDate(raw: String, nowYmd: Triple<Int, Int, Int>): Boolean {
+            if (raw.isEmpty()) return false
+            val match = isoDateRe.find(raw) ?: return false
+            val y = match.groupValues[1].toIntOrNull() ?: return false
+            val m = match.groupValues[2].toIntOrNull() ?: return false
+            val d = match.groupValues[3].toIntOrNull() ?: return false
+            val (ny, nm, nd) = nowYmd
+            return y > ny || (y == ny && (m > nm || (m == nm && d > nd)))
+        }
+
+        private fun isAdultItem(obj: JSONObject, genres: List<String>): Boolean {
+            if (obj.optBoolean("adult", false)) return true
+            val adultStr = looseString(obj, "adult").lowercase(Locale.ROOT)
+            if (adultStr == "true" || adultStr == "1" || adultStr == "yes") return true
+            if (genres.any { isAdultGenre(it) }) return true
+            for (certKey in listOf("certification", "rated", "mpaa", "ageRating")) {
+                val cert = looseString(obj, certKey).lowercase(Locale.ROOT)
+                if (cert in ADULT_CERTIFICATIONS) return true
+            }
+            return false
+        }
+
+        private fun parseCatalogMetas(
+            arr: JSONArray?,
+            nowYmd: Triple<Int, Int, Int>,
+        ): List<DiscoveryMovie> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<DiscoveryMovie>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val movie = parseDiscoveryMovie(obj, nowYmd) ?: continue
+                out.add(movie)
+            }
+            return out
+        }
+
+        private fun parseDiscoveryMovie(
+            obj: JSONObject,
+            nowYmd: Triple<Int, Int, Int>,
+        ): DiscoveryMovie? {
+            val type = looseString(obj, "type")
+            if (type.isNotEmpty() && !type.equals("movie", ignoreCase = true)) return null
+
+            val imdbId = looseString(obj, "imdb_id").ifEmpty { looseString(obj, "id") }
+            val title = plainText(looseString(obj, "name").ifEmpty { looseString(obj, "title") })
+            if (!imdbIdRe.matches(imdbId) || title.isEmpty()) return null
+
+            val genres = parseGenres(obj)
+            if (isAdultItem(obj, genres)) return null
+
+            val status = looseString(obj, "status").lowercase(Locale.ROOT)
+            if (status in UNRELEASED_STATUSES) return null
+
+            val releasedRaw = looseString(obj, "released")
+            if (isFutureIsoDate(releasedRaw, nowYmd)) return null
+
+            val imdbRating = normalizeImdbRating(obj.opt("imdbRating"))
+            val rawYear = looseString(obj, "year").ifEmpty { looseString(obj, "releaseInfo") }
+            val yearInt = parseYearInt(rawYear)
+
+            // Exclude future years, current-year unrated hype entries, and undated unrated stubs.
+            val currentYear = nowYmd.first
+            when {
+                yearInt != null && yearInt > currentYear -> return null
+                yearInt != null && yearInt == currentYear && imdbRating == null -> return null
+                yearInt == null && imdbRating == null -> return null
+            }
+
+            val poster = sanitizeHttpUrl(looseString(obj, "poster"))
+            val overview = plainText(
+                looseString(obj, "description").ifEmpty { looseString(obj, "overview") },
+            )
+
+            return DiscoveryMovie(
+                imdbId = imdbId,
+                title = title,
+                year = yearInt?.toString().orEmpty(),
+                poster = poster,
+                genres = genres,
+                imdbRating = imdbRating,
+                overview = overview,
+            )
+        }
+
+        private fun resolveStrictMovieMatch(
+            metas: JSONArray?,
+            targetNormalizedTitle: String,
+            targetYear: Int,
+        ): SearchCandidate? {
+            if (metas == null) return null
+            val matchedById = LinkedHashMap<String, SearchCandidate>()
+            for (i in 0 until metas.length()) {
+                val obj = metas.optJSONObject(i) ?: continue
+                val type = looseString(obj, "type")
+                if (type.isNotEmpty() && !type.equals("movie", ignoreCase = true)) continue
+
+                val imdbId = looseString(obj, "imdb_id").ifEmpty { looseString(obj, "id") }
+                val title = plainText(looseString(obj, "name").ifEmpty { looseString(obj, "title") })
+                if (!imdbIdRe.matches(imdbId) || title.isEmpty()) continue
+
+                if (normalizeTitle(title) != targetNormalizedTitle) continue
+                val rawYear = looseString(obj, "year").ifEmpty { looseString(obj, "releaseInfo") }
+                val yearInt = parseYearInt(rawYear) ?: continue
+                if (yearInt != targetYear) continue
+
+                val genres = parseGenres(obj)
+                val adult = isAdultItem(obj, genres)
+                val rating = normalizeImdbRating(obj.opt("imdbRating"))
+                val key = imdbId.lowercase(Locale.ROOT)
+                val existing = matchedById[key]
+                if (existing == null) {
+                    matchedById[key] = SearchCandidate(
+                        imdbId = imdbId,
+                        title = title,
+                        yearInt = yearInt,
+                        imdbRating = rating,
+                        isAdult = adult,
+                    )
+                } else {
+                    matchedById[key] = existing.copy(
+                        imdbRating = existing.imdbRating ?: rating,
+                        isAdult = existing.isAdult || adult,
+                    )
+                }
+            }
+
+            // Require an unambiguous single distinct movie match for exact normalized title + year.
+            if (matchedById.size != 1) return null
+            val single = matchedById.values.first()
+            if (single.isAdult) return null
+            return single
+        }
+
+        private fun deduplicateAndMerge(movies: List<DiscoveryMovie>): List<DiscoveryMovie> {
+            val byId = LinkedHashMap<String, DiscoveryMovie>(movies.size)
+            for (movie in movies) {
+                val key = movie.imdbId.trim().lowercase(Locale.ROOT)
+                val existing = byId[key]
+                if (existing == null) {
+                    byId[key] = movie
+                } else {
+                    byId[key] = existing.copy(
+                        year = existing.year.ifEmpty { movie.year },
+                        poster = existing.poster.ifEmpty { movie.poster },
+                        genres = existing.genres.ifEmpty { movie.genres },
+                        imdbRating = existing.imdbRating ?: movie.imdbRating,
+                        overview = existing.overview.ifEmpty { movie.overview },
+                    )
+                }
+            }
+            return byId.values.toList()
+        }
+
+        private fun parseGenres(obj: JSONObject): List<String> {
+            val rawVal = obj.opt("genres").takeUnless { it == null || it === JSONObject.NULL }
+                ?: obj.opt("genre").takeUnless { it == null || it === JSONObject.NULL }
+                ?: return emptyList()
+            val seen = LinkedHashSet<String>()
+            val result = ArrayList<String>()
+            fun addClean(item: String) {
+                val trimmed = item.trim()
+                if (trimmed.isNotEmpty() && seen.add(trimmed.lowercase(Locale.ROOT))) {
+                    result.add(trimmed)
+                }
+            }
+            when (rawVal) {
+                is JSONArray -> {
+                    for (i in 0 until rawVal.length()) {
+                        val v = rawVal.opt(i)
+                        if (v != null && v !== JSONObject.NULL) {
+                            addClean(v.toString())
+                        }
+                    }
+                }
+                is String -> {
+                    for (part in rawVal.split(",")) {
+                        addClean(part)
+                    }
+                }
+            }
+            return result
+        }
+
+        private fun sanitizeHttpUrl(raw: String): String {
+            if (raw.isBlank()) return ""
+            val parsed = raw.trim().toHttpUrlOrNull() ?: return ""
+            val valid = (parsed.scheme == "https" || parsed.scheme == "http") &&
+                parsed.host.isNotBlank() &&
+                parsed.username.isEmpty() &&
+                parsed.password.isEmpty()
+            return if (valid) raw.trim() else ""
+        }
+
+        private fun pathSegmentEncode(value: String): String =
+            URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+        private fun looseString(obj: JSONObject, key: String): String {
+            if (!obj.has(key) || obj.isNull(key)) return ""
+            val v = obj.opt(key) ?: return ""
+            if (v === JSONObject.NULL) return ""
+            return v.toString().trim()
+        }
+
+        private fun plainText(raw: String): String {
+            if (raw.isBlank()) return ""
+            val noTags = htmlTagRe.replace(raw, " ")
+            val unescaped = if (noTags.contains('&')) {
+                htmlEntityRe.replace(noTags) { m ->
+                    val token = m.groupValues[1]
+                    when {
+                        token.startsWith("#x", ignoreCase = true) -> {
+                            val cp = token.substring(2).toIntOrNull(16)
+                            if (cp != null && Character.isValidCodePoint(cp)) {
+                                String(Character.toChars(cp))
+                            } else {
+                                m.value
+                            }
+                        }
+                        token.startsWith("#") -> {
+                            val cp = token.substring(1).toIntOrNull()
+                            if (cp != null && Character.isValidCodePoint(cp)) {
+                                String(Character.toChars(cp))
+                            } else {
+                                m.value
+                            }
+                        }
+                        else -> when (token.lowercase(Locale.ROOT)) {
+                            "amp" -> "&"
+                            "lt" -> "<"
+                            "gt" -> ">"
+                            "quot" -> "\""
+                            "apos" -> "'"
+                            "nbsp" -> " "
+                            else -> m.value
+                        }
+                    }
+                }
+            } else {
+                noTags
+            }
+            return whitespaceRe.replace(unescaped, " ").trim()
+        }
+    }
+}
+
+private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+    cont.invokeOnCancellation { cancel() }
+    enqueue(
+        object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) {
+                    cont.resume(response)
+                } else {
+                    response.close()
+                }
+            }
+        },
+    )
+}

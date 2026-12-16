@@ -1,0 +1,70 @@
+{
+  "metas": [
+    {
+      "id": "tt1000004",
+      "imdb_id": "tt1000004",
+      "type": "movie",
+      "name": "Mid Featured Movie",
+      "releaseInfo": "2020",
+      "poster": "https://images.metahub.space/poster/small/tt1000004/img",
+      "genres": ["Drama"],
+      "imdbRating": "6.9",
+      "description": "Featured but below 7.0."
+    },
+    {
+      "id": "tt0111161",
+      "imdb_id": "tt0111161",
+      "type": "movie",
+      "name": "The Shawshank Redemption",
+      "releaseInfo": "1994",
+      "poster": "https://images.metahub.space/poster/small/tt0111161/img",
+      "genres": ["Drama"],
+      "imdbRating": "9.3",
+      "description": "Two imprisoned men bond over a number of years."
+    },
+    {
+      "id": "tt0816692",
+      "imdb_id": "tt0816692",
+      "type": "movie",
+      "name": "Interstellar",
+      "releaseInfo": "2014",
+      "poster": "https://images.metahub.space/poster/small/tt0816692/img",
+      "genres": ["Adventure", "Drama", "Sci-Fi"],
+      "imdbRating": "8.66",
+      "description": "A team of explorers travel through a wormhole in space."
+    },
+    {
+      "id": "tt0068646",
+      "imdb_id": "tt0068646",
+      "type": "movie",
+      "name": "The Godfather",
+      "releaseInfo": "1972",
+      "poster": "https://images.metahub.space/poster/small/tt0068646/img",
+      "genres": ["Crime", "Drama"],
+      "imdbRating": "9.2",
+      "description": "The aging patriarch of an organized crime dynasty transfers control."
+    },
+    {
+      "id": "tt9990004",
+      "imdb_id": "tt9990004",
+      "type": "movie",
+      "name": "Future Classic",
+      "releaseInfo": "2028",
+      "poster": "https://images.metahub.space/poster/small/tt9990004/img",
+      "genres": ["Sci-Fi"],
+      "imdbRating": "9.5",
+      "description": "Unreleased future title."
+    },
+    {
+      "id": "tt9990005",
+      "imdb_id": "tt9990005",
+      "type": "movie",
+      "name": "Adult Classic",
+      "releaseInfo": "1999",
+      "poster": "https://images.metahub.space/poster/small/tt9990005/img",
+      "genres": ["Adult"],
+      "imdbRating": "9.4",
+      "description": "Excluded adult entry."
+    }
+  ]
+}
