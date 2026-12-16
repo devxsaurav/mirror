@@ -162,10 +162,17 @@ class AnimeService(
 
         if (stream.chapterUrl.isNotBlank() && http != null && (ranges.intro == null || ranges.outro == null)) {
             val vtt = withTimeoutOrNull(2_000L) {
-                runCatching {
-                    val hdrs = if (stream.referer.isNotBlank()) mapOf("Referer" to stream.referer) else emptyMap()
-                    http.getText(stream.chapterUrl, headers = hdrs, retryTransient = false)
-                }.getOrNull()
+                try {
+                    http.getText(
+                        stream.chapterUrl,
+                        headers = buildChapterHeaders(stream),
+                        retryTransient = false,
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
             }
             if (!vtt.isNullOrBlank()) {
                 ranges = ranges.fill(ChapterVttParser.parse(vtt).forDuration(durationMs))
@@ -381,6 +388,25 @@ class AnimeService(
         private const val MAX_EPISODE_PAGE = 201
         private const val DEFAULT_PROVIDER_TIMEOUT_MS = 12_000L
         private const val DEFAULT_CONCURRENT_TIMEOUT_MS = 40_000L
+
+        internal fun buildChapterHeaders(stream: StreamInfo): Map<String, String> {
+            val merged = LinkedHashMap<String, String>()
+            var hasReferer = false
+            for ((rawKey, rawValue) in stream.headers) {
+                val key = rawKey.trim()
+                val value = rawValue.trim()
+                if (key.isEmpty() || value.isEmpty()) continue
+                if (key.equals("Referer", ignoreCase = true)) {
+                    hasReferer = true
+                }
+                merged[key] = value
+            }
+            val referer = stream.referer.trim()
+            if (!hasReferer && referer.isNotEmpty()) {
+                merged["Referer"] = referer
+            }
+            return merged
+        }
 
         internal fun buildBaseEpisodePage(media: AnimeMedia, audio: String, page: Int): EpisodePage {
             val total = media.airedEpisodes().coerceAtMost(MAX_EPISODES)

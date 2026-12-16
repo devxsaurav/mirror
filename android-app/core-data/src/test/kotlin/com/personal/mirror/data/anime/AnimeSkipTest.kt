@@ -118,4 +118,60 @@ class AnimeSkipTest {
         assertEquals(1_320_000L, merged.outro?.startMs)
         assertEquals("chapters", merged.outro?.source)
     }
+
+    @Test
+    fun skipTimesMergesProviderHeadersWithRefererForChapterFetch() = runBlocking {
+        val chapterRequests = mutableListOf<RecordedRequest>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl?.encodedPath.orEmpty()
+                return when {
+                    path == "/anilist" -> MockResponse().setBody(loadFixture("anilist_media_cowboy_bebop.json"))
+                    path == "/chapters.vtt" -> {
+                        chapterRequests.add(request)
+                        MockResponse().setBody(loadFixture("chapters.vtt"))
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val svc = AnimeService(
+            metadata = AniListMetadataClient(endpointUrl = server.url("/anilist").toString(), http = http),
+            http = http,
+        )
+
+        val streamWithHeadersAndReferer = StreamInfo(
+            url = "https://cdn.example.com/ep1.m3u8",
+            referer = "https://embed.example/watch/1",
+            headers = mapOf(
+                "Origin" to "https://embed.example",
+                "X-Provider-Auth" to "token-123",
+                " " to "ignored",
+                "X-Blank" to "   ",
+            ),
+            chapterUrl = server.url("/chapters.vtt").toString(),
+        )
+        val merged = svc.skipTimes("1:sub:1", streamWithHeadersAndReferer, durationMs = 1_440_000L)
+        assertEquals(15_000L, merged.intro?.startMs)
+        assertEquals(1_320_000L, merged.outro?.startMs)
+        assertEquals(1, chapterRequests.size)
+        assertEquals("https://embed.example", chapterRequests[0].getHeader("Origin"))
+        assertEquals("token-123", chapterRequests[0].getHeader("X-Provider-Auth"))
+        assertEquals("https://embed.example/watch/1", chapterRequests[0].getHeader("Referer"))
+        assertNull(chapterRequests[0].getHeader("X-Blank"))
+
+        val streamWithExplicitHeaderReferer = StreamInfo(
+            url = "https://cdn.example.com/ep1.m3u8",
+            referer = "https://fallback.example/",
+            headers = mapOf(
+                "Origin" to "https://custom.example",
+                "referer" to "https://custom.example/player",
+            ),
+            chapterUrl = server.url("/chapters.vtt").toString(),
+        )
+        svc.skipTimes("1:sub:1", streamWithExplicitHeaderReferer, durationMs = 1_440_000L)
+        assertEquals(2, chapterRequests.size)
+        assertEquals("https://custom.example", chapterRequests[1].getHeader("Origin"))
+        assertEquals("https://custom.example/player", chapterRequests[1].getHeader("Referer"))
+    }
 }

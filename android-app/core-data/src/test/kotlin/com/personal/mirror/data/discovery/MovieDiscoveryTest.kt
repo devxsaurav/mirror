@@ -114,6 +114,12 @@ class MovieDiscoveryTest {
                     "/meta/series/tt4574334.json" -> {
                         return MockResponse().setBody("""{"meta":{"type":"series","id":"tt4574334","name":"Stranger Things","releaseInfo":"2016-","imdbRating":"8.7"}}""")
                     }
+                    "/catalog/series/top/search=The%20Boys.json" -> {
+                        return MockResponse().setBody("""{"metas":[{"type":"series","id":"tt1190634","name":"The Boys","releaseInfo":"2019\u2013ongoing"}]}""")
+                    }
+                    "/meta/series/tt1190634.json" -> {
+                        return MockResponse().setBody("""{"meta":{"type":"series","id":"tt1190634","name":"The Boys","releaseInfo":"2019-ongoing","imdbRating":"8.7"}}""")
+                    }
                     "/catalog/series/top/search=Dune.json" -> {
                         return MockResponse().setBody(loadFixture("search_dune.json"))
                     }
@@ -395,9 +401,12 @@ class MovieDiscoveryTest {
         val wrongEndYear = breakingBad.copy(year = "2013")
         assertNull(MovieDiscovery.imdbRating(wrongEndYear))
 
-        // Ongoing series range ("2016–" / "2016-") resolves start year cleanly.
+        // Ongoing series range ("2016–" / "2016-" / "2019–ongoing") resolves start year cleanly.
         val strangerThings = sampleDetail(ott = Ott.NF, isSeries = true, title = "Stranger Things", year = "2016", rating = "U/A 16+")
         assertEquals(8.7, MovieDiscovery.imdbRating(strangerThings)!!, 0.001)
+
+        val theBoys = sampleDetail(ott = Ott.PV, isSeries = true, title = "The Boys", year = "2019\u2013ongoing", rating = "A")
+        assertEquals(8.7, MovieDiscovery.imdbRating(theBoys)!!, 0.001)
     }
 
     @Test
@@ -454,6 +463,7 @@ class MovieDiscoveryTest {
         assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008", allowRange = false))
         assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008-01-20T00:00:00.000Z", allowRange = false))
         assertNull(MovieDiscoveryClient.parseYearInt("2008-2013", allowRange = false))
+        assertNull(MovieDiscoveryClient.parseYearInt("2016-ongoing", allowRange = false))
 
         assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008", allowRange = true))
         assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008-2013", allowRange = true))
@@ -462,6 +472,9 @@ class MovieDiscoveryTest {
         assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008-", allowRange = true))
         assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008\u2013", allowRange = true))
         assertEquals(2008, MovieDiscoveryClient.parseYearInt("2008 - present", allowRange = true))
+        assertEquals(2016, MovieDiscoveryClient.parseYearInt("2016-ongoing", allowRange = true))
+        assertEquals(2016, MovieDiscoveryClient.parseYearInt("2016\u2013ongoing", allowRange = true))
+        assertEquals(2016, MovieDiscoveryClient.parseYearInt("2016 - Ongoing", allowRange = true))
 
         assertNull(MovieDiscoveryClient.parseYearInt("-2013", allowRange = true))
         assertNull(MovieDiscoveryClient.parseYearInt("\u20132013", allowRange = true))

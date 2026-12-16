@@ -252,7 +252,7 @@ class PlayerActivity : ComponentActivity() {
     private var skipEnrichmentJob: Job? = null
     private var skipEnrichedForContentId: String = ""
     private val animeFailedProviders = mutableListOf<String>()
-    private var animeRecoveryInFlight = false
+    private val streamRequestGuard = StreamRequestGuard()
     private val animePrefs by lazy { AnimePlaybackPrefs.get(this) }
     private val animeAudioSwitchTracker = AnimeAudioSwitchTracker()
     private val subtitleFetcher by lazy { SubtitleFetcher(app.httpClient) }
@@ -351,6 +351,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         initialLoadJob?.cancel()
+        streamRequestGuard.invalidate()
         streamLoadJob?.cancel()
         skipEnrichmentJob?.cancel()
         persistProgressNow(force = true)
@@ -403,6 +404,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onDestroy() {
         persistProgressNow(force = true)
         initialLoadJob?.cancel()
+        streamRequestGuard.invalidate()
         streamLoadJob?.cancel()
         skipEnrichmentJob?.cancel()
         player.removeListener(playerListener)
@@ -668,6 +670,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun loadCurrentStream(seekMs: Long, isRecovery: Boolean = false) {
+        streamRequestGuard.invalidate()
         streamLoadJob?.cancel()
         skipEnrichmentJob?.cancel()
         if (currentContentId.isEmpty()) {
@@ -681,7 +684,6 @@ class PlayerActivity : ComponentActivity() {
             tokenRetryCount = 0
             lastTokenRefreshAtMs = 0L
             animeFailedProviders.clear()
-            animeRecoveryInFlight = false
             if (ott == Ott.ANIME) {
                 animeAudioSwitchTracker.onContentStarted(currentContentId)
             }
@@ -770,14 +772,16 @@ class PlayerActivity : ComponentActivity() {
         }
 
         val capturedContentId = currentContentId
+        val requestToken = streamRequestGuard.begin(capturedContentId, isAnimeRecovery = false)
         streamLoadJob = lifecycleScope.launch {
-            runCatching { app.api.resolve(ott, capturedContentId) }
-                .onSuccess { stream ->
-                    if (capturedContentId != currentContentId) return@onSuccess
+            streamRequestGuard.execute(
+                token = requestToken,
+                currentContentId = { currentContentId },
+                block = { app.api.resolve(ott, capturedContentId) },
+                onSuccess = { stream ->
                     applyResolvedStream(capturedContentId, stream)
-                }
-                .onFailure { err ->
-                    if (capturedContentId != currentContentId) return@onFailure
+                },
+                onFailure = { err ->
                     if (ott == Ott.ANIME) {
                         animeAudioSwitchTracker.onPlaybackFailed(capturedContentId)
                     }
@@ -790,7 +794,8 @@ class PlayerActivity : ComponentActivity() {
                         isSessionExpiredError = false
                         errorMessage = err.message ?: "Unable to resolve stream"
                     }
-                }
+                },
+            )
         }
     }
 
@@ -962,9 +967,9 @@ class PlayerActivity : ComponentActivity() {
         if (failedProvider.isNotEmpty() && failedProvider !in animeFailedProviders) {
             animeFailedProviders.add(failedProvider)
         }
-        if (animeRecoveryInFlight || animeFailedProviders.size >= 5) return false
-        animeRecoveryInFlight = true
+        if (streamRequestGuard.isAnimeRecoveryInFlight || animeFailedProviders.size >= 5) return false
         val capturedContentId = currentContentId
+        val requestToken = streamRequestGuard.begin(capturedContentId, isAnimeRecovery = true)
         val resumeAt = bestKnownPositionMs()
         streamLoadJob?.cancel()
         skipEnrichmentJob?.cancel()
@@ -983,22 +988,20 @@ class PlayerActivity : ComponentActivity() {
 
         val excluded = animeFailedProviders.toList()
         streamLoadJob = lifecycleScope.launch {
-            runCatching { app.api.recoverStream(Ott.ANIME, capturedContentId, excluded) }
-                .onSuccess { fallbackStream ->
-                    animeRecoveryInFlight = false
-                    if (capturedContentId == currentContentId) {
-                        applyResolvedStream(capturedContentId, fallbackStream)
-                    }
-                }
-                .onFailure { err ->
-                    animeRecoveryInFlight = false
-                    if (capturedContentId == currentContentId) {
-                        animeAudioSwitchTracker.onPlaybackFailed(capturedContentId)
-                        isBuffering = false
-                        isSessionExpiredError = false
-                        errorMessage = err.message ?: "No working anime sources available for this episode."
-                    }
-                }
+            streamRequestGuard.execute(
+                token = requestToken,
+                currentContentId = { currentContentId },
+                block = { app.api.recoverStream(Ott.ANIME, capturedContentId, excluded) },
+                onSuccess = { fallbackStream ->
+                    applyResolvedStream(capturedContentId, fallbackStream)
+                },
+                onFailure = { err ->
+                    animeAudioSwitchTracker.onPlaybackFailed(capturedContentId)
+                    isBuffering = false
+                    isSessionExpiredError = false
+                    errorMessage = err.message ?: "No working anime sources available for this episode."
+                },
+            )
         }
         return true
     }

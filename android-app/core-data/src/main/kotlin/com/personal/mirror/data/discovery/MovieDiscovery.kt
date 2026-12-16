@@ -581,7 +581,7 @@ internal class MovieDiscoveryClient(
         )
         private val singleYearOrIsoRe = Regex("""^\s*(\d{4})(?:-\d{2}-\d{2}(?:[T\s].*)?)?\s*$""")
         private val yearRangeRe = Regex(
-            """^\s*(\d{4})(?:\s*[-\u2013\u2014\u2212]\s*(?:(\d{4})|present|now)?)?\s*$""",
+            """^\s*(\d{4})(?:\s*[-\u2013\u2014\u2212]\s*(?:(\d{4})|present|now|ongoing)?)?\s*$""",
             RegexOption.IGNORE_CASE,
         )
         private val isoDateRe = Regex("""^(\d{4})-(\d{2})-(\d{2})""")

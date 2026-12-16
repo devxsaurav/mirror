@@ -131,6 +131,7 @@ import com.personal.mirror.player.ExternalSubtitleTrack
 import com.personal.mirror.player.PlayRequest
 import com.personal.mirror.player.SegmentSkipper
 import com.personal.mirror.player.SkipSegmentKind
+import com.personal.mirror.player.StreamRequestGuard
 import com.personal.mirror.player.StreamingConfig
 import com.personal.mirror.player.SubtitleFetcher
 import com.personal.mirror.player.SubtitleStyle
@@ -239,7 +240,7 @@ class TvPlayerActivity : ComponentActivity() {
     private var currentStreamUserAgent: String = ""
     private var skipEnrichedForContentId: String = ""
     private val animeFailedProviders = mutableListOf<String>()
-    private var animeRecoveryInFlight = false
+    private val streamRequestGuard = StreamRequestGuard()
     private val animePrefs by lazy { AnimePlaybackPrefs.get(this) }
     private val animeAudioSwitchTracker = AnimeAudioSwitchTracker()
 
@@ -663,6 +664,8 @@ class TvPlayerActivity : ComponentActivity() {
         setIntent(intent)
         val req = parseIntent(intent) ?: return
         saveProgressNow()
+        streamRequestGuard.invalidate()
+        loadJob?.cancel()
         resolveAndStartInitialPlayback(
             isRestoringInstance = false,
             intentReq = req,
@@ -743,6 +746,7 @@ class TvPlayerActivity : ComponentActivity() {
         saveProgressNow()
         app.castController.clearPlaybackStatus()
         initialLoadJob?.cancel()
+        streamRequestGuard.invalidate()
         loadJob?.cancel()
         subtitleLoadJob?.cancel()
         skipEnrichmentJob?.cancel()
@@ -1072,6 +1076,7 @@ class TvPlayerActivity : ComponentActivity() {
     }
 
     private fun startPlayback(req: PlayRequest, isRecovery: Boolean = false) {
+        streamRequestGuard.invalidate()
         loadJob?.cancel()
         subtitleLoadJob?.cancel()
         skipEnrichmentJob?.cancel()
@@ -1104,7 +1109,6 @@ class TvPlayerActivity : ComponentActivity() {
         if (!isRecovery) {
             recoveryAttempts = 0
             animeFailedProviders.clear()
-            animeRecoveryInFlight = false
             if (req.ott == Ott.ANIME) {
                 animeAudioSwitchTracker.onContentStarted(req.contentId)
             }
@@ -1146,34 +1150,36 @@ class TvPlayerActivity : ComponentActivity() {
         }
         publishCastStatus()
 
+        val requestToken = streamRequestGuard.begin(req.contentId, isAnimeRecovery = false)
         loadJob = lifecycleScope.launch {
             if (req.isSeries) {
                 launch { resolveNextEpisodeFor(req) }
             }
 
-            runCatching {
-                app.api.resolve(req.ott, req.contentId)
-            }.onSuccess { stream ->
-                if (currentRequest?.contentId == req.contentId) {
+            streamRequestGuard.execute(
+                token = requestToken,
+                currentContentId = { currentRequest?.contentId },
+                block = { app.api.resolve(req.ott, req.contentId) },
+                onSuccess = { stream ->
                     applyResolvedStream(req, stream)
-                }
-            }.onFailure { err ->
-                if (currentRequest?.contentId != req.contentId) return@onFailure
-                if (req.ott == Ott.ANIME) {
-                    animeAudioSwitchTracker.onPlaybackFailed(req.contentId)
-                }
-                isLoading = false
-                if (err is NetMirrorException.NoToken && req.ott.requiresToken) {
-                    isOtpError = true
-                    tokenAtOtpError = app.prefs.currentToken()
-                    errorMessage = "Playback token missing or expired. Sign in below or on your paired device."
-                } else {
-                    isOtpError = false
-                    errorMessage = err.message ?: "Unable to resolve video stream"
-                }
-                updateKeepScreenOn()
-                publishCastStatus()
-            }
+                },
+                onFailure = { err ->
+                    if (req.ott == Ott.ANIME) {
+                        animeAudioSwitchTracker.onPlaybackFailed(req.contentId)
+                    }
+                    isLoading = false
+                    if (err is NetMirrorException.NoToken && req.ott.requiresToken) {
+                        isOtpError = true
+                        tokenAtOtpError = app.prefs.currentToken()
+                        errorMessage = "Playback token missing or expired. Sign in below or on your paired device."
+                    } else {
+                        isOtpError = false
+                        errorMessage = err.message ?: "Unable to resolve video stream"
+                    }
+                    updateKeepScreenOn()
+                    publishCastStatus()
+                },
+            )
         }
     }
 
@@ -1340,8 +1346,8 @@ class TvPlayerActivity : ComponentActivity() {
         if (failedProvider.isNotEmpty() && failedProvider !in animeFailedProviders) {
             animeFailedProviders.add(failedProvider)
         }
-        if (animeRecoveryInFlight || animeFailedProviders.size >= 5) return false
-        animeRecoveryInFlight = true
+        if (streamRequestGuard.isAnimeRecoveryInFlight || animeFailedProviders.size >= 5) return false
+        val requestToken = streamRequestGuard.begin(req.contentId, isAnimeRecovery = true)
         val resumeAt = bestKnownPositionMs()
         loadJob?.cancel()
         subtitleLoadJob?.cancel()
@@ -1364,16 +1370,14 @@ class TvPlayerActivity : ComponentActivity() {
 
         val excluded = animeFailedProviders.toList()
         loadJob = lifecycleScope.launch {
-            runCatching {
-                app.api.recoverStream(Ott.ANIME, req.contentId, excluded)
-            }.onSuccess { fallbackStream ->
-                animeRecoveryInFlight = false
-                if (currentRequest?.contentId == req.contentId) {
+            streamRequestGuard.execute(
+                token = requestToken,
+                currentContentId = { currentRequest?.contentId },
+                block = { app.api.recoverStream(Ott.ANIME, req.contentId, excluded) },
+                onSuccess = { fallbackStream ->
                     applyResolvedStream(req.copy(startPositionMs = resumeAt), fallbackStream)
-                }
-            }.onFailure { err ->
-                animeRecoveryInFlight = false
-                if (currentRequest?.contentId == req.contentId) {
+                },
+                onFailure = { err ->
                     animeAudioSwitchTracker.onPlaybackFailed(req.contentId)
                     isLoading = false
                     isOtpError = false
@@ -1381,8 +1385,8 @@ class TvPlayerActivity : ComponentActivity() {
                     osdVisible = true
                     updateKeepScreenOn()
                     publishCastStatus()
-                }
-            }
+                },
+            )
         }
         return true
     }

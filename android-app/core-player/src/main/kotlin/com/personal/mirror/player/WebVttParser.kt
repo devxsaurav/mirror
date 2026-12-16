@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.Locale
 
 data class ExternalSubtitleTrack(
     val id: String,
@@ -66,7 +67,7 @@ object WebVttParser {
     private val cueTimingRe = Regex(
         """^\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3}).*$""",
     )
-    private val assTimingRe = Regex("""^(\d+):(\d{2}):(\d{2})[.,](\d{2,3})$""")
+    private val assTimingRe = Regex("""^([0-9]+):([0-9]{1,2}):([0-9]{1,2})(?:[.,]([0-9]*))?$""")
     private val assOverrideTagRe = Regex("""\{[^}]*\}""")
 
     /** Extracts `#EXT-X-MEDIA:TYPE=SUBTITLES,...` entries from an HLS master playlist. */
@@ -123,7 +124,7 @@ object WebVttParser {
     /** Parses WebVTT, SRT, or ASS/SSA subtitle text into time-sorted cues. */
     fun parseSubtitles(rawText: String): List<VttCue> {
         val cleaned = rawText.removePrefix("\uFEFF").trimStart()
-        if (cleaned.startsWith("[Script Info]", ignoreCase = true) || cleaned.contains("\nDialogue:", ignoreCase = true)) {
+        if (isAssDocument(cleaned)) {
             val assCues = parseAss(cleaned)
             if (assCues.isNotEmpty()) return assCues
         }
@@ -137,21 +138,43 @@ object WebVttParser {
             .replace("\r\n", "\n")
             .replace('\r', '\n')
         val cues = mutableListOf<VttCue>()
+        // Standard ASS Dialogue format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+        var startIdx = 1
+        var endIdx = 2
+        var textIdx = 9
+        var inEvents = false
+
         for (rawLine in normalized.lineSequence()) {
             val line = rawLine.trim()
+            if (line.startsWith('[') && line.endsWith(']')) {
+                inEvents = line.equals("[Events]", ignoreCase = true)
+                continue
+            }
+            if (inEvents && line.startsWith("Format:", ignoreCase = true)) {
+                val fields = line.substringAfter(':')
+                    .split(',')
+                    .map { it.trim().lowercase(Locale.US) }
+                fields.indexOf("start").takeIf { it >= 0 }?.let { startIdx = it }
+                fields.indexOf("end").takeIf { it >= 0 }?.let { endIdx = it }
+                fields.indexOf("text").takeIf { it >= 0 }?.let { textIdx = it }
+                continue
+            }
             if (!line.startsWith("Dialogue:", ignoreCase = true)) continue
             val payload = line.substringAfter(':').trimStart()
-            // Standard ASS Dialogue format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
-            val parts = payload.split(',', limit = 10)
-            if (parts.size < 10) continue
-            val startMs = parseAssTimestamp(parts[1].trim()) ?: continue
-            val endMs = parseAssTimestamp(parts[2].trim()) ?: continue
+            val requiredCount = maxOf(startIdx, endIdx, textIdx) + 1
+            val parts = payload.split(',', limit = requiredCount)
+            if (parts.size < requiredCount) continue
+            val startMs = parseAssTimestamp(parts[startIdx].trim()) ?: continue
+            val endMs = parseAssTimestamp(parts[endIdx].trim()) ?: continue
             if (endMs <= startMs) continue
-            val text = assOverrideTagRe.replace(parts[9], "")
+            val text = assOverrideTagRe.replace(parts[textIdx], "")
                 .replace("\\N", "\n")
                 .replace("\\n", "\n")
                 .replace("\\h", " ")
-                .trim()
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
             if (text.isNotEmpty()) {
                 cues.add(VttCue(startMs = startMs, endMs = endMs, text = text))
             }
@@ -160,24 +183,34 @@ object WebVttParser {
         return cues
     }
 
+    private fun isAssDocument(trimmedNoBom: String): Boolean {
+        if (trimmedNoBom.startsWith("[Script Info]", ignoreCase = true)) return true
+        if (trimmedNoBom.startsWith("[Events]", ignoreCase = true)) return true
+        if (trimmedNoBom.startsWith("Dialogue:", ignoreCase = true)) return true
+        return trimmedNoBom.contains("\nDialogue:", ignoreCase = true) ||
+            trimmedNoBom.contains("\rDialogue:", ignoreCase = true)
+    }
+
     internal fun isDirectSubtitleDocument(rawText: String): Boolean {
         val trimmed = rawText.removePrefix("\uFEFF").trimStart()
         if (trimmed.isEmpty()) return false
         if (trimmed.startsWith("WEBVTT", ignoreCase = true)) return true
-        if (trimmed.startsWith("[Script Info]", ignoreCase = true) || trimmed.contains("\nDialogue:", ignoreCase = true)) return true
+        if (isAssDocument(trimmed)) return true
         return cueTimingRe.containsMatchIn(trimmed)
     }
 
     private fun parseAssTimestamp(raw: String): Long? {
-        val m = assTimingRe.matchEntire(raw) ?: return null
+        val m = assTimingRe.matchEntire(raw.trim()) ?: return null
         val h = m.groupValues[1].toLongOrNull() ?: return null
         val min = m.groupValues[2].toLongOrNull() ?: return null
         val sec = m.groupValues[3].toLongOrNull() ?: return null
+        if (min >= 60L || sec >= 60L) return null
         val frac = m.groupValues[4]
         val ms = when (frac.length) {
+            0 -> 0L
+            1 -> (frac.toLongOrNull() ?: return null) * 100L
             2 -> (frac.toLongOrNull() ?: return null) * 10L
-            3 -> frac.toLongOrNull() ?: return null
-            else -> return null
+            else -> frac.substring(0, 3).toLongOrNull() ?: return null
         }
         return ((h * 3600L) + (min * 60L) + sec) * 1000L + ms
     }

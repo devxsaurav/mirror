@@ -12,6 +12,66 @@ class WebVttParserTest {
     }
 
     @Test
+    fun parseAssUsesEventsFormatColumnIndicesAndPreservesCommasInText() {
+        val ass = """
+            [Script Info]
+            Title: Custom Columns
+
+            [V4+ Styles]
+            Format: Name, Fontname, PrimaryColour
+            Style: Default,Arial,&H00FFFFFF
+
+            [Events]
+            Format: Style, Start, End, Text
+            Dialogue: Default,0:00:01.50,0:00:04.25,{\i1}First, part{\i0}
+        """.trimIndent()
+
+        val cues = WebVttParser.parseSubtitles(ass)
+        assertEquals(listOf(VttCue(1_500L, 4_250L, "First, part")), cues)
+    }
+
+    @Test
+    fun parseAssHandlesFractionalTimestampsAndRejectsMalformed() {
+        val ass = """
+            [Events]
+            Format: Start, End, Text
+            Dialogue: 0:00:01,0:00:01.5,Whole and tenths
+            Dialogue: 0:00:02.25,0:00:03.456,Centi and milli
+            Dialogue: 0:00:04.1239,0:00:05.98765,Sub-milli truncated
+            Dialogue: 0:00:06.12é,0:00:08.00,Bad non-ascii fraction
+            Dialogue: 0:60:01.00,0:61:00.00,Invalid minutes
+        """.trimIndent()
+
+        val cues = WebVttParser.parseAss(ass)
+        assertEquals(
+            listOf(
+                VttCue(1_000L, 1_500L, "Whole and tenths"),
+                VttCue(2_250L, 3_456L, "Centi and milli"),
+                VttCue(4_123L, 5_987L, "Sub-milli truncated"),
+            ),
+            cues,
+        )
+    }
+
+    @Test
+    fun parseAssNormalizesBlankLinesForCueSafety() {
+        val ass = """
+            Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\i1}Hello{\i0}\N\NWorld
+            Dialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,Line 1\N  \h  \nLine 2
+            Dialogue: 0,0:00:07.00,0:00:09.00,Default,,0,0,0,,{\an8}  \N \h
+        """.trimIndent()
+
+        val cues = WebVttParser.parseAss(ass)
+        assertEquals(
+            listOf(
+                VttCue(1_000L, 3_000L, "Hello\nWorld"),
+                VttCue(4_000L, 6_000L, "Line 1\nLine 2"),
+            ),
+            cues,
+        )
+    }
+
+    @Test
     fun invalidSubtitleRequestsDoNotAbortPlayback() = kotlinx.coroutines.runBlocking {
         val fetcher = SubtitleFetcher(okhttp3.OkHttpClient())
         assertTrue(fetcher.fetchTracksFromMaster("not-a-url", "", "Mirror").isEmpty())
