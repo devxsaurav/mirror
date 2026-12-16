@@ -61,7 +61,146 @@ export interface NativeTextMappingResult {
   matchedPreferred: boolean;
 }
 
+export interface SubtitleSelectionOptions {
+  /** Promote the default subtitle track for anime streams unless subtitles are explicitly off. */
+  promoteAnimeDefault?: boolean;
+  /** Optional 0-based index of the default track in `tracks`. */
+  defaultTrackIndex?: number;
+}
+
+export interface SubtitleSelectionResult {
+  selectedIndex: number;
+  matchedPreferred: boolean;
+  promotedDefault: boolean;
+}
+
+export interface NativeTextMappingOptions {
+  /** Promote the default subtitle track for anime streams unless subtitles are explicitly off. */
+  promoteAnimeDefault?: boolean;
+  /** Exact native track instance marked as default (e.g. `<track data-mirror-default="true">` or browser `showing`). */
+  defaultTrack?: NativeTextTrackLike | null;
+  /** Optional 0-based logical index of the default track. */
+  defaultTrackIndex?: number;
+  /** Optional metadata hint (from `session.subtitles` default) used when native tracks carry no default flag. */
+  defaultTrackHint?: { lang?: string; label?: string } | null;
+}
+
 export const EXTERNAL_SUBTITLE_TRACK_LABEL = "External subtitle";
+
+/** Resolves effective subtitle preference from per-title override and global settings without coercing empty to `"off"`. */
+export function resolvePreferredSubLang(
+  trackPrefSubLang?: string | null,
+  defaultSubLang?: string | null,
+): string {
+  const perTitle = (trackPrefSubLang ?? "").trim();
+  if (perTitle) return perTitle;
+  return (defaultSubLang ?? "").trim();
+}
+
+/** Resolves the initial playback seek position in seconds (`>= 0.5s` when preserving position, `> 5s` otherwise). */
+export function resolveInitialStartSec(
+  startSec: number,
+  preservePosition?: boolean,
+): number {
+  if (!Number.isFinite(startSec) || startSec <= 0) return 0;
+  if (preservePosition) {
+    return startSec >= 0.5 ? startSec : 0;
+  }
+  return startSec > 5 ? startSec : 0;
+}
+
+/** Matches a default-track metadata hint (language/label) against normalized `TrackOption`s. */
+export function findDefaultTrackIndexFromHint(
+  tracks: readonly TrackOption[],
+  hint: { lang?: string; label?: string } | null | undefined,
+): number {
+  if (!hint || tracks.length === 0) return -1;
+  const hintLabel = cleanTrackLabel(hint.label, hint.lang).toLowerCase();
+  const hintLang = (hint.lang ?? "").trim();
+  if (hintLabel) {
+    const exactLabel = tracks.findIndex(
+      (t) => t.name.trim().toLowerCase() === hintLabel,
+    );
+    if (exactLabel >= 0) return exactLabel;
+  }
+  if (hintLang) {
+    const byLang = tracks.findIndex((t) => matchesLanguage(t.lang, t.name, hintLang));
+    if (byLang >= 0) return byLang;
+  }
+  if (hint.label?.trim()) {
+    const byLabel = tracks.findIndex((t) =>
+      matchesLanguage(t.lang, t.name, hint.label),
+    );
+    if (byLabel >= 0) return byLabel;
+  }
+  return -1;
+}
+
+/**
+ * Shared automatic subtitle selection used across `hls.js`, `native-hls`, and `direct` video:
+ * - Explicit `"off"` / `"none"` disables subtitles even for anime.
+ * - Non-empty language preferences are honored (preferring the default track when multiple match).
+ * - For anime (`promoteAnimeDefault: true`), when not explicitly off and no language match exists
+ *   (or no preference is set), promotes `defaultTrackIndex` if valid, else track `0`.
+ */
+export function resolveAutoSubtitleTrack(
+  tracks: readonly TrackOption[],
+  preferredSub: string,
+  options?: SubtitleSelectionOptions,
+): SubtitleSelectionResult {
+  if (tracks.length === 0) {
+    return { selectedIndex: -1, matchedPreferred: false, promotedDefault: false };
+  }
+
+  const prefTrimmed = (preferredSub ?? "").trim();
+  const prefLower = prefTrimmed.toLowerCase();
+  if (prefLower === "off" || prefLower === "none") {
+    return { selectedIndex: -1, matchedPreferred: false, promotedDefault: false };
+  }
+
+  const rawDefaultIdx = options?.defaultTrackIndex;
+  const hasValidDefault =
+    typeof rawDefaultIdx === "number" &&
+    Number.isInteger(rawDefaultIdx) &&
+    rawDefaultIdx >= 0 &&
+    rawDefaultIdx < tracks.length;
+
+  if (prefLower) {
+    if (
+      hasValidDefault &&
+      matchesLanguage(
+        tracks[rawDefaultIdx].lang,
+        tracks[rawDefaultIdx].name,
+        prefTrimmed,
+      )
+    ) {
+      return {
+        selectedIndex: tracks[rawDefaultIdx].id,
+        matchedPreferred: true,
+        promotedDefault: false,
+      };
+    }
+    const match = tracks.find((s) => matchesLanguage(s.lang, s.name, prefTrimmed));
+    if (match) {
+      return {
+        selectedIndex: match.id,
+        matchedPreferred: true,
+        promotedDefault: false,
+      };
+    }
+  }
+
+  if (options?.promoteAnimeDefault) {
+    const fallbackTrack = hasValidDefault ? tracks[rawDefaultIdx] : tracks[0];
+    return {
+      selectedIndex: fallbackTrack.id,
+      matchedPreferred: false,
+      promotedDefault: true,
+    };
+  }
+
+  return { selectedIndex: -1, matchedPreferred: false, promotedDefault: false };
+}
 
 /** Determines whether native HLS track auto-selection should lock after a sync pass. */
 export function shouldLockNativeAutoSelect(params: {
@@ -201,6 +340,7 @@ export function mapNativeTextTracks(
   shouldAutoSelect: boolean,
   excludedTrack?: NativeTextTrackLike | null,
   includedTracks?: ReadonlySet<NativeTextTrackLike> | null,
+  options?: NativeTextMappingOptions,
 ): NativeTextMappingResult {
   if (!rawTracks || rawTracks.length === 0) {
     return {
@@ -215,6 +355,8 @@ export function mapNativeTextTracks(
   const tracks: TrackOption[] = [];
   const rawIndices: number[] = [];
   let currentVisibleIndex = -1;
+  let showingIndex = -1;
+  let explicitDefaultTrackIdx = -1;
   const filterByIncluded = Boolean(includedTracks && includedTracks.size > 0);
 
   for (let i = 0; i < rawTracks.length; i++) {
@@ -236,31 +378,47 @@ export function mapNativeTextTracks(
       name: cleanTrackLabel(t.label, t.language) || `Subtitle ${logicalId + 1}`,
       lang: (t.language || "").toLowerCase(),
     });
+    if (options?.defaultTrack && t === options.defaultTrack) {
+      explicitDefaultTrackIdx = logicalId;
+    }
+    if (t.mode === "showing") {
+      showingIndex = logicalId;
+    }
     if (t.mode === "showing" || t.mode === "hidden") {
       currentVisibleIndex = logicalId;
     }
   }
 
   if (shouldAutoSelect && tracks.length > 0) {
-    const prefLower = preferredSub.trim().toLowerCase();
-    if (!prefLower || prefLower === "off") {
-      return {
+    let defaultTrackIndex = -1;
+    if (explicitDefaultTrackIdx >= 0) {
+      defaultTrackIndex = explicitDefaultTrackIdx;
+    } else if (
+      typeof options?.defaultTrackIndex === "number" &&
+      options.defaultTrackIndex >= 0 &&
+      options.defaultTrackIndex < tracks.length
+    ) {
+      defaultTrackIndex = options.defaultTrackIndex;
+    } else if (showingIndex >= 0) {
+      defaultTrackIndex = showingIndex;
+    } else if (options?.defaultTrackHint) {
+      defaultTrackIndex = findDefaultTrackIndexFromHint(
         tracks,
-        rawIndices,
-        currentVisibleIndex,
-        selectedIndex: -1,
-        autoSelected: true,
-        matchedPreferred: false,
-      };
+        options.defaultTrackHint,
+      );
     }
-    const match = tracks.find((s) => matchesLanguage(s.lang, s.name, preferredSub));
+
+    const selection = resolveAutoSubtitleTrack(tracks, preferredSub, {
+      promoteAnimeDefault: options?.promoteAnimeDefault,
+      defaultTrackIndex,
+    });
     return {
       tracks,
       rawIndices,
       currentVisibleIndex,
-      selectedIndex: match ? match.id : -1,
+      selectedIndex: selection.selectedIndex,
       autoSelected: true,
-      matchedPreferred: Boolean(match),
+      matchedPreferred: selection.matchedPreferred,
     };
   }
 
@@ -406,9 +564,11 @@ export function usePlaybackEngine({
     nativeSubTrackIndicesRef.current = [];
     recoveredOnceRef.current = false;
     preferredAudioRef.current =
-      target.trackPref?.audioLang || settings.defaultAudioLang || "";
-    preferredSubRef.current =
-      target.trackPref?.subLang ?? settings.defaultSubLang ?? "off";
+      target.trackPref?.audioLang?.trim() || settings.defaultAudioLang?.trim() || "";
+    preferredSubRef.current = resolvePreferredSubLang(
+      target.trackPref?.subLang,
+      settings.defaultSubLang,
+    );
     audioLockedByUserRef.current = false;
     subLockedByUserRef.current = false;
     clearStallTimer();
@@ -430,7 +590,17 @@ export function usePlaybackEngine({
     };
 
     const isAnime = isAnimeOtt(target.ott);
-    const minSeekSec = target.preservePosition ? 0.5 : 5;
+    const initialStartSec = resolveInitialStartSec(
+      target.startSec,
+      target.preservePosition,
+    );
+    const defaultSessionSub = (session?.subtitles ?? []).find((s) => s.default);
+    const sessionDefaultSubHint = defaultSessionSub
+      ? {
+          lang: defaultSessionSub.language || defaultSessionSub.lang,
+          label: defaultSessionSub.label,
+        }
+      : null;
     let animeFallbackRequested = false;
 
     const tryAnimeFallbackOrError = async (
@@ -647,9 +817,9 @@ export function usePlaybackEngine({
         const dur =
           Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
         if (dur > 0) durationRef.current = dur;
-        if (target.startSec > minSeekSec && (dur === 0 || target.startSec < dur - 2)) {
-          video.currentTime = target.startSec;
-          currentTimeRef.current = target.startSec;
+        if (initialStartSec > 0 && (dur === 0 || initialStartSec < dur - 2)) {
+          video.currentTime = initialStartSec;
+          currentTimeRef.current = initialStartSec;
         }
         syncTimelineDom(video.currentTime, dur);
         syncOfflineAudioTracks();
@@ -696,7 +866,7 @@ export function usePlaybackEngine({
         nudgeMaxRetry: 5,
         fragLoadingMaxRetry: 4,
         manifestLoadingMaxRetry: 3,
-        startPosition: target.startSec > minSeekSec ? target.startSec : -1,
+        startPosition: initialStartSec > 0 ? initialStartSec : -1,
       });
       hls.subtitleDisplay = false;
       hlsRef.current = hls;
@@ -770,28 +940,28 @@ export function usePlaybackEngine({
           return;
         }
 
-        const prefSub = preferredSubRef.current;
-        const prefLower = prefSub.trim().toLowerCase();
-        if (!prefLower || prefLower === "off") {
-          hls.subtitleTrack = -1;
-          setActiveSub(-1);
-        } else {
-          const match = list.find((s) => matchesLanguage(s.lang, s.name, prefSub));
-          if (match) {
-            hls.subtitleTrack = match.id;
-            setActiveSub(match.id);
-            lastSubTrackRef.current = match.id;
-          } else if (isAnime && list.length > 0) {
-            // Respect backend subtitle default promotion for anime sub streams
-            const defaultIdx = hls.subtitleTracks.findIndex((t) => Boolean(t.default));
-            const fallbackId = defaultIdx >= 0 ? defaultIdx : 0;
-            hls.subtitleTrack = fallbackId;
-            setActiveSub(fallbackId);
-            lastSubTrackRef.current = fallbackId;
-          } else {
-            hls.subtitleTrack = -1;
-            setActiveSub(-1);
-          }
+        if (subLockedByUserRef.current) {
+          setActiveSub(
+            hls.subtitleTrack >= 0 && hls.subtitleTrack < list.length
+              ? hls.subtitleTrack
+              : -1,
+          );
+          return;
+        }
+
+        const manifestDefaultIdx = hls.subtitleTracks.findIndex((t) => Boolean(t.default));
+        const defaultTrackIndex =
+          manifestDefaultIdx >= 0
+            ? manifestDefaultIdx
+            : findDefaultTrackIndexFromHint(list, sessionDefaultSubHint);
+        const selection = resolveAutoSubtitleTrack(list, preferredSubRef.current, {
+          promoteAnimeDefault: isAnime,
+          defaultTrackIndex,
+        });
+        hls.subtitleTrack = selection.selectedIndex;
+        setActiveSub(selection.selectedIndex);
+        if (selection.selectedIndex >= 0) {
+          lastSubTrackRef.current = selection.selectedIndex;
         }
       });
 
@@ -888,6 +1058,7 @@ export function usePlaybackEngine({
       let metadataLoaded = false;
       let audioAutoSelected = false;
       let subAutoSelected = false;
+      let browserDefaultTrack: NativeTextTrackLike | null = null;
 
       const syncNativeAudioTracks = () => {
         const listObj = video.audioTracks;
@@ -924,6 +1095,19 @@ export function usePlaybackEngine({
           'track[data-mirror-external="true"]',
         ) as HTMLTrackElement | null;
         const excludedTrack = externalTrackEl?.track ?? null;
+
+        for (let i = 0; i < listObj.length; i++) {
+          const tr = listObj[i];
+          if (
+            (tr.kind === "subtitles" || tr.kind === "captions") &&
+            tr !== excludedTrack &&
+            tr.label !== EXTERNAL_SUBTITLE_TRACK_LABEL &&
+            tr.mode === "showing"
+          ) {
+            browserDefaultTrack = tr;
+          }
+        }
+
         const canAutoSelect =
           !subAutoSelected &&
           !subLockedByUserRef.current &&
@@ -934,6 +1118,12 @@ export function usePlaybackEngine({
           prefSub,
           canAutoSelect,
           excludedTrack,
+          null,
+          {
+            promoteAnimeDefault: isAnime,
+            defaultTrack: browserDefaultTrack,
+            defaultTrackHint: sessionDefaultSubHint,
+          },
         );
         for (const rawIdx of mapped.rawIndices) {
           if (listObj[rawIdx].mode === "showing") {
@@ -978,7 +1168,7 @@ export function usePlaybackEngine({
         }
       };
 
-      let pendingSeekSec = target.startSec > minSeekSec ? target.startSec : 0;
+      let pendingSeekSec = initialStartSec;
 
       // Never set video.currentTime before loadedmetadata on native HLS (WebKit/AVFoundation)
       const onLoadedMetadata = () => {
@@ -988,7 +1178,7 @@ export function usePlaybackEngine({
         const dur =
           Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
         if (dur > 0) durationRef.current = dur;
-        if (pendingSeekSec > minSeekSec && (dur === 0 || pendingSeekSec < dur - 2)) {
+        if (pendingSeekSec > 0 && (dur === 0 || pendingSeekSec < dur - 2)) {
           video.currentTime = pendingSeekSec;
           currentTimeRef.current = pendingSeekSec;
           pendingSeekSec = 0;
@@ -1045,12 +1235,13 @@ export function usePlaybackEngine({
                 const fresh = await api.resolvePlayback(target.ott, target.contentId);
                 if (disposed) return;
                 activeMasterUrl = fresh.proxyMasterUrl;
-                pendingSeekSec = resumeAt;
+                pendingSeekSec = resolveInitialStartSec(resumeAt, true);
                 manifestParsed = false;
                 fragLoaded = false;
                 metadataLoaded = false;
                 audioAutoSelected = false;
                 subAutoSelected = false;
+                browserDefaultTrack = null;
                 audioLockedByUserRef.current = false;
                 subLockedByUserRef.current = false;
                 video.src = activeMasterUrl;
@@ -1119,7 +1310,7 @@ export function usePlaybackEngine({
       engineKindRef.current = "direct";
       let metadataLoaded = false;
       let subAutoSelected = false;
-      let pendingSeekSec = target.startSec > minSeekSec ? target.startSec : 0;
+      let pendingSeekSec = initialStartSec;
 
       const syncDirectTextTracks = () => {
         const listObj = video.textTracks;
@@ -1132,10 +1323,28 @@ export function usePlaybackEngine({
           'track[data-mirror-session-sub="true"]',
         );
         const includedSet = new Set<NativeTextTrackLike>();
+        let defaultTrack: NativeTextTrackLike | null = null;
         sessionTrackEls.forEach((el) => {
-          const track = (el as HTMLTrackElement).track;
-          if (track) includedSet.add(track);
+          const trackEl = el as HTMLTrackElement;
+          const track = trackEl.track;
+          if (track) {
+            includedSet.add(track);
+            if (!defaultTrack && trackEl.dataset.mirrorDefault === "true") {
+              defaultTrack = track;
+            }
+          }
         });
+
+        // If sidecar session <track> elements are present, disable any embedded container
+        // text tracks so captions never duplicate or double-paint.
+        if (includedSet.size > 0) {
+          for (let i = 0; i < listObj.length; i++) {
+            const tr = listObj[i];
+            if (tr !== excludedTrack && !includedSet.has(tr) && tr.mode !== "disabled") {
+              tr.mode = "disabled";
+            }
+          }
+        }
 
         const canAutoSelect =
           !subAutoSelected &&
@@ -1148,6 +1357,11 @@ export function usePlaybackEngine({
           canAutoSelect,
           excludedTrack,
           includedSet.size > 0 ? includedSet : null,
+          {
+            promoteAnimeDefault: isAnime,
+            defaultTrack,
+            defaultTrackHint: defaultTrack ? null : sessionDefaultSubHint,
+          },
         );
 
         for (const rawIdx of mapped.rawIndices) {
@@ -1169,16 +1383,9 @@ export function usePlaybackEngine({
         }
 
         if (mapped.autoSelected) {
-          let chosenIdx = mapped.selectedIndex;
-          const prefLower = prefSub.trim().toLowerCase();
-          if (chosenIdx < 0 && isAnime && prefLower !== "off" && mapped.tracks.length > 0) {
-            const defaultSubIdx = (session?.subtitles ?? []).findIndex((s) => s.default);
-            chosenIdx =
-              defaultSubIdx >= 0 && defaultSubIdx < mapped.tracks.length ? defaultSubIdx : 0;
-          }
           if (
             shouldLockNativeAutoSelect({
-              matchedPreferred: mapped.matchedPreferred || chosenIdx >= 0,
+              matchedPreferred: mapped.matchedPreferred,
               metadataLoaded,
               trackCount: mapped.tracks.length,
             })
@@ -1186,11 +1393,12 @@ export function usePlaybackEngine({
             subAutoSelected = true;
           }
           for (let k = 0; k < mapped.rawIndices.length; k++) {
-            listObj[mapped.rawIndices[k]].mode = k === chosenIdx ? "hidden" : "disabled";
+            listObj[mapped.rawIndices[k]].mode =
+              k === mapped.selectedIndex ? "hidden" : "disabled";
           }
-          setActiveSub(chosenIdx);
-          if (chosenIdx >= 0) {
-            lastSubTrackRef.current = chosenIdx;
+          setActiveSub(mapped.selectedIndex);
+          if (mapped.selectedIndex >= 0) {
+            lastSubTrackRef.current = mapped.selectedIndex;
           }
           return;
         }
@@ -1206,7 +1414,7 @@ export function usePlaybackEngine({
         const dur =
           Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
         if (dur > 0) durationRef.current = dur;
-        if (pendingSeekSec > minSeekSec && (dur === 0 || pendingSeekSec < dur - 2)) {
+        if (pendingSeekSec > 0 && (dur === 0 || pendingSeekSec < dur - 2)) {
           video.currentTime = pendingSeekSec;
           currentTimeRef.current = pendingSeekSec;
           pendingSeekSec = 0;

@@ -7,6 +7,7 @@ import {
   patchAnimePreferencesInSettings,
   remapAnimeEpisodesAudio,
   resolveAnimePreferences,
+  resolveSkipSegments,
   validateAnimeEpisodeJump,
 } from "../anime.ts";
 import { createMirrorApi, MIRROR_EVENTS, type MirrorTransport } from "../bridge.ts";
@@ -138,6 +139,89 @@ describe("anime UX helpers", () => {
         audioEdition: "sub",
         errorMessage: "English dub isn't available for this episode",
       },
+    });
+  });
+
+  describe("resolveSkipSegments", () => {
+    it("prefers a valid manually saved intro over AniSkip/session intro while keeping session outro", () => {
+      const resolved = resolveSkipSegments(
+        {
+          intro: { startMs: 10_000, endMs: 95_000, source: "aniskip" },
+          outro: { startMs: 1_200_000, endMs: 1_290_000, source: "aniskip" },
+        },
+        {
+          ott: "anime",
+          titleId: "21",
+          introStart: 5,
+          introEnd: 108,
+        },
+        1420,
+      );
+
+      expect(resolved.intro).toEqual({ startSec: 5, endSec: 108, source: "manual" });
+      expect(resolved.outro).toEqual({ startSec: 1200, endSec: 1290, source: "aniskip" });
+
+      const explicitManual = resolveSkipSegments(
+        { intro: { startSec: 12, endSec: 90, source: "provider" } },
+        { ott: "anime", titleId: "21", introStart: 5, introEnd: 85, source: "manual" },
+      );
+      expect(explicitManual.intro).toEqual({ startSec: 5, endSec: 85, source: "manual" });
+    });
+
+    it("falls back to AniSkip/session intro when saved intro range is invalid or non-manual", () => {
+      const sessionRanges = {
+        intro: { startMs: 15_000, endMs: 105_000, source: "aniskip" },
+      };
+
+      expect(
+        resolveSkipSegments(sessionRanges, {
+          ott: "anime",
+          titleId: "21",
+          introStart: 0,
+          introEnd: 0,
+        }).intro,
+      ).toEqual({ startSec: 15, endSec: 105, source: "aniskip" });
+
+      expect(
+        resolveSkipSegments(sessionRanges, {
+          ott: "anime",
+          titleId: "21",
+          introStart: 90,
+          introEnd: 30,
+        }).intro,
+      ).toEqual({ startSec: 15, endSec: 105, source: "aniskip" });
+
+      expect(
+        resolveSkipSegments(sessionRanges, {
+          ott: "anime",
+          titleId: "21",
+          introStart: -5,
+          introEnd: 80,
+        }).intro,
+      ).toEqual({ startSec: 15, endSec: 105, source: "aniskip" });
+
+      expect(
+        resolveSkipSegments(sessionRanges, {
+          ott: "anime",
+          titleId: "21",
+          introStart: 5,
+          introEnd: 80,
+          source: "aniskip",
+        }).intro,
+      ).toEqual({ startSec: 15, endSec: 105, source: "aniskip" });
+    });
+
+    it("returns saved intro when session skip ranges are absent", () => {
+      const resolved = resolveSkipSegments(null, {
+        ott: "nf",
+        titleId: "123",
+        introStart: 5,
+        introEnd: 72,
+      });
+      expect(resolved).toEqual({
+        intro: { startSec: 5, endSec: 72, source: "manual" },
+        outro: null,
+      });
     });
   });
 });

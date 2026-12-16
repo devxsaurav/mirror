@@ -67,6 +67,12 @@ import {
   EXTERNAL_SUBTITLE_TRACK_LABEL,
   usePlaybackEngine,
 } from "../hooks/usePlaybackEngine";
+import {
+  buildAnimeProviderSwitchTarget,
+  buildNextEpisodeTarget,
+  resolveAnimeProviderRequest,
+  resolveNextAnimeProvider,
+} from "./videoPlayerAnime";
 import type {
   ActivePlaybackTarget,
   AppSettings,
@@ -613,23 +619,40 @@ export function VideoPlayer({
     async (providerSlug: string | null, resumeAtSec?: number, extraExclude?: string[]) => {
       if (!isAnime || switchingSource) return false;
       setSwitchingSource(true);
-      const pos = Math.max(0, resumeAtSec ?? videoRef.current?.currentTime ?? currentTimeRef.current);
+      const livePos =
+        videoRef.current && (videoRef.current.currentTime > 0 || hasFirstFrame)
+          ? videoRef.current.currentTime
+          : currentTimeRef.current;
+      const pos = Math.max(0, resumeAtSec ?? livePos);
+      const requestedProvider =
+        providerSlug && providerSlug !== "auto"
+          ? providerSlug.trim().toLowerCase()
+          : null;
+      const isFallbackSwitch = extraExclude !== undefined && requestedProvider === null;
       const exclude = Array.from(
-        new Set([...(extraExclude ?? []), ...(providerSlug ? [] : failedProvidersRef.current)]),
+        new Set([...(extraExclude ?? []), ...(requestedProvider ? [] : failedProvidersRef.current)]),
       );
       try {
         const nextSession = await api.resolveAnimePlayback({
           contentId: target.contentId,
-          provider: providerSlug && providerSlug !== "auto" ? providerSlug : null,
+          provider: requestedProvider,
           excludeProviders: exclude.length > 0 ? exclude : undefined,
         });
-        const nextTarget: ActivePlaybackTarget = {
-          ...target,
-          startSec: pos,
-          animeProvider: providerSlug && providerSlug !== "auto" ? providerSlug : null,
-          animeExcludeProviders: exclude.length > 0 ? exclude : undefined,
-          animeSkipRanges: nextSession.skipRanges ?? null,
-        };
+        const resolvedClean = nextSession.provider?.trim().toLowerCase();
+        if (resolvedClean) {
+          failedProvidersRef.current = failedProvidersRef.current.filter(
+            (p) => p !== resolvedClean,
+          );
+        }
+        const nextTarget = buildAnimeProviderSwitchTarget({
+          target,
+          nextSession,
+          requestedProviderSlug: providerSlug,
+          isFallbackSwitch,
+          positionSec: pos,
+          excludeProviders: exclude,
+          skipRange,
+        });
         setStreamError(null);
         setShowErrorSources(false);
         setPopover(null);
@@ -643,6 +666,9 @@ export function VideoPlayer({
         }
         return true;
       } catch (err) {
+        if (requestedProvider && !failedProvidersRef.current.includes(requestedProvider)) {
+          failedProvidersRef.current = [...failedProvidersRef.current, requestedProvider];
+        }
         const formatted = formatAnimePlaybackError(err, {
           audio: animeAudio,
           provider: providerSlug,
@@ -660,7 +686,17 @@ export function VideoPlayer({
         setSwitchingSource(false);
       }
     },
-    [isAnime, switchingSource, target, animeAudio, onReplaceSession, onPlayNext, flashTextHud],
+    [
+      isAnime,
+      switchingSource,
+      hasFirstFrame,
+      target,
+      skipRange,
+      animeAudio,
+      onReplaceSession,
+      onPlayNext,
+      flashTextHud,
+    ],
   );
 
   const handleAnimeSourceFallback = useCallback(
@@ -685,15 +721,17 @@ export function VideoPlayer({
       const nextContentId = switchAnimeEpisodeAudio(target.contentId, nextAudio);
       if (!nextContentId) return;
       const nextSeasonId = switchAnimeSeasonAudio(target.seasonId, nextAudio) ?? target.seasonId;
-      const pos = Math.max(0, videoRef.current?.currentTime ?? currentTimeRef.current);
+      const livePos =
+        videoRef.current && (videoRef.current.currentTime > 0 || hasFirstFrame)
+          ? videoRef.current.currentTime
+          : currentTimeRef.current;
+      const pos = Math.max(0, livePos);
       setSwitchingSource(true);
       try {
-        const preferredProvider =
-          target.animeProvider && target.animeProvider !== "auto"
-            ? target.animeProvider
-            : animePrefs.provider !== "auto"
-              ? animePrefs.provider
-              : null;
+        const preferredProvider = resolveAnimeProviderRequest(
+          target.animeProvider,
+          animePrefs.provider,
+        );
         // Check if pinned provider supports the target audio; otherwise let auto-race pick
         const pinnedMeta = preferredProvider
           ? animeProviders.find((p) => p.name === preferredProvider)
@@ -723,8 +761,10 @@ export function VideoPlayer({
           seasonId: nextSeasonId,
           startSec: pos,
           preservePosition: pos >= 0.5,
+          skipRange,
           nextEpisode: nextEp,
-          animeProvider: effectiveProvider,
+          animeProvider:
+            effectiveProvider ?? (target.animeProvider === "auto" ? "auto" : null),
           animeExcludeProviders: undefined,
           animeSkipRanges: nextSession.skipRanges ?? null,
         };
@@ -752,8 +792,10 @@ export function VideoPlayer({
     [
       isAnime,
       switchingSource,
+      hasFirstFrame,
       animeAudio,
       target,
+      skipRange,
       animePrefs,
       animeProviders,
       onReplaceSession,
@@ -876,23 +918,17 @@ export function VideoPlayer({
   }, [persistProgress]);
 
   const triggerPlayNext = useCallback(() => {
-    if (!target.nextEpisode) return;
-    const nextTarget: ActivePlaybackTarget = {
-      ott: target.ott,
-      titleId: target.titleId,
-      contentId: target.nextEpisode.contentId,
-      seasonId: target.nextEpisode.seasonId,
-      title: target.title,
-      epLabel: target.nextEpisode.epLabel,
-      epTitle: target.nextEpisode.epTitle,
-      poster: target.poster,
-      backdrop: target.backdrop,
-      startSec: 0,
-      trackPref: target.trackPref,
+    const nextTarget = buildNextEpisodeTarget({
+      target,
+      isAnime,
+      sessionProvider: session?.provider,
+      failedProviders: failedProvidersRef.current,
+      hasStreamError: Boolean(streamError),
       skipRange,
-    };
+    });
+    if (!nextTarget) return;
     onPlayNext(nextTarget, preResolvedRef.current ?? undefined);
-  }, [target, skipRange, onPlayNext]);
+  }, [target, isAnime, session?.provider, streamError, skipRange, onPlayNext]);
 
   useEffect(() => {
     if (upNextCountdown === null) return;
@@ -1969,15 +2005,21 @@ export function VideoPlayer({
               !preResolvingRef.current
             ) {
               preResolvingRef.current = true;
+              const nextAnimeProvider = resolveAnimeProviderRequest(
+                resolveNextAnimeProvider({
+                  isAnime,
+                  targetProvider: target.animeProvider,
+                  sessionProvider: session?.provider,
+                  excludeProviders: target.animeExcludeProviders,
+                  failedProviders: failedProvidersRef.current,
+                  hasStreamError: Boolean(streamError),
+                }),
+                animePrefs.provider,
+              );
               const nextPromise = isAnime
                 ? api.resolveAnimePlayback({
                     contentId: target.nextEpisode.contentId,
-                    provider:
-                      target.animeProvider && target.animeProvider !== "auto"
-                        ? target.animeProvider
-                        : animePrefs.provider !== "auto"
-                          ? animePrefs.provider
-                          : null,
+                    provider: nextAnimeProvider,
                   })
                 : api.resolvePlayback(target.ott, target.nextEpisode.contentId);
               nextPromise
@@ -2038,6 +2080,7 @@ export function VideoPlayer({
             <track
               key={`${session?.sessionId ?? "session"}-sub-${idx}-${sub.url}`}
               data-mirror-session-sub="true"
+              data-mirror-default={sub.default ? "true" : undefined}
               kind="subtitles"
               label={sub.label || sub.language || `Subtitle ${idx + 1}`}
               srcLang={sub.language || sub.lang || undefined}
@@ -2308,8 +2351,13 @@ export function VideoPlayer({
                           type="button"
                           disabled={switchingSource}
                           onClick={() => {
-                            const exclude = session?.provider
-                              ? Array.from(new Set([...failedProvidersRef.current, session.provider]))
+                            const failedProv =
+                              session?.provider ??
+                              (target.animeProvider && target.animeProvider !== "auto"
+                                ? target.animeProvider
+                                : undefined);
+                            const exclude = failedProv
+                              ? Array.from(new Set([...failedProvidersRef.current, failedProv]))
                               : failedProvidersRef.current;
                             failedProvidersRef.current = exclude;
                             void handleSwitchAnimeProvider(null, currentTimeRef.current, exclude);
@@ -3382,8 +3430,10 @@ export function VideoPlayer({
                           </div>
                           <button
                             type="button"
+                            disabled={timingPopoverSec < 15}
+                            title={timingPopoverSec < 15 ? "Available after 0:15" : undefined}
                             onClick={handleMarkIntroEnd}
-                            className="btn-press w-full h-8 rounded bg-white/[0.08] hover:bg-white/[0.14] text-[12px] text-[#f4f4f6] cursor-pointer"
+                            className="btn-press w-full h-8 rounded bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-45 disabled:cursor-not-allowed text-[12px] text-[#f4f4f6] cursor-pointer"
                           >
                             Mark intro ends at{" "}
                             <span className="font-mono-num tabular-nums">

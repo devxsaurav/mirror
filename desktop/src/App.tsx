@@ -36,6 +36,7 @@ import { MpvLiveStatus, NavTab, Sidebar } from "./components/Sidebar";
 import { TitleDetailView } from "./components/TitleDetailView";
 import { TvRemoteDrawer } from "./components/TvRemoteDrawer";
 import { UpdateBanners } from "./components/UpdateBanners";
+import { resolveAnimeProviderRequest } from "./components/videoPlayerAnime";
 import { WatchlistView } from "./components/WatchlistView";
 import {
   readSavedSidebarCollapsed,
@@ -529,8 +530,10 @@ export function App() {
       try {
         const isAnime = isAnimeOtt(resolvedTarget.ott);
         const animePrefs = resolveAnimePreferences(settings);
-        const preferredAnimeProvider =
-          resolvedTarget.animeProvider ?? (animePrefs.provider !== "auto" ? animePrefs.provider : null);
+        const preferredAnimeProvider = resolveAnimeProviderRequest(
+          resolvedTarget.animeProvider,
+          animePrefs.provider,
+        );
         const excludeProviders = resolvedTarget.animeExcludeProviders ?? [];
 
         const session =
@@ -598,7 +601,10 @@ export function App() {
           } else {
             const formatted = formatAnimePlaybackError(msg, {
               audio: getAnimeAudioFromIds(resolvedTarget.contentId, resolvedTarget.seasonId),
-              provider: resolvedTarget.animeProvider ?? resolveAnimePreferences(settings).provider,
+              provider:
+                resolvedTarget.animeProvider === "auto"
+                  ? "auto"
+                  : resolvedTarget.animeProvider ?? resolveAnimePreferences(settings).provider,
               epLabel: resolvedTarget.epLabel,
             });
             showToast(`${formatted.headline} — ${formatted.detail}`);
@@ -1380,7 +1386,9 @@ export function App() {
                 setActivePlayback(null);
                 useLibraryStore.getState().refreshLibrary().catch(() => {});
               }}
-              onRetry={(t, pos) => startPlayback({ ...t, startSec: pos }, false)}
+              onRetry={(t, pos) =>
+                startPlayback({ ...t, startSec: pos, preservePosition: pos >= 0.5 }, false)
+              }
               onReplaceSession={(nextTarget, nextSession) =>
                 setActivePlayback({
                   target: nextTarget,

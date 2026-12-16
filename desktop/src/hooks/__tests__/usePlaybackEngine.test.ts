@@ -3,13 +3,18 @@ import {
   classifyNativeErrorProbe,
   classifyStallTimeout,
   EXTERNAL_SUBTITLE_TRACK_LABEL,
+  findDefaultTrackIndexFromHint,
   isNoTokenError,
   mapNativeAudioTracks,
   mapNativeTextTracks,
   mergeOfflineAudioTracks,
+  resolveAutoSubtitleTrack,
+  resolveInitialStartSec,
+  resolvePreferredSubLang,
   shouldLockNativeAutoSelect,
   type NativeAudioTrack,
   type NativeTextTrackLike,
+  type TrackOption,
 } from "../usePlaybackEngine";
 
 describe("usePlaybackEngine pure helpers", () => {
@@ -217,6 +222,203 @@ describe("usePlaybackEngine pure helpers", () => {
       expect(res.rawIndices).toEqual([1, 2]);
       expect(res.selectedIndex).toBe(1);
       expect(res.matchedPreferred).toBe(true);
+    });
+
+    it("promotes anime default track unless pref is explicitly off, while honoring language", () => {
+      const arTrack: NativeTextTrackLike = {
+        kind: "subtitles",
+        label: "Arabic",
+        language: "ar",
+        mode: "disabled",
+      };
+      const enTrack: NativeTextTrackLike = {
+        kind: "subtitles",
+        label: "English",
+        language: "en",
+        mode: "disabled",
+      };
+      const esTrack: NativeTextTrackLike = {
+        kind: "subtitles",
+        label: "Spanish",
+        language: "es",
+        mode: "disabled",
+      };
+      const raw: NativeTextTrackLike[] = [arTrack, enTrack, esTrack];
+
+      // Empty pref promotes explicit defaultTrack (direct video <track data-mirror-default="true">)
+      const promotedEmpty = mapNativeTextTracks(raw, "", true, null, null, {
+        promoteAnimeDefault: true,
+        defaultTrack: enTrack,
+      });
+      expect(promotedEmpty.selectedIndex).toBe(1);
+      expect(promotedEmpty.matchedPreferred).toBe(false);
+
+      // Explicit "off" or "none" disables subtitles even for anime
+      expect(
+        mapNativeTextTracks(raw, "off", true, null, null, {
+          promoteAnimeDefault: true,
+          defaultTrack: enTrack,
+        }).selectedIndex,
+      ).toBe(-1);
+      expect(
+        mapNativeTextTracks(raw, "none", true, null, null, {
+          promoteAnimeDefault: true,
+          defaultTrack: enTrack,
+        }).selectedIndex,
+      ).toBe(-1);
+
+      // Preferred language overrides anime default track
+      const honorsLang = mapNativeTextTracks(raw, "es", true, null, null, {
+        promoteAnimeDefault: true,
+        defaultTrack: enTrack,
+      });
+      expect(honorsLang.selectedIndex).toBe(2);
+      expect(honorsLang.matchedPreferred).toBe(true);
+
+      // Unmatched language falls back to anime default via defaultTrackHint (native HLS)
+      const fallbackHint = mapNativeTextTracks(raw, "fr", true, null, null, {
+        promoteAnimeDefault: true,
+        defaultTrackHint: { lang: "en", label: "English" },
+      });
+      expect(fallbackHint.selectedIndex).toBe(1);
+      expect(fallbackHint.matchedPreferred).toBe(false);
+    });
+
+    it("does not prematurely lock anime auto-select on incremental addtrack before preferred language arrives", () => {
+      const enDefault: NativeTextTrackLike = {
+        kind: "subtitles",
+        label: "English",
+        language: "en",
+        mode: "showing",
+      };
+      const esTrack: NativeTextTrackLike = {
+        kind: "subtitles",
+        label: "Spanish",
+        language: "es",
+        mode: "disabled",
+      };
+
+      const step1 = mapNativeTextTracks([enDefault], "es", true, null, null, {
+        promoteAnimeDefault: true,
+        defaultTrack: enDefault,
+      });
+      expect(step1.selectedIndex).toBe(0);
+      expect(step1.matchedPreferred).toBe(false);
+      expect(
+        shouldLockNativeAutoSelect({
+          matchedPreferred: step1.matchedPreferred,
+          metadataLoaded: false,
+          trackCount: step1.tracks.length,
+        }),
+      ).toBe(false);
+
+      const step2 = mapNativeTextTracks([enDefault, esTrack], "es", true, null, null, {
+        promoteAnimeDefault: true,
+        defaultTrack: enDefault,
+      });
+      expect(step2.selectedIndex).toBe(1);
+      expect(step2.matchedPreferred).toBe(true);
+      expect(
+        shouldLockNativeAutoSelect({
+          matchedPreferred: step2.matchedPreferred,
+          metadataLoaded: false,
+          trackCount: step2.tracks.length,
+        }),
+      ).toBe(true);
+    });
+  });
+
+  describe("resolveAutoSubtitleTrack & resolvePreferredSubLang", () => {
+    const tracks: TrackOption[] = [
+      { id: 0, name: "English (Signs)", lang: "en" },
+      { id: 1, name: "English", lang: "en" },
+      { id: 2, name: "Spanish", lang: "es" },
+    ];
+
+    it("aligns anime default promotion, explicit off, and language matching across engines", () => {
+      expect(
+        resolveAutoSubtitleTrack(tracks, "off", {
+          promoteAnimeDefault: true,
+          defaultTrackIndex: 1,
+        }),
+      ).toEqual({ selectedIndex: -1, matchedPreferred: false, promotedDefault: false });
+
+      expect(
+        resolveAutoSubtitleTrack(tracks, "", {
+          promoteAnimeDefault: true,
+          defaultTrackIndex: 1,
+        }),
+      ).toEqual({ selectedIndex: 1, matchedPreferred: false, promotedDefault: true });
+
+      expect(
+        resolveAutoSubtitleTrack(tracks, "", {
+          promoteAnimeDefault: false,
+          defaultTrackIndex: 1,
+        }),
+      ).toEqual({ selectedIndex: -1, matchedPreferred: false, promotedDefault: false });
+
+      // Honors requested language even when another track is marked default
+      expect(
+        resolveAutoSubtitleTrack(tracks, "es", {
+          promoteAnimeDefault: true,
+          defaultTrackIndex: 1,
+        }),
+      ).toEqual({ selectedIndex: 2, matchedPreferred: true, promotedDefault: false });
+
+      // Prefers default track when multiple tracks match the requested language
+      expect(
+        resolveAutoSubtitleTrack(tracks, "en", {
+          promoteAnimeDefault: true,
+          defaultTrackIndex: 1,
+        }),
+      ).toEqual({ selectedIndex: 1, matchedPreferred: true, promotedDefault: false });
+
+      // Promotes anime default when preferred language is unavailable, falling back to 0 if no default
+      expect(
+        resolveAutoSubtitleTrack(tracks, "fr", {
+          promoteAnimeDefault: true,
+          defaultTrackIndex: 1,
+        }),
+      ).toEqual({ selectedIndex: 1, matchedPreferred: false, promotedDefault: true });
+
+      expect(
+        resolveAutoSubtitleTrack(tracks, "fr", {
+          promoteAnimeDefault: true,
+          defaultTrackIndex: -1,
+        }),
+      ).toEqual({ selectedIndex: 0, matchedPreferred: false, promotedDefault: true });
+    });
+
+    it("resolves preferred subtitle language without coercing unset values to off", () => {
+      expect(resolvePreferredSubLang("off", "en")).toBe("off");
+      expect(resolvePreferredSubLang("es", "off")).toBe("es");
+      expect(resolvePreferredSubLang(null, "en")).toBe("en");
+      expect(resolvePreferredSubLang("  ", "en")).toBe("en");
+      expect(resolvePreferredSubLang(null, "")).toBe("");
+      expect(resolvePreferredSubLang(undefined, undefined)).toBe("");
+    });
+
+    it("matches default subtitle hints by exact label or language", () => {
+      expect(findDefaultTrackIndexFromHint(tracks, { label: "English", lang: "en" })).toBe(1);
+      expect(findDefaultTrackIndexFromHint(tracks, { lang: "spa" })).toBe(2);
+      expect(findDefaultTrackIndexFromHint(tracks, { lang: "fr" })).toBe(-1);
+    });
+  });
+
+  describe("resolveInitialStartSec", () => {
+    it("preserves exact position at >= 0.5s even within the first five seconds when preservePosition is true", () => {
+      expect(resolveInitialStartSec(0.5, true)).toBe(0.5);
+      expect(resolveInitialStartSec(2.4, true)).toBe(2.4);
+      expect(resolveInitialStartSec(4.9, true)).toBe(4.9);
+      expect(resolveInitialStartSec(0.49, true)).toBe(0);
+      expect(resolveInitialStartSec(0, true)).toBe(0);
+    });
+
+    it("keeps the > 5s resume threshold when preservePosition is false or omitted", () => {
+      expect(resolveInitialStartSec(0.5, false)).toBe(0);
+      expect(resolveInitialStartSec(5, false)).toBe(0);
+      expect(resolveInitialStartSec(5.1, false)).toBe(5.1);
+      expect(resolveInitialStartSec(42)).toBe(42);
     });
   });
 

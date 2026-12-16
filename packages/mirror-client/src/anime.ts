@@ -591,7 +591,9 @@ function normalizeTimeRange(
 
 /**
  * Merges episode-level skip ranges (from AniSkip / provider metadata on `PlaybackSession`)
- * with user-marked per-title `SkipRange`. Session ranges take priority when present.
+ * with user-marked per-title `SkipRange`. A valid manually saved intro takes priority
+ * over AniSkip/session intro ranges so user markers always apply; outro still prefers
+ * episode-level AniSkip/session ranges when available.
  */
 export function resolveSkipSegments(
   sessionSkipRanges?: AnimeSkipRanges | null,
@@ -601,11 +603,12 @@ export function resolveSkipSegments(
   const sessionIntro = normalizeTimeRange(sessionSkipRanges?.intro, durationSec);
   const sessionOutro = normalizeTimeRange(sessionSkipRanges?.outro, durationSec);
 
+  const savedSource = savedSkipRange?.source?.trim() || "manual";
   const savedIntro = savedSkipRange
     ? normalizePairToSeconds(
         savedSkipRange.introStart,
         savedSkipRange.introEnd,
-        savedSkipRange.source ?? "manual",
+        savedSource,
         durationSec,
         false,
       )
@@ -614,14 +617,17 @@ export function resolveSkipSegments(
     ? normalizePairToSeconds(
         savedSkipRange.outroStart,
         savedSkipRange.outroEnd,
-        savedSkipRange.source ?? "manual",
+        savedSource,
         durationSec,
         false,
       )
     : null;
 
+  const isManualSavedIntro =
+    savedIntro !== null && savedSource.toLowerCase() === "manual";
+
   return {
-    intro: sessionIntro ?? savedIntro,
+    intro: isManualSavedIntro ? savedIntro : (sessionIntro ?? savedIntro),
     outro: sessionOutro ?? savedOutro,
   };
 }
