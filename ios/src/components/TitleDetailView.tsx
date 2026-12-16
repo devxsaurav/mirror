@@ -46,7 +46,16 @@ import {
   type TitleBundle,
   type WatchProgress,
 } from "@mirror/client";
-import { DetailFacts, GenrePills, MediaImage, OttBadge, PosterCard, Select } from "@mirror/ui";
+import {
+  DetailFacts,
+  GenrePills,
+  MediaImage,
+  OttBadge,
+  PosterCard,
+  resolveTitleScoreBadge,
+  Select,
+  useMovieImdbRating,
+} from "@mirror/ui";
 import { api } from "../api";
 import { isPortraitPosterUrl } from "../layout";
 
@@ -120,6 +129,7 @@ export function TitleDetailView({
   const downloadsEnabled = !isAnime && canStartDownloads(capabilities, false);
   const preferredAnimeAudio = resolveAnimePreferences(settings).audioEdition;
   const prevPreferredAudioRef = useRef<AnimeAudioEdition>(preferredAnimeAudio);
+  const fetchedMovieImdb = useMovieImdbRating(bundle?.detail ?? null, api.getMovieImdbRating);
 
   useEffect(() => {
     setSelectedProvider(resolveAnimePreferences(settings).provider);
@@ -443,6 +453,12 @@ export function TitleDetailView({
   }
 
   const { detail } = bundle;
+  const scoreBadge = resolveTitleScoreBadge({
+    type: detail.type,
+    ott: detail.ott,
+    providerImdbRating: detail.imdbRating,
+    fetchedMovieImdbRating: fetchedMovieImdb,
+  });
   const movieProgress = detail.type === "movie" ? progressMap[detail.id] : undefined;
   const movieStartSec =
     movieProgress && !isWatchProgressCompleted(movieProgress)
@@ -747,10 +763,13 @@ export function TitleDetailView({
               {detail.runtime && (
                 <span className="font-mono-num text-[12px] text-[#9b9ba8]">{detail.runtime}</span>
               )}
-              {detail.imdbRating && (
-                <span className="inline-flex items-center gap-1 font-mono-num text-[12px] text-[#e5a93b]">
-                  <Star className="h-3.5 w-3.5 fill-current" />
-                  {detail.imdbRating}
+              {scoreBadge && (
+                <span
+                  aria-label={scoreBadge.ariaLabel}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#e5a93b]/15 border border-[#e5a93b]/30 font-mono-num tabular-nums text-[12px] text-[#f3ca74]"
+                >
+                  <Star className="h-3 w-3 fill-current" aria-hidden="true" />
+                  <span>{scoreBadge.text}</span>
                 </span>
               )}
             </div>

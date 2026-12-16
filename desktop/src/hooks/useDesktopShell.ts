@@ -316,6 +316,7 @@ export function useDesktopShortcuts(params: {
   castDrawerOpen: boolean;
   searchOpen: boolean;
   otpOpen: boolean;
+  discoveryPreviewOpen?: boolean;
   hasDetailTarget: boolean;
   zoom: number;
   applyZoom: (z: number) => void;
@@ -333,6 +334,7 @@ export function useDesktopShortcuts(params: {
     castDrawerOpen,
     searchOpen,
     otpOpen,
+    discoveryPreviewOpen = false,
     hasDetailTarget,
     zoom,
     applyZoom,
@@ -392,7 +394,9 @@ export function useDesktopShortcuts(params: {
         }
       }
 
-      if (activePlaybackOpen || castDrawerOpen || searchOpen || otpOpen) return;
+      if (activePlaybackOpen || castDrawerOpen || searchOpen || otpOpen || discoveryPreviewOpen) {
+        return;
+      }
 
       if (
         e.target instanceof HTMLInputElement ||
@@ -470,6 +474,7 @@ export function useDesktopShortcuts(params: {
     castDrawerOpen,
     searchOpen,
     otpOpen,
+    discoveryPreviewOpen,
     hasDetailTarget,
     applyZoom,
     onToggleSearch,

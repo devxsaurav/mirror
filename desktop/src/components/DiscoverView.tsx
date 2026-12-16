@@ -18,9 +18,10 @@ import {
   getAnimeAudioFromIds,
   getAnimeAudioLabel,
   hasUpNextEpisode,
+  isAnimeOtt,
   isWatchProgressCompleted,
 } from "@mirror/client";
-import { HeroSpotlight, MediaImage, MediaRow } from "@mirror/ui";
+import { HeroSpotlight, MediaImage, MediaRow, MovieDiscoverySection } from "@mirror/ui";
 import { api, formatBytes, formatTime } from "../api";
 import type {
   ActivePlaybackTarget,
@@ -51,6 +52,7 @@ interface DiscoverViewProps {
   onRetryOnline: () => void;
   onOpenDownloads: () => void;
   onOpenSearch: () => void;
+  onDiscoveryPreviewChange?: (open: boolean) => void;
   onPlayOffline: (target: ActivePlaybackTarget) => void;
   onOpenTitle: (ott: Ott, id: string) => void;
   onPlayNow: (ott: Ott, id: string) => Promise<void>;
@@ -90,6 +92,7 @@ export function DiscoverView({
   onRetryOnline,
   onOpenDownloads,
   onOpenSearch,
+  onDiscoveryPreviewChange,
   onPlayOffline,
   onOpenTitle,
   onPlayNow,
@@ -556,6 +559,19 @@ export function DiscoverView({
               })}
             </div>
           </section>
+        )}
+
+        {/* Global Movie Discovery (non-anime only, after Continue Watching & before ordinary rails) */}
+        {!isOffline && !isAnimeOtt(ott) && (
+          <MovieDiscoverySection
+            proxyBaseUrl={proxyBaseUrl}
+            loadMovies={api.getDiscoveryMovies}
+            searchCatalog={api.searchCatalog}
+            onOpenTitle={onOpenTitle}
+            onPrefetchTitle={prefetchTitle}
+            onPreviewOpenChange={onDiscoveryPreviewChange}
+            variant="desktop"
+          />
         )}
 
         {/* Personalized Mood Shelves */}

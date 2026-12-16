@@ -47,7 +47,15 @@ import {
   type AnimeAudioEdition,
   type SeriesPrimaryCta,
 } from "@mirror/client";
-import { DetailFacts, GenrePills, MediaImage, OttBadge, Select } from "@mirror/ui";
+import {
+  DetailFacts,
+  GenrePills,
+  MediaImage,
+  OttBadge,
+  resolveTitleScoreBadge,
+  Select,
+  useMovieImdbRating,
+} from "@mirror/ui";
 import { isCastStatusActive } from "./CastMiniBar";
 import { MoreLikeThisSection } from "./MoreLikeThisSection";
 
@@ -133,7 +141,7 @@ export function TitleDetailView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [inWatchlist, setInWatchlist] = useState(false);
-  const [meta, setMeta] = useState<EnrichedMetadata | null>(null);
+  const [metaState, setMetaState] = useState<{ key: string; data: EnrichedMetadata } | null>(null);
   const [seriesCta, setSeriesCta] = useState<SeriesPrimaryCta | null>(null);
   const [queueingBulk, setQueueingBulk] = useState<"season" | "show" | null>(null);
   const [loadedMinPage, setLoadedMinPage] = useState(1);
@@ -151,6 +159,7 @@ export function TitleDetailView({
   const episodeActionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const preferredAnimeAudio = resolveAnimePreferences(settings).audioEdition;
   const prevPreferredAudioRef = useRef<AnimeAudioEdition>(preferredAnimeAudio);
+  const fetchedMovieImdb = useMovieImdbRating(bundle?.detail ?? null, api.getMovieImdbRating);
 
   useEffect(() => {
     if (prevPreferredAudioRef.current === preferredAnimeAudio) return;
@@ -184,7 +193,8 @@ export function TitleDetailView({
     let active = true;
     setLoading(true);
     setError(null);
-    setMeta(null);
+    setBundle(null);
+    setMetaState(null);
     setLoadedMinPage(1);
     setEpisodeJumpInput("");
     setEpisodeJumpError(null);
@@ -270,9 +280,14 @@ export function TitleDetailView({
         }
 
         if (settings.tmdbApiKey && !isAnimeOtt(ott)) {
+          const detailKey = `${res.detail.ott}:${res.detail.id}`;
           api
             .getEnrichedMetadata(res.detail.title, res.detail.year, res.detail.type)
-            .then((m) => active && setMeta(m))
+            .then((m) => {
+              if (active && m) {
+                setMetaState({ key: detailKey, data: m });
+              }
+            })
             .catch(() => {});
         }
       })
@@ -809,9 +824,16 @@ export function TitleDetailView({
     onProgressChanged();
   };
 
+  const currentDetailKey = `${detail.ott}:${detail.id}`;
+  const meta = metaState && metaState.key === currentDetailKey ? metaState.data : null;
   const displayGenres = meta?.genres.length ? meta.genres : detail.genres;
-  const displayRating =
-    detail.imdbRating || (meta && meta.rating > 0 ? meta.rating.toFixed(1) : "");
+  const scoreBadge = resolveTitleScoreBadge({
+    type: detail.type,
+    ott: detail.ott,
+    providerImdbRating: detail.imdbRating,
+    fetchedMovieImdbRating: fetchedMovieImdb,
+    tmdbRating: meta?.rating ?? null,
+  });
 
   return (
     <div className="h-full overflow-y-auto pb-20">
@@ -846,10 +868,13 @@ export function TitleDetailView({
           <div className="space-y-4 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-[12px]">
               <OttBadge ott={detail.ott} />
-              {displayRating && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#e5a93b]/15 border border-[#e5a93b]/30 text-[#f3ca74] font-mono-num tabular-nums">
-                  <Star className="h-3 w-3 fill-current" />
-                  {displayRating}
+              {scoreBadge && (
+                <span
+                  aria-label={scoreBadge.ariaLabel}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#e5a93b]/15 border border-[#e5a93b]/30 text-[#f3ca74] font-mono-num tabular-nums"
+                >
+                  <Star className="h-3 w-3 fill-current" aria-hidden="true" />
+                  <span>{scoreBadge.text}</span>
                 </span>
               )}
               {detail.year && (

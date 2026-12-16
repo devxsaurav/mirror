@@ -15,3 +15,21 @@ export {
 } from "./DetailFacts.tsx";
 export { EpisodeList, type EpisodeListProps } from "./EpisodeList.tsx";
 export { MalImportSection, type MalImportSectionProps } from "./MalImportSection.tsx";
+export {
+  MovieDiscoverySection,
+  filterDiscoveryMovies,
+  normalizeMovieTitle,
+  rankCatalogMatches,
+  type MovieDiscoverySectionProps,
+  type RankedCatalogMatch,
+} from "./MovieDiscoverySection.tsx";
+export {
+  formatImdbRating,
+  formatImdbScoreShort,
+  parseImdbRating,
+  resolveTitleScoreBadge,
+  shouldFetchMovieImdbRating,
+  useMovieImdbRating,
+  type MovieImdbLookupTarget,
+  type TitleScoreBadge,
+} from "./imdbRating.ts";

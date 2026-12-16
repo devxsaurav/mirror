@@ -157,6 +157,7 @@ export function App() {
   const [retryingBoot, setRetryingBoot] = useState(false);
   const [restartPromptDismissed, setRestartPromptDismissed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [discoveryPreviewOpen, setDiscoveryPreviewOpen] = useState(false);
   const [activePlayback, setActivePlayback] = useState<{
     target: ActivePlaybackTarget;
     session: PlaybackSession | null;
@@ -375,6 +376,7 @@ export function App() {
     castDrawerOpen,
     searchOpen,
     otpOpen,
+    discoveryPreviewOpen,
     hasDetailTarget: Boolean(detailTarget),
     zoom,
     applyZoom,
@@ -1146,6 +1148,7 @@ export function App() {
                 onRetryOnline={handleRetryOnline}
                 onOpenDownloads={handleOpenDownloads}
                 onOpenSearch={handleOpenSearch}
+                onDiscoveryPreviewChange={setDiscoveryPreviewOpen}
                 onPlayOffline={(target) => startPlayback(target, false)}
                 onOpenTitle={openDetail}
                 onPlayNow={handlePlayNow}
