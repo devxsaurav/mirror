@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -77,6 +78,7 @@ import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SeasonInfo
 import com.personal.mirror.data.api.TitleDetail
+import com.personal.mirror.data.discovery.MovieDiscovery
 import com.personal.mirror.data.local.EpisodeProgressEntry
 import com.personal.mirror.data.local.LocalRepository
 import com.personal.mirror.data.local.WatchHistoryEntry
@@ -93,9 +95,11 @@ import com.personal.mirror.tv.ui.components.TvFilterChip
 import com.personal.mirror.tv.ui.components.TvFocusableSurface
 import com.personal.mirror.tv.ui.components.TvPosterCard
 import com.personal.mirror.tv.ui.components.TvStateMessage
+import com.personal.mirror.tv.ui.discovery.TvMovieDiscoveryLogic
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
 import com.personal.mirror.tv.ui.theme.TvTabularStyle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -122,6 +126,7 @@ fun TvDetailScreen(
     val defaultAnimeAudio by animePrefs.defaultAudio.collectAsState()
 
     var detail by remember(ott, titleId) { mutableStateOf(initialDetail) }
+    var imdbRating by remember(ott, titleId) { mutableStateOf<Double?>(null) }
     var loading by remember(ott, titleId) { mutableStateOf(initialDetail == null) }
     var error by remember(ott, titleId) { mutableStateOf<String?>(null) }
     var retryNonce by remember(ott, titleId) { mutableIntStateOf(0) }
@@ -375,6 +380,24 @@ fun TvDetailScreen(
             }
             .onFailure { error = it.message ?: "Unable to load title details" }
         loading = false
+    }
+
+    LaunchedEffect(detail?.ott, detail?.id, detail?.isSeries) {
+        val current = detail ?: return@LaunchedEffect
+        if (current.isSeries || current.ott == Ott.ANIME) {
+            imdbRating = null
+            return@LaunchedEffect
+        }
+        val resolved = try {
+            MovieDiscovery.imdbRating(current)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+        if (detail?.ott == current.ott && detail?.id == current.id) {
+            imdbRating = resolved
+        }
     }
 
     LaunchedEffect(historyEntry?.updatedAt, defaultAnimeAudio) {
@@ -644,6 +667,11 @@ fun TvDetailScreen(
                         },
                         d.quality.takeIf { it.isNotBlank() },
                     ).joinToString("  ·  ")
+                    val imdbLabel = if (TvMovieDiscoveryLogic.shouldShowDetailImdbRating(d, imdbRating)) {
+                        TvMovieDiscoveryLogic.formatDetailImdbLabel(imdbRating)
+                    } else {
+                        null
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -652,7 +680,7 @@ fun TvDetailScreen(
                             text = d.ott.displayName.uppercase(),
                             style = MaterialTheme.typography.labelSmall.copy(color = TvColors.TextPrimary),
                         )
-                        if (d.rating.isNotBlank()) {
+                        if (d.rating.isNotBlank() && (imdbLabel == null || !TvMovieDiscoveryLogic.hasExistingNumericRating(d.rating))) {
                             Text(
                                 text = d.rating,
                                 style = MaterialTheme.typography.labelSmall.copy(color = TvColors.TextSecondary),
@@ -664,6 +692,27 @@ fun TvDetailScreen(
                         }
                         if (meta.isNotBlank()) {
                             Text(text = meta, style = MaterialTheme.typography.labelMedium, color = TvColors.TextSecondary)
+                        }
+                        if (imdbLabel != null) {
+                            if (meta.isNotBlank()) {
+                                Text(text = "·", style = MaterialTheme.typography.labelMedium, color = TvColors.TextTertiary)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Star,
+                                    contentDescription = null,
+                                    tint = TvColors.Accent,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = imdbLabel,
+                                    style = MaterialTheme.typography.labelMedium.merge(TvTabularStyle),
+                                    color = TvColors.TextPrimary,
+                                )
+                            }
                         }
                     }
 

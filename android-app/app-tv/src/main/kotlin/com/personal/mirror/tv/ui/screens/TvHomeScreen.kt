@@ -71,6 +71,8 @@ import com.personal.mirror.data.api.HeroSlide
 import com.personal.mirror.data.api.HomeFeed
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
+import com.personal.mirror.data.discovery.DiscoveryMode
+import com.personal.mirror.data.discovery.DiscoveryMovie
 import com.personal.mirror.data.local.BookmarkEntry
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.isContinueWatchingVisible
@@ -80,9 +82,12 @@ import com.personal.mirror.tv.shouldAutoRotateHero
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvContinueWatchingCard
 import com.personal.mirror.tv.ui.components.TvFocusableSurface
+import com.personal.mirror.tv.ui.components.TvMovieDiscoverySection
 import com.personal.mirror.tv.ui.components.TvOttSegmentedBar
 import com.personal.mirror.tv.ui.components.TvPosterCard
 import com.personal.mirror.tv.ui.components.TvStateMessage
+import com.personal.mirror.tv.ui.discovery.TvDiscoveryQueryKey
+import com.personal.mirror.tv.ui.discovery.TvMovieDiscoveryLogic
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
 import com.personal.mirror.tv.ui.theme.TvTabularStyle
@@ -99,6 +104,14 @@ fun TvHomeScreen(
     cachedFeed: HomeFeed? = null,
     onFeedLoaded: (Ott, HomeFeed) -> Unit = { _, _ -> },
     listState: LazyListState = rememberLazyListState(),
+    discoveryMode: DiscoveryMode = DiscoveryMode.TRENDING,
+    onDiscoveryModeChange: (DiscoveryMode) -> Unit = {},
+    discoveryGenre: String? = null,
+    onDiscoveryGenreChange: (String?) -> Unit = {},
+    discoveryCache: Map<TvDiscoveryQueryKey, List<DiscoveryMovie>> = emptyMap(),
+    onDiscoveryMoviesLoaded: (TvDiscoveryQueryKey, List<DiscoveryMovie>) -> Unit = { _, _ -> },
+    discoveryRowListState: LazyListState = rememberLazyListState(),
+    onSelectDiscoveryMovie: (DiscoveryMovie) -> Unit = {},
     continueWatching: List<WatchHistoryEntry>,
     bookmarks: List<BookmarkEntry>,
     hasToken: Boolean,
@@ -125,6 +138,7 @@ fun TvHomeScreen(
     var loadJob by remember { mutableStateOf<Job?>(null) }
     var hasAutoFocusedHero by remember { mutableStateOf(false) }
     var topBarHasFocus by remember { mutableStateOf(false) }
+    var discoveryRefreshNonce by remember { mutableIntStateOf(0) }
 
     fun load(force: Boolean) {
         val targetOtt = selectedOtt
@@ -298,7 +312,12 @@ fun TvHomeScreen(
                     onSelectOtt = onSelectOtt,
                     hasToken = hasToken,
                     isLoading = loading,
-                    onRefresh = { load(force = true) },
+                    onRefresh = {
+                        load(force = true)
+                        if (TvMovieDiscoveryLogic.shouldShowTvMovieDiscovery(selectedOtt)) {
+                            discoveryRefreshNonce++
+                        }
+                    },
                     onOpenAuth = onOpenAuth,
                     selectedOttFocusRequester = if (!hasSlides) entryFocusRequester else null,
                     heroDownFocusRequester = if (hasSlides) entryFocusRequester else null,
@@ -360,6 +379,23 @@ fun TvHomeScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // Global Movie Discovery (non-anime Home, right after Continue Watching and before catalog rails)
+        if (TvMovieDiscoveryLogic.shouldShowTvMovieDiscovery(selectedOtt)) {
+            item(key = "movie_discovery") {
+                TvMovieDiscoverySection(
+                    mode = discoveryMode,
+                    selectedGenre = discoveryGenre,
+                    cachedMovies = discoveryCache,
+                    onModeChange = onDiscoveryModeChange,
+                    onGenreChange = onDiscoveryGenreChange,
+                    onMoviesLoaded = onDiscoveryMoviesLoaded,
+                    onSelectMovie = onSelectDiscoveryMovie,
+                    refreshNonce = discoveryRefreshNonce,
+                    rowListState = discoveryRowListState,
+                )
             }
         }
 

@@ -107,11 +107,13 @@ fun TvSearchScreen(
     entryFocusRequester: FocusRequester,
     railFocusRequester: FocusRequester? = null,
     gridState: LazyGridState = rememberLazyGridState(),
+    initialQuery: String = "",
+    initialQueryNonce: Int = 0,
     onRecordSearch: (String) -> Unit,
     onClearSearches: () -> Unit,
     onOpenTitle: (Ott, String) -> Unit,
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf(initialQuery) }
     var textValue by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
     var filterOtt by rememberSaveable { mutableStateOf<Ott?>(null) }
     var numberMode by rememberSaveable { mutableStateOf(false) }
@@ -132,6 +134,12 @@ fun TvSearchScreen(
     fun setQueryText(next: String) {
         query = next
         textValue = TextFieldValue(next, TextRange(next.length))
+    }
+
+    LaunchedEffect(initialQueryNonce) {
+        if (initialQueryNonce > 0 && initialQuery.isNotBlank()) {
+            setQueryText(initialQuery)
+        }
     }
 
     fun openSystemKeyboard() {

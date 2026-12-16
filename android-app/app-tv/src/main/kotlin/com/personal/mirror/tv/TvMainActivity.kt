@@ -89,6 +89,8 @@ import com.personal.mirror.cast.CastPairingUri
 import com.personal.mirror.data.api.HomeFeed
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.TitleDetail
+import com.personal.mirror.data.discovery.DiscoveryMode
+import com.personal.mirror.data.discovery.DiscoveryMovie
 import com.personal.mirror.data.local.NextEpisodeResolution
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
@@ -97,9 +99,11 @@ import com.personal.mirror.player.PlayRequest
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.tv.player.TvPlayerActivity
 import com.personal.mirror.tv.ui.components.MirrorLogoMark
+import com.personal.mirror.tv.ui.components.TvDiscoveryMoviePreviewDialog
 import com.personal.mirror.tv.ui.components.TvHistoryActionDialog
 import com.personal.mirror.tv.ui.components.TvOtpDialog
 import com.personal.mirror.tv.ui.components.TvStatusBanner
+import com.personal.mirror.tv.ui.discovery.TvDiscoveryQueryKey
 import com.personal.mirror.tv.ui.screens.LibraryTab
 import com.personal.mirror.tv.ui.screens.TvDetailScreen
 import com.personal.mirror.tv.ui.screens.TvHomeScreen
@@ -153,6 +157,13 @@ private fun TvRoot() {
     // across disposed compositions.
     val homeFeeds = remember { mutableStateMapOf<Ott, HomeFeed>() }
     val homeScrollPositions = remember { mutableStateMapOf<Ott, TvScrollPosition>() }
+    var discoveryMode by rememberSaveable { mutableStateOf(DiscoveryMode.TRENDING) }
+    var discoveryGenre by rememberSaveable { mutableStateOf<String?>(null) }
+    val discoveryCache = remember { mutableStateMapOf<TvDiscoveryQueryKey, List<DiscoveryMovie>>() }
+    var discoveryRowScrollPosition by remember { mutableStateOf(TvScrollPosition()) }
+    var previewDiscoveryMovie by remember { mutableStateOf<DiscoveryMovie?>(null) }
+    var searchInitialQuery by rememberSaveable { mutableStateOf("") }
+    var searchInitialQueryNonce by rememberSaveable { mutableIntStateOf(0) }
     var searchScrollPosition by remember { mutableStateOf(TvScrollPosition()) }
     var settingsScrollPosition by remember { mutableStateOf(TvScrollPosition()) }
     var libraryTab by rememberSaveable { mutableStateOf(LibraryTab.WATCHLIST) }
@@ -517,7 +528,8 @@ private fun TvRoot() {
                     keyEvent.type == KeyEventType.KeyDown &&
                     keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_SEARCH &&
                     !showOtpDialog &&
-                    historyActionEntry == null
+                    historyActionEntry == null &&
+                    previewDiscoveryMovie == null
                 ) {
                     detailStack.clear()
                     currentDest = TvNavDestination.SEARCH
@@ -561,6 +573,12 @@ private fun TvRoot() {
                                     firstVisibleItemScrollOffset = initialPos.offset,
                                 )
                             }
+                            val discoveryRowListState = remember {
+                                LazyListState(
+                                    firstVisibleItemIndex = discoveryRowScrollPosition.index,
+                                    firstVisibleItemScrollOffset = discoveryRowScrollPosition.offset,
+                                )
+                            }
                             var lastSavedOtt by remember { mutableStateOf(selectedOtt) }
                             LaunchedEffect(selectedOtt) {
                                 if (lastSavedOtt != selectedOtt) {
@@ -578,12 +596,16 @@ private fun TvRoot() {
                                     }
                                 }
                             }
-                            DisposableEffect(homeListState) {
+                            DisposableEffect(homeListState, discoveryRowListState) {
                                 activeScrollToTop = { homeListState.scrollToItem(0) }
                                 onDispose {
                                     homeScrollPositions[lastSavedOtt] = TvScrollPosition(
                                         homeListState.firstVisibleItemIndex,
                                         homeListState.firstVisibleItemScrollOffset,
+                                    )
+                                    discoveryRowScrollPosition = TvScrollPosition(
+                                        discoveryRowListState.firstVisibleItemIndex,
+                                        discoveryRowListState.firstVisibleItemScrollOffset,
                                     )
                                     activeScrollToTop = null
                                 }
@@ -595,6 +617,14 @@ private fun TvRoot() {
                                 cachedFeed = homeFeeds[selectedOtt],
                                 onFeedLoaded = { ott, loaded -> homeFeeds[ott] = loaded },
                                 listState = homeListState,
+                                discoveryMode = discoveryMode,
+                                onDiscoveryModeChange = { discoveryMode = it },
+                                discoveryGenre = discoveryGenre,
+                                onDiscoveryGenreChange = { discoveryGenre = it },
+                                discoveryCache = discoveryCache,
+                                onDiscoveryMoviesLoaded = { key, list -> discoveryCache[key] = list },
+                                discoveryRowListState = discoveryRowListState,
+                                onSelectDiscoveryMovie = { movie -> previewDiscoveryMovie = movie },
                                 continueWatching = watchHistory,
                                 bookmarks = bookmarks,
                                 hasToken = userToken.isNotBlank(),
@@ -647,6 +677,8 @@ private fun TvRoot() {
                                 entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.SEARCH),
                                 railFocusRequester = railFocusRequesters.getValue(TvNavDestination.SEARCH),
                                 gridState = searchGridState,
+                                initialQuery = searchInitialQuery,
+                                initialQueryNonce = searchInitialQueryNonce,
                                 onRecordSearch = { q -> scope.launch { app.local.recordSearch(q) } },
                                 onClearSearches = { scope.launch { app.local.clearSearchHistory() } },
                                 onOpenTitle = { ott, id -> detailStack.add(TvDetailRoute(ott, id)) },
@@ -706,6 +738,7 @@ private fun TvRoot() {
                                 onClearCaches = {
                                     app.api.clearCache()
                                     homeFeeds.clear()
+                                    discoveryCache.clear()
                                     detailCache.clear()
                                     app.clearImageMemoryForPlayback()
                                     showBanner("Catalog & image cache cleared")
@@ -834,6 +867,29 @@ private fun TvRoot() {
             )
         }
     }
+    }
+
+    previewDiscoveryMovie?.let { movie ->
+        TvDiscoveryMoviePreviewDialog(
+            movie = movie,
+            api = app.api,
+            onOpenMirrorTitle = { ott, id ->
+                previewDiscoveryMovie = null
+                detailStack.add(TvDetailRoute(ott, id))
+            },
+            onOpenManualSearch = { query ->
+                previewDiscoveryMovie = null
+                searchInitialQuery = query
+                searchInitialQueryNonce++
+                currentDest = TvNavDestination.SEARCH
+                preferRestoreFocus = false
+                contentFocusNonce++
+            },
+            onDismiss = {
+                previewDiscoveryMovie = null
+                scope.launch { focusActiveContent(preferRestore = true) }
+            },
+        )
     }
 
     historyActionEntry?.let { entry ->
