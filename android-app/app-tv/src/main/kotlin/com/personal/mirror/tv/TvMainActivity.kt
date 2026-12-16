@@ -219,7 +219,7 @@ private fun TvRoot() {
     }
 
     fun launchPlayer(req: PlayRequest, bypassTokenGate: Boolean = false) {
-        if (!bypassTokenGate && app.prefs.currentToken().isBlank()) {
+        if (!shouldBypassTvTokenGate(req.ott, bypassTokenGate) && app.prefs.currentToken().isBlank()) {
             requestOtp(forPlay = req)
             return
         }

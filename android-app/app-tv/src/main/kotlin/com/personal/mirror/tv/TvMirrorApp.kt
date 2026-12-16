@@ -16,6 +16,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.imageLoader
 import com.personal.mirror.cast.CastHistoryItem
+import com.personal.mirror.data.anime.AnimeService
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.local.AppPrefs
 import com.personal.mirror.data.local.LocalRepository
@@ -71,6 +72,7 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             configProvider = { prefs.currentApiConfig() },
             tokenProvider = { prefs.currentToken() },
             http = httpClient,
+            animeService = AnimeService.createDefault(httpClient),
         )
         val database = MirrorDatabase(this)
         local = LocalRepository(database)
@@ -135,9 +137,15 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .addInterceptor { chain ->
-                val req = chain.request().newBuilder()
-                    .header("Referer", prefs.currentApiConfig().streamReferer)
-                    .build()
+                val original = chain.request()
+                val cfg = prefs.currentApiConfig()
+                val req = if (shouldAttachNetMirrorImageReferer(original.url.host, cfg.baseUrl)) {
+                    original.newBuilder()
+                        .header("Referer", cfg.streamReferer)
+                        .build()
+                } else {
+                    original
+                }
                 chain.proceed(req)
             }
             .build()

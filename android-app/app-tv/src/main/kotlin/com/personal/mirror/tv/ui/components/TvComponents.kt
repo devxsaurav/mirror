@@ -404,7 +404,6 @@ fun TvFilterChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    dotColor: Color? = null,
 ) {
     TvFocusableSurface(
         onClick = onClick,
@@ -418,21 +417,12 @@ fun TvFilterChip(
         role = Role.RadioButton,
         selected = selected,
     ) { focused ->
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxHeight()
                 .padding(horizontal = 15.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            if (dotColor != null) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
@@ -492,22 +482,12 @@ fun TvOttSegmentedBar(
                 role = Role.Tab,
                 selected = selected,
             ) { focused ->
-                Row(
+                Box(
                     modifier = Modifier
                         .fillMaxHeight()
                         .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (selected || focused) TvColors.ottDot(ott)
-                                else TvColors.ottDot(ott).copy(alpha = 0.55f),
-                            ),
-                    )
                     Text(
                         text = ott.displayName,
                         style = MaterialTheme.typography.labelMedium.copy(
@@ -585,37 +565,6 @@ fun TvPosterCard(
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
             )
-            if (ott != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .clearAndSetSemantics {}
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(Color(0xC809090B))
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(TvColors.ottDot(ott)),
-                        )
-                        Text(
-                            text = ott.code.uppercase(),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TvColors.TextPrimary,
-                            ),
-                        )
-                    }
-                }
-            }
             if (focused) {
                 Box(
                     modifier = Modifier
@@ -667,7 +616,8 @@ fun TvContinueWatchingCard(
             val minsLeft = ((entry.durationMs - entry.positionMs) / 60_000L).coerceAtLeast(1L)
             "${minsLeft}m left"
         }
-        else -> entry.ott.displayName
+        completed -> "Watched"
+        else -> if (entry.isSeries) "Series" else "Movie"
     }
     val cardDescription = remember(entry.title, entry.ott, subLabel, progress) {
         buildString {
@@ -724,36 +674,6 @@ fun TvContinueWatchingCard(
                         ),
                     ),
             )
-            // Compact OTT pill badge
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .clearAndSetSemantics {}
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(Color(0xC809090B))
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(TvColors.ottDot(entry.ott)),
-                    )
-                    Text(
-                        text = entry.ott.code.uppercase(),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TvColors.TextPrimary,
-                        ),
-                    )
-                }
-            }
             // Centered play highlight on focus
             if (focused) {
                 Box(
@@ -1389,6 +1309,287 @@ fun TvConfirmDialog(
                         onDismiss()
                     },
                 )
+            }
+        }
+    }
+}
+
+/**
+ * D-pad & remote-friendly exact episode jump dialog for long anime series on Android TV.
+ * Supports both on-screen 0–9 D-pad keypad and physical remote numeric keys, validates
+ * against released episode limits, and surfaces the targeted episode without autoplaying.
+ */
+@Composable
+fun TvEpisodeJumpDialog(
+    releasedEpisodeCount: Int,
+    loading: Boolean,
+    error: String?,
+    onClearError: () -> Unit,
+    onSubmit: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var input by remember { mutableStateOf("") }
+    val firstKeyFocus = remember { FocusRequester() }
+    val goFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        runCatching { firstKeyFocus.requestFocus() }
+    }
+
+    fun appendDigit(d: String) {
+        if (loading || input.length >= 5) return
+        if (error != null) onClearError()
+        input += d
+    }
+
+    fun deleteDigit() {
+        if (loading || input.isEmpty()) return
+        if (error != null) onClearError()
+        input = input.dropLast(1)
+    }
+
+    fun clearDigits() {
+        if (loading) return
+        if (error != null) onClearError()
+        input = ""
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Row(
+            modifier = Modifier
+                .width(660.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(TvColors.Surface1)
+                .border(1.dp, TvColors.Hairline, RoundedCornerShape(16.dp))
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (keyEvent.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> { appendDigit("0"); true }
+                        KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> { appendDigit("1"); true }
+                        KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_NUMPAD_2 -> { appendDigit("2"); true }
+                        KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_NUMPAD_3 -> { appendDigit("3"); true }
+                        KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_NUMPAD_4 -> { appendDigit("4"); true }
+                        KeyEvent.KEYCODE_5, KeyEvent.KEYCODE_NUMPAD_5 -> { appendDigit("5"); true }
+                        KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_NUMPAD_6 -> { appendDigit("6"); true }
+                        KeyEvent.KEYCODE_7, KeyEvent.KEYCODE_NUMPAD_7 -> { appendDigit("7"); true }
+                        KeyEvent.KEYCODE_8, KeyEvent.KEYCODE_NUMPAD_8 -> { appendDigit("8"); true }
+                        KeyEvent.KEYCODE_9, KeyEvent.KEYCODE_NUMPAD_9 -> { appendDigit("9"); true }
+                        KeyEvent.KEYCODE_DEL -> { deleteDigit(); true }
+                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                            if (!loading) onSubmit(input)
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                .padding(24.dp),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Jump to Episode",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = if (releasedEpisodeCount > 0) {
+                        "Enter episode 1–$releasedEpisodeCount. Jumps to the episode without starting playback."
+                    } else {
+                        "Enter an episode number to browse directly."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TvColors.TextSecondary,
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(TvColors.Canvas)
+                        .border(
+                            width = 1.5.dp,
+                            color = if (!error.isNullOrBlank()) TvColors.Danger else TvColors.Accent.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = if (input.isEmpty()) {
+                                "No episode number entered"
+                            } else {
+                                "Episode $input entered"
+                            }
+                        }
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = input.ifEmpty { "e.g. 1011" },
+                        style = MaterialTheme.typography.headlineMedium.merge(TvTabularStyle),
+                        color = if (input.isEmpty()) TvColors.TextTertiary else TvColors.TextPrimary,
+                    )
+                }
+
+                if (!error.isNullOrBlank()) {
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TvColors.Danger,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+
+                Spacer(Modifier.height(2.dp))
+
+                val canSubmit = !loading
+                TvActionButton(
+                    label = if (loading) "Loading Episode…" else "Show Episode",
+                    primary = true,
+                    enabled = canSubmit,
+                    onClick = { onSubmit(input) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(goFocus)
+                        .focusProperties {
+                            right = firstKeyFocus
+                            down = cancelFocus
+                        },
+                )
+                TvActionButton(
+                    label = "Cancel",
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(cancelFocus)
+                        .focusProperties {
+                            right = firstKeyFocus
+                            up = goFocus
+                        },
+                )
+            }
+
+            // Right: Clean D-pad 0–9 numeric keypad
+            val leftToActions = Modifier.focusProperties {
+                left = if (!loading) goFocus else cancelFocus
+            }
+            Column(
+                modifier = Modifier.width(236.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                val rows = listOf(
+                    listOf("1", "2", "3"),
+                    listOf("4", "5", "6"),
+                    listOf("7", "8", "9"),
+                )
+                rows.forEachIndexed { rIdx, digits ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        digits.forEachIndexed { cIdx, d ->
+                            val mod = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .then(if (rIdx == 0 && cIdx == 0) Modifier.focusRequester(firstKeyFocus) else Modifier)
+                                .then(if (cIdx == 0) leftToActions else Modifier)
+                            TvFocusableSurface(
+                                onClick = { appendDigit(d) },
+                                modifier = mod,
+                                backgroundColor = TvColors.Surface2,
+                                focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                                borderColor = TvColors.HairlineSubtle,
+                                focusedBorderColor = TvColors.FocusRing,
+                                scaleOnFocus = 1.04f,
+                                role = Role.Button,
+                                contentDescription = "Digit $d",
+                            ) { focused ->
+                                Text(
+                                    text = d,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                    modifier = Modifier.align(Alignment.Center),
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    TvFocusableSurface(
+                        onClick = { clearDigits() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(54.dp)
+                            .then(leftToActions),
+                        backgroundColor = TvColors.Surface2,
+                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        borderColor = TvColors.HairlineSubtle,
+                        focusedBorderColor = TvColors.FocusRing,
+                        scaleOnFocus = 1.04f,
+                        role = Role.Button,
+                        contentDescription = "Clear digits",
+                    ) { focused ->
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                    TvFocusableSurface(
+                        onClick = { appendDigit("0") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(54.dp),
+                        backgroundColor = TvColors.Surface2,
+                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        borderColor = TvColors.HairlineSubtle,
+                        focusedBorderColor = TvColors.FocusRing,
+                        scaleOnFocus = 1.04f,
+                        role = Role.Button,
+                        contentDescription = "Digit 0",
+                    ) { focused ->
+                        Text(
+                            text = "0",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                    TvFocusableSurface(
+                        onClick = { deleteDigit() },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(54.dp),
+                        backgroundColor = TvColors.Surface2,
+                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        borderColor = TvColors.HairlineSubtle,
+                        focusedBorderColor = TvColors.FocusRing,
+                        scaleOnFocus = 1.04f,
+                        role = Role.Button,
+                        contentDescription = "Backspace",
+                    ) { focused ->
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Backspace,
+                            contentDescription = null,
+                            tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(21.dp),
+                        )
+                    }
+                }
             }
         }
     }

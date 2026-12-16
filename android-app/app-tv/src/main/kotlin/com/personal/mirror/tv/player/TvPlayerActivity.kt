@@ -111,9 +111,15 @@ import com.personal.mirror.cast.CastControlAction
 import com.personal.mirror.cast.CastPairingUri
 import com.personal.mirror.cast.CastPlaybackStatus
 import com.personal.mirror.cast.CastTrackItem
+import com.personal.mirror.data.anime.AnimeAudioSwitchTracker
+import com.personal.mirror.data.anime.AnimeCanonicalId
+import com.personal.mirror.data.anime.AnimeConfig
+import com.personal.mirror.data.anime.AnimeEpisodeUxLogic
+import com.personal.mirror.data.anime.AnimePlaybackPrefs
 import com.personal.mirror.data.api.EpisodeItem
 import com.personal.mirror.data.api.NetMirrorException
 import com.personal.mirror.data.api.Ott
+import com.personal.mirror.data.api.StreamInfo
 import com.personal.mirror.data.local.NextEpisodeRef
 import com.personal.mirror.data.local.NextEpisodeResolution
 import com.personal.mirror.data.local.PlaybackLaunchTarget
@@ -123,6 +129,8 @@ import com.personal.mirror.data.local.findNextEpisodeInList
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
 import com.personal.mirror.player.ExternalSubtitleTrack
 import com.personal.mirror.player.PlayRequest
+import com.personal.mirror.player.SegmentSkipper
+import com.personal.mirror.player.SkipSegmentKind
 import com.personal.mirror.player.StreamingConfig
 import com.personal.mirror.player.SubtitleFetcher
 import com.personal.mirror.player.SubtitleStyle
@@ -212,6 +220,8 @@ class TvPlayerActivity : ComponentActivity() {
     private var nextEpisode by mutableStateOf<NextEpisodeRef?>(null)
     private var nextQueue by mutableStateOf<List<EpisodeItem>>(emptyList())
     private var upNextCountdown by mutableIntStateOf(-1)
+    private var activeSkipSegment by mutableStateOf<SkipSegmentKind?>(null)
+    private var currentProviderLabel by mutableStateOf("")
 
     private var initialLoadJob: Job? = null
     private var loadJob: Job? = null
@@ -220,7 +230,18 @@ class TvPlayerActivity : ComponentActivity() {
     private var seekCommitJob: Job? = null
     private var bannerJob: Job? = null
     private var subtitleLoadJob: Job? = null
+    private var skipEnrichmentJob: Job? = null
     private var upNextJob: Job? = null
+
+    private val segmentSkipper = SegmentSkipper()
+    private var currentStream: StreamInfo? = null
+    private var currentStreamHeaders: Map<String, String> = emptyMap()
+    private var currentStreamUserAgent: String = ""
+    private var skipEnrichedForContentId: String = ""
+    private val animeFailedProviders = mutableListOf<String>()
+    private var animeRecoveryInFlight = false
+    private val animePrefs by lazy { AnimePlaybackPrefs.get(this) }
+    private val animeAudioSwitchTracker = AnimeAudioSwitchTracker()
 
     private var lastRecoveredAtMs = 0L
     private var recoveryAttempts = 0
@@ -329,12 +350,18 @@ class TvPlayerActivity : ComponentActivity() {
                     nextEpisode = nextEpisode,
                     episodeQueue = nextQueue,
                     upNextCountdown = upNextCountdown,
+                    activeSkipSegment = activeSkipSegment,
+                    animeAudioCode = currentRequest?.takeIf { it.ott == Ott.ANIME }?.let { AnimeCanonicalId.audioOf(it.contentId) },
+                    animeProviderLabel = currentProviderLabel,
                     onPlayerViewBound = { playerViewRef = it },
                     onTogglePlayPause = { togglePlayPause() },
                     onSeekDelta = { delta -> seekBy(delta, showFullOsd = true, commitImmediately = true) },
                     onScrubDelta = { delta -> seekBy(delta, showFullOsd = true, commitImmediately = false) },
                     onCommitScrub = { commitPendingSeek() },
                     onHideOsd = { osdVisible = false },
+                    onSkipSegment = { skipActiveSegment() },
+                    onDismissSkipSegment = { dismissActiveSkipSegment() },
+                    onSwitchAnimeAudio = { code -> switchAnimeAudio(code) },
                     onOpenTracks = {
                         showEpisodesDrawer = false
                         showTracksDrawer = true
@@ -718,6 +745,7 @@ class TvPlayerActivity : ComponentActivity() {
         initialLoadJob?.cancel()
         loadJob?.cancel()
         subtitleLoadJob?.cancel()
+        skipEnrichmentJob?.cancel()
         upNextJob?.cancel()
         seekCommitJob?.cancel()
         bannerJob?.cancel()
@@ -811,9 +839,25 @@ class TvPlayerActivity : ComponentActivity() {
                     }
                 }
                 // Direct cinema controls when OSD & drawers are hidden
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE -> {
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (bareVideo) {
+                        if (activeSkipSegment != null) {
+                            skipActiveSegment()
+                        } else {
+                            togglePlayPause()
+                        }
+                        consumed = true
+                    }
+                }
+                KeyEvent.KEYCODE_SPACE -> {
                     if (bareVideo) {
                         togglePlayPause()
+                        consumed = true
+                    }
+                }
+                KeyEvent.KEYCODE_BACK -> {
+                    if (bareVideo && activeSkipSegment != null) {
+                        dismissActiveSkipSegment()
                         consumed = true
                     }
                 }
@@ -927,6 +971,15 @@ class TvPlayerActivity : ComponentActivity() {
                                     } else if (activeSubLines.isNotEmpty()) {
                                         activeSubLines = emptyList()
                                     }
+                                    if (segmentSkipper.hasRanges() && dur > 0L && pendingSeekTargetMs == null) {
+                                        val prompt = segmentSkipper.activePrompt(rawPos, dur)
+                                        activeSkipSegment = prompt
+                                        if (prompt != null && player.isPlaying && segmentSkipper.shouldAutoSkip(prompt)) {
+                                            skipActiveSegment()
+                                        }
+                                    } else if (activeSkipSegment != null) {
+                                        activeSkipSegment = null
+                                    }
                                 }
                             }
                             if (ticks % 4 == 0) {
@@ -970,6 +1023,7 @@ class TvPlayerActivity : ComponentActivity() {
                 }
                 awaitingInitialSeek = false
                 pendingSeekMs = clamped
+                segmentSkipper.manualSeek(clamped)
                 player?.seekTo(clamped)
                 positionMs = clamped
                 recordKnownPosition(clamped)
@@ -1020,6 +1074,7 @@ class TvPlayerActivity : ComponentActivity() {
     private fun startPlayback(req: PlayRequest, isRecovery: Boolean = false) {
         loadJob?.cancel()
         subtitleLoadJob?.cancel()
+        skipEnrichmentJob?.cancel()
         cancelUpNext()
 
         currentRequest = req
@@ -1036,11 +1091,23 @@ class TvPlayerActivity : ComponentActivity() {
         initialSeekRetried = false
         initialSeekWaitTicks = 0
         endedReported = false
+        currentStream = null
         currentStreamReferer = ""
+        currentStreamHeaders = emptyMap()
+        currentStreamUserAgent = ""
+        currentProviderLabel = ""
+        activeSkipSegment = null
+        skipEnrichedForContentId = ""
+        segmentSkipper.reset()
         sessionAudioLangOverride = req.audioLangOverride
         sessionSubtitleLangOverride = req.subtitleLangOverride
         if (!isRecovery) {
             recoveryAttempts = 0
+            animeFailedProviders.clear()
+            animeRecoveryInFlight = false
+            if (req.ott == Ott.ANIME) {
+                animeAudioSwitchTracker.onContentStarted(req.contentId)
+            }
         }
         audioTracks = emptyList()
         videoQualityOptions = emptyList()
@@ -1087,58 +1154,16 @@ class TvPlayerActivity : ComponentActivity() {
             runCatching {
                 app.api.resolve(req.ott, req.contentId)
             }.onSuccess { stream ->
-                val cfg = app.prefs.currentApiConfig()
-                val referer = stream.referer.ifBlank { cfg.streamReferer }
-                currentStreamReferer = referer
-                val source = StreamingConfig.createMediaSource(
-                    streamUrl = stream.url,
-                    referer = referer,
-                    userAgent = cfg.userAgent,
-                    streamHttpClient = app.streamHttpClient,
-                    mediaCache = null, // Disabled on TV to avoid eMMC wear
-                    retryCount = app.streamingProfile.minLoadableRetryCount,
-                )
-                if (pendingSeekMs > 0L) {
-                    player.setMediaSource(source, pendingSeekMs)
-                } else {
-                    player.setMediaSource(source)
-                }
-                player.prepare()
-                player.playbackParameters = PlaybackParameters(playbackSpeed)
-                player.playWhenReady = true
-                isLoading = false
-                updateKeepScreenOn()
-
-                // Give initial HLS video + audio buffering a clean head start before fetching
-                // external WebVTT subtitle playlists/segments on the separate API HTTP client.
-                val capturedContentId = req.contentId
-                launch {
-                    delay(900L)
-                    if (currentRequest?.contentId != capturedContentId) return@launch
-                    subtitlesLoading = true
-                    val tracks = subtitleFetcher.fetchTracksFromMaster(stream.url, referer, cfg.userAgent)
-                    if (currentRequest?.contentId != capturedContentId) return@launch
-                    externalSubTracks = tracks
-                    subtitlesLoading = false
-                    val prefs = app.prefs.currentTrackPrefs()
-                    val subOverride = sessionSubtitleLangOverride.trim()
-                    val subsOff = when {
-                        subOverride.equals("off", ignoreCase = true) -> true
-                        subOverride.isNotEmpty() -> false
-                        else -> prefs.subtitlesOff
-                    }
-                    if (!subsOff && tracks.isNotEmpty()) {
-                        val preferred = subOverride.takeIf { it.isNotEmpty() } ?: prefs.preferredSubtitle
-                        val match = tracks.firstOrNull { t ->
-                            preferred != null && TrackLogic.matchesLanguage(t.lang, t.label, preferred)
-                        } ?: tracks.firstOrNull { it.isDefault } ?: tracks.first()
-                        selectSubtitleTrack(match, persist = false)
-                    }
-                    publishCastStatus()
+                if (currentRequest?.contentId == req.contentId) {
+                    applyResolvedStream(req, stream)
                 }
             }.onFailure { err ->
+                if (currentRequest?.contentId != req.contentId) return@onFailure
+                if (req.ott == Ott.ANIME) {
+                    animeAudioSwitchTracker.onPlaybackFailed(req.contentId)
+                }
                 isLoading = false
-                if (err is NetMirrorException.NoToken) {
+                if (err is NetMirrorException.NoToken && req.ott.requiresToken) {
                     isOtpError = true
                     tokenAtOtpError = app.prefs.currentToken()
                     errorMessage = "Playback token missing or expired. Sign in below or on your paired device."
@@ -1150,6 +1175,216 @@ class TvPlayerActivity : ComponentActivity() {
                 publishCastStatus()
             }
         }
+    }
+
+    private fun applyResolvedStream(req: PlayRequest, stream: StreamInfo) {
+        val player = exoPlayer ?: return
+        val cfg = app.prefs.currentApiConfig()
+        val userAgent = if (req.ott == Ott.ANIME) AnimeConfig.BROWSER_USER_AGENT else cfg.userAgent
+        val referer = stream.referer.ifBlank { if (req.ott == Ott.ANIME) "" else cfg.streamReferer }
+        currentStream = stream
+        currentStreamReferer = referer
+        currentStreamHeaders = stream.headers
+        currentStreamUserAgent = userAgent
+        currentProviderLabel = stream.provider
+        if (stream.provider.isNotBlank() && stream.provider !in animeFailedProviders) {
+            // Track already-failed providers reported by the resolver too
+            stream.failedProviders.forEach { fp ->
+                if (fp.isNotBlank() && fp !in animeFailedProviders) animeFailedProviders.add(fp)
+            }
+        }
+
+        val prefs = app.prefs.currentTrackPrefs()
+        segmentSkipper.load(
+            episodeKey = req.contentId,
+            ranges = stream.skipRanges,
+            introMode = prefs.introSkipMode,
+            outroMode = prefs.outroSkipMode,
+        )
+        activeSkipSegment = null
+        skipEnrichedForContentId = ""
+
+        val source = StreamingConfig.createMediaSource(
+            streamUrl = stream.url,
+            referer = referer,
+            userAgent = userAgent,
+            streamHttpClient = app.streamHttpClient,
+            mediaCache = null, // Disabled on TV to avoid eMMC wear
+            retryCount = app.streamingProfile.minLoadableRetryCount,
+            headers = stream.headers,
+            mimeType = stream.mimeType,
+        )
+        if (pendingSeekMs > 0L) {
+            player.setMediaSource(source, pendingSeekMs)
+        } else {
+            player.setMediaSource(source)
+        }
+        player.prepare()
+        player.playbackParameters = PlaybackParameters(playbackSpeed)
+        player.playWhenReady = true
+        isLoading = false
+        updateKeepScreenOn()
+
+        // Give initial video + audio buffering a clean head start before fetching external subtitle
+        // tracks or HLS subtitle playlists on the separate API HTTP client.
+        val capturedContentId = req.contentId
+        val capturedUrl = stream.url
+        val capturedMime = stream.mimeType
+        val directSubs = stream.subtitles
+        lifecycleScope.launch {
+            delay(if (directSubs.isNotEmpty() && !StreamingConfig.isHlsStream(capturedUrl, capturedMime)) 250L else 900L)
+            if (currentRequest?.contentId != capturedContentId || currentStream?.url != capturedUrl) return@launch
+            subtitlesLoading = true
+            val hlsTracks = if (StreamingConfig.isHlsStream(capturedUrl, capturedMime)) {
+                subtitleFetcher.fetchTracksFromMaster(capturedUrl, referer, userAgent, stream.headers)
+            } else {
+                emptyList()
+            }
+            if (currentRequest?.contentId != capturedContentId || currentStream?.url != capturedUrl) return@launch
+            val tracks = ExternalSubtitleTrack.mergeUnique(directSubs, hlsTracks)
+            externalSubTracks = tracks
+            subtitlesLoading = false
+            val currentPrefs = app.prefs.currentTrackPrefs()
+            val subOverride = sessionSubtitleLangOverride.trim()
+            val subsOff = when {
+                subOverride.equals("off", ignoreCase = true) -> true
+                subOverride.isNotEmpty() -> false
+                else -> currentPrefs.subtitlesOff
+            }
+            if (!subsOff && tracks.isNotEmpty()) {
+                val preferred = subOverride.takeIf { it.isNotEmpty() } ?: currentPrefs.preferredSubtitle
+                val match = tracks.firstOrNull { t ->
+                    preferred != null && TrackLogic.matchesLanguage(t.lang, t.label, preferred)
+                } ?: tracks.firstOrNull { it.isDefault } ?: tracks.first()
+                selectSubtitleTrack(match, persist = false)
+            }
+            publishCastStatus()
+        }
+    }
+
+    private fun maybeEnrichSkipTimes(durMs: Long) {
+        val req = currentRequest ?: return
+        val stream = currentStream ?: return
+        if (req.ott != Ott.ANIME || durMs <= 0L) return
+        if (skipEnrichedForContentId == req.contentId) return
+        skipEnrichedForContentId = req.contentId
+        val capturedContentId = req.contentId
+        skipEnrichmentJob?.cancel()
+        skipEnrichmentJob = lifecycleScope.launch {
+            val enriched = runCatching {
+                app.api.skipTimes(req.ott, capturedContentId, stream, durMs)
+            }.getOrNull() ?: return@launch
+            if (currentRequest?.contentId != capturedContentId) return@launch
+            val prefs = app.prefs.currentTrackPrefs()
+            segmentSkipper.update(enriched, prefs.introSkipMode, prefs.outroSkipMode)
+        }
+    }
+
+    private fun skipActiveSegment() {
+        val player = exoPlayer ?: return
+        val kind = activeSkipSegment
+        val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMs
+        val current = player.currentPosition.coerceAtLeast(0L)
+        val target = segmentSkipper.skip(current, dur) ?: return
+        awaitingInitialSeek = false
+        pendingSeekMs = target
+        player.seekTo(target)
+        positionMs = target
+        recordKnownPosition(target)
+        activeSkipSegment = null
+        if (kind != null) {
+            showPlayerBanner(if (kind == SkipSegmentKind.INTRO) "Skipped Intro" else "Skipped Outro")
+        }
+        publishCastStatus()
+    }
+
+    private fun dismissActiveSkipSegment() {
+        val kind = activeSkipSegment ?: return
+        segmentSkipper.dismiss(kind)
+        activeSkipSegment = null
+    }
+
+    private fun switchAnimeAudio(targetAudio: String) {
+        val req = currentRequest ?: return
+        if (req.ott != Ott.ANIME) return
+        val normalizedTarget = AnimeCanonicalId.normalizeAudio(targetAudio)
+        val currentAudio = AnimeCanonicalId.audioOf(req.contentId)
+        if (currentAudio == normalizedTarget && errorMessage == null) {
+            showTracksDrawer = false
+            return
+        }
+        val nextContentId = AnimeCanonicalId.withAudio(req.contentId, normalizedTarget)
+        val nextSeasonId = if (req.seasonId.isNotBlank()) {
+            AnimeCanonicalId.withAudio(req.seasonId, normalizedTarget)
+        } else {
+            ""
+        }
+        val remappedQueue = AnimeEpisodeUxLogic.remapEpisodesToAudio(nextQueue, normalizedTarget)
+        showTracksDrawer = false
+        val resumePos = bestKnownPositionMs()
+        saveProgressNow()
+        animeAudioSwitchTracker.onUserRequestedAudioSwitch(nextContentId, normalizedTarget)
+        showPlayerBanner("Switching to ${AnimeEpisodeUxLogic.audioLabel(normalizedTarget)}…")
+        startPlayback(
+            req.copy(
+                contentId = nextContentId,
+                seasonId = nextSeasonId,
+                startPositionMs = resumePos,
+                queue = remappedQueue,
+            ),
+        )
+    }
+
+    private fun tryRecoverAnimeStream(req: PlayRequest): Boolean {
+        val failedProvider = currentStream?.provider?.trim().orEmpty()
+        if (failedProvider.isNotEmpty() && failedProvider !in animeFailedProviders) {
+            animeFailedProviders.add(failedProvider)
+        }
+        if (animeRecoveryInFlight || animeFailedProviders.size >= 5) return false
+        animeRecoveryInFlight = true
+        val resumeAt = bestKnownPositionMs()
+        loadJob?.cancel()
+        subtitleLoadJob?.cancel()
+        skipEnrichmentJob?.cancel()
+        isLoading = true
+        isBuffering = false
+        errorMessage = null
+        isOtpError = false
+        hasPreparedCurrentStream = false
+        pendingSeekMs = resumeAt
+        awaitingInitialSeek = resumeAt > 5_000L
+        initialSeekRetried = false
+        initialSeekWaitTicks = 0
+        activeSkipSegment = null
+        exoPlayer?.stop()
+        exoPlayer?.clearMediaItems()
+        showPlayerBanner("Switching anime source…")
+        updateKeepScreenOn()
+        publishCastStatus()
+
+        val excluded = animeFailedProviders.toList()
+        loadJob = lifecycleScope.launch {
+            runCatching {
+                app.api.recoverStream(Ott.ANIME, req.contentId, excluded)
+            }.onSuccess { fallbackStream ->
+                animeRecoveryInFlight = false
+                if (currentRequest?.contentId == req.contentId) {
+                    applyResolvedStream(req.copy(startPositionMs = resumeAt), fallbackStream)
+                }
+            }.onFailure { err ->
+                animeRecoveryInFlight = false
+                if (currentRequest?.contentId == req.contentId) {
+                    animeAudioSwitchTracker.onPlaybackFailed(req.contentId)
+                    isLoading = false
+                    isOtpError = false
+                    errorMessage = err.message ?: "No working anime sources available for this episode."
+                    osdVisible = true
+                    updateKeepScreenOn()
+                    publishCastStatus()
+                }
+            }
+        }
+        return true
     }
 
     private suspend fun resolveNextEpisodeFor(req: PlayRequest) {
@@ -1194,8 +1429,14 @@ class TvPlayerActivity : ComponentActivity() {
                     if (state == Player.STATE_READY) {
                         isLoading = false
                         recoveryAttempts = 0
+                        currentRequest?.takeIf { it.ott == Ott.ANIME }?.let {
+                            animeAudioSwitchTracker.onPlaybackReady(it.contentId, animePrefs)
+                        }
                         val d = player.duration
-                        if (d > 0L && d != C.TIME_UNSET) durationMs = d
+                        if (d > 0L && d != C.TIME_UNSET) {
+                            durationMs = d
+                            maybeEnrichSkipTimes(d)
+                        }
                         val currentPos = player.currentPosition.coerceAtLeast(0L)
                         if (awaitingInitialSeek && pendingSeekMs > 5_000L && currentPos < 2_000L && (durationMs <= 0L || durationMs > 5_000L)) {
                             if (!initialSeekRetried) {
@@ -1243,14 +1484,27 @@ class TvPlayerActivity : ComponentActivity() {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    val req = currentRequest
+                    if (req != null && req.ott == Ott.ANIME) {
+                        if (tryRecoverAnimeStream(req)) return
+                        animeAudioSwitchTracker.onPlaybackFailed(req.contentId)
+                        isLoading = false
+                        isBuffering = false
+                        isOtpError = false
+                        errorMessage = error.message ?: "Anime playback error (${error.errorCodeName})"
+                        osdVisible = true
+                        updateKeepScreenOn()
+                        publishCastStatus()
+                        return
+                    }
                     val isHttpExpired = isTokenExpiredError(error)
                     val now = System.currentTimeMillis()
                     if (isHttpExpired && recoveryAttempts < 2 && (now - lastRecoveredAtMs) > 6_000L) {
                         recoveryAttempts++
                         lastRecoveredAtMs = now
                         val resumeAt = bestKnownPositionMs()
-                        currentRequest?.let { req ->
-                            startPlayback(req.copy(startPositionMs = resumeAt), isRecovery = true)
+                        req?.let { r ->
+                            startPlayback(r.copy(startPositionMs = resumeAt), isRecovery = true)
                         }
                         return
                     }
@@ -1440,14 +1694,16 @@ class TvPlayerActivity : ComponentActivity() {
             app.prefs.updateTrackPrefs { it.copy(subtitleLang = TrackLogic.normalizeLangCode(track.lang)) }
         }
         val cfg = app.prefs.currentApiConfig()
-        val referer = currentStreamReferer.ifBlank { cfg.streamReferer }
+        val referer = currentStreamReferer.ifBlank { if (currentRequest?.ott == Ott.ANIME) "" else cfg.streamReferer }
+        val userAgent = currentStreamUserAgent.ifBlank { cfg.userAgent }
+        val headers = currentStreamHeaders
         val capturedTrackId = track.id
         val capturedContentId = currentRequest?.contentId
         subtitleLoadJob = lifecycleScope.launch {
             val cues = subtitleFetcher.fetchCues(
                 track = track,
                 referer = referer,
-                userAgent = cfg.userAgent,
+                userAgent = userAgent,
                 batchSize = 2,
                 batchDelayMs = 40L,
                 onPartialCues = { partial ->
@@ -1457,6 +1713,7 @@ class TvPlayerActivity : ComponentActivity() {
                         }
                     }
                 },
+                headers = headers,
             )
             if (activeSubTrackId == capturedTrackId && currentRequest?.contentId == capturedContentId) {
                 activeSubCues = cues
@@ -1526,6 +1783,7 @@ class TvPlayerActivity : ComponentActivity() {
         pendingSeekTargetMs = null
         awaitingInitialSeek = false
         pendingSeekMs = target
+        segmentSkipper.manualSeek(target)
         exoPlayer?.seekTo(target)
         positionMs = target
         recordKnownPosition(target)
@@ -1909,12 +2167,18 @@ private fun TvPlayerScreen(
     nextEpisode: NextEpisodeRef?,
     episodeQueue: List<EpisodeItem>,
     upNextCountdown: Int,
+    activeSkipSegment: SkipSegmentKind?,
+    animeAudioCode: String?,
+    animeProviderLabel: String,
     onPlayerViewBound: (PlayerView) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekDelta: (Long) -> Unit,
     onScrubDelta: (Long) -> Unit,
     onCommitScrub: () -> Unit,
     onHideOsd: () -> Unit,
+    onSkipSegment: () -> Unit,
+    onDismissSkipSegment: () -> Unit,
+    onSwitchAnimeAudio: (String) -> Unit,
     onOpenTracks: () -> Unit,
     onCloseTracks: () -> Unit,
     onOpenEpisodes: () -> Unit,
@@ -1941,7 +2205,8 @@ private fun TvPlayerScreen(
             showTracksDrawer ||
                 showEpisodesDrawer ||
                 upNextCountdown >= 0 ||
-                (osdVisible && errorMessage == null)
+                (osdVisible && errorMessage == null) ||
+                (activeSkipSegment != null && errorMessage == null)
             ),
     ) {
         when {
@@ -1949,6 +2214,7 @@ private fun TvPlayerScreen(
             showEpisodesDrawer -> onCloseEpisodes()
             upNextCountdown >= 0 -> onCancelUpNext()
             osdVisible && errorMessage == null -> onHideOsd()
+            activeSkipSegment != null && errorMessage == null -> onDismissSkipSegment()
         }
     }
 
@@ -2128,7 +2394,12 @@ private fun TvPlayerScreen(
         // Error Overlay
         if (errorMessage != null) {
             val primaryErrorFocus = remember { FocusRequester() }
-            LaunchedEffect(errorMessage, isOtpError, showOtpDialog) {
+            val altAnimeAudio = if (!isOtpError && request?.ott == Ott.ANIME && animeAudioCode != null) {
+                AnimeEpisodeUxLogic.alternateAudio(animeAudioCode)
+            } else {
+                null
+            }
+            LaunchedEffect(errorMessage, isOtpError, showOtpDialog, animeAudioCode) {
                 if (!showOtpDialog) {
                     runCatching { primaryErrorFocus.requestFocus() }
                 }
@@ -2136,7 +2407,7 @@ private fun TvPlayerScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .width(560.dp)
+                    .width(580.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite }
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xEE141419))
@@ -2150,18 +2421,36 @@ private fun TvPlayerScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.semantics { heading() },
                 )
+                if (!isOtpError && request?.ott == Ott.ANIME && animeAudioCode != null) {
+                    Text(
+                        text = "Edition · ${AnimeEpisodeUxLogic.audioLabel(animeAudioCode)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TvColors.Accent,
+                    )
+                }
                 Text(
                     text = errorMessage,
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     if (isOtpError) {
                         TvActionButton(
                             label = "Sign In / OTP",
                             icon = Icons.Rounded.Key,
                             primary = true,
                             onClick = onOpenOtp,
+                            modifier = Modifier.focusRequester(primaryErrorFocus),
+                        )
+                        TvActionButton(label = "Retry", onClick = onRetry)
+                    } else if (altAnimeAudio != null) {
+                        TvActionButton(
+                            label = AnimeEpisodeUxLogic.switchToAudioActionLabel(altAnimeAudio),
+                            primary = true,
+                            onClick = { onSwitchAnimeAudio(altAnimeAudio) },
                             modifier = Modifier.focusRequester(primaryErrorFocus),
                         )
                         TvActionButton(label = "Retry", onClick = onRetry)
@@ -2174,6 +2463,63 @@ private fun TvPlayerScreen(
                         )
                     }
                     TvActionButton(label = "Exit Player", onClick = onExit)
+                }
+            }
+        }
+
+        // Skip Intro / Skip Outro floating 10-foot cinema pill
+        if (activeSkipSegment != null && !showTracksDrawer && !showEpisodesDrawer && errorMessage == null && upNextCountdown < 0) {
+            val skipBottomPad = when {
+                osdVisible -> 148.dp
+                quickSeekBarVisible -> 84.dp
+                else -> 40.dp
+            }
+            if (osdVisible) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = TvDimens.OverscanHorizontal, bottom = skipBottomPad),
+                ) {
+                    TvActionButton(
+                        label = activeSkipSegment.label,
+                        icon = Icons.Rounded.SkipNext,
+                        primary = true,
+                        onClick = onSkipSegment,
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = TvDimens.OverscanHorizontal, bottom = skipBottomPad)
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xE8141419))
+                        .border(1.5.dp, TvColors.FocusRing, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 18.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = null,
+                        tint = TvColors.Accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = activeSkipSegment.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TvColors.TextPrimary,
+                    )
+                    Text(
+                        text = "OK",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = TvColors.ActionPrimaryFg,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(TvColors.ActionPrimaryBg)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
                 }
             }
         }
@@ -2257,6 +2603,15 @@ private fun TvPlayerScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (animeAudioCode != null) {
+                        PlayerMetaBadge(
+                            label = if (animeAudioCode == "dub") "DUB" else "SUB",
+                            accent = true,
+                        )
+                    }
+                    if (animeProviderLabel.isNotBlank()) {
+                        PlayerMetaBadge(label = animeProviderLabel)
+                    }
                     if (liveVideoHeight > 0) {
                         PlayerMetaBadge(
                             label = if (autoVideoQuality) "Auto · ${TrackLogic.formatQualityLabel(liveVideoHeight)}"
@@ -2486,6 +2841,31 @@ private fun TvPlayerScreen(
                         }
                     }
 
+                    if (request?.ott == Ott.ANIME && animeAudioCode != null) {
+                        item(key = "anime_audio_hdr") {
+                            Text(
+                                text = "Anime Edition",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.semantics { heading() },
+                            )
+                        }
+                        item(key = "anime_audio_row") {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf("sub" to "Subtitled", "dub" to "English dub").forEachIndexed { idx, (code, lbl) ->
+                                    TvFilterChip(
+                                        label = lbl,
+                                        selected = animeAudioCode == code,
+                                        onClick = { onSwitchAnimeAudio(code) },
+                                        modifier = if (idx == 0) Modifier.focusRequester(drawerFirstOptionFocus) else Modifier,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     item(key = "quality_hdr") {
                         val liveHint = if (liveVideoHeight > 0) " (${TrackLogic.formatQualityLabel(liveVideoHeight)})" else ""
                         Text(
@@ -2504,7 +2884,11 @@ private fun TvPlayerScreen(
                                     label = "Auto",
                                     selected = autoVideoQuality,
                                     onClick = { onSelectVideoQualityOption(null) },
-                                    modifier = Modifier.focusRequester(drawerFirstOptionFocus),
+                                    modifier = if (request?.ott != Ott.ANIME || animeAudioCode == null) {
+                                        Modifier.focusRequester(drawerFirstOptionFocus)
+                                    } else {
+                                        Modifier
+                                    },
                                 )
                                 videoQualityOptions.forEach { opt ->
                                     val lbl = if (opt.subtitle.isNotBlank()) "${opt.label} · ${opt.subtitle}" else opt.label
@@ -2520,7 +2904,11 @@ private fun TvPlayerScreen(
                                         label = lbl,
                                         selected = maxHeight == h,
                                         onClick = { onSelectQuality(h) },
-                                        modifier = if (idx == 0) Modifier.focusRequester(drawerFirstOptionFocus) else Modifier,
+                                        modifier = if (idx == 0 && (request?.ott != Ott.ANIME || animeAudioCode == null)) {
+                                            Modifier.focusRequester(drawerFirstOptionFocus)
+                                        } else {
+                                            Modifier
+                                        },
                                     )
                                 }
                             }

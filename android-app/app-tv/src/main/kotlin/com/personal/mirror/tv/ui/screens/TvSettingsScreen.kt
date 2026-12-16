@@ -56,6 +56,7 @@ import com.personal.mirror.data.api.ApiConfig
 import com.personal.mirror.data.local.AppPrefs
 import com.personal.mirror.data.update.UpdateInfo
 import com.personal.mirror.data.update.UpdateState
+import com.personal.mirror.player.SkipMode
 import com.personal.mirror.player.StreamingProfile
 import com.personal.mirror.player.SubtitleSize
 import com.personal.mirror.player.SubtitleStyle
@@ -302,6 +303,29 @@ fun TvSettingsScreen(
                             label = st.label,
                             selected = trackPrefs.subtitleStyle == st,
                             onClick = { prefs.updateTrackPrefs { it.copy(subtitleStyle = st) } },
+                            modifier = if (idx == 0) leftToRail else Modifier,
+                        )
+                    }
+                }
+            }
+        }
+        item(key = "row_skip_intro") {
+            SettingsCardRow(
+                position = SettingsCardPosition.MIDDLE,
+                title = "Intro & Outro Skip",
+                detail = "Show skip pill or auto-skip intros and outros when detected",
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SkipMode.entries.forEachIndexed { idx, mode ->
+                        val active = trackPrefs.introSkipMode == mode
+                        TvFilterChip(
+                            label = mode.label,
+                            selected = active,
+                            onClick = {
+                                prefs.updateTrackPrefs {
+                                    it.copy(introSkipMode = mode, outroSkipMode = mode)
+                                }
+                            },
                             modifier = if (idx == 0) leftToRail else Modifier,
                         )
                     }

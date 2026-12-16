@@ -408,9 +408,9 @@ fun TvHomeScreen(
                     ) { itemIdx, item ->
                         TvPosterCard(
                             imageUrl = item.poster,
-                            title = "",
+                            title = item.title,
                             contentDescription = accessiblePosterLabel(
-                                title = "",
+                                title = item.title,
                                 rowTitle = row.title,
                                 index = itemIdx,
                                 total = row.items.size,
@@ -494,7 +494,8 @@ private fun HomeTopOverlayBar(
         }
 
         // Only surface a single understated sign-in chip when streaming isn't unlocked yet
-        if (!hasToken) {
+        // and the active catalog requires a NetMirror token (Anime is 100% keyless).
+        if (com.personal.mirror.tv.shouldShowTvSignInChip(hasToken, selectedOtt)) {
             TvFocusableSurface(
                 onClick = onOpenAuth,
                 modifier = Modifier
@@ -620,19 +621,6 @@ private fun TvCinemaHeroBackdropAndSpotlight(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(TvColors.ottDot(slide.ott)),
-                )
-                Text(
-                    text = slide.ott.displayName.uppercase(),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        color = TvColors.TextPrimary,
-                    ),
-                )
                 Text(
                     text = "FEATURED",
                     style = MaterialTheme.typography.labelSmall.copy(
@@ -666,12 +654,19 @@ private fun TvCinemaHeroBackdropAndSpotlight(
                             .size(480, 140)
                             .build()
                     },
-                    contentDescription = "Featured on ${slide.ott.displayName}",
+                    contentDescription = slide.title.ifBlank { "Featured on ${slide.ott.displayName}" },
                     contentScale = ContentScale.Fit,
                     alignment = Alignment.CenterStart,
                     modifier = Modifier
                         .height(62.dp)
                         .fillMaxWidth(0.78f),
+                )
+            } else if (slide.title.isNotBlank()) {
+                Text(
+                    text = slide.title,
+                    style = MaterialTheme.typography.headlineLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 

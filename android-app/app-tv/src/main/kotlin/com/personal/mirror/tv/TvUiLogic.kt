@@ -1,6 +1,10 @@
 package com.personal.mirror.tv
 
+import com.personal.mirror.data.anime.AnimeCanonicalId
+import com.personal.mirror.data.anime.AnimeEpisodeUxLogic
 import com.personal.mirror.data.api.EpisodeItem
+import com.personal.mirror.data.api.Ott
+import com.personal.mirror.data.api.SeasonInfo
 
 /**
  * Only auto-dismiss the OTP dialog when a *new* non-blank token arrives after the dialog opened,
@@ -37,10 +41,13 @@ internal fun resolveQueueForSeriesCta(
     selectedSeasonId: String?,
     ctaSeasonId: String,
     loadedEpisodes: List<EpisodeItem>,
+    ctaContentId: String = "",
 ): List<EpisodeItem> {
     if (loadedEpisodes.isEmpty()) return emptyList()
     if (ctaSeasonId.isBlank() || selectedSeasonId.isNullOrBlank()) return emptyList()
-    return if (selectedSeasonId == ctaSeasonId) loadedEpisodes else emptyList()
+    if (selectedSeasonId != ctaSeasonId) return emptyList()
+    if (ctaContentId.isNotBlank() && loadedEpisodes.none { it.id == ctaContentId }) return emptyList()
+    return loadedEpisodes
 }
 
 internal fun formatPairedAgo(pairedAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
@@ -120,3 +127,75 @@ internal fun isWithinDoubleBackWindow(
     nowMs: Long,
     windowMs: Long = 2_500L,
 ): Boolean = lastBackAtMs > 0L && (nowMs - lastBackAtMs) in 0L..windowMs
+
+/**
+ * Only show the "Sign in to stream" chip when the active catalog requires a NetMirror token.
+ * Anime is 100% keyless and never needs OTP sign-in.
+ */
+internal fun shouldShowTvSignInChip(hasToken: Boolean, selectedOtt: Ott): Boolean =
+    !hasToken && selectedOtt.requiresToken
+
+/**
+ * Bypasses the NetMirror OTP token gate for keyless catalogs (such as Anime).
+ */
+internal fun shouldBypassTvTokenGate(ott: Ott, explicitBypass: Boolean): Boolean =
+    explicitBypass || !ott.requiresToken
+
+/**
+ * Attaches NetMirror's stream Referer only to NetMirror/imgcdn hosts so external anime CDNs
+ * (AniList, Kitsu, TVDB, MAL) never reject poster/still requests due to foreign referers.
+ */
+internal fun shouldAttachNetMirrorImageReferer(imageHost: String?, apiBaseUrl: String): Boolean {
+    val host = imageHost?.lowercase()?.trim().orEmpty()
+    if (host.isEmpty()) return false
+    if (host.contains("imgcdn") || host.contains("netmirror") || host.contains("net52") || host.contains("net22")) {
+        return true
+    }
+    val apiHost = runCatching {
+        java.net.URI(apiBaseUrl).host?.lowercase().orEmpty()
+    }.getOrDefault("")
+    return apiHost.isNotEmpty() && (host == apiHost || host.endsWith(".$apiHost"))
+}
+
+/**
+ * Matches a preferred season or edition ID (e.g. "1:dub") against [seasons] and returns both
+ * the matched [SeasonInfo] and the active season/edition ID to fetch.
+ */
+internal fun resolveInitialSeasonAndEdition(
+    seasons: List<SeasonInfo>,
+    preferredSeasonId: String?,
+    defaultAudio: String = AnimeCanonicalId.AUDIO_SUB,
+): Pair<SeasonInfo, String>? {
+    if (seasons.isEmpty()) return null
+    val pref = preferredSeasonId?.trim().orEmpty()
+    if (pref.isNotEmpty()) {
+        val exact = seasons.firstOrNull { season ->
+            season.id == pref || season.editions.any { it.id == pref }
+        }
+        if (exact != null) {
+            val activeId = exact.editions.firstOrNull { it.id == pref }?.id ?: exact.id
+            return exact to activeId
+        }
+    }
+    val first = seasons.first()
+    val firstId = if (first.editions.isNotEmpty() || AnimeCanonicalId.audioOf(first.id) != null) {
+        AnimeEpisodeUxLogic.resolveSeasonIdForAudio(first, defaultAudio)
+    } else {
+        first.id
+    }
+    return first to firstId
+}
+
+/**
+ * When switching between anime franchise releases/seasons, preserves the user's currently chosen
+ * sub/dub audio edition if the newly selected season offers it, falling back to [defaultAudio].
+ */
+internal fun resolveEditionForSeason(
+    season: SeasonInfo,
+    currentSeasonId: String,
+    defaultAudio: String = AnimeCanonicalId.AUDIO_SUB,
+): String {
+    if (season.editions.isEmpty() && AnimeCanonicalId.audioOf(season.id) == null) return season.id
+    val currentAudio = AnimeCanonicalId.audioOf(currentSeasonId) ?: defaultAudio
+    return AnimeEpisodeUxLogic.resolveSeasonIdForAudio(season, currentAudio)
+}

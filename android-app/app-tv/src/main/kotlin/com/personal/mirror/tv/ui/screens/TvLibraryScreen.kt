@@ -187,7 +187,6 @@ fun TvLibraryScreen(
                     TvFilterChip(
                         label = ott.displayName,
                         selected = effectiveOtt == ott,
-                        dotColor = TvColors.ottDot(ott),
                         onClick = { onFilterOttChange(if (effectiveOtt == ott) null else ott) },
                     )
                 }

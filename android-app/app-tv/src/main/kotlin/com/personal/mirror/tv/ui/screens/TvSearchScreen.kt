@@ -281,7 +281,7 @@ fun TvSearchScreen(
                                 text = when {
                                     isEditingText -> "Type a movie or show… (Back to close)"
                                     searchBarFocused -> "Press ▼ for QWERTY keyboard, or OK to type…"
-                                    else -> "Search movies and shows across Netflix, Prime & Hotstar…"
+                                    else -> "Search movies, shows & anime across all catalogs…"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TvColors.TextTertiary,
@@ -609,7 +609,6 @@ fun TvSearchScreen(
                             TvFilterChip(
                                 label = "${ott.displayName} ($count)",
                                 selected = filterOtt == ott,
-                                dotColor = TvColors.ottDot(ott),
                                 onClick = { filterOtt = if (filterOtt == ott) null else ott },
                             )
                         }
@@ -728,7 +727,7 @@ fun TvSearchScreen(
                 Column {
                     Spacer(Modifier.height(6.dp))
                     TvStateMessage(
-                        title = "Search across Netflix, Prime & Hotstar",
+                        title = "Search across Netflix, Prime, Hotstar & Anime",
                         subtitle = "Use the QWERTY keyboard above, or search on your phone in Mirror Mobile and tap \"Play on TV\".",
                     )
                 }

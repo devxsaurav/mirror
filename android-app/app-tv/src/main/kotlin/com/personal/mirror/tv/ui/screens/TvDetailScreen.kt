@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,16 +55,23 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
+import com.personal.mirror.data.anime.AnimeCanonicalId
+import com.personal.mirror.data.anime.AnimeEpisodeUxLogic
+import com.personal.mirror.data.anime.AnimePlaybackPrefs
+import com.personal.mirror.data.anime.EpisodeJumpValidation
 import com.personal.mirror.data.api.EpisodeItem
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
@@ -76,14 +84,18 @@ import com.personal.mirror.data.local.resolveSeriesPrimaryCta
 import com.personal.mirror.player.PlayRequest
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.tv.accessiblePosterLabel
+import com.personal.mirror.tv.resolveEditionForSeason
+import com.personal.mirror.tv.resolveInitialSeasonAndEdition
 import com.personal.mirror.tv.resolveQueueForSeriesCta
 import com.personal.mirror.tv.ui.components.TvActionButton
+import com.personal.mirror.tv.ui.components.TvEpisodeJumpDialog
 import com.personal.mirror.tv.ui.components.TvFilterChip
 import com.personal.mirror.tv.ui.components.TvFocusableSurface
 import com.personal.mirror.tv.ui.components.TvPosterCard
 import com.personal.mirror.tv.ui.components.TvStateMessage
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
+import com.personal.mirror.tv.ui.theme.TvTabularStyle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -105,27 +117,74 @@ fun TvDetailScreen(
     onOpenRelated: (Ott, String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val animePrefs = remember(context) { AnimePlaybackPrefs.get(context) }
+    val defaultAnimeAudio by animePrefs.defaultAudio.collectAsState()
+
     var detail by remember(ott, titleId) { mutableStateOf(initialDetail) }
     var loading by remember(ott, titleId) { mutableStateOf(initialDetail == null) }
     var error by remember(ott, titleId) { mutableStateOf<String?>(null) }
     var retryNonce by remember(ott, titleId) { mutableIntStateOf(0) }
 
     var selectedSeason by remember(ott, titleId) { mutableStateOf<SeasonInfo?>(null) }
+    var selectedSeasonId by remember(ott, titleId) { mutableStateOf("") }
     var episodes by remember(ott, titleId) { mutableStateOf<List<EpisodeItem>>(emptyList()) }
+    var firstLoadedPage by remember(ott, titleId) { mutableIntStateOf(1) }
+    var firstEpisodeOfSeason by remember(ott, titleId) { mutableStateOf<EpisodeItem?>(null) }
     var nextPage by remember(ott, titleId) { mutableStateOf<Int?>(null) }
     var loadingEpisodes by remember(ott, titleId) { mutableStateOf(false) }
+    var loadingEarlierEpisodes by remember(ott, titleId) { mutableStateOf(false) }
     var seasonError by remember(ott, titleId) { mutableStateOf<String?>(null) }
     var epProgressMap by remember(ott, titleId) { mutableStateOf<Map<String, EpisodeProgressEntry>>(emptyMap()) }
     var seasonLoadJob by remember(ott, titleId) { mutableStateOf<Job?>(null) }
     var pendingFocusEpisodeId by remember(ott, titleId) { mutableStateOf<String?>(null) }
+    var highlightedEpisodeId by remember(ott, titleId) { mutableStateOf<String?>(null) }
+    var showJumpDialog by remember(ott, titleId) { mutableStateOf(false) }
+    var jumpingToEpisode by remember(ott, titleId) { mutableStateOf(false) }
+    var jumpError by remember(ott, titleId) { mutableStateOf<String?>(null) }
+    var restoreJumpButtonFocus by remember(ott, titleId) { mutableStateOf(false) }
     val newEpisodeFocus = remember(ott, titleId) { FocusRequester() }
+    val jumpButtonFocus = remember(ott, titleId) { FocusRequester() }
 
-    fun loadSeason(d: TitleDetail, season: SeasonInfo) {
+    fun loadSeason(
+        d: TitleDetail,
+        season: SeasonInfo,
+        targetSeasonId: String = if (d.ott == Ott.ANIME) {
+            AnimeEpisodeUxLogic.resolveSeasonIdForSelection(
+                season = season,
+                currentSeasonId = selectedSeasonId,
+                defaultAudio = defaultAnimeAudio,
+                historyEntry = historyEntry,
+                episodeProgress = epProgressMap,
+            )
+        } else {
+            resolveEditionForSeason(season, selectedSeasonId, defaultAnimeAudio)
+        },
+    ) {
         seasonLoadJob?.cancel()
         selectedSeason = season
+        selectedSeasonId = targetSeasonId
+        firstLoadedPage = 1
+        firstEpisodeOfSeason = null
+        highlightedEpisodeId = null
+        jumpError = null
         seasonError = null
-        if (season.id == d.selectedSeasonId && d.episodes != null) {
+        if (targetSeasonId == d.selectedSeasonId && d.episodes != null) {
             episodes = d.episodes!!.items
+            firstEpisodeOfSeason = d.episodes!!.items.firstOrNull()
+            nextPage = d.episodes!!.nextPage
+            loadingEpisodes = false
+            return
+        }
+        if (
+            d.ott == Ott.ANIME &&
+            d.episodes != null &&
+            AnimeEpisodeUxLogic.seasonMatchesId(season, d.selectedSeasonId)
+        ) {
+            val targetAudio = AnimeCanonicalId.audioOf(targetSeasonId) ?: defaultAnimeAudio
+            val remapped = AnimeEpisodeUxLogic.remapEpisodesToAudio(d.episodes!!.items, targetAudio)
+            episodes = remapped
+            firstEpisodeOfSeason = remapped.firstOrNull()
             nextPage = d.episodes!!.nextPage
             loadingEpisodes = false
             return
@@ -134,32 +193,66 @@ fun TvDetailScreen(
         nextPage = null
         loadingEpisodes = true
         seasonLoadJob = scope.launch {
-            runCatching { api.season(d.ott, season.id, page = 1) }
+            runCatching { api.season(d.ott, targetSeasonId, page = 1) }
                 .onSuccess { page ->
-                    if (selectedSeason?.id == season.id) {
+                    if (selectedSeasonId == targetSeasonId) {
                         episodes = page.items
+                        firstEpisodeOfSeason = page.items.firstOrNull()
+                        firstLoadedPage = 1
                         nextPage = page.nextPage
                     }
                 }
                 .onFailure { err ->
-                    if (selectedSeason?.id == season.id) {
+                    if (selectedSeasonId == targetSeasonId) {
                         seasonError = err.message ?: "Unable to load episodes"
                     }
                 }
-            if (selectedSeason?.id == season.id) {
+            if (selectedSeasonId == targetSeasonId) {
                 loadingEpisodes = false
             }
         }
     }
 
-    fun loadMoreEpisodes(d: TitleDetail, season: SeasonInfo, pageNum: Int) {
+    fun loadEarlierEpisodes(d: TitleDetail, seasonId: String) {
+        if (loadingEarlierEpisodes || firstLoadedPage <= 1) return
+        val prevPage = firstLoadedPage - 1
+        loadingEarlierEpisodes = true
+        seasonError = null
+        seasonLoadJob = scope.launch {
+            runCatching { api.season(d.ott, seasonId, page = prevPage) }
+                .onSuccess { page ->
+                    if (selectedSeasonId == seasonId && page.items.isNotEmpty()) {
+                        val existing = episodes.map { it.id }.toSet()
+                        val prepended = page.items.filterNot { it.id in existing }
+                        episodes = prepended + episodes
+                        firstLoadedPage = prevPage
+                        if (prevPage == 1) {
+                            firstEpisodeOfSeason = page.items.firstOrNull()
+                        }
+                        if (prepended.isNotEmpty()) {
+                            pendingFocusEpisodeId = prepended.last().id
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    if (selectedSeasonId == seasonId) {
+                        seasonError = err.message ?: "Unable to load earlier episodes"
+                    }
+                }
+            if (selectedSeasonId == seasonId) {
+                loadingEarlierEpisodes = false
+            }
+        }
+    }
+
+    fun loadMoreEpisodes(d: TitleDetail, seasonId: String, pageNum: Int) {
         if (loadingEpisodes) return
         loadingEpisodes = true
         seasonError = null
         seasonLoadJob = scope.launch {
-            runCatching { api.season(d.ott, season.id, page = pageNum) }
+            runCatching { api.season(d.ott, seasonId, page = pageNum) }
                 .onSuccess { page ->
-                    if (selectedSeason?.id == season.id) {
+                    if (selectedSeasonId == seasonId) {
                         val existing = episodes.map { it.id }.toSet()
                         val appended = page.items.filterNot { it.id in existing }
                         episodes = episodes + appended
@@ -170,26 +263,88 @@ fun TvDetailScreen(
                     }
                 }
                 .onFailure { err ->
-                    if (selectedSeason?.id == season.id) {
+                    if (selectedSeasonId == seasonId) {
                         seasonError = err.message ?: "Unable to load more episodes"
                     }
                 }
-            if (selectedSeason?.id == season.id) {
+            if (selectedSeasonId == seasonId) {
                 loadingEpisodes = false
             }
         }
     }
 
+    fun submitEpisodeJump(d: TitleDetail, season: SeasonInfo, seasonId: String, rawInput: String) {
+        val releasedCount = maxOf(season.episodeCount, episodes.maxOfOrNull { it.num } ?: 0)
+        when (val validation = AnimeEpisodeUxLogic.validateEpisodeJump(rawInput, releasedCount)) {
+            is EpisodeJumpValidation.Invalid -> {
+                jumpError = validation.message
+            }
+            is EpisodeJumpValidation.Valid -> {
+                jumpError = null
+                val alreadyLoaded = episodes.firstOrNull { it.num == validation.episodeNum }
+                if (alreadyLoaded != null) {
+                    highlightedEpisodeId = alreadyLoaded.id
+                    pendingFocusEpisodeId = alreadyLoaded.id
+                    showJumpDialog = false
+                    return
+                }
+                if (jumpingToEpisode) return
+                jumpingToEpisode = true
+                seasonLoadJob?.cancel()
+                seasonLoadJob = scope.launch {
+                    runCatching { api.season(d.ott, seasonId, page = validation.page) }
+                        .onSuccess { page ->
+                            if (selectedSeasonId == seasonId) {
+                                val targetEp = page.items.firstOrNull { it.num == validation.episodeNum }
+                                if (targetEp == null) {
+                                    jumpError = "Episode ${validation.episodeNum} isn't released yet."
+                                } else {
+                                    episodes = page.items
+                                    firstLoadedPage = validation.page
+                                    if (validation.page == 1) {
+                                        firstEpisodeOfSeason = page.items.firstOrNull()
+                                    }
+                                    nextPage = page.nextPage
+                                    highlightedEpisodeId = targetEp.id
+                                    pendingFocusEpisodeId = targetEp.id
+                                    showJumpDialog = false
+                                }
+                            }
+                        }
+                        .onFailure { err ->
+                            if (selectedSeasonId == seasonId) {
+                                jumpError = err.message ?: "Unable to load episode ${validation.episodeNum}."
+                            }
+                        }
+                    jumpingToEpisode = false
+                }
+            }
+        }
+    }
+
     LaunchedEffect(ott, titleId, retryNonce) {
-        epProgressMap = local.getEpisodeProgressMap(ott, titleId)
+        val progMap = local.getEpisodeProgressMap(ott, titleId)
+        epProgressMap = progMap
         val cached = detail
         if (cached != null && retryNonce == 0) {
             loading = false
             if (cached.isSeries && cached.seasons.isNotEmpty() && selectedSeason == null) {
-                val prefSeasonId = historyEntry?.lastSeasonId?.takeIf { it.isNotBlank() }
-                    ?: cached.selectedSeasonId.takeIf { it.isNotBlank() }
-                val initial = cached.seasons.firstOrNull { it.id == prefSeasonId } ?: cached.seasons.first()
-                loadSeason(cached, initial)
+                val initial = if (cached.ott == Ott.ANIME) {
+                    AnimeEpisodeUxLogic.resolveInitialAnimeSeasonAndId(
+                        seasons = cached.seasons,
+                        historyEntry = historyEntry,
+                        episodeProgress = progMap,
+                        defaultAudio = defaultAnimeAudio,
+                        detailSelectedSeasonId = cached.selectedSeasonId,
+                    )
+                } else {
+                    val prefSeasonId = historyEntry?.lastSeasonId?.takeIf { it.isNotBlank() }
+                        ?: cached.selectedSeasonId.takeIf { it.isNotBlank() }
+                    resolveInitialSeasonAndEdition(cached.seasons, prefSeasonId, defaultAnimeAudio)
+                }
+                initial?.let { (season, activeId) ->
+                    loadSeason(cached, season, activeId)
+                }
             }
             return@LaunchedEffect
         }
@@ -200,26 +355,59 @@ fun TvDetailScreen(
                 detail = d
                 onDetailLoaded(d)
                 if (d.isSeries && d.seasons.isNotEmpty()) {
-                    val prefSeasonId = historyEntry?.lastSeasonId?.takeIf { it.isNotBlank() }
-                        ?: d.selectedSeasonId.takeIf { it.isNotBlank() }
-                    val initial = d.seasons.firstOrNull { it.id == prefSeasonId } ?: d.seasons.first()
-                    loadSeason(d, initial)
+                    val initial = if (d.ott == Ott.ANIME) {
+                        AnimeEpisodeUxLogic.resolveInitialAnimeSeasonAndId(
+                            seasons = d.seasons,
+                            historyEntry = historyEntry,
+                            episodeProgress = progMap,
+                            defaultAudio = defaultAnimeAudio,
+                            detailSelectedSeasonId = d.selectedSeasonId,
+                        )
+                    } else {
+                        val prefSeasonId = historyEntry?.lastSeasonId?.takeIf { it.isNotBlank() }
+                            ?: d.selectedSeasonId.takeIf { it.isNotBlank() }
+                        resolveInitialSeasonAndEdition(d.seasons, prefSeasonId, defaultAnimeAudio)
+                    }
+                    initial?.let { (season, activeId) ->
+                        loadSeason(d, season, activeId)
+                    }
                 }
             }
             .onFailure { error = it.message ?: "Unable to load title details" }
         loading = false
     }
 
-    LaunchedEffect(pendingFocusEpisodeId, episodes.size) {
-        if (pendingFocusEpisodeId != null) {
-            withFrameNanos { }
-            runCatching { newEpisodeFocus.requestFocus() }
-            pendingFocusEpisodeId = null
+    LaunchedEffect(historyEntry?.updatedAt, defaultAnimeAudio) {
+        val updatedProg = local.getEpisodeProgressMap(ott, titleId)
+        epProgressMap = updatedProg
+        val curSeason = selectedSeason
+        if (ott == Ott.ANIME && curSeason != null) {
+            val desiredId = AnimeEpisodeUxLogic.resolveActiveAnimeSeasonId(
+                season = curSeason,
+                historyEntry = historyEntry,
+                episodeProgress = updatedProg,
+                defaultAudio = defaultAnimeAudio,
+            )
+            if (desiredId.isNotBlank() && desiredId != selectedSeasonId) {
+                val desiredAudio = AnimeCanonicalId.audioOf(desiredId) ?: defaultAnimeAudio
+                selectedSeasonId = desiredId
+                episodes = AnimeEpisodeUxLogic.remapEpisodesToAudio(episodes, desiredAudio)
+                firstEpisodeOfSeason = firstEpisodeOfSeason?.let {
+                    it.copy(id = AnimeCanonicalId.withAudio(it.id, desiredAudio))
+                }
+                highlightedEpisodeId = highlightedEpisodeId?.let {
+                    AnimeCanonicalId.withAudio(it, desiredAudio)
+                }
+            }
         }
     }
 
-    LaunchedEffect(historyEntry?.updatedAt) {
-        epProgressMap = local.getEpisodeProgressMap(ott, titleId)
+    LaunchedEffect(restoreJumpButtonFocus, showJumpDialog) {
+        if (restoreJumpButtonFocus && !showJumpDialog) {
+            withFrameNanos { }
+            runCatching { jumpButtonFocus.requestFocus() }
+            restoreJumpButtonFocus = false
+        }
     }
 
     if (loading && detail == null) {
@@ -270,7 +458,6 @@ fun TvDetailScreen(
     }
 
     val d = detail ?: return
-    val context = LocalContext.current
     val primaryFocus = remember(d.id) { FocusRequester() }
     val secondaryFocus = remember(d.id) { FocusRequester() }
     var hasPlacedInitialFocus by remember(d.id) { mutableStateOf(false) }
@@ -301,7 +488,10 @@ fun TvDetailScreen(
         )
     }
 
+    val activeSeasonId = selectedSeasonId.ifBlank { selectedSeason?.id.orEmpty() }
+
     fun playEpisode(ep: EpisodeItem, season: SeasonInfo) {
+        highlightedEpisodeId = null
         val prog = epProgressMap[ep.id]
         val startPos = if (prog != null && !TrackLogic.isCompleted(prog.positionMs, prog.durationMs)) {
             prog.positionMs
@@ -317,7 +507,7 @@ fun TvDetailScreen(
                 poster = d.poster,
                 backdrop = d.backdrop,
                 contentId = ep.id,
-                seasonId = season.id,
+                seasonId = activeSeasonId.ifBlank { season.id },
                 seasonNum = season.number,
                 episodeNum = ep.num,
                 episodeTitle = ep.title,
@@ -328,16 +518,25 @@ fun TvDetailScreen(
         )
     }
 
-    val seriesCta = remember(d.isSeries, selectedSeason, episodes, historyEntry, epProgressMap) {
+    val ctaEpisodes = remember(episodes, firstLoadedPage, firstEpisodeOfSeason) {
+        val firstEp = firstEpisodeOfSeason
+        if (firstLoadedPage > 1 && firstEp != null && episodes.none { it.id == firstEp.id }) {
+            listOf(firstEp) + episodes
+        } else {
+            episodes
+        }
+    }
+    val seriesCta = remember(d.isSeries, selectedSeason, activeSeasonId, ctaEpisodes, historyEntry, epProgressMap) {
         if (!d.isSeries) {
             null
         } else {
             resolveSeriesPrimaryCta(
                 selectedSeason = selectedSeason ?: d.seasons.firstOrNull(),
-                episodes = episodes,
+                episodes = ctaEpisodes,
                 historyEntry = historyEntry,
                 episodeProgress = epProgressMap,
                 defaultStillUrl = d.backdrop.ifBlank { d.poster },
+                selectedSeasonId = activeSeasonId,
             )
         }
     }
@@ -366,6 +565,8 @@ fun TvDetailScreen(
         seriesCta.label
     } else if (loadingEpisodes) {
         "Loading Episodes…"
+    } else if (episodes.isEmpty()) {
+        "Not Released Yet"
     } else {
         "Play Episode 1"
     }
@@ -447,12 +648,6 @@ fun TvDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(TvColors.ottDot(d.ott)),
-                        )
                         Text(
                             text = d.ott.displayName.uppercase(),
                             style = MaterialTheme.typography.labelSmall.copy(color = TvColors.TextPrimary),
@@ -511,9 +706,10 @@ fun TvDetailScreen(
                                     val cta = seriesCta
                                     if (cta != null) {
                                         val matchingQueue = resolveQueueForSeriesCta(
-                                            selectedSeasonId = selectedSeason?.id,
+                                            selectedSeasonId = activeSeasonId,
                                             ctaSeasonId = cta.seasonId,
                                             loadedEpisodes = episodes,
+                                            ctaContentId = cta.contentId,
                                         )
                                         onPlay(
                                             PlayRequest(
@@ -565,10 +761,36 @@ fun TvDetailScreen(
         // Series Seasons & Episodes
         if (d.isSeries && d.seasons.isNotEmpty()) {
             item(key = "seasons") {
+                val activeSeason = selectedSeason ?: d.seasons.first()
+                val seasonKey = activeSeasonId.ifBlank { activeSeason.id }
+                val releasedCount = maxOf(activeSeason.episodeCount, episodes.maxOfOrNull { it.num } ?: 0)
+                val showEpisodeJump = AnimeEpisodeUxLogic.shouldShowEpisodeJump(
+                    ott = d.ott,
+                    releasedEpisodeCount = releasedCount,
+                    loadedEpisodeCount = episodes.size,
+                    hasNextPage = nextPage != null,
+                )
+                val episodeRowState = remember(seasonKey) { LazyListState() }
+
+                LaunchedEffect(pendingFocusEpisodeId, episodes, firstLoadedPage, showJumpDialog) {
+                    if (showJumpDialog) return@LaunchedEffect
+                    val targetId = pendingFocusEpisodeId ?: return@LaunchedEffect
+                    val epIdx = episodes.indexOfFirst { it.id == targetId }
+                    if (epIdx >= 0) {
+                        val rowIdx = epIdx + if (firstLoadedPage > 1) 1 else 0
+                        runCatching { episodeRowState.scrollToItem(rowIdx) }
+                        withFrameNanos { }
+                        withFrameNanos { }
+                        runCatching { newEpisodeFocus.requestFocus() }
+                        pendingFocusEpisodeId = null
+                    }
+                }
+
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .focusRestorer()
                             .focusGroup(),
@@ -585,6 +807,29 @@ fun TvDetailScreen(
                                 onClick = { loadSeason(d, season) },
                             )
                         }
+                        if (showEpisodeJump) {
+                            item(key = "jump_episode_btn") {
+                                TvActionButton(
+                                    label = "Jump to Ep #",
+                                    onClick = {
+                                        jumpError = null
+                                        showJumpDialog = true
+                                    },
+                                    modifier = Modifier.focusRequester(jumpButtonFocus),
+                                )
+                            }
+                        }
+                    }
+
+                    if (showEpisodeJump && episodes.isNotEmpty() && (firstLoadedPage > 1 || nextPage != null)) {
+                        Text(
+                            text = "Showing episodes ${episodes.first().num}–${episodes.last().num} of $releasedCount",
+                            style = MaterialTheme.typography.labelSmall.merge(TvTabularStyle),
+                            color = TvColors.TextTertiary,
+                            modifier = Modifier
+                                .padding(horizontal = TvDimens.OverscanHorizontal)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                        )
                     }
 
                     if (loadingEpisodes && episodes.isEmpty()) {
@@ -597,31 +842,76 @@ fun TvDetailScreen(
                             CircularProgressIndicator(color = TvColors.Accent, modifier = Modifier.size(28.dp))
                         }
                     } else if (seasonError != null && episodes.isEmpty()) {
-                        val season = selectedSeason ?: d.seasons.first()
                         TvStateMessage(
-                            title = "Could not load ${season.label}",
+                            title = "Could not load ${activeSeason.label}",
                             subtitle = seasonError.orEmpty(),
                             actionLabel = "Retry",
-                            onAction = { loadSeason(d, season) },
+                            onAction = { loadSeason(d, activeSeason, activeSeasonId.ifBlank { activeSeason.id }) },
                             liveAnnounce = true,
                         )
-                    } else if (episodes.isNotEmpty()) {
-                        val season = selectedSeason ?: d.seasons.first()
-                        androidx.compose.runtime.key(season.id) {
+                    } else if (episodes.isEmpty()) {
+                        TvStateMessage(
+                            title = "No released episodes yet",
+                            subtitle = "New episodes will appear automatically once they air.",
+                        )
+                    } else {
+                        androidx.compose.runtime.key(seasonKey) {
                             LazyRow(
+                                state = episodeRowState,
                                 contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(TvDimens.CardGap),
                                 modifier = Modifier
                                     .focusRestorer()
                                     .focusGroup(),
                             ) {
+                                if (firstLoadedPage > 1) {
+                                    item(key = "load_earlier") {
+                                        val prevRange = AnimeEpisodeUxLogic.episodeRangeForPage(
+                                            page = firstLoadedPage - 1,
+                                            releasedEpisodeCount = releasedCount,
+                                        )
+                                        TvFocusableSurface(
+                                            onClick = { loadEarlierEpisodes(d, seasonKey) },
+                                            modifier = Modifier
+                                                .width(160.dp)
+                                                .height(142.dp),
+                                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                                            role = Role.Button,
+                                            contentDescription = if (loadingEarlierEpisodes) {
+                                                "Loading earlier episodes"
+                                            } else {
+                                                "Load earlier episodes ${prevRange.first} to ${prevRange.last}"
+                                            },
+                                        ) { focused ->
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (loadingEarlierEpisodes) {
+                                                    CircularProgressIndicator(
+                                                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                                                        modifier = Modifier.size(24.dp),
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = "Load Earlier\nEp ${prevRange.first}–${prevRange.last}",
+                                                        style = MaterialTheme.typography.labelLarge.merge(TvTabularStyle),
+                                                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                                                        textAlign = TextAlign.Center,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 itemsIndexed(episodes, key = { idx, ep -> "ep_${idx}_${ep.id}" }) { _, ep ->
                                     val prog = epProgressMap[ep.id]
                                     TvEpisodeCard(
                                         episode = ep,
                                         progress = prog,
                                         fallbackImg = d.backdrop.ifBlank { d.poster },
-                                        onClick = { playEpisode(ep, season) },
+                                        highlighted = ep.id == highlightedEpisodeId,
+                                        onClick = { playEpisode(ep, activeSeason) },
                                         cardModifier = if (ep.id == pendingFocusEpisodeId) {
                                             Modifier.focusRequester(newEpisodeFocus)
                                         } else {
@@ -632,7 +922,7 @@ fun TvDetailScreen(
                                 if (nextPage != null) {
                                     item(key = "load_more") {
                                         TvFocusableSurface(
-                                            onClick = { loadMoreEpisodes(d, season, nextPage!!) },
+                                            onClick = { loadMoreEpisodes(d, seasonKey, nextPage!!) },
                                             modifier = Modifier
                                                 .width(160.dp)
                                                 .height(142.dp),
@@ -689,9 +979,9 @@ fun TvDetailScreen(
                         itemsIndexed(d.suggest, key = { idx, item -> "rel_${idx}_${item.id}" }) { idx, item ->
                             TvPosterCard(
                                 imageUrl = item.poster,
-                                title = "",
+                                title = item.title,
                                 contentDescription = accessiblePosterLabel(
-                                    title = "",
+                                    title = item.title,
                                     rowTitle = "More Like This",
                                     index = idx,
                                     total = d.suggest.size,
@@ -706,6 +996,24 @@ fun TvDetailScreen(
             }
         }
     }
+
+    if (showJumpDialog && d.isSeries && d.seasons.isNotEmpty()) {
+        val activeSeason = selectedSeason ?: d.seasons.first()
+        val seasonKey = activeSeasonId.ifBlank { activeSeason.id }
+        val releasedCount = maxOf(activeSeason.episodeCount, episodes.maxOfOrNull { it.num } ?: 0)
+        TvEpisodeJumpDialog(
+            releasedEpisodeCount = releasedCount,
+            loading = jumpingToEpisode,
+            error = jumpError,
+            onClearError = { jumpError = null },
+            onSubmit = { raw -> submitEpisodeJump(d, activeSeason, seasonKey, raw) },
+            onDismiss = {
+                showJumpDialog = false
+                jumpError = null
+                restoreJumpButtonFocus = true
+            },
+        )
+    }
 }
 
 @Composable
@@ -713,6 +1021,7 @@ private fun TvEpisodeCard(
     episode: EpisodeItem,
     progress: EpisodeProgressEntry?,
     fallbackImg: String,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
     cardModifier: Modifier = Modifier,
 ) {
@@ -724,11 +1033,12 @@ private fun TvEpisodeCard(
     } else {
         0f
     }
-    val accessibleTitle = remember(episode.num, episode.title, episode.runtime, completed, ratio) {
+    val accessibleTitle = remember(episode.num, episode.title, episode.runtime, completed, ratio, highlighted) {
         buildString {
             append("Episode ${episode.num}")
             if (episode.title.isNotBlank()) append(": ${episode.title}")
             if (episode.runtime.isNotBlank()) append(", ${episode.runtime}")
+            if (highlighted) append(", Jumped target")
             if (completed) append(", Watched")
             else if (ratio > 0f) append(", ${(ratio * 100).toInt()} percent watched")
         }
@@ -742,7 +1052,15 @@ private fun TvEpisodeCard(
             onClick = onClick,
             modifier = cardModifier
                 .width(248.dp)
-                .height(140.dp),
+                .height(140.dp)
+                .then(
+                    if (highlighted) {
+                        Modifier.semantics { stateDescription = "Targeted episode ${episode.num}" }
+                    } else {
+                        Modifier
+                    },
+                ),
+            borderColor = if (highlighted) TvColors.Accent else TvColors.HairlineSubtle,
             doubleRingOnFocus = true,
             role = Role.Button,
             contentDescription = accessibleTitle,
