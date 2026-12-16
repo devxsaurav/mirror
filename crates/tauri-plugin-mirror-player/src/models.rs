@@ -4,6 +4,15 @@ pub const EVENT_PLAYER_PROGRESS: &str = "mirror-player-progress";
 pub const EVENT_PLAYER_ENDED: &str = "mirror-player-ended";
 pub const EVENT_PLAYER_ERROR: &str = "mirror-player-error";
 pub const EVENT_PLAYER_CLOSED: &str = "mirror-player-closed";
+pub const EVENT_PLAYER_AUDIO_SWITCH: &str = "mirror-player-audio-switch";
+
+pub fn normalize_anime_audio_edition(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "sub" | "dub" => Some(trimmed),
+        _ => None,
+    }
+}
 
 /// Playback metadata carried alongside a native player launch so the Rust shell
 /// can persist watch progress and spawn Up Next resolution directly from native events.
@@ -26,6 +35,87 @@ pub struct PlaybackProgressContext {
     pub backdrop: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSkipSegment {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSkipRanges {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intro: Option<NativeSkipSegment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outro: Option<NativeSkipSegment>,
+}
+
+impl NativeSkipRanges {
+    pub fn is_empty(&self) -> bool {
+        self.intro.is_none() && self.outro.is_none()
+    }
+
+    pub fn normalized(&self) -> Option<Self> {
+        let norm_seg = |seg: Option<&NativeSkipSegment>| {
+            seg.filter(|s| s.start_ms >= 0 && s.end_ms > s.start_ms + 1000)
+                .map(|s| NativeSkipSegment {
+                    start_ms: s.start_ms,
+                    end_ms: s.end_ms,
+                    source: s
+                        .source
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(ToOwned::to_owned),
+                })
+        };
+        let intro = norm_seg(self.intro.as_ref());
+        let outro = norm_seg(self.outro.as_ref());
+        if intro.is_none() && outro.is_none() {
+            None
+        } else {
+            Some(Self { intro, outro })
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSkipRangesRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intro_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outro_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_ranges: Option<NativeSkipRanges>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioSwitchFeedbackRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_edition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+}
+
+impl AudioSwitchFeedbackRequest {
+    pub fn normalized(&self) -> Self {
+        Self {
+            audio_edition: normalize_anime_audio_edition(self.audio_edition.as_deref()),
+            error_message: self
+                .error_message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenPlayerRequest {
@@ -41,6 +131,16 @@ pub struct OpenPlayerRequest {
     pub preferred_audio_lang: Option<String>,
     #[serde(default)]
     pub preferred_sub_lang: Option<String>,
+    #[serde(default)]
+    pub skip_intro_mode: Option<String>,
+    #[serde(default)]
+    pub skip_outro_mode: Option<String>,
+    #[serde(default)]
+    pub skip_ranges: Option<NativeSkipRanges>,
+    #[serde(default)]
+    pub anime_audio_edition: Option<String>,
+    #[serde(default)]
+    pub reuse_active_player: bool,
     #[serde(default)]
     pub context: Option<PlaybackProgressContext>,
 }
@@ -59,6 +159,18 @@ pub struct NativeOpenArgs {
     pub preferred_audio_lang: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_sub_lang: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ott: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anime_audio_edition: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reuse_active_player: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_intro_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_outro_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_ranges: Option<NativeSkipRanges>,
 }
 
 impl From<&OpenPlayerRequest> for NativeOpenArgs {
@@ -69,6 +181,12 @@ impl From<&OpenPlayerRequest> for NativeOpenArgs {
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
         };
+        let ott = req
+            .context
+            .as_ref()
+            .map(|ctx| ctx.ott.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
 
         Self {
             url: req.url.trim().to_string(),
@@ -78,6 +196,12 @@ impl From<&OpenPlayerRequest> for NativeOpenArgs {
             artwork_url: trim_opt(&req.artwork_url),
             preferred_audio_lang: trim_opt(&req.preferred_audio_lang),
             preferred_sub_lang: trim_opt(&req.preferred_sub_lang),
+            ott,
+            anime_audio_edition: normalize_anime_audio_edition(req.anime_audio_edition.as_deref()),
+            reuse_active_player: req.reuse_active_player,
+            skip_intro_mode: trim_opt(&req.skip_intro_mode),
+            skip_outro_mode: trim_opt(&req.skip_outro_mode),
+            skip_ranges: req.skip_ranges.as_ref().and_then(NativeSkipRanges::normalized),
         }
     }
 }
@@ -119,6 +243,16 @@ pub struct PlayerClosedEvent {
     pub duration_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerAudioSwitchEvent {
+    pub audio_edition: String,
+    #[serde(default)]
+    pub position_ms: i64,
+    #[serde(default)]
+    pub duration_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlayerEvent {
     Progress {
@@ -137,11 +271,15 @@ pub enum PlayerEvent {
         context: Option<PlaybackProgressContext>,
         event: PlayerClosedEvent,
     },
+    AudioSwitch {
+        context: Option<PlaybackProgressContext>,
+        event: PlayerAudioSwitchEvent,
+    },
 }
 
 impl PlayerEvent {
     /// Parses a raw JSON payload emitted by the native Swift plugin (`progress`, `ended`, `error`,
-    /// or `closed`) and attaches the active playback context.
+    /// `closed`, or `audioSwitch`) and attaches the active playback context.
     pub fn from_native_json(
         event_name: &str,
         raw_json: &str,
@@ -161,6 +299,10 @@ impl PlayerEvent {
                 event: serde_json::from_str(raw_json)?,
             }),
             "closed" => Ok(Self::Closed {
+                context,
+                event: serde_json::from_str(raw_json)?,
+            }),
+            "audioSwitch" => Ok(Self::AudioSwitch {
                 context,
                 event: serde_json::from_str(raw_json)?,
             }),

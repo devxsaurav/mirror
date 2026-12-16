@@ -112,6 +112,9 @@ pub(crate) fn emit_and_notify<R: Runtime>(
         PlayerEvent::Closed { event: payload, .. } => {
             let _ = app.emit(EVENT_PLAYER_CLOSED, payload);
         }
+        PlayerEvent::AudioSwitch { event: payload, .. } => {
+            let _ = app.emit(EVENT_PLAYER_AUDIO_SWITCH, payload);
+        }
     });
 }
 
@@ -143,6 +146,18 @@ mod tests {
             artwork_url: Some("http://127.0.0.1:12345/img?u=abc".into()),
             preferred_audio_lang: Some("de".into()),
             preferred_sub_lang: Some("en".into()),
+            skip_intro_mode: Some("manual".into()),
+            skip_outro_mode: Some("auto".into()),
+            skip_ranges: Some(NativeSkipRanges {
+                intro: Some(NativeSkipSegment {
+                    start_ms: 5_000,
+                    end_ms: 95_000,
+                    source: Some("aniskip".into()),
+                }),
+                outro: None,
+            }),
+            anime_audio_edition: Some("dub".into()),
+            reuse_active_player: true,
             context: Some(sample_context()),
         };
 
@@ -151,6 +166,8 @@ mod tests {
         assert_eq!(value["artworkUrl"], "http://127.0.0.1:12345/img?u=abc");
         assert_eq!(value["preferredAudioLang"], "de");
         assert_eq!(value["preferredSubLang"], "en");
+        assert_eq!(value["animeAudioEdition"], "dub");
+        assert_eq!(value["reuseActivePlayer"], true);
         assert_eq!(value["context"]["titleId"], "show-1");
         assert_eq!(value["context"]["contentId"], "ep-1");
         assert_eq!(value["context"]["seasonId"], "s1");
@@ -172,6 +189,11 @@ mod tests {
         assert_eq!(parsed.artwork_url, None);
         assert_eq!(parsed.preferred_audio_lang, None);
         assert_eq!(parsed.preferred_sub_lang, None);
+        assert_eq!(parsed.skip_intro_mode, None);
+        assert_eq!(parsed.skip_outro_mode, None);
+        assert_eq!(parsed.skip_ranges, None);
+        assert_eq!(parsed.anime_audio_edition, None);
+        assert!(!parsed.reuse_active_player);
         assert_eq!(parsed.context, None);
     }
 
@@ -185,6 +207,22 @@ mod tests {
             artwork_url: Some("   ".into()),
             preferred_audio_lang: Some(" hi ".into()),
             preferred_sub_lang: Some("".into()),
+            skip_intro_mode: Some(" auto ".into()),
+            skip_outro_mode: Some("   ".into()),
+            skip_ranges: Some(NativeSkipRanges {
+                intro: Some(NativeSkipSegment {
+                    start_ms: 10_000,
+                    end_ms: 95_000,
+                    source: Some("provider".into()),
+                }),
+                outro: Some(NativeSkipSegment {
+                    start_ms: 50_000,
+                    end_ms: 50_200,
+                    source: None,
+                }),
+            }),
+            anime_audio_edition: Some(" DUB ".into()),
+            reuse_active_player: false,
             context: Some(sample_context()),
         };
         let native = NativeOpenArgs::from(&req);
@@ -193,6 +231,16 @@ mod tests {
         assert_eq!(native.artwork_url, None);
         assert_eq!(native.preferred_audio_lang.as_deref(), Some("hi"));
         assert_eq!(native.preferred_sub_lang, None);
+        assert_eq!(native.ott.as_deref(), Some("nf"));
+        assert_eq!(native.anime_audio_edition.as_deref(), Some("dub"));
+        assert!(!native.reuse_active_player);
+        assert_eq!(native.skip_intro_mode.as_deref(), Some("auto"));
+        assert_eq!(native.skip_outro_mode, None);
+        assert_eq!(
+            native.skip_ranges.as_ref().and_then(|r| r.intro.as_ref()).map(|s| (s.start_ms, s.end_ms)),
+            Some((10_000, 95_000))
+        );
+        assert_eq!(native.skip_ranges.as_ref().and_then(|r| r.outro.as_ref()), None);
 
         let json = serde_json::to_value(&native).unwrap();
         let obj = json.as_object().unwrap();
@@ -201,8 +249,16 @@ mod tests {
             obj.get("preferredAudioLang").and_then(|v| v.as_str()),
             Some("hi")
         );
+        assert_eq!(obj.get("ott").and_then(|v| v.as_str()), Some("nf"));
+        assert_eq!(
+            obj.get("animeAudioEdition").and_then(|v| v.as_str()),
+            Some("dub")
+        );
+        assert!(!obj.contains_key("reuseActivePlayer"));
+        assert_eq!(obj.get("skipIntroMode").and_then(|v| v.as_str()), Some("auto"));
         assert!(!obj.contains_key("artworkUrl"));
         assert!(!obj.contains_key("preferredSubLang"));
+        assert!(!obj.contains_key("skipOutroMode"));
         assert!(!obj.contains_key("context"));
     }
 
@@ -319,10 +375,28 @@ mod tests {
         assert_eq!(
             closed,
             PlayerEvent::Closed {
-                context: Some(ctx),
+                context: Some(ctx.clone()),
                 event: PlayerClosedEvent {
                     position_ms: 15_000,
                     duration_ms: 60_000,
+                },
+            }
+        );
+
+        let audio_switch = parse_native_event_with_context(
+            "audioSwitch",
+            r#"{"audioEdition":"dub","positionMs":312000,"durationMs":1440000}"#,
+            &slot,
+        )
+        .unwrap();
+        assert_eq!(
+            audio_switch,
+            PlayerEvent::AudioSwitch {
+                context: Some(ctx),
+                event: PlayerAudioSwitchEvent {
+                    audio_edition: "dub".into(),
+                    position_ms: 312_000,
+                    duration_ms: 1_440_000,
                 },
             }
         );
@@ -400,6 +474,7 @@ mod tests {
                     PlayerEvent::Ended { .. } => "ended",
                     PlayerEvent::Closed { .. } => "closed",
                     PlayerEvent::Error { .. } => "error",
+                    PlayerEvent::AudioSwitch { .. } => "audio_switch",
                 };
                 order_for_handler
                     .lock()
@@ -422,6 +497,7 @@ mod tests {
                         PlayerEvent::Ended { .. } => "ended",
                         PlayerEvent::Closed { .. } => "closed",
                         PlayerEvent::Error { .. } => "error",
+                        PlayerEvent::AudioSwitch { .. } => "audio_switch",
                     };
                     emit_order.lock().unwrap().push(format!("emit:{tag}"));
                 });
@@ -469,5 +545,47 @@ mod tests {
             ]
         );
         assert_eq!(*active_context.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn audio_switch_event_preserves_active_context_and_feedback_normalizes() {
+        let ctx = sample_context();
+        let active_context = Arc::new(Mutex::new(Some(ctx.clone())));
+        let handler_slot: Arc<Mutex<Option<PlayerEventHandler>>> = Arc::new(Mutex::new(None));
+        let mut emitted = false;
+
+        let ev = PlayerEvent::AudioSwitch {
+            context: Some(ctx.clone()),
+            event: PlayerAudioSwitchEvent {
+                audio_edition: "dub".into(),
+                position_ms: 480_000,
+                duration_ms: 1_440_000,
+            },
+        };
+        dispatch_event_in_order(&handler_slot, &active_context, ev, |_| {
+            emitted = true;
+        });
+
+        assert!(emitted);
+        assert_eq!(*active_context.lock().unwrap(), Some(ctx));
+
+        let feedback = AudioSwitchFeedbackRequest {
+            audio_edition: Some(" SUB ".into()),
+            error_message: Some("  English dub unavailable  ".into()),
+        }
+        .normalized();
+        assert_eq!(feedback.audio_edition.as_deref(), Some("sub"));
+        assert_eq!(
+            feedback.error_message.as_deref(),
+            Some("English dub unavailable")
+        );
+
+        let invalid = AudioSwitchFeedbackRequest {
+            audio_edition: Some("jp".into()),
+            error_message: Some("   ".into()),
+        }
+        .normalized();
+        assert_eq!(invalid.audio_edition, None);
+        assert_eq!(invalid.error_message, None);
     }
 }

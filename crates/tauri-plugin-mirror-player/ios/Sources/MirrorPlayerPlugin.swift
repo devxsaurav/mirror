@@ -6,6 +6,27 @@ import SwiftRs
 import Tauri
 import UIKit
 
+private struct SkipSegmentArg: Decodable {
+  let startMs: Int64
+  let endMs: Int64
+  let source: String?
+}
+
+private struct SkipRangesArg: Decodable {
+  let intro: SkipSegmentArg?
+  let outro: SkipSegmentArg?
+}
+
+private struct SetSkipRangesArgs: Decodable {
+  let introStartMs: Int64?
+  let introEndMs: Int64?
+  let outroStartMs: Int64?
+  let outroEndMs: Int64?
+  let introMode: String?
+  let outroMode: String?
+  let skipRanges: SkipRangesArg?
+}
+
 private struct OpenPlayerArgs: Decodable {
   let url: String
   let startMs: Int64?
@@ -14,6 +35,185 @@ private struct OpenPlayerArgs: Decodable {
   let artworkUrl: String?
   let preferredAudioLang: String?
   let preferredSubLang: String?
+  let ott: String?
+  let animeAudioEdition: String?
+  let reuseActivePlayer: Bool?
+  let skipIntroStartMs: Int64?
+  let skipIntroEndMs: Int64?
+  let skipOutroStartMs: Int64?
+  let skipOutroEndMs: Int64?
+  let skipIntroMode: String?
+  let skipOutroMode: String?
+  let skipRanges: SkipRangesArg?
+}
+
+private struct AudioSwitchFeedbackArgs: Decodable {
+  let audioEdition: String?
+  let errorMessage: String?
+}
+
+private enum NativeSkipMode: String {
+  case manual
+  case auto
+  case off
+
+  static func parse(_ raw: String?) -> NativeSkipMode {
+    switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "auto": return .auto
+    case "off": return .off
+    default: return .manual
+    }
+  }
+}
+
+private enum ActiveSkipSegment: Equatable {
+  case intro(endMs: Int64)
+  case outro(endMs: Int64)
+
+  var buttonTitle: String {
+    switch self {
+    case .intro: return "Skip Intro"
+    case .outro: return "Skip Outro"
+    }
+  }
+
+  var endMs: Int64 {
+    switch self {
+    case .intro(let end), .outro(let end): return end
+    }
+  }
+}
+
+private final class NativeSegmentSkipper {
+  private var introRange: (startMs: Int64, endMs: Int64)?
+  private var outroRange: (startMs: Int64, endMs: Int64)?
+  private var introMode: NativeSkipMode = .manual
+  private var outroMode: NativeSkipMode = .manual
+  private var skippedIntro = false
+  private var skippedOutro = false
+  private var manualOverrideIntro = false
+  private var manualOverrideOutro = false
+  private var lastPosMs: Int64?
+
+  var hasAnyRange: Bool {
+    introRange != nil || outroRange != nil
+  }
+
+  func configure(
+    introStartMs: Int64?,
+    introEndMs: Int64?,
+    outroStartMs: Int64?,
+    outroEndMs: Int64?,
+    introMode: String?,
+    outroMode: String?,
+    preserveProgress: Bool = false
+  ) {
+    let nextIntro: (startMs: Int64, endMs: Int64)?
+    if let s = introStartMs, let e = introEndMs, s >= 0, e > s + 1000 {
+      nextIntro = (s, e)
+    } else {
+      nextIntro = nil
+    }
+    let nextOutro: (startMs: Int64, endMs: Int64)?
+    if let s = outroStartMs, let e = outroEndMs, s >= 0, e > s + 1000 {
+      nextOutro = (s, e)
+    } else {
+      nextOutro = nil
+    }
+
+    let introUnchanged = preserveProgress && introRange?.startMs == nextIntro?.startMs && introRange?.endMs == nextIntro?.endMs
+    let outroUnchanged = preserveProgress && outroRange?.startMs == nextOutro?.startMs && outroRange?.endMs == nextOutro?.endMs
+
+    introRange = nextIntro
+    outroRange = nextOutro
+    self.introMode = NativeSkipMode.parse(introMode)
+    self.outroMode = NativeSkipMode.parse(outroMode)
+    if !introUnchanged {
+      skippedIntro = false
+      manualOverrideIntro = false
+    }
+    if !outroUnchanged {
+      skippedOutro = false
+      manualOverrideOutro = false
+    }
+    if !preserveProgress {
+      lastPosMs = nil
+    }
+  }
+
+  func reset() {
+    introRange = nil
+    outroRange = nil
+    introMode = .manual
+    outroMode = .manual
+    skippedIntro = false
+    skippedOutro = false
+    manualOverrideIntro = false
+    manualOverrideOutro = false
+    lastPosMs = nil
+  }
+
+  func markSkipped(_ segment: ActiveSkipSegment) {
+    switch segment {
+    case .intro:
+      skippedIntro = true
+    case .outro:
+      skippedOutro = true
+    }
+  }
+
+  func evaluate(positionMs: Int64) -> (visible: ActiveSkipSegment?, autoSkipTargetMs: Int64?) {
+    if let prev = lastPosMs, abs(positionMs - prev) > 2500 {
+      if let intro = introRange, positionMs >= intro.startMs, positionMs < intro.endMs {
+        manualOverrideIntro = true
+      }
+      if let outro = outroRange, positionMs >= outro.startMs, positionMs < outro.endMs {
+        manualOverrideOutro = true
+      }
+    }
+    lastPosMs = positionMs
+
+    if let intro = introRange, introMode != .off,
+       positionMs >= intro.startMs, positionMs < intro.endMs - 500 {
+      let seg = ActiveSkipSegment.intro(endMs: intro.endMs)
+      if introMode == .auto && !skippedIntro && !manualOverrideIntro {
+        skippedIntro = true
+        return (nil, intro.endMs)
+      }
+      return (seg, nil)
+    }
+
+    if let outro = outroRange, outroMode != .off,
+       positionMs >= outro.startMs, positionMs < outro.endMs - 500 {
+      let seg = ActiveSkipSegment.outro(endMs: outro.endMs)
+      if outroMode == .auto && !skippedOutro && !manualOverrideOutro {
+        skippedOutro = true
+        return (nil, outro.endMs)
+      }
+      return (seg, nil)
+    }
+
+    return (nil, nil)
+  }
+}
+
+private final class SkipOverlayPassthroughView: UIView {
+  var interactiveButtons: [UIButton] = []
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    for button in interactiveButtons {
+      guard let container = button.superview,
+            !container.isHidden,
+            container.alpha > 0.01 else {
+        continue
+      }
+      let converted = button.convert(point, from: self)
+      if button.bounds.contains(converted) {
+        return button.hitTest(converted, with: event)
+      }
+    }
+    return nil
+  }
 }
 
 private struct ProgressPayload: Encodable {
@@ -35,6 +235,12 @@ private struct ErrorPayload: Encodable {
 }
 
 private struct ClosedPayload: Encodable {
+  let positionMs: Int64
+  let durationMs: Int64
+}
+
+private struct AudioSwitchPayload: Encodable {
+  let audioEdition: String
   let positionMs: Int64
   let durationMs: Int64
 }
@@ -172,7 +378,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private var playerVC: MirrorPlayerViewController?
 
   private var timeObserverToken: Any?
+  private var skipObserverToken: Any?
   private var statusObservation: NSKeyValueObservation?
+  private var durationObservation: NSKeyValueObservation?
   private var timeControlObservation: NSKeyValueObservation?
   private var endObserver: NSObjectProtocol?
   private var failObserver: NSObjectProtocol?
@@ -183,16 +391,31 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
   private var currentTitle: String = ""
   private var currentSubtitle: String = ""
+  private var currentOtt: String?
+  private var currentAnimeAudioEdition: String?
+  private var isSwitchingAudioEdition = false
   private var cachedArtwork: MPMediaItemArtwork?
   private var startMs: Int64 = 0
   private var preferredAudioLang: String?
   private var preferredSubLang: String?
+
+  private let segmentSkipper = NativeSegmentSkipper()
+  private var activeSkipSegment: ActiveSkipSegment?
+  private var skipOverlayContainer: SkipOverlayPassthroughView?
+  private var skipPillContainer: UIView?
+  private var skipButton: UIButton?
+  private var animeAudioPillContainer: UIView?
+  private var animeAudioButton: UIButton?
+  private var audioStatusBannerContainer: UIView?
+  private var audioStatusBannerLabel: UILabel?
+  private var audioStatusDismissWorkItem: DispatchWorkItem?
 
   private static let maxPresentationRetries = 6
 
   private var hasActiveSession = false
   private var didStartInitialSeek = false
   private var didFinishInitialSeek = false
+  private var didEmitDurationReady = false
   private var didPlayToEnd = false
   private var lastEndedPositionMs: Int64 = 0
   private var lastEndedDurationMs: Int64 = 0
@@ -223,7 +446,31 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
       self.pendingOpenGeneration &+= 1
       let generation = self.pendingOpenGeneration
-      self.presentPlayer(args: args, url: url, invoke: invoke, generation: generation)
+      if args.reuseActivePlayer == true {
+        self.replaceActivePlayerStream(args: args, url: url, invoke: invoke)
+      } else {
+        self.presentPlayer(args: args, url: url, invoke: invoke, generation: generation)
+      }
+    }
+  }
+
+  @objc public func setAudioSwitchFeedback(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(AudioSwitchFeedbackArgs.self)
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else {
+        invoke.resolve()
+        return
+      }
+      self.isSwitchingAudioEdition = false
+      if let normalized = self.normalizeAnimeAudioEdition(args.audioEdition) {
+        self.currentAnimeAudioEdition = normalized
+      }
+      self.updateAnimeAudioControl()
+      if let message = args.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+         !message.isEmpty {
+        self.showAudioStatusBanner(message)
+      }
+      invoke.resolve()
     }
   }
 
@@ -238,6 +485,96 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
         invoke.resolve()
       }
     }
+  }
+
+  @objc public func setSkipRanges(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(SetSkipRangesArgs.self)
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else {
+        invoke.resolve()
+        return
+      }
+      let introStart = args.skipRanges?.intro?.startMs ?? args.introStartMs
+      let introEnd = args.skipRanges?.intro?.endMs ?? args.introEndMs
+      let outroStart = args.skipRanges?.outro?.startMs ?? args.outroStartMs
+      let outroEnd = args.skipRanges?.outro?.endMs ?? args.outroEndMs
+      self.segmentSkipper.configure(
+        introStartMs: introStart,
+        introEndMs: introEnd,
+        outroStartMs: outroStart,
+        outroEndMs: outroEnd,
+        introMode: args.introMode,
+        outroMode: args.outroMode,
+        preserveProgress: true
+      )
+      self.refreshSkipObserver()
+      self.evaluateSkipperNow()
+      invoke.resolve()
+    }
+  }
+
+  private func normalizeAnimeAudioEdition(_ raw: String?) -> String? {
+    switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "sub": return "sub"
+    case "dub": return "dub"
+    default: return nil
+    }
+  }
+
+  private func replaceActivePlayerStream(args: OpenPlayerArgs, url: URL, invoke: Invoke) {
+    guard hasActiveSession,
+          let existingVC = playerVC,
+          let existingPlayer = player,
+          existingVC.presentingViewController != nil,
+          !existingVC.isBeingDismissed,
+          !isClosingProgrammatically else {
+      invoke.reject("Player closed before audio switch completed")
+      return
+    }
+
+    configureAudioSession()
+
+    currentTitle = args.title
+    currentSubtitle = args.subtitle ?? ""
+    currentOtt = args.ott?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    currentAnimeAudioEdition = normalizeAnimeAudioEdition(args.animeAudioEdition)
+    isSwitchingAudioEdition = false
+    cachedArtwork = nil
+    startMs = max(0, args.startMs ?? 0)
+    preferredAudioLang = args.preferredAudioLang
+    preferredSubLang = args.preferredSubLang
+    segmentSkipper.configure(
+      introStartMs: args.skipRanges?.intro?.startMs ?? args.skipIntroStartMs,
+      introEndMs: args.skipRanges?.intro?.endMs ?? args.skipIntroEndMs,
+      outroStartMs: args.skipRanges?.outro?.startMs ?? args.skipOutroStartMs,
+      outroEndMs: args.skipRanges?.outro?.endMs ?? args.skipOutroEndMs,
+      introMode: args.skipIntroMode,
+      outroMode: args.skipOutroMode
+    )
+    updateSkipButtonVisibility(nil)
+    hideAudioStatusBanner()
+
+    didStartInitialSeek = false
+    didFinishInitialSeek = false
+    didEmitDurationReady = false
+    didPlayToEnd = false
+    lastEndedPositionMs = 0
+    lastEndedDurationMs = 0
+    didEmitNoToken = false
+
+    removeObserversAndTasks()
+
+    let asset = AVURLAsset(url: url)
+    let item = AVPlayerItem(asset: asset)
+    playerItem = item
+    existingPlayer.replaceCurrentItem(with: item)
+
+    installObservers(player: existingPlayer, item: item)
+    refreshSkipObserver()
+    updateAnimeAudioControl(announceSwitch: true)
+    updateNowPlayingInfo()
+    loadArtworkIfNeeded(urlString: args.artworkUrl)
+    invoke.resolve()
   }
 
   private func presentPlayer(args: OpenPlayerArgs, url: URL, invoke: Invoke, generation: UInt64) {
@@ -332,13 +669,26 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
     currentTitle = args.title
     currentSubtitle = args.subtitle ?? ""
+    currentOtt = args.ott?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    currentAnimeAudioEdition = normalizeAnimeAudioEdition(args.animeAudioEdition)
+    isSwitchingAudioEdition = false
     cachedArtwork = nil
     startMs = max(0, args.startMs ?? 0)
     preferredAudioLang = args.preferredAudioLang
     preferredSubLang = args.preferredSubLang
+    segmentSkipper.configure(
+      introStartMs: args.skipRanges?.intro?.startMs ?? args.skipIntroStartMs,
+      introEndMs: args.skipRanges?.intro?.endMs ?? args.skipIntroEndMs,
+      outroStartMs: args.skipRanges?.outro?.startMs ?? args.skipOutroStartMs,
+      outroEndMs: args.skipRanges?.outro?.endMs ?? args.skipOutroEndMs,
+      introMode: args.skipIntroMode,
+      outroMode: args.skipOutroMode
+    )
+    activeSkipSegment = nil
     hasActiveSession = true
     didStartInitialSeek = false
     didFinishInitialSeek = false
+    didEmitDurationReady = false
     didPlayToEnd = false
     lastEndedPositionMs = 0
     lastEndedDurationMs = 0
@@ -368,6 +718,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     playerVC = vc
 
     installObservers(player: avPlayer, item: item)
+    installSkipOverlay(in: vc)
+    updateAnimeAudioControl()
+    refreshSkipObserver()
     installRemoteCommands()
     updateNowPlayingInfo()
     loadArtworkIfNeeded(urlString: args.artworkUrl)
@@ -392,6 +745,14 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       DispatchQueue.main.async {
         guard let self = self, self.playerItem === observedItem else { return }
         self.handleItemStatusChange(observedItem)
+      }
+    }
+
+    durationObservation = item.observe(\.duration, options: [.new]) { [weak self] observedItem, _ in
+      DispatchQueue.main.async {
+        guard let self = self, self.playerItem === observedItem else { return }
+        self.updateNowPlayingInfo()
+        self.emitReadyDurationIfAvailable()
       }
     }
 
@@ -446,6 +807,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       queue: .main
     ) { [weak self, weak item] _ in
       guard let self = self, let item = item, self.playerItem === item else { return }
+      if self.currentOtt == "anime" {
+        return
+      }
       if let authStatus = self.detectAuthFailureStatusCode(item: item, error: nil) {
         let comment = item.errorLog()?.events.last?.errorComment
         self.emitNoTokenError(
@@ -483,12 +847,16 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
               self.didFinishInitialSeek = true
               self.player?.play()
               self.updateNowPlayingInfo()
+              self.emitReadyDurationIfAvailable()
+              self.evaluateSkipperNow()
             }
           }
         } else {
           didFinishInitialSeek = true
           player?.play()
           updateNowPlayingInfo()
+          emitReadyDurationIfAvailable()
+          evaluateSkipperNow()
         }
       }
     case .failed:
@@ -542,7 +910,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     let statusCode = item.errorLog()?.events.last?.errorStatusCode
     let message = error?.localizedDescription ?? "Playback failed"
 
-    if let authStatus = detectAuthFailureStatusCode(item: item, error: error) {
+    if currentOtt != "anime", let authStatus = detectAuthFailureStatusCode(item: item, error: error) {
       emitNoTokenError(message: message, statusCode: authStatus)
       return
     }
@@ -588,7 +956,392 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
         }
       } else if let match = TrackLanguageMatcher.selectBestOption(in: legibleGroup, preferred: subPref, excludeForced: true) {
         item.select(match, in: legibleGroup)
+      } else if let defaultOpt = legibleGroup.defaultOption {
+        item.select(defaultOpt, in: legibleGroup)
       }
+    }
+  }
+
+  private func installSkipOverlay(in vc: MirrorPlayerViewController) {
+    removeSkipOverlay()
+    let container = SkipOverlayPassthroughView()
+    container.translatesAutoresizingMaskIntoConstraints = false
+    container.backgroundColor = .clear
+    container.accessibilityViewIsModal = false
+    container.shouldGroupAccessibilityChildren = false
+
+    let pill = UIView()
+    pill.translatesAutoresizingMaskIntoConstraints = false
+    pill.layer.cornerRadius = 22
+    pill.layer.borderWidth = 1
+    pill.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+    pill.clipsToBounds = true
+    pill.isHidden = true
+    pill.alpha = 0
+
+    let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    blur.translatesAutoresizingMaskIntoConstraints = false
+    blur.isUserInteractionEnabled = false
+
+    let button = UIButton(type: .system)
+    button.translatesAutoresizingMaskIntoConstraints = false
+    button.tintColor = .white
+    button.setTitleColor(.white, for: .normal)
+    button.titleLabel?.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+      for: UIFont.systemFont(ofSize: 14, weight: .semibold)
+    )
+    button.titleLabel?.adjustsFontForContentSizeCategory = true
+    button.contentEdgeInsets = UIEdgeInsets(top: 11, left: 16, bottom: 11, right: 18)
+    button.imageEdgeInsets = UIEdgeInsets(top: 0, left: -6, bottom: 0, right: 6)
+    if let icon = UIImage(systemName: "forward.end.fill") {
+      button.setImage(icon, for: .normal)
+    }
+    button.addTarget(self, action: #selector(handleSkipButtonTapped), for: .touchUpInside)
+
+    pill.addSubview(blur)
+    pill.addSubview(button)
+    container.addSubview(pill)
+
+    // Accessible in-player Anime Audio (Sub / Dub) switcher pill mirrored on the leading edge
+    let audioPill = UIView()
+    audioPill.translatesAutoresizingMaskIntoConstraints = false
+    audioPill.layer.cornerRadius = 22
+    audioPill.layer.borderWidth = 1
+    audioPill.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+    audioPill.clipsToBounds = true
+    audioPill.isHidden = true
+    audioPill.alpha = 0
+
+    let audioBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    audioBlur.translatesAutoresizingMaskIntoConstraints = false
+    audioBlur.isUserInteractionEnabled = false
+
+    var audioBtnConfig = UIButton.Configuration.plain()
+    audioBtnConfig.baseForegroundColor = .white
+    audioBtnConfig.imagePadding = 6
+    audioBtnConfig.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 16)
+    audioBtnConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var outgoing = incoming
+      outgoing.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+        for: UIFont.systemFont(ofSize: 14, weight: .semibold)
+      )
+      return outgoing
+    }
+
+    let audioBtn = UIButton(configuration: audioBtnConfig)
+    audioBtn.translatesAutoresizingMaskIntoConstraints = false
+    audioBtn.showsMenuAsPrimaryAction = true
+    audioBtn.titleLabel?.adjustsFontForContentSizeCategory = true
+    audioBtn.isAccessibilityElement = true
+    audioBtn.accessibilityIdentifier = "mirror.player.animeAudioButton"
+    audioBtn.accessibilityLabel = "Anime audio"
+    audioBtn.accessibilityHint = "Switches between Subtitled and English dub while keeping your place"
+    audioBtn.accessibilityTraits = [.button]
+
+    audioPill.addSubview(audioBlur)
+    audioPill.addSubview(audioBtn)
+    container.addSubview(audioPill)
+
+    // Non-blocking top status banner for unavailable audio feedback inside AVPlayer
+    let statusBanner = UIView()
+    statusBanner.translatesAutoresizingMaskIntoConstraints = false
+    statusBanner.layer.cornerRadius = 18
+    statusBanner.layer.borderWidth = 1
+    statusBanner.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+    statusBanner.clipsToBounds = true
+    statusBanner.isUserInteractionEnabled = false
+    statusBanner.isHidden = true
+    statusBanner.alpha = 0
+
+    let statusBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    statusBlur.translatesAutoresizingMaskIntoConstraints = false
+    statusBlur.isUserInteractionEnabled = false
+
+    let statusLabel = UILabel()
+    statusLabel.translatesAutoresizingMaskIntoConstraints = false
+    statusLabel.textColor = .white
+    statusLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
+      for: UIFont.systemFont(ofSize: 13, weight: .medium)
+    )
+    statusLabel.adjustsFontForContentSizeCategory = true
+    statusLabel.numberOfLines = 2
+    statusLabel.textAlignment = .center
+
+    statusBanner.addSubview(statusBlur)
+    statusBanner.addSubview(statusLabel)
+    container.addSubview(statusBanner)
+
+    container.interactiveButtons = [button, audioBtn]
+    vc.view.addSubview(container)
+
+    NSLayoutConstraint.activate([
+      container.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
+      container.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
+      container.topAnchor.constraint(equalTo: vc.view.topAnchor),
+      container.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor),
+
+      pill.trailingAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+      pill.bottomAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.bottomAnchor, constant: -88),
+      pill.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+
+      blur.leadingAnchor.constraint(equalTo: pill.leadingAnchor),
+      blur.trailingAnchor.constraint(equalTo: pill.trailingAnchor),
+      blur.topAnchor.constraint(equalTo: pill.topAnchor),
+      blur.bottomAnchor.constraint(equalTo: pill.bottomAnchor),
+
+      button.leadingAnchor.constraint(equalTo: pill.leadingAnchor),
+      button.trailingAnchor.constraint(equalTo: pill.trailingAnchor),
+      button.topAnchor.constraint(equalTo: pill.topAnchor),
+      button.bottomAnchor.constraint(equalTo: pill.bottomAnchor),
+
+      audioPill.leadingAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+      audioPill.bottomAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.bottomAnchor, constant: -88),
+      audioPill.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      audioPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 68),
+
+      audioBlur.leadingAnchor.constraint(equalTo: audioPill.leadingAnchor),
+      audioBlur.trailingAnchor.constraint(equalTo: audioPill.trailingAnchor),
+      audioBlur.topAnchor.constraint(equalTo: audioPill.topAnchor),
+      audioBlur.bottomAnchor.constraint(equalTo: audioPill.bottomAnchor),
+
+      audioBtn.leadingAnchor.constraint(equalTo: audioPill.leadingAnchor),
+      audioBtn.trailingAnchor.constraint(equalTo: audioPill.trailingAnchor),
+      audioBtn.topAnchor.constraint(equalTo: audioPill.topAnchor),
+      audioBtn.bottomAnchor.constraint(equalTo: audioPill.bottomAnchor),
+
+      statusBanner.centerXAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.centerXAnchor),
+      statusBanner.topAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.topAnchor, constant: 14),
+      statusBanner.leadingAnchor.constraint(greaterThanOrEqualTo: vc.view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+      statusBanner.trailingAnchor.constraint(lessThanOrEqualTo: vc.view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+
+      statusBlur.leadingAnchor.constraint(equalTo: statusBanner.leadingAnchor),
+      statusBlur.trailingAnchor.constraint(equalTo: statusBanner.trailingAnchor),
+      statusBlur.topAnchor.constraint(equalTo: statusBanner.topAnchor),
+      statusBlur.bottomAnchor.constraint(equalTo: statusBanner.bottomAnchor),
+
+      statusLabel.leadingAnchor.constraint(equalTo: statusBanner.leadingAnchor, constant: 14),
+      statusLabel.trailingAnchor.constraint(equalTo: statusBanner.trailingAnchor, constant: -14),
+      statusLabel.topAnchor.constraint(equalTo: statusBanner.topAnchor, constant: 9),
+      statusLabel.bottomAnchor.constraint(equalTo: statusBanner.bottomAnchor, constant: -9),
+    ])
+
+    skipOverlayContainer = container
+    skipPillContainer = pill
+    skipButton = button
+    animeAudioPillContainer = audioPill
+    animeAudioButton = audioBtn
+    audioStatusBannerContainer = statusBanner
+    audioStatusBannerLabel = statusLabel
+  }
+
+  private func removeSkipOverlay() {
+    hideAudioStatusBanner()
+    skipButton?.removeFromSuperview()
+    skipButton = nil
+    skipPillContainer?.removeFromSuperview()
+    skipPillContainer = nil
+    animeAudioButton?.removeFromSuperview()
+    animeAudioButton = nil
+    animeAudioPillContainer?.removeFromSuperview()
+    animeAudioPillContainer = nil
+    audioStatusBannerLabel?.removeFromSuperview()
+    audioStatusBannerLabel = nil
+    audioStatusBannerContainer?.removeFromSuperview()
+    audioStatusBannerContainer = nil
+    skipOverlayContainer?.removeFromSuperview()
+    skipOverlayContainer = nil
+    activeSkipSegment = nil
+  }
+
+  private func buildAnimeAudioMenu(activeEdition: String) -> UIMenu {
+    let subAction = UIAction(
+      title: "Subtitled",
+      image: UIImage(systemName: "captions.bubble"),
+      state: activeEdition == "sub" ? .on : .off
+    ) { [weak self] _ in
+      self?.requestAnimeAudioSwitch(to: "sub")
+    }
+    let dubAction = UIAction(
+      title: "English dub",
+      image: UIImage(systemName: "waveform"),
+      state: activeEdition == "dub" ? .on : .off
+    ) { [weak self] _ in
+      self?.requestAnimeAudioSwitch(to: "dub")
+    }
+    return UIMenu(title: "Anime Audio", children: [subAction, dubAction])
+  }
+
+  private func updateAnimeAudioControl(announceSwitch: Bool = false) {
+    guard let pill = animeAudioPillContainer, let button = animeAudioButton else { return }
+    guard currentOtt == "anime",
+          let edition = currentAnimeAudioEdition,
+          playerVC?.isPictureInPictureActive != true else {
+      pill.isHidden = true
+      pill.alpha = 0
+      return
+    }
+
+    var config = button.configuration ?? UIButton.Configuration.plain()
+    if isSwitchingAudioEdition {
+      button.isEnabled = false
+      config.title = "Switching…"
+      config.image = UIImage(systemName: "arrow.triangle.2.circlepath")
+      button.configuration = config
+      button.accessibilityValue = "Switching audio"
+    } else {
+      button.isEnabled = true
+      let isDub = edition == "dub"
+      config.title = isDub ? "Dub" : "Sub"
+      config.image = UIImage(systemName: isDub ? "waveform" : "captions.bubble")
+      button.configuration = config
+      button.menu = buildAnimeAudioMenu(activeEdition: edition)
+      button.accessibilityValue = isDub ? "English dub" : "Subtitled"
+    }
+
+    if pill.isHidden {
+      pill.isHidden = false
+      UIView.animate(withDuration: 0.2) {
+        pill.alpha = 1
+      }
+    } else {
+      pill.alpha = 1
+    }
+
+    if announceSwitch {
+      let spoken = edition == "dub" ? "English dub" : "Subtitled"
+      UIAccessibility.post(notification: .announcement, argument: "Switched to \(spoken)")
+    }
+  }
+
+  private func requestAnimeAudioSwitch(to targetEdition: String) {
+    guard currentOtt == "anime",
+          !isSwitchingAudioEdition,
+          currentAnimeAudioEdition != targetEdition,
+          hasActiveSession,
+          player != nil else {
+      return
+    }
+    let (curPosMs, durMs) = currentPositionAndDurationMs()
+    let effectivePosMs = (!didFinishInitialSeek && curPosMs == 0 && startMs > 0) ? startMs : curPosMs
+    isSwitchingAudioEdition = true
+    hideAudioStatusBanner()
+    updateAnimeAudioControl()
+    let spoken = targetEdition == "dub" ? "English dub" : "Subtitled"
+    UIAccessibility.post(notification: .announcement, argument: "Switching to \(spoken)")
+    try? trigger(
+      "audioSwitch",
+      data: AudioSwitchPayload(
+        audioEdition: targetEdition,
+        positionMs: max(0, effectivePosMs),
+        durationMs: max(0, durMs)
+      )
+    )
+  }
+
+  private func showAudioStatusBanner(_ message: String) {
+    guard let banner = audioStatusBannerContainer,
+          let label = audioStatusBannerLabel,
+          playerVC?.isPictureInPictureActive != true else {
+      return
+    }
+    audioStatusDismissWorkItem?.cancel()
+    label.text = message
+    banner.isHidden = false
+    UIView.animate(withDuration: 0.2) {
+      banner.alpha = 1
+    }
+    UIAccessibility.post(notification: .announcement, argument: message)
+
+    let work = DispatchWorkItem { [weak self] in
+      self?.hideAudioStatusBanner(animated: true)
+    }
+    audioStatusDismissWorkItem = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: work)
+  }
+
+  private func hideAudioStatusBanner(animated: Bool = false) {
+    audioStatusDismissWorkItem?.cancel()
+    audioStatusDismissWorkItem = nil
+    guard let banner = audioStatusBannerContainer else { return }
+    if animated {
+      UIView.animate(withDuration: 0.2, animations: {
+        banner.alpha = 0
+      }) { _ in
+        if banner.alpha < 0.05 {
+          banner.isHidden = true
+        }
+      }
+    } else {
+      banner.alpha = 0
+      banner.isHidden = true
+    }
+  }
+
+  private func updateSkipButtonVisibility(_ segment: ActiveSkipSegment?) {
+    if segment == activeSkipSegment { return }
+    activeSkipSegment = segment
+    guard let pill = skipPillContainer, let button = skipButton else { return }
+
+    if let seg = segment, playerVC?.isPictureInPictureActive != true {
+      button.setTitle(seg.buttonTitle, for: .normal)
+      button.accessibilityLabel = seg.buttonTitle
+      pill.isHidden = false
+      UIView.animate(withDuration: 0.2) {
+        pill.alpha = 1
+      }
+    } else {
+      UIView.animate(withDuration: 0.18, animations: {
+        pill.alpha = 0
+      }) { [weak self] _ in
+        if self?.activeSkipSegment == nil {
+          pill.isHidden = true
+        }
+      }
+    }
+  }
+
+  @objc private func handleSkipButtonTapped() {
+    guard let segment = activeSkipSegment, let player = player else { return }
+    segmentSkipper.markSkipped(segment)
+    updateSkipButtonVisibility(nil)
+    let target = CMTime(value: max(0, segment.endMs), timescale: 1000)
+    player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+      DispatchQueue.main.async {
+        self?.updateNowPlayingInfo()
+      }
+    }
+  }
+
+  private func evaluateSkipperNow() {
+    guard segmentSkipper.hasAnyRange, let player = player, didFinishInitialSeek else { return }
+    let (posMs, _) = currentPositionAndDurationMs()
+    let decision = segmentSkipper.evaluate(positionMs: posMs)
+    if let autoTargetMs = decision.autoSkipTargetMs {
+      updateSkipButtonVisibility(nil)
+      let target = CMTime(value: max(0, autoTargetMs), timescale: 1000)
+      player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        DispatchQueue.main.async {
+          self?.updateNowPlayingInfo()
+        }
+      }
+    } else {
+      updateSkipButtonVisibility(decision.visible)
+    }
+  }
+
+  private func refreshSkipObserver() {
+    if let token = skipObserverToken {
+      player?.removeTimeObserver(token)
+      skipObserverToken = nil
+    }
+    guard segmentSkipper.hasAnyRange, let player = player else {
+      updateSkipButtonVisibility(nil)
+      return
+    }
+    let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
+    skipObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak player] _ in
+      guard let self = self, let player = player, self.player === player, self.didFinishInitialSeek else { return }
+      self.evaluateSkipperNow()
     }
   }
 
@@ -599,6 +1352,14 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     let posMs = curSeconds.isFinite && curSeconds > 0 ? Int64((curSeconds * 1000.0).rounded()) : 0
     let durMs = durSeconds.isFinite && durSeconds > 0 ? Int64((durSeconds * 1000.0).rounded()) : 0
     return (posMs, durMs)
+  }
+
+  private func emitReadyDurationIfAvailable() {
+    guard !didEmitDurationReady, didFinishInitialSeek else { return }
+    let (posMs, durMs) = currentPositionAndDurationMs()
+    guard durMs > 0 else { return }
+    didEmitDurationReady = true
+    emitProgress(reason: "ready", positionOverrideMs: posMs, durationOverrideMs: durMs)
   }
 
   private func emitProgress(
@@ -698,8 +1459,14 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       player?.removeTimeObserver(token)
       timeObserverToken = nil
     }
+    if let token = skipObserverToken {
+      player?.removeTimeObserver(token)
+      skipObserverToken = nil
+    }
     statusObservation?.invalidate()
     statusObservation = nil
+    durationObservation?.invalidate()
+    durationObservation = nil
     timeControlObservation?.invalidate()
     timeControlObservation = nil
 
@@ -714,11 +1481,17 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     hasActiveSession = false
     didStartInitialSeek = false
     didFinishInitialSeek = false
+    didEmitDurationReady = false
     didPlayToEnd = false
     lastEndedPositionMs = 0
     lastEndedDurationMs = 0
     isRestoringFromPiP = false
     cachedArtwork = nil
+    currentOtt = nil
+    currentAnimeAudioEdition = nil
+    isSwitchingAudioEdition = false
+    segmentSkipper.reset()
+    removeSkipOverlay()
 
     removeObserversAndTasks()
 
@@ -872,6 +1645,11 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
   func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
     playerVC?.isPictureInPictureActive = true
+    skipPillContainer?.isHidden = true
+    skipPillContainer?.alpha = 0
+    animeAudioPillContainer?.isHidden = true
+    animeAudioPillContainer?.alpha = 0
+    hideAudioStatusBanner()
   }
 
   func playerViewController(
@@ -879,6 +1657,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     failedToStartPictureInPictureWithError error: Error
   ) {
     playerVC?.isPictureInPictureActive = false
+    updateAnimeAudioControl()
   }
 
   func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
@@ -888,6 +1667,8 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     if !wasRestoring && playerViewController.presentingViewController == nil && !isClosingProgrammatically {
       emitFinalCloseIfNeeded()
       teardownPlayerResources()
+    } else {
+      updateAnimeAudioControl()
     }
   }
 

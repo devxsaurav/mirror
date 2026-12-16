@@ -59,6 +59,25 @@ impl<R: Runtime> MirrorPlayer<R> {
         self.close()
     }
 
+    pub fn set_skip_ranges(&self, _req: SetSkipRangesRequest) -> Result<()> {
+        Ok(())
+    }
+
+    pub async fn set_skip_ranges_async(&self, req: SetSkipRangesRequest) -> Result<()> {
+        self.set_skip_ranges(req)
+    }
+
+    pub fn set_audio_switch_feedback(&self, _req: AudioSwitchFeedbackRequest) -> Result<()> {
+        Ok(())
+    }
+
+    pub async fn set_audio_switch_feedback_async(
+        &self,
+        req: AudioSwitchFeedbackRequest,
+    ) -> Result<()> {
+        self.set_audio_switch_feedback(req)
+    }
+
     pub fn dispatch_event(&self, event: PlayerEvent) {
         emit_and_notify(&self.app, &self.event_handler, &self.active_context, event);
     }
