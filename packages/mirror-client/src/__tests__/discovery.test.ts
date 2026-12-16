@@ -55,6 +55,13 @@ describe("movie discovery and IMDb rating client contract", () => {
       genre: null,
     });
 
+    await api.getDiscoveryMovies(trendingMode, null, true);
+    expect(invoke).toHaveBeenCalledWith("get_discovery_movies", {
+      mode: "trending",
+      genre: null,
+      forceRefresh: true,
+    });
+
     await api.getDiscoveryMovies(topRatedMode, "Action");
     expect(invoke).toHaveBeenCalledWith("get_discovery_movies", {
       mode: "topRated",

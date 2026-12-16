@@ -548,10 +548,11 @@ async fn get_discovery_movies(
     state: State<'_, AppState>,
     mode: DiscoveryMode,
     genre: Option<String>,
+    force_refresh: Option<bool>,
 ) -> Result<Vec<DiscoveryMovie>, String> {
     state
         .discovery
-        .get_discovery_movies(mode, genre.as_deref())
+        .get_discovery_movies(mode, genre.as_deref(), force_refresh.unwrap_or(false))
         .await
 }
 

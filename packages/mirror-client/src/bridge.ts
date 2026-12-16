@@ -269,8 +269,8 @@ export function createMirrorApi(transport: MirrorTransport) {
       invoke<EpisodePage>("get_season", { ott, seasonId, page }),
     getEnrichedMetadata: (title: string, year: string, kind: string) =>
       invoke<EnrichedMetadata | null>("get_enriched_metadata", { title, year, kind }),
-    getDiscoveryMovies: (mode: DiscoveryMode, genre: string | null): Promise<DiscoveryMovie[]> =>
-      invoke<DiscoveryMovie[]>("get_discovery_movies", { mode, genre }),
+    getDiscoveryMovies: (mode: DiscoveryMode, genre: string | null, forceRefresh = false): Promise<DiscoveryMovie[]> =>
+      invoke<DiscoveryMovie[]>("get_discovery_movies", { mode, genre, ...(forceRefresh ? { forceRefresh } : {}) }),
     getMovieImdbRating: (title: string, year: string): Promise<number | null> =>
       invoke<number | null>("get_movie_imdb_rating", { title, year }),
     getTitleImdbRating: (

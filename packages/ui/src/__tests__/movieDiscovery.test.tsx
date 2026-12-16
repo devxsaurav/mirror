@@ -702,6 +702,28 @@ const FRESH_DRAMA: DiscoveryMovie = {
 const EXPLORE_GENRES = ["Action", "Comedy", "Drama", "Sci-Fi", "Thriller"] as const;
 
 describe("MovieExploreView", () => {
+  it("bypasses cached rankings only on a requested refresh", async () => {
+    const loadMovies = vi.fn(async () => [MATRIX]);
+    const view = (nonce: number) => (
+      <MovieExploreView
+        proxyBaseUrl=""
+        loadMovies={loadMovies}
+        searchCatalog={vi.fn(async () => [])}
+        onOpenTitle={vi.fn()}
+        genres={[]}
+        refreshNonce={nonce}
+      />
+    );
+    const { rerender } = render(view(0));
+    await screen.findAllByText("The Matrix");
+    expect(loadMovies).toHaveBeenCalledWith("trending", null);
+    rerender(view(1));
+    await waitFor(() => {
+      expect(loadMovies).toHaveBeenCalledWith("trending", null, true);
+      expect(loadMovies).toHaveBeenCalledWith("topRated", null, true);
+    });
+  });
+
   it("avoids repetitive posters across stacked shelves while never emptying sparse shelves", () => {
     const seen = new Set<string>([DUNE_2021.imdbId, MATRIX.imdbId]);
 

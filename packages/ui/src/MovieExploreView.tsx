@@ -40,7 +40,7 @@ export interface ExploreViewState {
 
 export interface MovieExploreViewProps {
   proxyBaseUrl: string;
-  loadMovies: (mode: DiscoveryMode, genre: string | null) => Promise<DiscoveryMovie[]>;
+  loadMovies: (mode: DiscoveryMode, genre: string | null, forceRefresh?: boolean) => Promise<DiscoveryMovie[]>;
   searchCatalog: (ott: Ott | "all", query: string) => Promise<SearchItem[]>;
   onOpenTitle: (ott: Ott, id: string) => void;
   onPrefetchTitle?: (ott: Ott, id: string) => void;
@@ -196,6 +196,11 @@ export const MovieExploreView = memo(function MovieExploreView({
 
   const loadMoviesRef = useRef(loadMovies);
   loadMoviesRef.current = loadMovies;
+  const refreshKeys = useRef(new Set<string>());
+  const fetchShelf = useCallback((mode: DiscoveryMode, genre: string | null) => {
+    const force = refreshKeys.current.delete(getDiscoveryCacheKey(mode, genre));
+    return force ? loadMoviesRef.current(mode, genre, true) : loadMoviesRef.current(mode, genre);
+  }, []);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const selectedGenreRef = useRef(selectedGenre);
@@ -258,18 +263,16 @@ export const MovieExploreView = memo(function MovieExploreView({
         [genre]: { status: "loading", movies: [], error: null },
       }));
 
-      loadMoviesRef
-        .current("trending", genre)
+      fetchShelf("trending", genre)
         .then((raw) => {
-          inFlightGenresRef.current.delete(genre);
           if (
             !mountedRef.current ||
             genreEpochRef.current !== epoch ||
             genreSeqRef.current[genre] !== seq
           ) {
-            pumpGenreQueue();
             return;
           }
+          inFlightGenresRef.current.delete(genre);
           const filtered = filterDiscoveryMovies(Array.isArray(raw) ? raw : [], "trending", genre);
           if (filtered.length > 0) {
             cacheRef.current.set(cacheKey, filtered);
@@ -283,15 +286,14 @@ export const MovieExploreView = memo(function MovieExploreView({
           pumpGenreQueue();
         })
         .catch((err) => {
-          inFlightGenresRef.current.delete(genre);
           if (
             !mountedRef.current ||
             genreEpochRef.current !== epoch ||
             genreSeqRef.current[genre] !== seq
           ) {
-            pumpGenreQueue();
             return;
           }
+          inFlightGenresRef.current.delete(genre);
           genreStatusRef.current[genre] = "error";
           setGenreShelves((prev) => ({
             ...prev,
@@ -329,6 +331,11 @@ export const MovieExploreView = memo(function MovieExploreView({
     if (lastRefreshNonceRef.current === effectiveRefreshNonce) return;
     lastRefreshNonceRef.current = effectiveRefreshNonce;
 
+    const genreFilter = selectedGenreRef.current;
+    refreshKeys.current = new Set([
+      getDiscoveryCacheKey("trending", genreFilter),
+      getDiscoveryCacheKey("topRated", genreFilter),
+    ]);
     cacheRef.current.clear();
     genreEpochRef.current += 1;
     genreStatusRef.current = {};
@@ -339,6 +346,7 @@ export const MovieExploreView = memo(function MovieExploreView({
     if (!pausedRef.current && selectedGenreRef.current === null) {
       for (const genre of genreOptions) {
         if (activatedGenresRef.current.has(genre)) {
+          refreshKeys.current.add(getDiscoveryCacheKey("trending", genre));
           genreQueueRef.current.push(genre);
         }
       }
@@ -369,8 +377,7 @@ export const MovieExploreView = memo(function MovieExploreView({
 
     setTrending(LOADING_SHELF);
 
-    loadMoviesRef
-      .current("trending", selectedGenre)
+    fetchShelf("trending", selectedGenre)
       .then((raw) => {
         if (trendingSeqRef.current !== seq || !mountedRef.current) return;
         const filtered = filterDiscoveryMovies(
@@ -420,8 +427,7 @@ export const MovieExploreView = memo(function MovieExploreView({
 
     setTopRated(LOADING_SHELF);
 
-    loadMoviesRef
-      .current("topRated", selectedGenre)
+    fetchShelf("topRated", selectedGenre)
       .then((raw) => {
         if (topRatedSeqRef.current !== seq || !mountedRef.current) return;
         const filtered = filterDiscoveryMovies(

@@ -186,9 +186,10 @@ impl DiscoveryService {
         &self,
         mode: DiscoveryMode,
         genre: Option<&str>,
+        force_refresh: bool,
     ) -> Result<Vec<DiscoveryMovie>, String> {
         let now = Utc::now();
-        self.get_discovery_movies_at(mode, genre, now.date_naive(), now.timestamp())
+        self.get_discovery_movies_at(mode, genre, force_refresh, now.date_naive(), now.timestamp())
             .await
     }
 
@@ -212,6 +213,7 @@ impl DiscoveryService {
         &self,
         mode: DiscoveryMode,
         genre: Option<&str>,
+        force_refresh: bool,
         today: NaiveDate,
         now_ts: i64,
     ) -> Result<Vec<DiscoveryMovie>, String> {
@@ -231,7 +233,7 @@ impl DiscoveryService {
 
         if let Ok(guard) = self.discovery_cache.read() {
             if let Some(env) = guard.get(&cache_key) {
-                if is_fresh(env.fetched_at, now_ts, DISCOVERY_FRESH_TTL_SEC) {
+                if !force_refresh && is_fresh(env.fetched_at, now_ts, DISCOVERY_FRESH_TTL_SEC) {
                     return Ok(env.value.clone());
                 }
                 stale_fallback = Some(env.value.clone());
@@ -240,7 +242,7 @@ impl DiscoveryService {
 
         if let Ok(Some((raw, _))) = self.db.get_catalog_cache_with_stale(&cache_key) {
             if let Ok(env) = serde_json::from_str::<TimedCacheEnvelope<Vec<DiscoveryMovie>>>(&raw) {
-                if is_fresh(env.fetched_at, now_ts, DISCOVERY_FRESH_TTL_SEC) {
+                if !force_refresh && is_fresh(env.fetched_at, now_ts, DISCOVERY_FRESH_TTL_SEC) {
                     self.store_discovery_mem(&cache_key, env.clone(), now_ts);
                     return Ok(env.value);
                 }
@@ -1522,7 +1524,7 @@ mod tests {
         let svc = DiscoveryService::with_base_url(db, base);
 
         let all = svc
-            .get_discovery_movies_at(DiscoveryMode::Trending, None, test_today(), 1_700_000_000)
+            .get_discovery_movies_at(DiscoveryMode::Trending, None, false, test_today(), 1_700_000_000)
             .await
             .unwrap();
         assert_eq!(all.len(), 2);
@@ -1537,6 +1539,7 @@ mod tests {
             .get_discovery_movies_at(
                 DiscoveryMode::Trending,
                 None,
+                false,
                 test_today(),
                 1_700_000_000 + 60,
             )
@@ -1550,6 +1553,7 @@ mod tests {
             .get_discovery_movies_at(
                 DiscoveryMode::Trending,
                 Some("Action"),
+                false,
                 test_today(),
                 1_700_000_000,
             )
@@ -1558,6 +1562,13 @@ mod tests {
         assert_eq!(action.len(), 1);
         assert_eq!(action[0].imdb_id, "tt0468569");
         assert_eq!(requests.load(Ordering::SeqCst), 2);
+
+        let refreshed = svc
+            .get_discovery_movies_at(DiscoveryMode::Trending, None, true, test_today(), 1_700_000_061)
+            .await
+            .unwrap();
+        assert_eq!(refreshed, all);
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]
@@ -1598,7 +1609,7 @@ mod tests {
         let svc = DiscoveryService::with_base_url(db, base);
 
         let top_rated = svc
-            .get_discovery_movies_at(DiscoveryMode::TopRated, None, test_today(), 1_700_000_000)
+            .get_discovery_movies_at(DiscoveryMode::TopRated, None, false, test_today(), 1_700_000_000)
             .await
             .unwrap();
 
@@ -1640,7 +1651,7 @@ mod tests {
         let svc = DiscoveryService::with_base_url(Arc::clone(&db), base.clone());
 
         let initial = svc
-            .get_discovery_movies_at(DiscoveryMode::Trending, None, test_today(), 1_700_000_000)
+            .get_discovery_movies_at(DiscoveryMode::Trending, None, false, test_today(), 1_700_000_000)
             .await
             .unwrap();
         assert_eq!(initial.len(), 1);
@@ -1651,6 +1662,7 @@ mod tests {
             .get_discovery_movies_at(
                 DiscoveryMode::Trending,
                 None,
+                false,
                 test_today(),
                 1_700_000_000 + DISCOVERY_FRESH_TTL_SEC + 10,
             )
@@ -1664,6 +1676,7 @@ mod tests {
             .get_discovery_movies_at(
                 DiscoveryMode::Trending,
                 None,
+                false,
                 test_today(),
                 1_700_000_000 + DISCOVERY_FRESH_TTL_SEC + 20,
             )
