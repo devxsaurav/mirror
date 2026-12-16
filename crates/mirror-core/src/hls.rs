@@ -871,7 +871,9 @@ fn parse_ass_dialogue(
         .replace(r"\N", "\n")
         .replace(r"\n", "\n")
         .replace(r"\h", " ");
-    let text = cleaned.trim();
+    let text = cleaned.trim().lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>().join("\n");
     if text.is_empty() {
         return None;
     }
@@ -886,11 +888,14 @@ fn format_ass_time(raw: &str) -> Option<String> {
     let sec_part = parts.next()?.trim();
     let (secs_s, frac_s) = sec_part.split_once('.').unwrap_or((sec_part, "00"));
     let secs: u32 = secs_s.parse().ok()?;
+    if !frac_s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let ms: u32 = match frac_s.len() {
         0 => 0,
         1 => frac_s.parse::<u32>().ok()? * 100,
         2 => frac_s.parse::<u32>().ok()? * 10,
-        _ => frac_s[..3].parse::<u32>().ok()?,
+        _ => frac_s.get(..3)?.parse::<u32>().ok()?,
     };
     Some(format!("{hours:02}:{mins:02}:{secs:02}.{ms:03}"))
 }
@@ -1298,7 +1303,8 @@ mod tests {
 
     #[test]
     fn test_ass_to_vtt_and_external_subtitle_m3u8_injection() {
-        let ass = "[Script Info]\nTitle: Anime\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.50,0:00:04.25,Default,,0,0,0,,{\\i1}Hello{\\i0}\\NWorld\n";
+        assert_eq!(format_ass_time("0:00:01.12é"), None);
+        let ass = "[Script Info]\nTitle: Anime\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.50,0:00:04.25,Default,,0,0,0,,{\\i1}Hello{\\i0}\\N\\NWorld\n";
         let vtt = normalize_subtitle_to_vtt(ass);
         assert!(vtt.starts_with("WEBVTT\n\n"));
         assert!(vtt.contains("00:00:01.500 --> 00:00:04.250\nHello\nWorld"));
