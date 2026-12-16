@@ -246,6 +246,30 @@ class MovieDiscoveryTest {
     }
 
     @Test
+    fun forceRefreshAndClearCacheControlFreshFetchesSafely() = runTest {
+        val initial = MovieDiscovery.movies(DiscoveryMode.TRENDING, null)
+        assertEquals(1, requests.size)
+
+        // Force refresh bypasses unexpired TTL and hits network again.
+        val refreshed = MovieDiscovery.movies(DiscoveryMode.TRENDING, null, forceRefresh = true)
+        assertEquals(initial, refreshed)
+        assertEquals(2, requests.size)
+
+        // Force refresh during upstream outage still falls back to cached data.
+        failAll.set(true)
+        val staleFallback = MovieDiscovery.movies(DiscoveryMode.TRENDING, null, forceRefresh = true)
+        assertEquals(initial, staleFallback)
+        assertEquals(3, requests.size)
+
+        // clearCache drops in-memory entries so subsequent calls require fresh upstream data.
+        failAll.set(false)
+        MovieDiscovery.clearCache()
+        val afterClear = MovieDiscovery.movies(DiscoveryMode.TRENDING, null)
+        assertEquals(initial, afterClear)
+        assertEquals(4, requests.size)
+    }
+
+    @Test
     fun imdbRatingPrefersMoreDetailsAndRejectsAnimeAndCertificates() = runTest {
         // Explicit IMDb rating from more_details returns immediately without Cinemeta call.
         val pvMovie = sampleDetail(ott = Ott.PV, isSeries = false, title = "Obsession", year = "2026", rating = "U/A 18+ [A]", imdbRating = "8")

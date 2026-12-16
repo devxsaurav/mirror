@@ -81,11 +81,19 @@ object MovieDiscovery {
 
     private fun client(): MovieDiscoveryClient = overrideClient ?: defaultClient
 
-    suspend fun movies(mode: DiscoveryMode, genre: String? = null): List<DiscoveryMovie> =
-        client().movies(mode, genre)
+    suspend fun movies(
+        mode: DiscoveryMode,
+        genre: String? = null,
+        forceRefresh: Boolean = false,
+    ): List<DiscoveryMovie> =
+        client().movies(mode, genre, forceRefresh)
 
     suspend fun imdbRating(detail: TitleDetail): Double? =
         client().imdbRating(detail)
+
+    fun clearCache() {
+        client().clearCache()
+    }
 
     internal fun configureForTesting(client: MovieDiscoveryClient) {
         overrideClient = client
@@ -144,7 +152,11 @@ internal class MovieDiscoveryClient(
         ratingCache.clear()
     }
 
-    suspend fun movies(mode: DiscoveryMode, genre: String? = null): List<DiscoveryMovie> {
+    suspend fun movies(
+        mode: DiscoveryMode,
+        genre: String? = null,
+        forceRefresh: Boolean = false,
+    ): List<DiscoveryMovie> {
         val rawGenre = genre?.trim().orEmpty()
         if (rawGenre.isNotEmpty() && isAdultGenre(rawGenre)) {
             return emptyList()
@@ -153,14 +165,14 @@ internal class MovieDiscoveryClient(
         val cacheKey = MoviesCacheKey(mode = mode, genre = canonicalGenre)
         val now = clockMs()
         val cached = moviesCache[cacheKey]
-        if (cached != null && now < cached.expiresAtMs) {
+        if (!forceRefresh && cached != null && now < cached.expiresAtMs) {
             return cached.value
         }
 
         return try {
             val fresh = when (mode) {
-                DiscoveryMode.TRENDING -> fetchTrending(canonicalGenre, now)
-                DiscoveryMode.TOP_RATED -> fetchTopRated(canonicalGenre, now)
+                DiscoveryMode.TRENDING -> fetchTrending(canonicalGenre, now, forceRefresh)
+                DiscoveryMode.TOP_RATED -> fetchTopRated(canonicalGenre, now, forceRefresh)
             }
             putBounded(
                 cache = moviesCache,
@@ -240,12 +252,20 @@ internal class MovieDiscoveryClient(
         }
     }
 
-    private suspend fun fetchTrending(genre: String?, nowMs: Long): List<DiscoveryMovie> {
-        val items = fetchFeed(FeedCacheKey(CATALOG_TOP, genre, 0), nowMs).getOrThrow()
+    private suspend fun fetchTrending(
+        genre: String?,
+        nowMs: Long,
+        forceRefresh: Boolean = false,
+    ): List<DiscoveryMovie> {
+        val items = fetchFeed(FeedCacheKey(CATALOG_TOP, genre, 0), nowMs, forceRefresh).getOrThrow()
         return deduplicateAndMerge(items).take(MAX_DISCOVERY_ITEMS)
     }
 
-    private suspend fun fetchTopRated(genre: String?, nowMs: Long): List<DiscoveryMovie> = coroutineScope {
+    private suspend fun fetchTopRated(
+        genre: String?,
+        nowMs: Long,
+        forceRefresh: Boolean = false,
+    ): List<DiscoveryMovie> = coroutineScope {
         val specs = listOf(
             FeedCacheKey(CATALOG_TOP, genre, 0),
             FeedCacheKey(CATALOG_TOP, genre, PAGE_STEP),
@@ -253,7 +273,7 @@ internal class MovieDiscoveryClient(
             FeedCacheKey(CATALOG_IMDB_RATING, genre, PAGE_STEP),
         )
         val results = specs.map { spec ->
-            async { fetchFeed(spec, nowMs) }
+            async { fetchFeed(spec, nowMs, forceRefresh) }
         }.awaitAll()
 
         val combined = ArrayList<DiscoveryMovie>()
@@ -289,9 +309,13 @@ internal class MovieDiscoveryClient(
             .take(MAX_DISCOVERY_ITEMS)
     }
 
-    private suspend fun fetchFeed(key: FeedCacheKey, nowMs: Long): Result<List<DiscoveryMovie>> {
+    private suspend fun fetchFeed(
+        key: FeedCacheKey,
+        nowMs: Long,
+        forceRefresh: Boolean = false,
+    ): Result<List<DiscoveryMovie>> {
         val cached = feedCache[key]
-        if (cached != null && nowMs < cached.expiresAtMs) {
+        if (!forceRefresh && cached != null && nowMs < cached.expiresAtMs) {
             return Result.success(cached.value)
         }
         return try {

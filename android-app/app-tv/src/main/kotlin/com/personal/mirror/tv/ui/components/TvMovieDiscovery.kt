@@ -8,10 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,11 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -53,7 +48,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -73,11 +67,8 @@ import coil.size.Scale
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SearchItem
-import com.personal.mirror.data.discovery.DiscoveryMode
 import com.personal.mirror.data.discovery.DiscoveryMovie
-import com.personal.mirror.data.discovery.MovieDiscovery
 import com.personal.mirror.tv.ui.discovery.TvDiscoveryMatchCandidate
-import com.personal.mirror.tv.ui.discovery.TvDiscoveryQueryKey
 import com.personal.mirror.tv.ui.discovery.TvDiscoveryRequestGate
 import com.personal.mirror.tv.ui.discovery.TvDiscoverySearchOutcome
 import com.personal.mirror.tv.ui.discovery.TvMovieDiscoveryLogic
@@ -86,281 +77,14 @@ import com.personal.mirror.tv.ui.theme.TvDimens
 import com.personal.mirror.tv.ui.theme.TvTabularStyle
 import kotlinx.coroutines.CancellationException
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun TvMovieDiscoverySection(
-    mode: DiscoveryMode,
-    selectedGenre: String?,
-    cachedMovies: Map<TvDiscoveryQueryKey, List<DiscoveryMovie>>,
-    onModeChange: (DiscoveryMode) -> Unit,
-    onGenreChange: (String?) -> Unit,
-    onMoviesLoaded: (TvDiscoveryQueryKey, List<DiscoveryMovie>) -> Unit,
-    onSelectMovie: (DiscoveryMovie) -> Unit,
-    refreshNonce: Int = 0,
-    rowListState: LazyListState = rememberLazyListState(),
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val activeKey = remember(mode, selectedGenre) { TvDiscoveryQueryKey(mode, selectedGenre) }
-    val genres = remember { TvMovieDiscoveryLogic.genreChoices(MovieDiscovery.genres) }
-    val requestGate = remember { TvDiscoveryRequestGate() }
-
-    var retryNonce by remember { mutableIntStateOf(0) }
-    var lastHandledRetryNonce by remember { mutableIntStateOf(0) }
-    var lastHandledRefreshNonce by remember { mutableIntStateOf(refreshNonce) }
-    var loadingKey by remember { mutableStateOf<TvDiscoveryQueryKey?>(null) }
-    var errorForKey by remember { mutableStateOf<Pair<TvDiscoveryQueryKey, Pair<String, Boolean>>?>(null) }
-
-    val moviesForActiveKey = cachedMovies[activeKey]
-    val isLoadingActive = loadingKey == activeKey && moviesForActiveKey == null
-    val activeError = errorForKey?.takeIf { it.first == activeKey }?.second
-
-    LaunchedEffect(activeKey, retryNonce, refreshNonce) {
-        val forceRefresh = refreshNonce != lastHandledRefreshNonce || retryNonce != lastHandledRetryNonce
-        lastHandledRefreshNonce = refreshNonce
-        lastHandledRetryNonce = retryNonce
-
-        val cached = cachedMovies[activeKey]
-        if (cached != null && !forceRefresh) {
-            if (loadingKey == activeKey) loadingKey = null
-            if (errorForKey?.first == activeKey) errorForKey = null
-            return@LaunchedEffect
-        }
-
-        val token = requestGate.nextToken()
-        val online = TvMovieDiscoveryLogic.isNetworkOnline(context)
-        if (!online && cached == null) {
-            loadingKey = null
-            errorForKey = activeKey to ("Connect to browse movie picks." to true)
-            return@LaunchedEffect
-        }
-
-        loadingKey = activeKey
-        if (errorForKey?.first == activeKey) errorForKey = null
-
-        val result = try {
-            Result.success(MovieDiscovery.movies(activeKey.mode, activeKey.genre))
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            Result.failure(t)
-        }
-
-        if (!requestGate.isLatest(token)) return@LaunchedEffect
-
-        result
-            .onSuccess { list ->
-                onMoviesLoaded(activeKey, list)
-                if (errorForKey?.first == activeKey) errorForKey = null
-            }
-            .onFailure { err ->
-                if (cached == null) {
-                    val offlineLike = !TvMovieDiscoveryLogic.isNetworkOnline(context) ||
-                        TvMovieDiscoveryLogic.isNetworkLikeError(err)
-                    val msg = if (offlineLike) {
-                        "Connect to browse movie picks."
-                    } else {
-                        err.message?.takeIf { it.isNotBlank() } ?: "Couldn't load movie picks."
-                    }
-                    errorForKey = activeKey to (msg to offlineLike)
-                }
-            }
-        if (loadingKey == activeKey) {
-            loadingKey = null
-        }
-    }
-
-    var lastScrolledKey by remember { mutableStateOf(activeKey) }
-    LaunchedEffect(activeKey) {
-        if (lastScrolledKey != activeKey) {
-            lastScrolledKey = activeKey
-            runCatching { rowListState.scrollToItem(0) }
-        }
-    }
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        // Title & honest source/sample caption
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = TvDimens.OverscanHorizontal),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "Discover Movies",
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.semantics { heading() },
-            )
-            val countSuffix = moviesForActiveKey?.takeIf { it.isNotEmpty() }?.let { " · ${it.size} movies" }.orEmpty()
-            Text(
-                text = TvMovieDiscoveryLogic.modeSubtitle(mode) + countSuffix,
-                style = MaterialTheme.typography.labelSmall.merge(TvTabularStyle),
-                color = TvColors.TextTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        // Mode switcher (stable outside loading/content branch so D-pad focus never drops)
-        Row(
-            modifier = Modifier
-                .padding(horizontal = TvDimens.OverscanHorizontal)
-                .clip(RoundedCornerShape(11.dp))
-                .background(TvColors.Surface1)
-                .border(1.dp, TvColors.Hairline, RoundedCornerShape(11.dp))
-                .padding(4.dp)
-                .focusRestorer()
-                .focusGroup(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            DiscoveryMode.entries.forEach { option ->
-                val active = option == mode
-                TvFocusableSurface(
-                    onClick = { if (!active) onModeChange(option) },
-                    modifier = Modifier.height(34.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    backgroundColor = if (active) Color(0x2EFFFFFF) else Color.Transparent,
-                    focusedBackgroundColor = TvColors.ActionPrimaryBg,
-                    borderColor = Color.Transparent,
-                    focusedBorderColor = TvColors.FocusRing,
-                    scaleOnFocus = 1.0f,
-                    role = Role.Tab,
-                    selected = active,
-                ) { focused ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .padding(horizontal = 16.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = TvMovieDiscoveryLogic.modeLabel(option),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (active || focused) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = when {
-                                focused -> TvColors.ActionPrimaryFg
-                                active -> TvColors.TextPrimary
-                                else -> TvColors.TextSecondary
-                            },
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
-
-        // Scrollable genre chip strip including All (stable outside loading/content branch)
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .focusRestorer()
-                .focusGroup(),
-        ) {
-            items(
-                items = genres,
-                key = { it ?: "__all__" },
-            ) { genre ->
-                TvFilterChip(
-                    label = genre ?: "All",
-                    selected = genre == selectedGenre,
-                    onClick = { if (genre != selectedGenre) onGenreChange(genre) },
-                )
-            }
-        }
-
-        // Movie cards rail / loading / offline / empty state
-        when {
-            isLoadingActive -> {
-                TvDiscoveryLoadingRail()
-            }
-
-            activeError != null && moviesForActiveKey == null -> {
-                val (msg, offline) = activeError
-                TvDiscoveryInlineCard(
-                    title = if (offline) "You're offline" else "Couldn't load movies",
-                    subtitle = msg,
-                    actionLabel = "Retry",
-                    actionIcon = Icons.Rounded.Refresh,
-                    onAction = { retryNonce++ },
-                )
-            }
-
-            moviesForActiveKey != null && moviesForActiveKey.isEmpty() -> {
-                val emptyTitle = if (mode == DiscoveryMode.TOP_RATED) {
-                    if (selectedGenre != null) "No 7.0+ picks in $selectedGenre" else "No 7.0+ picks right now"
-                } else {
-                    if (selectedGenre != null) "No movies in $selectedGenre" else "No movie picks right now"
-                }
-                val emptySubtitle = if (mode == DiscoveryMode.TOP_RATED) {
-                    "None of the popular movies in this sample scored 7.0 or higher."
-                } else {
-                    "Try another genre or refresh."
-                }
-                TvDiscoveryInlineCard(
-                    title = emptyTitle,
-                    subtitle = emptySubtitle,
-                    actionLabel = when {
-                        selectedGenre != null -> "All genres"
-                        mode == DiscoveryMode.TOP_RATED -> "Show Trending"
-                        else -> "Retry"
-                    },
-                    actionIcon = null,
-                    onAction = {
-                        when {
-                            selectedGenre != null -> onGenreChange(null)
-                            mode == DiscoveryMode.TOP_RATED -> onModeChange(DiscoveryMode.TRENDING)
-                            else -> retryNonce++
-                        }
-                    },
-                )
-            }
-
-            moviesForActiveKey != null -> {
-                LazyRow(
-                    state = rowListState,
-                    contentPadding = PaddingValues(
-                        horizontal = TvDimens.OverscanHorizontal,
-                        vertical = 8.dp,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(TvDimens.CardGap),
-                    modifier = Modifier
-                        .focusRestorer()
-                        .focusGroup(),
-                ) {
-                    itemsIndexed(
-                        items = moviesForActiveKey,
-                        key = { idx, movie -> "${activeKey.mode.name}_${activeKey.genre ?: "all"}_${movie.imdbId}_$idx" },
-                    ) { idx, movie ->
-                        TvDiscoveryMovieCard(
-                            movie = movie,
-                            index = idx,
-                            total = moviesForActiveKey.size,
-                            onClick = { onSelectMovie(movie) },
-                        )
-                    }
-                }
-            }
-
-            else -> {
-                TvDiscoveryLoadingRail()
-            }
-        }
-    }
-}
-
-@Composable
-private fun TvDiscoveryMovieCard(
+internal fun TvDiscoveryMovieCard(
     movie: DiscoveryMovie,
     index: Int,
     total: Int,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onFocused: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val decodeW = remember { (TvDimens.PortraitWidth.value * 2f).toInt().coerceIn(160, 480) }
@@ -377,7 +101,7 @@ private fun TvDiscoveryMovieCard(
     ) {
         TvFocusableSurface(
             onClick = onClick,
-            modifier = Modifier
+            modifier = modifier
                 .width(TvDimens.PortraitWidth)
                 .height(TvDimens.PortraitHeight),
             shape = RoundedCornerShape(TvDimens.CardRadius),
@@ -389,6 +113,7 @@ private fun TvDiscoveryMovieCard(
             scaleOnFocus = 1.045f,
             role = Role.Button,
             contentDescription = label,
+            onFocused = onFocused,
         ) { focused ->
             AsyncImage(
                 model = remember(movie.poster) {
@@ -466,7 +191,7 @@ private fun TvDiscoveryMovieCard(
 }
 
 @Composable
-private fun TvDiscoveryLoadingRail() {
+internal fun TvDiscoveryLoadingRail() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -506,12 +231,13 @@ private fun TvDiscoveryLoadingRail() {
 }
 
 @Composable
-private fun TvDiscoveryInlineCard(
+internal fun TvDiscoveryInlineCard(
     title: String,
     subtitle: String,
     actionLabel: String,
     actionIcon: androidx.compose.ui.graphics.vector.ImageVector?,
     onAction: () -> Unit,
+    actionModifier: Modifier = Modifier,
 ) {
     Row(
         modifier = Modifier
@@ -547,6 +273,7 @@ private fun TvDiscoveryInlineCard(
             label = actionLabel,
             icon = actionIcon,
             onClick = onAction,
+            modifier = actionModifier,
         )
     }
 }

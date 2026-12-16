@@ -6,6 +6,8 @@ import com.personal.mirror.data.api.TitleDetail
 import com.personal.mirror.data.api.UnifiedSearchResult
 import com.personal.mirror.data.discovery.DiscoveryMode
 import com.personal.mirror.data.discovery.DiscoveryMovie
+import com.personal.mirror.data.discovery.ExploreShelfKind
+import com.personal.mirror.data.discovery.MovieDiscovery
 import com.personal.mirror.tv.ui.discovery.TvDiscoveryRequestGate
 import com.personal.mirror.tv.ui.discovery.TvDiscoverySearchOutcome
 import com.personal.mirror.tv.ui.discovery.TvMovieDiscoveryLogic
@@ -57,11 +59,47 @@ class TvMovieDiscoveryLogicTest {
     )
 
     @Test
-    fun tvDiscoveryHiddenOnAnimeHomeAndVisibleOnOtherOtts() {
-        assertTrue(TvMovieDiscoveryLogic.shouldShowTvMovieDiscovery(Ott.NF))
-        assertTrue(TvMovieDiscoveryLogic.shouldShowTvMovieDiscovery(Ott.PV))
-        assertTrue(TvMovieDiscoveryLogic.shouldShowTvMovieDiscovery(Ott.HS))
-        assertFalse(TvMovieDiscoveryLogic.shouldShowTvMovieDiscovery(Ott.ANIME))
+    fun tvExploreShelvesShowTrendingAndHighlyRatedTogetherThenGenresByDefault() {
+        val shelves = TvMovieDiscoveryLogic.buildExploreShelves(
+            selectedGenre = null,
+            availableGenres = MovieDiscovery.genres,
+        )
+        assertEquals(ExploreShelfKind.TRENDING, shelves[0].kind)
+        assertEquals(ExploreShelfKind.TOP_RATED, shelves[1].kind)
+        assertTrue(shelves.size > 2)
+        assertTrue(shelves.drop(2).all { it.kind == ExploreShelfKind.GENRE })
+    }
+
+    @Test
+    fun tvExploreGenreFilterNarrowsBothRankingsAndDeduplicatesGenrePosters() {
+        val filtered = TvMovieDiscoveryLogic.buildExploreShelves(
+            selectedGenre = "Action",
+            availableGenres = MovieDiscovery.genres,
+        )
+        assertEquals(2, filtered.size)
+        assertEquals("Action", filtered[0].genre)
+        assertEquals("Action", filtered[1].genre)
+
+        val allShelves = TvMovieDiscoveryLogic.buildExploreShelves(
+            selectedGenre = null,
+            availableGenres = listOf("Sci-Fi"),
+        )
+        val shared = sampleMovie()
+        val unique = (1..6).map { idx ->
+            sampleMovie(title = "Sci-Fi $idx").copy(
+                imdbId = "tt800000$idx",
+                poster = "https://images.metahub.space/poster/medium/tt800000$idx/img",
+            )
+        }
+        val deduped = TvMovieDiscoveryLogic.deduplicateExploreShelves(
+            shelves = allShelves,
+            rawMoviesByShelfId = mapOf(
+                allShelves[0].id to listOf(shared),
+                allShelves[1].id to listOf(shared),
+                allShelves[2].id to (listOf(shared) + unique),
+            ),
+        )
+        assertFalse(shared.imdbId in deduped[allShelves[2].id].orEmpty().map { it.imdbId })
     }
 
     @Test

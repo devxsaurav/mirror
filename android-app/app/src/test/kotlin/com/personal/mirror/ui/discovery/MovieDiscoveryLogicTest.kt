@@ -6,6 +6,8 @@ import com.personal.mirror.data.api.TitleDetail
 import com.personal.mirror.data.api.UnifiedSearchResult
 import com.personal.mirror.data.discovery.DiscoveryMode
 import com.personal.mirror.data.discovery.DiscoveryMovie
+import com.personal.mirror.data.discovery.ExploreShelfKind
+import com.personal.mirror.data.discovery.MovieDiscovery
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -54,11 +56,62 @@ class MovieDiscoveryLogicTest {
     )
 
     @Test
-    fun discoveryVisibleOnlyOnNonAnimeHome() {
-        assertTrue(MovieDiscoveryLogic.shouldShowMovieDiscovery(Ott.NF))
-        assertTrue(MovieDiscoveryLogic.shouldShowMovieDiscovery(Ott.PV))
-        assertTrue(MovieDiscoveryLogic.shouldShowMovieDiscovery(Ott.HS))
-        assertFalse(MovieDiscoveryLogic.shouldShowMovieDiscovery(Ott.ANIME))
+    fun exploreShelvesShowTrendingAndHighlyRatedTogetherThenGenresByDefault() {
+        val shelves = MovieDiscoveryLogic.buildExploreShelves(
+            selectedGenre = null,
+            availableGenres = MovieDiscovery.genres,
+        )
+        assertEquals(ExploreShelfKind.TRENDING, shelves[0].kind)
+        assertEquals(ExploreShelfKind.TOP_RATED, shelves[1].kind)
+        assertTrue(shelves.size > 2)
+        assertTrue(shelves.drop(2).all { it.kind == ExploreShelfKind.GENRE })
+    }
+
+    @Test
+    fun exploreGenreFilterNarrowsBothRankingsAndResetsCleanly() {
+        val filtered = MovieDiscoveryLogic.buildExploreShelves(
+            selectedGenre = "Sci-Fi",
+            availableGenres = MovieDiscovery.genres,
+        )
+        assertEquals(2, filtered.size)
+        assertEquals("Sci-Fi", filtered[0].genre)
+        assertEquals("Sci-Fi", filtered[1].genre)
+        assertEquals(DiscoveryMode.TRENDING, filtered[0].mode)
+        assertEquals(DiscoveryMode.TOP_RATED, filtered[1].mode)
+
+        val reset = MovieDiscoveryLogic.buildExploreShelves(
+            selectedGenre = null,
+            availableGenres = MovieDiscovery.genres,
+        )
+        assertTrue(reset.size > 2)
+        assertNull(reset[0].genre)
+        assertNull(reset[1].genre)
+    }
+
+    @Test
+    fun exploreDeduplicatesRepeatedPostersInGenreShelves() {
+        val shelves = MovieDiscoveryLogic.buildExploreShelves(
+            selectedGenre = null,
+            availableGenres = listOf("Sci-Fi"),
+        )
+        val duplicate = sampleMovie(title = "Dune")
+        val freshList = (1..6).map { idx ->
+            sampleMovie(title = "Fresh $idx").copy(
+                imdbId = "tt900000$idx",
+                poster = "https://images.metahub.space/poster/medium/tt900000$idx/img",
+            )
+        }
+        val deduped = MovieDiscoveryLogic.deduplicateExploreShelves(
+            shelves = shelves,
+            rawMoviesByShelfId = mapOf(
+                shelves[0].id to listOf(duplicate),
+                shelves[1].id to listOf(duplicate),
+                shelves[2].id to (listOf(duplicate) + freshList),
+            ),
+        )
+        assertEquals(listOf(duplicate.imdbId), deduped[shelves[0].id]?.map { it.imdbId })
+        assertEquals(listOf(duplicate.imdbId), deduped[shelves[1].id]?.map { it.imdbId })
+        assertFalse(duplicate.imdbId in deduped[shelves[2].id].orEmpty().map { it.imdbId })
     }
 
     @Test

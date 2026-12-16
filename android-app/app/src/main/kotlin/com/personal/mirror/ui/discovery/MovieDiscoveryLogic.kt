@@ -6,6 +6,8 @@ import com.personal.mirror.data.api.TitleDetail
 import com.personal.mirror.data.api.UnifiedSearchResult
 import com.personal.mirror.data.discovery.DiscoveryMode
 import com.personal.mirror.data.discovery.DiscoveryMovie
+import com.personal.mirror.data.discovery.ExploreDiscoveryLogic
+import com.personal.mirror.data.discovery.ExploreShelfSpec
 import java.io.IOException
 import java.text.Normalizer
 import java.util.Locale
@@ -73,7 +75,15 @@ object MovieDiscoveryLogic {
     private val leadingArticleRegex = Regex("""^(?:the|a|an)\s+""")
     private val stopWords = setOf("the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "or")
 
-    fun shouldShowMovieDiscovery(selectedOtt: Ott): Boolean = selectedOtt != Ott.ANIME
+    fun buildExploreShelves(
+        selectedGenre: String?,
+        availableGenres: List<String>,
+    ): List<ExploreShelfSpec> = ExploreDiscoveryLogic.buildShelves(selectedGenre, availableGenres)
+
+    fun deduplicateExploreShelves(
+        shelves: List<ExploreShelfSpec>,
+        rawMoviesByShelfId: Map<String, List<DiscoveryMovie>>,
+    ): Map<String, List<DiscoveryMovie>> = ExploreDiscoveryLogic.deduplicateShelves(shelves, rawMoviesByShelfId)
 
     fun genreChoices(availableGenres: List<String>): List<String?> {
         val cleaned = availableGenres.asSequence()

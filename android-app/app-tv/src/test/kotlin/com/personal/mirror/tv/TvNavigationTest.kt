@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performKeyInput
@@ -66,7 +67,10 @@ class TvNavigationTest {
         press(Key.DirectionUp)
         rule.onNodeWithContentDescription("Home").assertIsFocused()
 
-        // Traverse down the entire rail cleanly
+        // Traverse down the entire rail cleanly (Explore sits right after Home)
+        press(Key.DirectionDown)
+        rule.onNodeWithContentDescription("Explore").assertIsFocused()
+
         press(Key.DirectionDown)
         rule.onNodeWithContentDescription("Search").assertIsFocused()
 
@@ -563,5 +567,53 @@ class TvNavigationTest {
             "DPAD_RIGHT from rail into scrolled content must focus a visible item without crashing, got $afterRight",
             afterRight.isNotEmpty() && afterRight.none { it == "Settings|Settings" },
         )
+    }
+
+    @Test
+    fun homeOmitsMovieDiscoveryAndExploreSupportsFilterResetAndRailReturn() {
+        rule.waitForIdle()
+
+        // Home no longer embeds global movie discovery
+        rule.onNodeWithText("Discover Movies").assertDoesNotExist()
+
+        // Enter Explore from rail via Center
+        rule.onNodeWithContentDescription("Explore").requestFocus()
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Explore").assertIsFocused()
+        press(Key.DirectionCenter)
+
+        // All genres is selected by default and both Trending and Highly rated shelves appear together
+        rule.onNodeWithText("All")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+            .assertIsSelected()
+            .assertIsFocused()
+        rule.onNodeWithText("Trending").assertExists()
+        rule.onNodeWithText("Highly rated").assertExists()
+
+        // Selecting a genre narrows both rankings and surfaces an easy reset action
+        press(Key.DirectionRight)
+        rule.onNode(hasText("Action") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)).assertIsFocused()
+        press(Key.DirectionCenter)
+        rule.onNode(hasText("Action") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)).assertIsSelected()
+        rule.onNodeWithText("Trending in Action").assertExists()
+        rule.onNodeWithText("Highly rated in Action").assertExists()
+        rule.onNodeWithContentDescription("Clear Action filter and show all genres").assertExists()
+
+        // Selecting All resets both rankings cleanly
+        press(Key.DirectionLeft)
+        rule.onNodeWithText("All").assertIsFocused()
+        press(Key.DirectionCenter)
+        rule.onNodeWithText("All").assertIsSelected()
+        rule.onNodeWithText("Trending").assertExists()
+        rule.onNodeWithText("Highly rated").assertExists()
+
+        // Left from leftmost genre chip returns cleanly to Explore in the TV rail
+        press(Key.DirectionLeft)
+        rule.onNodeWithContentDescription("Explore").assertIsFocused()
+
+        // Back from Explore rail returns to Home rail
+        rule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Home").assertIsFocused()
     }
 }

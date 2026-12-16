@@ -46,6 +46,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.HorizontalDivider
@@ -92,8 +93,9 @@ import com.personal.mirror.data.api.HomeFeed
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SeasonInfo
 import com.personal.mirror.data.api.TitleDetail
-import com.personal.mirror.data.discovery.DiscoveryMode
 import com.personal.mirror.data.discovery.DiscoveryMovie
+import com.personal.mirror.data.discovery.ExploreDiscoveryLogic
+import com.personal.mirror.data.discovery.MovieDiscovery
 import com.personal.mirror.data.download.DownloadEntry
 import com.personal.mirror.data.download.DownloadForegroundService
 import com.personal.mirror.data.download.DownloadStatus
@@ -119,6 +121,7 @@ import com.personal.mirror.ui.components.UpdateBanner
 import com.personal.mirror.ui.discovery.DiscoveryQueryKey
 import com.personal.mirror.ui.screens.DetailScreen
 import com.personal.mirror.ui.screens.DownloadsScreen
+import com.personal.mirror.ui.screens.ExploreScreen
 import com.personal.mirror.ui.screens.HomeScreen
 import com.personal.mirror.ui.screens.LibraryScreen
 import com.personal.mirror.ui.screens.PlayRequest
@@ -137,6 +140,7 @@ import kotlinx.coroutines.withContext
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
+    EXPLORE("Explore", Icons.Rounded.Explore),
     DOWNLOADS("Downloads", Icons.Rounded.Download),
     LIBRARY("Library", Icons.Rounded.CollectionsBookmark),
     SETTINGS("Settings", Icons.Rounded.Settings),
@@ -260,13 +264,15 @@ private fun MirrorRoot(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val detailStack = remember { mutableStateListOf<DetailRoute>() }
 
-    // Preserve Home feeds, scroll offsets, and global movie discovery state across Detail & tab navigation.
+    // Preserve Home feeds, Explore shelves, and scroll offsets across Detail, Search, and tab navigation.
     val homeFeeds = remember { mutableStateMapOf<Ott, HomeFeed>() }
     val homeScrollPositions = remember { mutableStateMapOf<Ott, HomeScrollPosition>() }
-    var discoveryMode by rememberSaveable { mutableStateOf(DiscoveryMode.TRENDING) }
-    var discoveryGenre by rememberSaveable { mutableStateOf<String?>(null) }
-    val discoveryCache = remember { mutableStateMapOf<DiscoveryQueryKey, List<DiscoveryMovie>>() }
-    var discoveryRowScrollPosition by remember { mutableStateOf(HomeScrollPosition()) }
+    var exploreGenre by rememberSaveable { mutableStateOf<String?>(null) }
+    val exploreCache = remember { mutableStateMapOf<DiscoveryQueryKey, List<DiscoveryMovie>>() }
+    val exploreCacheOrder = remember { mutableListOf<DiscoveryQueryKey>() }
+    var exploreScrollPosition by remember { mutableStateOf(HomeScrollPosition()) }
+    var exploreGenreStripScrollPosition by remember { mutableStateOf(HomeScrollPosition()) }
+    val exploreShelfScrollPositions = remember { mutableStateMapOf<DiscoveryQueryKey, Pair<Int, Int>>() }
 
     val discordVersionKey = remember {
         CommunityConfig.discordInviteVersionKey(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
@@ -1025,12 +1031,6 @@ private fun MirrorRoot(
                             firstVisibleItemScrollOffset = initialHomePos.offset,
                         )
                     }
-                    val discoveryRowListState = remember {
-                        LazyListState(
-                            firstVisibleItemIndex = discoveryRowScrollPosition.index,
-                            firstVisibleItemScrollOffset = discoveryRowScrollPosition.offset,
-                        )
-                    }
                     var lastSavedOtt by remember { mutableStateOf(selectedOtt) }
                     LaunchedEffect(selectedOtt) {
                         if (lastSavedOtt != selectedOtt) {
@@ -1048,15 +1048,11 @@ private fun MirrorRoot(
                             }
                         }
                     }
-                    DisposableEffect(homeListState, discoveryRowListState) {
+                    DisposableEffect(homeListState) {
                         onDispose {
                             homeScrollPositions[lastSavedOtt] = HomeScrollPosition(
                                 index = homeListState.firstVisibleItemIndex,
                                 offset = homeListState.firstVisibleItemScrollOffset,
-                            )
-                            discoveryRowScrollPosition = HomeScrollPosition(
-                                index = discoveryRowListState.firstVisibleItemIndex,
-                                offset = discoveryRowListState.firstVisibleItemScrollOffset,
                             )
                         }
                     }
@@ -1067,13 +1063,6 @@ private fun MirrorRoot(
                         cachedFeed = homeFeeds[selectedOtt],
                         onFeedLoaded = { ott, loaded -> homeFeeds[ott] = loaded },
                         listState = homeListState,
-                        discoveryMode = discoveryMode,
-                        onDiscoveryModeChange = { discoveryMode = it },
-                        discoveryGenre = discoveryGenre,
-                        onDiscoveryGenreChange = { discoveryGenre = it },
-                        discoveryCache = discoveryCache,
-                        onDiscoveryMoviesLoaded = { key, movies -> discoveryCache[key] = movies },
-                        discoveryRowListState = discoveryRowListState,
                         continueWatching = watchHistory,
                         bookmarks = bookmarks,
                         downloadedContentKeys = completedKeys,
@@ -1103,6 +1092,57 @@ private fun MirrorRoot(
                                 }
                             }
                         },
+                        onOpenSearch = { showSearch = true },
+                        contentPadding = innerPadding,
+                    )
+                }
+
+                MainTab.EXPLORE -> {
+                    val exploreListState = remember {
+                        LazyListState(
+                            firstVisibleItemIndex = exploreScrollPosition.index,
+                            firstVisibleItemScrollOffset = exploreScrollPosition.offset,
+                        )
+                    }
+                    val exploreGenreStripState = remember {
+                        LazyListState(
+                            firstVisibleItemIndex = exploreGenreStripScrollPosition.index,
+                            firstVisibleItemScrollOffset = exploreGenreStripScrollPosition.offset,
+                        )
+                    }
+                    DisposableEffect(exploreListState, exploreGenreStripState) {
+                        onDispose {
+                            exploreScrollPosition = HomeScrollPosition(
+                                index = exploreListState.firstVisibleItemIndex,
+                                offset = exploreListState.firstVisibleItemScrollOffset,
+                            )
+                            exploreGenreStripScrollPosition = HomeScrollPosition(
+                                index = exploreGenreStripState.firstVisibleItemIndex,
+                                offset = exploreGenreStripState.firstVisibleItemScrollOffset,
+                            )
+                        }
+                    }
+                    ExploreScreen(
+                        api = app.api,
+                        selectedGenre = exploreGenre,
+                        onGenreChange = { exploreGenre = it },
+                        cachedMovies = exploreCache,
+                        onMoviesLoaded = { key, movies ->
+                            ExploreDiscoveryLogic.putBoundedCache(
+                                cache = exploreCache,
+                                accessOrder = exploreCacheOrder,
+                                key = key,
+                                value = movies,
+                            )
+                        },
+                        isOnline = isOnline,
+                        listState = exploreListState,
+                        genreStripListState = exploreGenreStripState,
+                        shelfScrollPositions = exploreShelfScrollPositions,
+                        onSaveShelfScrollPosition = { key, idx, offset ->
+                            exploreShelfScrollPositions[key] = idx to offset
+                        },
+                        onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
                         onOpenSearch = { showSearch = true },
                         onOpenSearchWithQuery = { q ->
                             searchQuery = q
@@ -1240,8 +1280,10 @@ private fun MirrorRoot(
                     onClearSearchHistory = { scope.launch { app.local.clearSearchHistory() } },
                     onClearCatalogCache = {
                         app.api.clearCache()
+                        MovieDiscovery.clearCache()
                         homeFeeds.clear()
-                        discoveryCache.clear()
+                        exploreCache.clear()
+                        exploreCacheOrder.clear()
                     },
                     onBack = { currentTab = MainTab.HOME },
                     showRootBackButton = false,
@@ -1578,7 +1620,7 @@ private fun MirrorBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .selectableGroup()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 4.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1624,7 +1666,7 @@ private fun MirrorBottomBar(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
                             .background(pillColor)
-                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(contentAlignment = Alignment.TopEnd) {

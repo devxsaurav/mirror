@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -89,8 +90,9 @@ import com.personal.mirror.cast.CastPairingUri
 import com.personal.mirror.data.api.HomeFeed
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.TitleDetail
-import com.personal.mirror.data.discovery.DiscoveryMode
 import com.personal.mirror.data.discovery.DiscoveryMovie
+import com.personal.mirror.data.discovery.ExploreDiscoveryLogic
+import com.personal.mirror.data.discovery.MovieDiscovery
 import com.personal.mirror.data.local.NextEpisodeResolution
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
@@ -106,6 +108,7 @@ import com.personal.mirror.tv.ui.components.TvStatusBanner
 import com.personal.mirror.tv.ui.discovery.TvDiscoveryQueryKey
 import com.personal.mirror.tv.ui.screens.LibraryTab
 import com.personal.mirror.tv.ui.screens.TvDetailScreen
+import com.personal.mirror.tv.ui.screens.TvExploreScreen
 import com.personal.mirror.tv.ui.screens.TvHomeScreen
 import com.personal.mirror.tv.ui.screens.TvLibraryScreen
 import com.personal.mirror.tv.ui.screens.TvRemoteScreen
@@ -120,6 +123,7 @@ import kotlinx.coroutines.launch
 
 private enum class TvNavDestination(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
+    EXPLORE("Explore", Icons.Rounded.Explore),
     SEARCH("Search", Icons.Rounded.Search),
     LIBRARY("Library", Icons.Rounded.CollectionsBookmark),
     REMOTE("Phone Remote", Icons.Rounded.CastConnected),
@@ -157,10 +161,14 @@ private fun TvRoot() {
     // across disposed compositions.
     val homeFeeds = remember { mutableStateMapOf<Ott, HomeFeed>() }
     val homeScrollPositions = remember { mutableStateMapOf<Ott, TvScrollPosition>() }
-    var discoveryMode by rememberSaveable { mutableStateOf(DiscoveryMode.TRENDING) }
-    var discoveryGenre by rememberSaveable { mutableStateOf<String?>(null) }
-    val discoveryCache = remember { mutableStateMapOf<TvDiscoveryQueryKey, List<DiscoveryMovie>>() }
-    var discoveryRowScrollPosition by remember { mutableStateOf(TvScrollPosition()) }
+    var exploreGenre by rememberSaveable { mutableStateOf<String?>(null) }
+    val exploreCache = remember { mutableStateMapOf<TvDiscoveryQueryKey, List<DiscoveryMovie>>() }
+    val exploreCacheOrder = remember { mutableListOf<TvDiscoveryQueryKey>() }
+    var exploreScrollPosition by remember { mutableStateOf(TvScrollPosition()) }
+    var exploreGenreStripScrollPosition by remember { mutableStateOf(TvScrollPosition()) }
+    val exploreShelfScrollPositions = remember { mutableStateMapOf<TvDiscoveryQueryKey, Pair<Int, Int>>() }
+    var lastFocusedExploreCardKey by remember { mutableStateOf<String?>(null) }
+    var pendingExploreRestoreCardKey by remember { mutableStateOf<String?>(null) }
     var previewDiscoveryMovie by remember { mutableStateOf<DiscoveryMovie?>(null) }
     var searchInitialQuery by rememberSaveable { mutableStateOf("") }
     var searchInitialQueryNonce by rememberSaveable { mutableIntStateOf(0) }
@@ -474,9 +482,18 @@ private fun TvRoot() {
     LaunchedEffect(topDetail != null) {
         val nowOpen = topDetail != null
         if (wasDetailOpen && !nowOpen) {
+            if (currentDest == TvNavDestination.EXPLORE && lastFocusedExploreCardKey != null) {
+                pendingExploreRestoreCardKey = lastFocusedExploreCardKey
+            }
             focusActiveContent(preferRestore = true)
         }
         wasDetailOpen = nowOpen
+    }
+
+    LaunchedEffect(railHasFocus) {
+        if (railHasFocus) {
+            pendingExploreRestoreCardKey = null
+        }
     }
 
     BackHandler(enabled = true) {
@@ -573,12 +590,6 @@ private fun TvRoot() {
                                     firstVisibleItemScrollOffset = initialPos.offset,
                                 )
                             }
-                            val discoveryRowListState = remember {
-                                LazyListState(
-                                    firstVisibleItemIndex = discoveryRowScrollPosition.index,
-                                    firstVisibleItemScrollOffset = discoveryRowScrollPosition.offset,
-                                )
-                            }
                             var lastSavedOtt by remember { mutableStateOf(selectedOtt) }
                             LaunchedEffect(selectedOtt) {
                                 if (lastSavedOtt != selectedOtt) {
@@ -596,16 +607,12 @@ private fun TvRoot() {
                                     }
                                 }
                             }
-                            DisposableEffect(homeListState, discoveryRowListState) {
+                            DisposableEffect(homeListState) {
                                 activeScrollToTop = { homeListState.scrollToItem(0) }
                                 onDispose {
                                     homeScrollPositions[lastSavedOtt] = TvScrollPosition(
                                         homeListState.firstVisibleItemIndex,
                                         homeListState.firstVisibleItemScrollOffset,
-                                    )
-                                    discoveryRowScrollPosition = TvScrollPosition(
-                                        discoveryRowListState.firstVisibleItemIndex,
-                                        discoveryRowListState.firstVisibleItemScrollOffset,
                                     )
                                     activeScrollToTop = null
                                 }
@@ -617,14 +624,6 @@ private fun TvRoot() {
                                 cachedFeed = homeFeeds[selectedOtt],
                                 onFeedLoaded = { ott, loaded -> homeFeeds[ott] = loaded },
                                 listState = homeListState,
-                                discoveryMode = discoveryMode,
-                                onDiscoveryModeChange = { discoveryMode = it },
-                                discoveryGenre = discoveryGenre,
-                                onDiscoveryGenreChange = { discoveryGenre = it },
-                                discoveryCache = discoveryCache,
-                                onDiscoveryMoviesLoaded = { key, list -> discoveryCache[key] = list },
-                                discoveryRowListState = discoveryRowListState,
-                                onSelectDiscoveryMovie = { movie -> previewDiscoveryMovie = movie },
                                 continueWatching = watchHistory,
                                 bookmarks = bookmarks,
                                 hasToken = userToken.isNotBlank(),
@@ -651,6 +650,71 @@ private fun TvRoot() {
                                     }
                                 },
                                 onOpenAuth = { requestOtp() },
+                            )
+                        }
+
+                        TvNavDestination.EXPLORE -> {
+                            val exploreListState = remember {
+                                LazyListState(
+                                    firstVisibleItemIndex = exploreScrollPosition.index,
+                                    firstVisibleItemScrollOffset = exploreScrollPosition.offset,
+                                )
+                            }
+                            val exploreGenreStripState = remember {
+                                LazyListState(
+                                    firstVisibleItemIndex = exploreGenreStripScrollPosition.index,
+                                    firstVisibleItemScrollOffset = exploreGenreStripScrollPosition.offset,
+                                )
+                            }
+                            DisposableEffect(exploreListState, exploreGenreStripState) {
+                                activeScrollToTop = {
+                                    exploreListState.scrollToItem(0)
+                                    exploreGenreStripState.scrollToItem(0)
+                                }
+                                onDispose {
+                                    exploreScrollPosition = TvScrollPosition(
+                                        exploreListState.firstVisibleItemIndex,
+                                        exploreListState.firstVisibleItemScrollOffset,
+                                    )
+                                    exploreGenreStripScrollPosition = TvScrollPosition(
+                                        exploreGenreStripState.firstVisibleItemIndex,
+                                        exploreGenreStripState.firstVisibleItemScrollOffset,
+                                    )
+                                    activeScrollToTop = null
+                                }
+                            }
+                            TvExploreScreen(
+                                selectedGenre = exploreGenre,
+                                onGenreChange = { next ->
+                                    if (next != exploreGenre) {
+                                        exploreGenre = next
+                                        lastFocusedExploreCardKey = null
+                                        pendingExploreRestoreCardKey = null
+                                    }
+                                },
+                                cachedMovies = exploreCache,
+                                onMoviesLoaded = { key, list ->
+                                    ExploreDiscoveryLogic.putBoundedCache(
+                                        cache = exploreCache,
+                                        accessOrder = exploreCacheOrder,
+                                        key = key,
+                                        value = list,
+                                    )
+                                },
+                                listState = exploreListState,
+                                genreStripListState = exploreGenreStripState,
+                                shelfScrollPositions = exploreShelfScrollPositions,
+                                onSaveShelfScrollPosition = { key, idx, offset ->
+                                    exploreShelfScrollPositions[key] = idx to offset
+                                },
+                                entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.EXPLORE),
+                                railFocusRequester = railFocusRequesters.getValue(TvNavDestination.EXPLORE),
+                                restoreCardKey = pendingExploreRestoreCardKey.takeIf {
+                                    !railHasFocus && topDetail == null && previewDiscoveryMovie == null
+                                },
+                                onCardFocused = { cardKey -> lastFocusedExploreCardKey = cardKey },
+                                onRestoreCardConsumed = { pendingExploreRestoreCardKey = null },
+                                onSelectMovie = { movie -> previewDiscoveryMovie = movie },
                             )
                         }
 
@@ -737,8 +801,10 @@ private fun TvRoot() {
                                 },
                                 onClearCaches = {
                                     app.api.clearCache()
+                                    MovieDiscovery.clearCache()
                                     homeFeeds.clear()
-                                    discoveryCache.clear()
+                                    exploreCache.clear()
+                                    exploreCacheOrder.clear()
                                     detailCache.clear()
                                     app.clearImageMemoryForPlayback()
                                     showBanner("Catalog & image cache cleared")
@@ -887,6 +953,9 @@ private fun TvRoot() {
             },
             onDismiss = {
                 previewDiscoveryMovie = null
+                if (currentDest == TvNavDestination.EXPLORE && lastFocusedExploreCardKey != null) {
+                    pendingExploreRestoreCardKey = lastFocusedExploreCardKey
+                }
                 scope.launch { focusActiveContent(preferRestore = true) }
             },
         )

@@ -49,7 +49,6 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,21 +70,15 @@ import com.personal.mirror.data.api.HeroSlide
 import com.personal.mirror.data.api.HomeFeed
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
-import com.personal.mirror.data.discovery.DiscoveryMode
-import com.personal.mirror.data.discovery.DiscoveryMovie
 import com.personal.mirror.data.download.DownloadEntry
 import com.personal.mirror.data.local.BookmarkEntry
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.isContinueWatchingVisible
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.ui.components.ContinueWatchingCard
-import com.personal.mirror.ui.components.DiscoveryMoviePreviewSheet
-import com.personal.mirror.ui.components.MovieDiscoverySection
 import com.personal.mirror.ui.components.PosterCard
 import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
-import com.personal.mirror.ui.discovery.DiscoveryQueryKey
-import com.personal.mirror.ui.discovery.MovieDiscoveryLogic
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
@@ -100,13 +93,6 @@ fun HomeScreen(
     cachedFeed: HomeFeed? = null,
     onFeedLoaded: (Ott, HomeFeed) -> Unit = { _, _ -> },
     listState: LazyListState = rememberLazyListState(),
-    discoveryMode: DiscoveryMode = DiscoveryMode.TRENDING,
-    onDiscoveryModeChange: (DiscoveryMode) -> Unit = {},
-    discoveryGenre: String? = null,
-    onDiscoveryGenreChange: (String?) -> Unit = {},
-    discoveryCache: Map<DiscoveryQueryKey, List<DiscoveryMovie>> = emptyMap(),
-    onDiscoveryMoviesLoaded: (DiscoveryQueryKey, List<DiscoveryMovie>) -> Unit = { _, _ -> },
-    discoveryRowListState: LazyListState = rememberLazyListState(),
     continueWatching: List<WatchHistoryEntry>,
     bookmarks: List<BookmarkEntry>,
     downloadedContentKeys: Set<String> = emptySet(),
@@ -118,7 +104,6 @@ fun HomeScreen(
     onResolveNextEpisode: (WatchHistoryEntry) -> Unit = {},
     onToggleHeroBookmark: (HeroSlide) -> Unit,
     onOpenSearch: () -> Unit,
-    onOpenSearchWithQuery: (String) -> Unit = { onOpenSearch() },
     contentPadding: PaddingValues,
 ) {
     var feed by remember(selectedOtt) { mutableStateOf(cachedFeed) }
@@ -126,8 +111,6 @@ fun HomeScreen(
     var refreshing by remember { mutableStateOf(false) }
     var error by remember(selectedOtt) { mutableStateOf<String?>(null) }
     var actionTarget by remember { mutableStateOf<WatchHistoryEntry?>(null) }
-    var previewMovie by remember { mutableStateOf<DiscoveryMovie?>(null) }
-    var discoveryRefreshNonce by remember { mutableIntStateOf(0) }
     val resolvedKeys = remember { mutableSetOf<String>() }
     val scope = rememberCoroutineScope()
 
@@ -192,12 +175,7 @@ fun HomeScreen(
     ) {
         PullToRefreshBox(
             isRefreshing = refreshing,
-            onRefresh = {
-                load(force = true)
-                if (MovieDiscoveryLogic.shouldShowMovieDiscovery(selectedOtt)) {
-                    discoveryRefreshNonce++
-                }
-            },
+            onRefresh = { load(force = true) },
             modifier = Modifier.fillMaxSize(),
         ) {
             LazyColumn(
@@ -282,24 +260,6 @@ fun HomeScreen(
                     }
                 }
 
-                // Global Movie Discovery section (non-anime Home, right after Continue Watching)
-                if (MovieDiscoveryLogic.shouldShowMovieDiscovery(selectedOtt)) {
-                    item(key = "movie_discovery") {
-                        MovieDiscoverySection(
-                            mode = discoveryMode,
-                            selectedGenre = discoveryGenre,
-                            cachedMovies = discoveryCache,
-                            onModeChange = onDiscoveryModeChange,
-                            onGenreChange = onDiscoveryGenreChange,
-                            onMoviesLoaded = onDiscoveryMoviesLoaded,
-                            onSelectMovie = { movie -> previewMovie = movie },
-                            isOnline = isOnline,
-                            refreshNonce = discoveryRefreshNonce,
-                            rowListState = discoveryRowListState,
-                        )
-                    }
-                }
-
                 // Error state (with offline shortcut when downloads are available)
                 if (error != null && feed == null) {
                     item(key = "error") {
@@ -346,23 +306,6 @@ fun HomeScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth(),
-        )
-    }
-
-    previewMovie?.let { movie ->
-        DiscoveryMoviePreviewSheet(
-            movie = movie,
-            api = api,
-            isOnline = isOnline,
-            onOpenMirrorTitle = { ott, id ->
-                previewMovie = null
-                onOpenTitle(ott, id)
-            },
-            onOpenManualSearch = { query ->
-                previewMovie = null
-                onOpenSearchWithQuery(query)
-            },
-            onDismiss = { previewMovie = null },
         )
     }
 
