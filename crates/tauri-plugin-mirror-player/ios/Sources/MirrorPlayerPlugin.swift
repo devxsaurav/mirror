@@ -27,6 +27,22 @@ private struct SetSkipRangesArgs: Decodable {
   let skipRanges: SkipRangesArg?
 }
 
+private struct ExternalSubtitleArg: Decodable {
+  let url: String
+  let label: String?
+  let language: String?
+  let mimeType: String?
+  let isDefault: Bool?
+
+  private enum CodingKeys: String, CodingKey {
+    case url
+    case label
+    case language
+    case mimeType
+    case isDefault = "default"
+  }
+}
+
 private struct OpenPlayerArgs: Decodable {
   let url: String
   let startMs: Int64?
@@ -45,6 +61,7 @@ private struct OpenPlayerArgs: Decodable {
   let skipIntroMode: String?
   let skipOutroMode: String?
   let skipRanges: SkipRangesArg?
+  let subtitles: [ExternalSubtitleArg]?
 }
 
 private struct AudioSwitchFeedbackArgs: Decodable {
@@ -370,6 +387,241 @@ private enum TrackLanguageMatcher {
     }
     return false
   }
+
+  static func displayName(for code: String) -> String? {
+    let normalizedCode = normalize(code)
+    guard !normalizedCode.isEmpty, let name = displayNames[normalizedCode] else { return nil }
+    return name.capitalized
+  }
+
+  static func matches(language: String, label: String, preferred: String) -> Bool {
+    let prefRaw = preferred
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+      .replacingOccurrences(of: "_", with: "-")
+    if prefRaw.isEmpty || prefRaw == "off" || prefRaw == "none" { return false }
+    let prefCode = normalize(prefRaw)
+
+    let tagRaw = language
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+      .replacingOccurrences(of: "_", with: "-")
+    if !tagRaw.isEmpty && (tagRaw == prefRaw || tagRaw.hasPrefix(prefRaw + "-")) {
+      return true
+    }
+
+    let tagCode = normalize(tagRaw)
+    if !prefCode.isEmpty && !tagCode.isEmpty && prefCode == tagCode {
+      return true
+    }
+
+    let cleanedName = stripNumericPrefix(label).lowercased()
+    if !cleanedName.isEmpty {
+      if cleanedName == prefRaw { return true }
+      let firstWord = cleanedName.split(whereSeparator: { " ([-/".contains($0) }).first.map(String.init) ?? ""
+      let labelCode = normalize(firstWord)
+      if !prefCode.isEmpty && !labelCode.isEmpty && prefCode == labelCode {
+        return true
+      }
+      if let display = displayNames[prefCode], cleanedName.contains(display) {
+        return true
+      }
+      if prefRaw.count >= 3 && cleanedName.contains(prefRaw) {
+        return true
+      }
+    }
+    return false
+  }
+}
+
+private struct ResolvedExternalSubtitle {
+  let url: URL
+  let urlString: String
+  let label: String
+  let language: String
+  let isDefault: Bool
+}
+
+private struct WebVTTCue: Equatable {
+  let startMs: Int64
+  let endMs: Int64
+  let text: String
+}
+
+private enum WebVTTParser {
+  private static let tagRegex = try? NSRegularExpression(
+    pattern: "</?(?:[a-zA-Z][^>]*|\\d{2}:\\d{2}[^>]*)>"
+  )
+
+  static func parse(_ raw: String) -> [WebVTTCue] {
+    var content = raw
+    if content.hasPrefix("\u{FEFF}") {
+      content.removeFirst()
+    }
+    let normalized = content
+      .replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
+    let lines = normalized.components(separatedBy: "\n")
+
+    var cues: [WebVTTCue] = []
+    var i = 0
+    while i < lines.count {
+      let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+      if trimmed.isEmpty {
+        i += 1
+        continue
+      }
+      if cues.isEmpty && trimmed.uppercased().hasPrefix("WEBVTT") {
+        i += 1
+        while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
+          i += 1
+        }
+        continue
+      }
+      if trimmed.hasPrefix("NOTE") || trimmed.hasPrefix("STYLE") || trimmed.hasPrefix("REGION") {
+        i += 1
+        while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
+          i += 1
+        }
+        continue
+      }
+
+      var timingLine = trimmed
+      if !timingLine.contains("-->") {
+        if i + 1 < lines.count && lines[i + 1].contains("-->") {
+          i += 1
+          timingLine = lines[i].trimmingCharacters(in: .whitespaces)
+        } else {
+          i += 1
+          continue
+        }
+      }
+
+      guard let (startMs, endMs) = parseTimingLine(timingLine) else {
+        i += 1
+        continue
+      }
+      i += 1
+
+      var textLines: [String] = []
+      while i < lines.count {
+        let lineTrimmed = lines[i].trimmingCharacters(in: .whitespaces)
+        if lineTrimmed.isEmpty {
+          break
+        }
+        if lineTrimmed.contains("-->") && parseTimingLine(lineTrimmed) != nil {
+          break
+        }
+        let cleaned = cleanCueLine(lineTrimmed)
+        if !cleaned.isEmpty {
+          textLines.append(cleaned)
+        }
+        i += 1
+      }
+
+      if !textLines.isEmpty {
+        cues.append(
+          WebVTTCue(
+            startMs: startMs,
+            endMs: endMs,
+            text: textLines.joined(separator: "\n")
+          )
+        )
+      }
+    }
+
+    return cues.sorted { lhs, rhs in
+      if lhs.startMs != rhs.startMs {
+        return lhs.startMs < rhs.startMs
+      }
+      return lhs.endMs < rhs.endMs
+    }
+  }
+
+  static func activeText(in cues: [WebVTTCue], at positionMs: Int64) -> String? {
+    guard !cues.isEmpty else { return nil }
+    var active: [String] = []
+    for cue in cues {
+      if cue.startMs > positionMs {
+        break
+      }
+      if positionMs < cue.endMs {
+        active.append(cue.text)
+      }
+    }
+    return active.isEmpty ? nil : active.joined(separator: "\n")
+  }
+
+  private static func parseTimingLine(_ line: String) -> (Int64, Int64)? {
+    guard let arrowRange = line.range(of: "-->") else { return nil }
+    let startPart = line[..<arrowRange.lowerBound].trimmingCharacters(in: .whitespaces)
+    let afterArrow = line[arrowRange.upperBound...].trimmingCharacters(in: .whitespaces)
+    let endPart = afterArrow.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
+    guard let startMs = parseTimestampMs(startPart),
+          let endMs = parseTimestampMs(endPart),
+          endMs > startMs else {
+      return nil
+    }
+    return (startMs, endMs)
+  }
+
+  private static func parseTimestampMs(_ raw: String) -> Int64? {
+    let cleaned = raw.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+    let parts = cleaned.split(separator: ":")
+    guard parts.count == 2 || parts.count == 3 else { return nil }
+
+    let hours: Int64
+    let minutes: Int64
+    let secToken: Substring
+    if parts.count == 3 {
+      guard let h = Int64(parts[0]), let m = Int64(parts[1]), h >= 0, m >= 0 else { return nil }
+      hours = h
+      minutes = m
+      secToken = parts[2]
+    } else {
+      guard let m = Int64(parts[0]), m >= 0 else { return nil }
+      hours = 0
+      minutes = m
+      secToken = parts[1]
+    }
+
+    let secParts = secToken.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+    guard let secs = Int64(secParts[0]), secs >= 0 else { return nil }
+    let ms: Int64
+    if secParts.count == 2 {
+      let frac = String(secParts[1])
+      guard !frac.isEmpty, frac.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+      switch frac.count {
+      case 1:
+        ms = (Int64(frac) ?? 0) * 100
+      case 2:
+        ms = (Int64(frac) ?? 0) * 10
+      default:
+        ms = Int64(frac.prefix(3)) ?? 0
+      }
+    } else {
+      ms = 0
+    }
+
+    return ((hours * 3600) + (minutes * 60) + secs) * 1000 + ms
+  }
+
+  private static func cleanCueLine(_ line: String) -> String {
+    var out = line
+    if let regex = tagRegex {
+      let range = NSRange(out.startIndex..<out.endIndex, in: out)
+      out = regex.stringByReplacingMatches(in: out, range: range, withTemplate: "")
+    }
+    out = out
+      .replacingOccurrences(of: "&nbsp;", with: " ")
+      .replacingOccurrences(of: "&lt;", with: "<")
+      .replacingOccurrences(of: "&gt;", with: ">")
+      .replacingOccurrences(of: "&quot;", with: "\"")
+      .replacingOccurrences(of: "&#39;", with: "'")
+      .replacingOccurrences(of: "&apos;", with: "'")
+      .replacingOccurrences(of: "&amp;", with: "&")
+    return out.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
 }
 
 class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
@@ -379,6 +631,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
   private var timeObserverToken: Any?
   private var skipObserverToken: Any?
+  private var subtitleObserverToken: Any?
   private var statusObservation: NSKeyValueObservation?
   private var durationObservation: NSKeyValueObservation?
   private var timeControlObservation: NSKeyValueObservation?
@@ -387,6 +640,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private var errorLogObserver: NSObjectProtocol?
   private var backgroundObserver: NSObjectProtocol?
   private var artworkTask: URLSessionDataTask?
+  private var subtitleTask: URLSessionDataTask?
   private var remoteCommandTargets: [(MPRemoteCommand, Any)] = []
 
   private var currentTitle: String = ""
@@ -399,13 +653,25 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private var preferredAudioLang: String?
   private var preferredSubLang: String?
 
+  private var externalSubtitles: [ResolvedExternalSubtitle] = []
+  private var selectedExternalSubtitleIndex: Int?
+  private var externalSubtitleCues: [WebVTTCue] = []
+  private var externalSubtitleCueCache: [String: [WebVTTCue]] = [:]
+  private var subtitleLoadGeneration: UInt64 = 0
+  private var lastRenderedSubtitleText: String?
+
   private let segmentSkipper = NativeSegmentSkipper()
   private var activeSkipSegment: ActiveSkipSegment?
   private var skipOverlayContainer: SkipOverlayPassthroughView?
   private var skipPillContainer: UIView?
   private var skipButton: UIButton?
+  private var leadingControlsStack: UIStackView?
   private var animeAudioPillContainer: UIView?
   private var animeAudioButton: UIButton?
+  private var externalSubtitlePillContainer: UIView?
+  private var externalSubtitleButton: UIButton?
+  private var externalSubtitleContainer: UIView?
+  private var externalSubtitleLabel: UILabel?
   private var audioStatusBannerContainer: UIView?
   private var audioStatusBannerLabel: UILabel?
   private var audioStatusDismissWorkItem: DispatchWorkItem?
@@ -572,6 +838,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     installObservers(player: existingPlayer, item: item)
     refreshSkipObserver()
     updateAnimeAudioControl(announceSwitch: true)
+    configureExternalSubtitles(args.subtitles)
     updateNowPlayingInfo()
     loadArtworkIfNeeded(urlString: args.artworkUrl)
     invoke.resolve()
@@ -720,6 +987,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     installObservers(player: avPlayer, item: item)
     installSkipOverlay(in: vc)
     updateAnimeAudioControl()
+    configureExternalSubtitles(args.subtitles)
     refreshSkipObserver()
     installRemoteCommands()
     updateNowPlayingInfo()
@@ -849,6 +1117,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
               self.updateNowPlayingInfo()
               self.emitReadyDurationIfAvailable()
               self.evaluateSkipperNow()
+              self.updateExternalSubtitleCueNow()
             }
           }
         } else {
@@ -857,6 +1126,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
           updateNowPlayingInfo()
           emitReadyDurationIfAvailable()
           evaluateSkipperNow()
+          updateExternalSubtitleCueNow()
         }
       }
     case .failed:
@@ -947,17 +1217,22 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       item.select(match, in: audibleGroup)
     }
 
-    if let subPref = preferredSubLang,
-       let legibleGroup = asset.mediaSelectionGroup(forMediaCharacteristic: .legible) {
-      let lower = subPref.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      if lower.isEmpty || lower == "off" || lower == "none" {
+    if let legibleGroup = asset.mediaSelectionGroup(forMediaCharacteristic: .legible) {
+      if selectedExternalSubtitleIndex != nil {
         if legibleGroup.allowsEmptySelection {
           item.select(nil, in: legibleGroup)
         }
-      } else if let match = TrackLanguageMatcher.selectBestOption(in: legibleGroup, preferred: subPref, excludeForced: true) {
-        item.select(match, in: legibleGroup)
-      } else if let defaultOpt = legibleGroup.defaultOption {
-        item.select(defaultOpt, in: legibleGroup)
+      } else if let subPref = preferredSubLang {
+        let lower = subPref.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.isEmpty || lower == "off" || lower == "none" {
+          if legibleGroup.allowsEmptySelection {
+            item.select(nil, in: legibleGroup)
+          }
+        } else if let match = TrackLanguageMatcher.selectBestOption(in: legibleGroup, preferred: subPref, excludeForced: true) {
+          item.select(match, in: legibleGroup)
+        } else if let defaultOpt = legibleGroup.defaultOption {
+          item.select(defaultOpt, in: legibleGroup)
+        }
       }
     }
   }
@@ -1040,7 +1315,80 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
     audioPill.addSubview(audioBlur)
     audioPill.addSubview(audioBtn)
-    container.addSubview(audioPill)
+
+    // Accessible external WebVTT subtitle picker pill for direct MP4 streams
+    let subPill = UIView()
+    subPill.translatesAutoresizingMaskIntoConstraints = false
+    subPill.layer.cornerRadius = 22
+    subPill.layer.borderWidth = 1
+    subPill.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+    subPill.clipsToBounds = true
+    subPill.isHidden = true
+    subPill.alpha = 0
+
+    let subBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    subBlur.translatesAutoresizingMaskIntoConstraints = false
+    subBlur.isUserInteractionEnabled = false
+
+    var subBtnConfig = UIButton.Configuration.plain()
+    subBtnConfig.baseForegroundColor = .white
+    subBtnConfig.imagePadding = 6
+    subBtnConfig.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 16)
+    subBtnConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var outgoing = incoming
+      outgoing.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+        for: UIFont.systemFont(ofSize: 14, weight: .semibold)
+      )
+      return outgoing
+    }
+
+    let subBtn = UIButton(configuration: subBtnConfig)
+    subBtn.translatesAutoresizingMaskIntoConstraints = false
+    subBtn.showsMenuAsPrimaryAction = true
+    subBtn.titleLabel?.adjustsFontForContentSizeCategory = true
+    subBtn.isAccessibilityElement = true
+    subBtn.accessibilityIdentifier = "mirror.player.externalSubtitleButton"
+    subBtn.accessibilityLabel = "Subtitles"
+    subBtn.accessibilityHint = "Choose an external subtitle track or turn subtitles off"
+    subBtn.accessibilityTraits = [.button]
+
+    subPill.addSubview(subBlur)
+    subPill.addSubview(subBtn)
+
+    let leadingStack = UIStackView(arrangedSubviews: [audioPill, subPill])
+    leadingStack.translatesAutoresizingMaskIntoConstraints = false
+    leadingStack.axis = .horizontal
+    leadingStack.spacing = 10
+    leadingStack.alignment = .center
+    container.addSubview(leadingStack)
+
+    // Native WebVTT subtitle cue overlay for direct MP4 streams
+    let subContainer = UIView()
+    subContainer.translatesAutoresizingMaskIntoConstraints = false
+    subContainer.backgroundColor = UIColor.black.withAlphaComponent(0.72)
+    subContainer.layer.cornerRadius = 8
+    subContainer.clipsToBounds = true
+    subContainer.isUserInteractionEnabled = false
+    subContainer.isHidden = true
+
+    let subLabel = UILabel()
+    subLabel.translatesAutoresizingMaskIntoConstraints = false
+    subLabel.textColor = .white
+    subLabel.font = UIFontMetrics(forTextStyle: .title3).scaledFont(
+      for: UIFont.systemFont(ofSize: 18, weight: .semibold)
+    )
+    subLabel.adjustsFontForContentSizeCategory = true
+    subLabel.numberOfLines = 0
+    subLabel.textAlignment = .center
+    subLabel.lineBreakMode = .byWordWrapping
+    subLabel.layer.shadowColor = UIColor.black.cgColor
+    subLabel.layer.shadowOpacity = 0.85
+    subLabel.layer.shadowRadius = 2
+    subLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+    subLabel.isAccessibilityElement = false
+
+    subContainer.addSubview(subLabel)
+    container.addSubview(subContainer)
 
     // Non-blocking top status banner for unavailable audio feedback inside AVPlayer
     let statusBanner = UIView()
@@ -1071,8 +1419,17 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     statusBanner.addSubview(statusLabel)
     container.addSubview(statusBanner)
 
-    container.interactiveButtons = [button, audioBtn]
+    container.interactiveButtons = [button, audioBtn, subBtn]
     vc.view.addSubview(container)
+
+    let audioMinHeight = audioPill.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+    audioMinHeight.priority = UILayoutPriority(999)
+    let audioMinWidth = audioPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 68)
+    audioMinWidth.priority = UILayoutPriority(999)
+    let subMinHeight = subPill.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+    subMinHeight.priority = UILayoutPriority(999)
+    let subMinWidth = subPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 64)
+    subMinWidth.priority = UILayoutPriority(999)
 
     NSLayoutConstraint.activate([
       container.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
@@ -1094,10 +1451,11 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       button.topAnchor.constraint(equalTo: pill.topAnchor),
       button.bottomAnchor.constraint(equalTo: pill.bottomAnchor),
 
-      audioPill.leadingAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
-      audioPill.bottomAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.bottomAnchor, constant: -88),
-      audioPill.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-      audioPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 68),
+      leadingStack.leadingAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+      leadingStack.bottomAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.bottomAnchor, constant: -88),
+
+      audioMinHeight,
+      audioMinWidth,
 
       audioBlur.leadingAnchor.constraint(equalTo: audioPill.leadingAnchor),
       audioBlur.trailingAnchor.constraint(equalTo: audioPill.trailingAnchor),
@@ -1108,6 +1466,29 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       audioBtn.trailingAnchor.constraint(equalTo: audioPill.trailingAnchor),
       audioBtn.topAnchor.constraint(equalTo: audioPill.topAnchor),
       audioBtn.bottomAnchor.constraint(equalTo: audioPill.bottomAnchor),
+
+      subMinHeight,
+      subMinWidth,
+
+      subBlur.leadingAnchor.constraint(equalTo: subPill.leadingAnchor),
+      subBlur.trailingAnchor.constraint(equalTo: subPill.trailingAnchor),
+      subBlur.topAnchor.constraint(equalTo: subPill.topAnchor),
+      subBlur.bottomAnchor.constraint(equalTo: subPill.bottomAnchor),
+
+      subBtn.leadingAnchor.constraint(equalTo: subPill.leadingAnchor),
+      subBtn.trailingAnchor.constraint(equalTo: subPill.trailingAnchor),
+      subBtn.topAnchor.constraint(equalTo: subPill.topAnchor),
+      subBtn.bottomAnchor.constraint(equalTo: subPill.bottomAnchor),
+
+      subContainer.centerXAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.centerXAnchor),
+      subContainer.bottomAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.bottomAnchor, constant: -32),
+      subContainer.leadingAnchor.constraint(greaterThanOrEqualTo: vc.view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+      subContainer.trailingAnchor.constraint(lessThanOrEqualTo: vc.view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+
+      subLabel.leadingAnchor.constraint(equalTo: subContainer.leadingAnchor, constant: 12),
+      subLabel.trailingAnchor.constraint(equalTo: subContainer.trailingAnchor, constant: -12),
+      subLabel.topAnchor.constraint(equalTo: subContainer.topAnchor, constant: 6),
+      subLabel.bottomAnchor.constraint(equalTo: subContainer.bottomAnchor, constant: -6),
 
       statusBanner.centerXAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.centerXAnchor),
       statusBanner.topAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.topAnchor, constant: 14),
@@ -1128,8 +1509,13 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     skipOverlayContainer = container
     skipPillContainer = pill
     skipButton = button
+    leadingControlsStack = leadingStack
     animeAudioPillContainer = audioPill
     animeAudioButton = audioBtn
+    externalSubtitlePillContainer = subPill
+    externalSubtitleButton = subBtn
+    externalSubtitleContainer = subContainer
+    externalSubtitleLabel = subLabel
     audioStatusBannerContainer = statusBanner
     audioStatusBannerLabel = statusLabel
   }
@@ -1144,6 +1530,17 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     animeAudioButton = nil
     animeAudioPillContainer?.removeFromSuperview()
     animeAudioPillContainer = nil
+    externalSubtitleButton?.removeFromSuperview()
+    externalSubtitleButton = nil
+    externalSubtitlePillContainer?.removeFromSuperview()
+    externalSubtitlePillContainer = nil
+    leadingControlsStack?.removeFromSuperview()
+    leadingControlsStack = nil
+    externalSubtitleLabel?.removeFromSuperview()
+    externalSubtitleLabel = nil
+    externalSubtitleContainer?.removeFromSuperview()
+    externalSubtitleContainer = nil
+    lastRenderedSubtitleText = nil
     audioStatusBannerLabel?.removeFromSuperview()
     audioStatusBannerLabel = nil
     audioStatusBannerContainer?.removeFromSuperview()
@@ -1277,12 +1674,287 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     }
   }
 
+  private func resolveExternalSubtitles(_ args: [ExternalSubtitleArg]?) -> [ResolvedExternalSubtitle] {
+    guard let args = args, !args.isEmpty else { return [] }
+    var seenUrls = Set<String>()
+    var labelCounts: [String: Int] = [:]
+    var resolved: [ResolvedExternalSubtitle] = []
+
+    for arg in args {
+      let trimmedUrl = arg.url.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmedUrl.isEmpty,
+            seenUrls.insert(trimmedUrl).inserted,
+            let url = URL(string: trimmedUrl) else {
+        continue
+      }
+      let lang = (arg.language ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let rawLabel = (arg.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let baseLabel: String
+      if !rawLabel.isEmpty {
+        baseLabel = rawLabel
+      } else if let friendly = TrackLanguageMatcher.displayName(for: lang) {
+        baseLabel = friendly
+      } else if !lang.isEmpty {
+        baseLabel = lang.uppercased()
+      } else {
+        baseLabel = "Subtitles"
+      }
+
+      let count = (labelCounts[baseLabel.lowercased()] ?? 0) + 1
+      labelCounts[baseLabel.lowercased()] = count
+      let finalLabel = count > 1 ? "\(baseLabel) \(count)" : baseLabel
+
+      resolved.append(
+        ResolvedExternalSubtitle(
+          url: url,
+          urlString: trimmedUrl,
+          label: finalLabel,
+          language: lang,
+          isDefault: arg.isDefault == true
+        )
+      )
+    }
+
+    return resolved
+  }
+
+  private func selectInitialExternalSubtitleIndex(
+    in tracks: [ResolvedExternalSubtitle],
+    preferredSubLang: String?
+  ) -> Int? {
+    guard !tracks.isEmpty else { return nil }
+    if let rawPref = preferredSubLang?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !rawPref.isEmpty {
+      let lower = rawPref.lowercased().replacingOccurrences(of: "_", with: "-")
+      if lower == "off" || lower == "none" {
+        return nil
+      }
+      if let exactIdx = tracks.firstIndex(where: { track in
+        let tag = track.language
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+          .lowercased()
+          .replacingOccurrences(of: "_", with: "-")
+        return !tag.isEmpty && (tag == lower || tag.hasPrefix(lower + "-"))
+      }) {
+        return exactIdx
+      }
+      if let matchIdx = tracks.firstIndex(where: { track in
+        TrackLanguageMatcher.matches(language: track.language, label: track.label, preferred: rawPref)
+      }) {
+        return matchIdx
+      }
+    }
+    return tracks.firstIndex(where: { $0.isDefault })
+  }
+
+  private func configureExternalSubtitles(_ args: [ExternalSubtitleArg]?) {
+    subtitleLoadGeneration &+= 1
+    subtitleTask?.cancel()
+    subtitleTask = nil
+    externalSubtitleCues = []
+    externalSubtitleCueCache = [:]
+    renderExternalSubtitleText(nil)
+
+    externalSubtitles = resolveExternalSubtitles(args)
+    selectedExternalSubtitleIndex = selectInitialExternalSubtitleIndex(
+      in: externalSubtitles,
+      preferredSubLang: preferredSubLang
+    )
+    updateExternalSubtitleControl()
+    refreshExternalSubtitleObserver()
+
+    if let idx = selectedExternalSubtitleIndex {
+      loadExternalSubtitleTrack(at: idx)
+    }
+  }
+
+  private func buildExternalSubtitleMenu() -> UIMenu {
+    var actions: [UIAction] = []
+    let offAction = UIAction(
+      title: "Off",
+      image: UIImage(systemName: "nosign"),
+      state: selectedExternalSubtitleIndex == nil ? .on : .off
+    ) { [weak self] _ in
+      self?.selectExternalSubtitle(at: nil, announce: true)
+    }
+    actions.append(offAction)
+
+    for (idx, track) in externalSubtitles.enumerated() {
+      let action = UIAction(
+        title: track.label,
+        state: selectedExternalSubtitleIndex == idx ? .on : .off
+      ) { [weak self] _ in
+        self?.selectExternalSubtitle(at: idx, announce: true)
+      }
+      actions.append(action)
+    }
+
+    return UIMenu(title: "Subtitles", children: actions)
+  }
+
+  private func updateExternalSubtitleControl() {
+    guard let pill = externalSubtitlePillContainer, let button = externalSubtitleButton else { return }
+    guard !externalSubtitles.isEmpty, playerVC?.isPictureInPictureActive != true else {
+      pill.isHidden = true
+      pill.alpha = 0
+      return
+    }
+
+    var config = button.configuration ?? UIButton.Configuration.plain()
+    if let idx = selectedExternalSubtitleIndex, idx >= 0, idx < externalSubtitles.count {
+      let track = externalSubtitles[idx]
+      let shortCode = TrackLanguageMatcher.normalize(track.language)
+      if !shortCode.isEmpty && shortCode.count <= 3 {
+        config.title = "CC · \(shortCode.uppercased())"
+      } else {
+        config.title = "CC"
+      }
+      config.image = UIImage(systemName: "captions.bubble.fill")
+      button.accessibilityValue = track.label
+    } else {
+      config.title = "CC Off"
+      config.image = UIImage(systemName: "captions.bubble")
+      button.accessibilityValue = "Off"
+    }
+    button.configuration = config
+    button.menu = buildExternalSubtitleMenu()
+
+    if pill.isHidden {
+      pill.isHidden = false
+      UIView.animate(withDuration: 0.2) {
+        pill.alpha = 1
+      }
+    } else {
+      pill.alpha = 1
+    }
+  }
+
+  private func selectExternalSubtitle(at index: Int?, announce: Bool) {
+    if let idx = index, (idx < 0 || idx >= externalSubtitles.count) {
+      return
+    }
+    if index == selectedExternalSubtitleIndex {
+      return
+    }
+
+    subtitleLoadGeneration &+= 1
+    subtitleTask?.cancel()
+    subtitleTask = nil
+    selectedExternalSubtitleIndex = index
+    externalSubtitleCues = []
+    renderExternalSubtitleText(nil)
+    updateExternalSubtitleControl()
+    refreshExternalSubtitleObserver()
+
+    if let idx = index {
+      if let item = playerItem,
+         let legibleGroup = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible),
+         legibleGroup.allowsEmptySelection {
+        item.select(nil, in: legibleGroup)
+      }
+      loadExternalSubtitleTrack(at: idx)
+      if announce {
+        UIAccessibility.post(
+          notification: .announcement,
+          argument: "Subtitles: \(externalSubtitles[idx].label)"
+        )
+      }
+    } else if announce {
+      UIAccessibility.post(notification: .announcement, argument: "Subtitles off")
+    }
+  }
+
+  private func loadExternalSubtitleTrack(at index: Int) {
+    guard index >= 0, index < externalSubtitles.count else { return }
+    let track = externalSubtitles[index]
+    if let cached = externalSubtitleCueCache[track.urlString] {
+      externalSubtitleCues = cached
+      updateExternalSubtitleCueNow()
+      return
+    }
+
+    subtitleLoadGeneration &+= 1
+    let generation = subtitleLoadGeneration
+    subtitleTask?.cancel()
+    subtitleTask = URLSession.shared.dataTask(with: track.url) { [weak self] data, response, _ in
+      guard let data = data,
+            let rawText = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+        return
+      }
+      if let httpResp = response as? HTTPURLResponse, !(200...299).contains(httpResp.statusCode) {
+        return
+      }
+      let cues = WebVTTParser.parse(rawText)
+      DispatchQueue.main.async {
+        guard let self = self,
+              generation == self.subtitleLoadGeneration,
+              self.selectedExternalSubtitleIndex == index else {
+          return
+        }
+        self.externalSubtitleCueCache[track.urlString] = cues
+        self.externalSubtitleCues = cues
+        self.updateExternalSubtitleCueNow()
+      }
+    }
+    subtitleTask?.resume()
+  }
+
+  private func refreshExternalSubtitleObserver() {
+    if let token = subtitleObserverToken {
+      player?.removeTimeObserver(token)
+      subtitleObserverToken = nil
+    }
+    guard !externalSubtitles.isEmpty,
+          selectedExternalSubtitleIndex != nil,
+          let player = player else {
+      renderExternalSubtitleText(nil)
+      return
+    }
+    let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
+    subtitleObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak player] _ in
+      guard let self = self, let player = player, self.player === player else { return }
+      self.updateExternalSubtitleCueNow()
+    }
+  }
+
+  private func updateExternalSubtitleCueNow() {
+    guard !externalSubtitles.isEmpty,
+          selectedExternalSubtitleIndex != nil,
+          playerVC?.isPictureInPictureActive != true else {
+      renderExternalSubtitleText(nil)
+      return
+    }
+    let (posMs, _) = currentPositionAndDurationMs()
+    let text = WebVTTParser.activeText(in: externalSubtitleCues, at: posMs)
+    renderExternalSubtitleText(text)
+  }
+
+  private func renderExternalSubtitleText(_ text: String?) {
+    let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+    if normalized == lastRenderedSubtitleText {
+      externalSubtitleContainer?.isHidden = (normalized == nil)
+      return
+    }
+    lastRenderedSubtitleText = normalized
+    guard let container = externalSubtitleContainer, let label = externalSubtitleLabel else { return }
+    if let caption = normalized {
+      label.text = caption
+      container.isHidden = false
+    } else {
+      label.text = nil
+      container.isHidden = true
+    }
+  }
+
   private func updateSkipButtonVisibility(_ segment: ActiveSkipSegment?) {
-    if segment == activeSkipSegment { return }
-    activeSkipSegment = segment
+    let effectiveSegment: ActiveSkipSegment? =
+      (playerVC?.isPictureInPictureActive == true) ? nil : segment
+    if effectiveSegment == activeSkipSegment { return }
+    activeSkipSegment = effectiveSegment
     guard let pill = skipPillContainer, let button = skipButton else { return }
 
-    if let seg = segment, playerVC?.isPictureInPictureActive != true {
+    if let seg = effectiveSegment {
       button.setTitle(seg.buttonTitle, for: .normal)
       button.accessibilityLabel = seg.buttonTitle
       pill.isHidden = false
@@ -1308,6 +1980,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
       DispatchQueue.main.async {
         self?.updateNowPlayingInfo()
+        self?.updateExternalSubtitleCueNow()
       }
     }
   }
@@ -1322,6 +1995,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
         DispatchQueue.main.async {
           self?.updateNowPlayingInfo()
+          self?.updateExternalSubtitleCueNow()
         }
       }
     } else {
@@ -1454,6 +2128,8 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private func removeObserversAndTasks() {
     artworkTask?.cancel()
     artworkTask = nil
+    subtitleTask?.cancel()
+    subtitleTask = nil
 
     if let token = timeObserverToken {
       player?.removeTimeObserver(token)
@@ -1462,6 +2138,10 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     if let token = skipObserverToken {
       player?.removeTimeObserver(token)
       skipObserverToken = nil
+    }
+    if let token = subtitleObserverToken {
+      player?.removeTimeObserver(token)
+      subtitleObserverToken = nil
     }
     statusObservation?.invalidate()
     statusObservation = nil
@@ -1490,6 +2170,12 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     currentOtt = nil
     currentAnimeAudioEdition = nil
     isSwitchingAudioEdition = false
+    subtitleLoadGeneration &+= 1
+    externalSubtitles = []
+    selectedExternalSubtitleIndex = nil
+    externalSubtitleCues = []
+    externalSubtitleCueCache = [:]
+    lastRenderedSubtitleText = nil
     segmentSkipper.reset()
     removeSkipOverlay()
 
@@ -1598,6 +2284,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       player.seek(to: target) { [weak self] _ in
         DispatchQueue.main.async {
           self?.updateNowPlayingInfo()
+          self?.updateExternalSubtitleCueNow()
         }
       }
       return .success
@@ -1611,6 +2298,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       player.seek(to: CMTimeMaximum(prev, .zero)) { [weak self] _ in
         DispatchQueue.main.async {
           self?.updateNowPlayingInfo()
+          self?.updateExternalSubtitleCueNow()
         }
       }
       return .success
@@ -1626,6 +2314,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       player.seek(to: target) { [weak self] _ in
         DispatchQueue.main.async {
           self?.updateNowPlayingInfo()
+          self?.updateExternalSubtitleCueNow()
         }
       }
       return .success
@@ -1645,10 +2334,14 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
   func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
     playerVC?.isPictureInPictureActive = true
+    activeSkipSegment = nil
     skipPillContainer?.isHidden = true
     skipPillContainer?.alpha = 0
     animeAudioPillContainer?.isHidden = true
     animeAudioPillContainer?.alpha = 0
+    externalSubtitlePillContainer?.isHidden = true
+    externalSubtitlePillContainer?.alpha = 0
+    renderExternalSubtitleText(nil)
     hideAudioStatusBanner()
   }
 
@@ -1658,6 +2351,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   ) {
     playerVC?.isPictureInPictureActive = false
     updateAnimeAudioControl()
+    updateExternalSubtitleControl()
+    updateExternalSubtitleCueNow()
+    evaluateSkipperNow()
   }
 
   func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
@@ -1669,6 +2365,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       teardownPlayerResources()
     } else {
       updateAnimeAudioControl()
+      updateExternalSubtitleControl()
+      updateExternalSubtitleCueNow()
+      evaluateSkipperNow()
     }
   }
 

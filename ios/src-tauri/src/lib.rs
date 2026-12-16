@@ -58,8 +58,9 @@ use tauri_plugin_mirror_widgets::{
 use crate::device_name::IosDeviceNameProvider;
 use crate::events_tauri::TauriEventSink;
 use crate::playback_progress::{
-    build_offline_hls_url, build_open_player_request_with_skips, is_no_token_player_error,
-    merge_native_skip_ranges, persist_native_player_event_with_anime, PlayNativeRequest,
+    build_offline_hls_url, build_open_player_request_with_skips, direct_mp4_native_subtitles,
+    is_no_token_player_error, merge_native_skip_ranges, persist_native_player_event_with_anime,
+    PlayNativeRequest,
 };
 use crate::widgets::{
     WidgetActionEnvelope, WidgetActionQueue, WidgetSyncCoordinator, WidgetSyncEventSink,
@@ -775,55 +776,67 @@ async fn play_native(
     };
 
     let proxy_base = state.proxy.base_url();
-    let (stream_url, anime_session_id, anime_inline_skips) = if let Some(dl_id) = offline_id {
-        let rec = state
-            .db
-            .get_download(&dl_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Offline download not found: {dl_id}"))?;
-        if !rec.file_exists {
-            return Err("Offline download files are missing on device".to_string());
-        }
-        (build_offline_hls_url(&proxy_base, &dl_id), None, None)
-    } else if parsed.is_anime() {
-        let session = resolve_and_register_anime(
-            &state.anime,
-            &state.proxy,
-            &content_id,
-            req.provider.as_deref(),
-            &req.exclude_providers,
-        )
-        .await?;
-        (
-            session.proxy_master_url,
-            Some(session.session_id),
-            session.skip_ranges,
-        )
-    } else {
-        let token = state
-            .db
-            .get_token()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "NO_TOKEN".to_string())?;
-        let resolved = state
-            .client
-            .resolve(parsed, &content_id, &token)
-            .await
-            .map_err(|e| match e {
-                NetMirrorError::NoToken => "NO_TOKEN".to_string(),
-                other => other.to_string(),
-            })?;
-        let (_session_id, proxy_master_url) = state
-            .proxy
-            .register_session(StreamSession::netmirror(
-                parsed,
-                content_id.clone(),
-                resolved.url,
-                resolved.referer,
-            ))
-            .await;
-        (proxy_master_url, None, None)
-    };
+    let (stream_url, anime_session_id, anime_inline_skips, direct_subtitles) =
+        if let Some(dl_id) = offline_id {
+            let rec = state
+                .db
+                .get_download(&dl_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Offline download not found: {dl_id}"))?;
+            if !rec.file_exists {
+                return Err("Offline download files are missing on device".to_string());
+            }
+            (
+                build_offline_hls_url(&proxy_base, &dl_id),
+                None,
+                None,
+                Vec::new(),
+            )
+        } else if parsed.is_anime() {
+            let session = resolve_and_register_anime(
+                &state.anime,
+                &state.proxy,
+                &content_id,
+                req.provider.as_deref(),
+                &req.exclude_providers,
+            )
+            .await?;
+            let direct_subs = direct_mp4_native_subtitles(
+                session.mime_type.as_deref(),
+                &session.proxy_master_url,
+                &session.subtitles,
+            );
+            (
+                session.proxy_master_url,
+                Some(session.session_id),
+                session.skip_ranges,
+                direct_subs,
+            )
+        } else {
+            let token = state
+                .db
+                .get_token()
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "NO_TOKEN".to_string())?;
+            let resolved = state
+                .client
+                .resolve(parsed, &content_id, &token)
+                .await
+                .map_err(|e| match e {
+                    NetMirrorError::NoToken => "NO_TOKEN".to_string(),
+                    other => other.to_string(),
+                })?;
+            let (_session_id, proxy_master_url) = state
+                .proxy
+                .register_session(StreamSession::netmirror(
+                    parsed,
+                    content_id.clone(),
+                    resolved.url,
+                    resolved.referer,
+                ))
+                .await;
+            (proxy_master_url, None, None, Vec::new())
+        };
 
     let settings = state.db.get_settings().unwrap_or_default();
     let track_pref = state
@@ -837,7 +850,7 @@ async fn play_native(
         .ok()
         .flatten();
 
-    let open_req = build_open_player_request_with_skips(
+    let mut open_req = build_open_player_request_with_skips(
         &req,
         stream_url,
         content_id.clone(),
@@ -850,6 +863,7 @@ async fn play_native(
         saved_skip_range.as_ref(),
         anime_inline_skips.as_ref(),
     );
+    open_req.subtitles = direct_subtitles;
 
     let prev_skip_session = state
         .native_skip_session

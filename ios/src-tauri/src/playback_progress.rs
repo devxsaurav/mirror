@@ -5,7 +5,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
 use mirror_core::anime::{
-    parse_episode_id, parse_season_id, AnimeService, SkipRanges as AnimeSkipRanges,
+    parse_episode_id, parse_season_id, AnimeService, ExternalSubtitleTrack,
+    SkipRanges as AnimeSkipRanges,
 };
 use mirror_core::db::{AppDb, AppSettings, SkipRange, TrackPref, WatchProgress};
 use mirror_core::events::EventSink;
@@ -15,7 +16,8 @@ use mirror_core::resume::{save_progress_and_spawn_up_next, CachedEpisodeSource};
 use mirror_core::tracks::is_completed_ms;
 use serde::{Deserialize, Deserializer, Serialize};
 use tauri_plugin_mirror_player::{
-    NativeSkipRanges, NativeSkipSegment, OpenPlayerRequest, PlaybackProgressContext, PlayerEvent,
+    NativeSkipRanges, NativeSkipSegment, NativeSubtitleTrack, OpenPlayerRequest,
+    PlaybackProgressContext, PlayerEvent,
 };
 
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -83,6 +85,60 @@ pub fn extract_anime_audio_edition(
         return Some(audio.as_str().to_string());
     }
     None
+}
+
+/// Returns true when a resolved playback session uses direct progressive MP4 delivery
+/// (where HLS `#EXT-X-MEDIA:TYPE=SUBTITLES` injection does not apply).
+pub fn is_direct_mp4_stream(mime_type: Option<&str>, stream_url: &str) -> bool {
+    if let Some(mime) = mime_type.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = mime.to_ascii_lowercase();
+        if lower.contains("mpegurl") || lower.contains("hls") {
+            return false;
+        }
+        if lower == "video/mp4" || lower.starts_with("video/mp4;") {
+            return true;
+        }
+    }
+    let lower_url = stream_url.trim().to_ascii_lowercase();
+    if lower_url.contains(".m3u8") || lower_url.contains("/master.m3u8") {
+        return false;
+    }
+    let path_only = lower_url.split(['?', '#']).next().unwrap_or(&lower_url);
+    path_only.contains("/media/") || path_only.ends_with(".mp4") || path_only.ends_with(".m4v")
+}
+
+/// Maps proxied normalized WebVTT external subtitle tracks for direct MP4 streams into
+/// `NativeSubtitleTrack` entries for native iOS AVPlayer playback. Always returns an empty
+/// list for HLS streams so the existing HLS subtitle injection path remains unchanged.
+pub fn direct_mp4_native_subtitles(
+    mime_type: Option<&str>,
+    stream_url: &str,
+    subtitles: &[ExternalSubtitleTrack],
+) -> Vec<NativeSubtitleTrack> {
+    if subtitles.is_empty() || !is_direct_mp4_stream(mime_type, stream_url) {
+        return Vec::new();
+    }
+    subtitles
+        .iter()
+        .filter_map(|sub| {
+            let url = sub.url.trim();
+            if url.is_empty() {
+                return None;
+            }
+            let mime = sub.mime_type.trim();
+            Some(NativeSubtitleTrack {
+                url: url.to_string(),
+                label: sub.label.trim().to_string(),
+                language: sub.language.trim().to_string(),
+                mime_type: Some(if mime.is_empty() {
+                    "text/vtt".to_string()
+                } else {
+                    mime.to_string()
+                }),
+                default: sub.default,
+            })
+        })
+        .collect()
 }
 
 /// Returns the local proxy master playlist URL for a no-remux offline HLS download.
@@ -290,6 +346,7 @@ pub fn build_open_player_request_with_skips(
         skip_intro_mode,
         skip_outro_mode,
         skip_ranges,
+        subtitles: Vec::new(),
         anime_audio_edition,
         reuse_active_player: req.reuse_active_player,
         context: Some(PlaybackProgressContext {
@@ -922,5 +979,74 @@ mod tests {
         };
         assert!(!is_no_token_player_error(&audio_switch_ev));
         assert!(watch_progress_from_player_event(&audio_switch_ev, 1_700_000_000).is_none());
+    }
+
+    #[test]
+    fn direct_mp4_native_subtitles_reuses_proxied_vtt_and_leaves_hls_unchanged() {
+        let tracks = vec![
+            ExternalSubtitleTrack {
+                url: "http://127.0.0.1:41234/hls/sess-1/sub.vtt?u=ZW4".into(),
+                direct_url: "https://cdn.example/en.srt".into(),
+                label: "English".into(),
+                language: "en".into(),
+                mime_type: "text/vtt".into(),
+                default: true,
+            },
+            ExternalSubtitleTrack {
+                url: "http://127.0.0.1:41234/hls/sess-1/sub.vtt?u=ZXM".into(),
+                direct_url: "https://cdn.example/es.ass".into(),
+                label: "Spanish".into(),
+                language: "es".into(),
+                mime_type: String::new(),
+                default: false,
+            },
+            ExternalSubtitleTrack {
+                url: "   ".into(),
+                direct_url: String::new(),
+                label: "Empty".into(),
+                language: "und".into(),
+                mime_type: "text/vtt".into(),
+                default: false,
+            },
+        ];
+
+        let mp4_subs = direct_mp4_native_subtitles(
+            Some("video/mp4"),
+            "http://127.0.0.1:41234/media/sess-1",
+            &tracks,
+        );
+        assert_eq!(mp4_subs.len(), 2);
+        assert_eq!(
+            mp4_subs[0].url,
+            "http://127.0.0.1:41234/hls/sess-1/sub.vtt?u=ZW4"
+        );
+        assert_eq!(mp4_subs[0].label, "English");
+        assert_eq!(mp4_subs[0].language, "en");
+        assert_eq!(mp4_subs[0].mime_type.as_deref(), Some("text/vtt"));
+        assert!(mp4_subs[0].default);
+        assert_eq!(mp4_subs[1].mime_type.as_deref(), Some("text/vtt"));
+        assert!(!mp4_subs[1].default);
+
+        // URL-based detection also works when mime_type is absent.
+        let mp4_from_url = direct_mp4_native_subtitles(
+            None,
+            "http://127.0.0.1:41234/media/sess-1",
+            &tracks,
+        );
+        assert_eq!(mp4_from_url.len(), 2);
+
+        // HLS path must not receive sidecar native subtitles (handled by HLS master injection).
+        assert!(direct_mp4_native_subtitles(
+            Some("application/x-mpegURL"),
+            "http://127.0.0.1:41234/hls/sess-1/master.m3u8",
+            &tracks,
+        )
+        .is_empty());
+        assert!(direct_mp4_native_subtitles(
+            None,
+            "http://127.0.0.1:41234/hls/sess-1/master.m3u8",
+            &tracks,
+        )
+        .is_empty());
     }
 }

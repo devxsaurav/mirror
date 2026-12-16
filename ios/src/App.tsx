@@ -344,6 +344,7 @@ export function App() {
         .listAnimeProviders()
         .then((list) => {
           if (!Array.isArray(list)) return;
+          cachedAnimeProvidersRef.current = list;
           const filtered = audio ? filterAnimeProvidersForAudio(list, audio) : list.filter((p) => p.configured);
           setAnimeRecovery((curr) =>
             curr && curr.target.contentId === nextTarget.contentId
@@ -411,6 +412,7 @@ export function App() {
         const req = buildPlayNativeRequest(switchedTarget, currentSettings, undefined, {
           preservePosition: true,
           reuseActivePlayer: true,
+          providers: cachedAnimeProvidersRef.current,
         });
         await api.playNative(req);
 
@@ -457,6 +459,12 @@ export function App() {
       if (!isAnime && !rawTarget.offlineDownloadId && !downloadsLoadedRef.current) {
         await ensureDownloadsLoaded();
       }
+      if (isAnime && cachedAnimeProvidersRef.current.length === 0) {
+        const list = await api.listAnimeProviders().catch(() => []);
+        if (Array.isArray(list) && list.length > 0) {
+          cachedAnimeProvidersRef.current = list;
+        }
+      }
 
       const offlineMap = isAnime
         ? new Map<string, string>()
@@ -469,26 +477,33 @@ export function App() {
         ? { ...rawTarget, offlineDownloadId: effectiveOfflineId }
         : rawTarget;
 
+      const req = buildPlayNativeRequest(target, currentSettings, effectiveOfflineId, {
+        providers: cachedAnimeProvidersRef.current,
+      });
+      const effectiveTarget: ActivePlaybackTarget =
+        isAnime && target.animeProvider === undefined && req.provider
+          ? { ...target, animeProvider: req.provider }
+          : target;
+
       pendingAudioRef.current = null;
-      activePlaybackRef.current = target;
-      lastPlaybackTargetRef.current = target;
-      lastPositionMsRef.current = Math.round((target.startSec || 0) * 1000);
+      activePlaybackRef.current = effectiveTarget;
+      lastPlaybackTargetRef.current = effectiveTarget;
+      lastPositionMsRef.current = Math.round((effectiveTarget.startSec || 0) * 1000);
 
       try {
-        const req = buildPlayNativeRequest(target, currentSettings, effectiveOfflineId);
         await api.playNative(req);
       } catch (err) {
         activePlaybackRef.current = null;
         const msg = String(err);
         if (!isAnime && msg.includes("NO_TOKEN")) {
           useAuthStore.getState().openOtp(() => {
-            void launchNativePlayback(target);
+            void launchNativePlayback(effectiveTarget);
           });
           return;
         }
         lastPlaybackTargetRef.current = null;
         if (isAnime) {
-          openAnimeRecovery(target, msg, target.startSec);
+          openAnimeRecovery(effectiveTarget, msg, effectiveTarget.startSec);
           return;
         }
         showToast(`Playback failed: ${msg}`);
@@ -568,10 +583,7 @@ export function App() {
             offlineDownloadId: isAnime ? undefined : offlineMap.get(`${targetOtt}:${cta.contentId}`),
             trackPref: bundle.trackPref,
             skipRange: bundle.skipRange,
-            animeProvider:
-              isAnime && animePrefs && animePrefs.provider !== "auto"
-                ? animePrefs.provider
-                : undefined,
+            animeProvider: isAnime && animePrefs ? animePrefs.provider : undefined,
           });
         } else {
           openDetail(targetOtt, id);
@@ -1193,7 +1205,7 @@ export function App() {
                   const { target, triedProviders } = animeRecovery;
                   void launchNativePlayback({
                     ...target,
-                    animeProvider: undefined,
+                    animeProvider: "auto",
                     animeExcludeProviders: triedProviders.length > 0 ? triedProviders : undefined,
                   });
                 }}
@@ -1213,7 +1225,7 @@ export function App() {
                       contentId: switchAnimeEpisodeAudio(target.contentId, otherAudio) ?? target.contentId,
                       seasonId: switchAnimeSeasonAudio(target.seasonId, otherAudio) ?? target.seasonId,
                       preservePosition: target.startSec > 0,
-                      animeProvider: undefined,
+                      animeProvider: "auto",
                       animeExcludeProviders: undefined,
                     });
                   }}

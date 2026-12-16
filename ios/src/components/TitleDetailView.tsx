@@ -313,7 +313,9 @@ export function TitleDetailView({
     if (!isAnime) return [];
     const base =
       animeProviders.length === 0
-        ? DEFAULT_ANIME_PROVIDER_OPTIONS
+        ? DEFAULT_ANIME_PROVIDER_OPTIONS.filter(
+            (o) => activeAnimeAudio !== "dub" || o.note?.toLowerCase() !== "sub only",
+          )
         : providersToOptions(filterAnimeProvidersForAudio(animeProviders, activeAnimeAudio));
     return base.map((o) => ({
       value: o.id,
@@ -545,8 +547,7 @@ export function TitleDetailView({
     : isAnime
       ? `${basePrimaryLabel}${ctaAudioSuffix}`
       : basePrimaryLabel;
-  const pinnedAnimeProvider =
-    isAnime && effectiveSelectedProvider !== "auto" ? effectiveSelectedProvider : undefined;
+  const pinnedAnimeProvider = isAnime ? effectiveSelectedProvider : undefined;
 
   const handlePrimaryPlay = () => {
     if (isUnreleasedAnime) return;

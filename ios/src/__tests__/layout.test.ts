@@ -210,7 +210,7 @@ describe("iOS adaptive layout helpers", () => {
     expect(switched?.seasonId).toBe("21:dub");
     expect(switched?.startSec).toBeCloseTo(522.4);
     expect(switched?.preservePosition).toBe(true);
-    expect(switched?.animeProvider).toBeUndefined();
+    expect(switched?.animeProvider).toBe("auto");
     expect(switched?.nextEpisode?.contentId).toBe("21:dub:1012");
     expect(switched?.nextEpisode?.seasonId).toBe("21:dub");
 
@@ -222,15 +222,114 @@ describe("iOS adaptive layout helpers", () => {
     );
     expect(keptProvider?.animeProvider).toBe("senshi");
 
-    const nativeReq = buildPlayNativeRequest(switched!, SAMPLE_SETTINGS, undefined, {
+    const keptExplicitAuto = buildAnimeAudioSwitchTarget(
+      { ...animeTarget, animeProvider: "auto" },
+      "dub",
+      120_000,
+      providers,
+    );
+    expect(keptExplicitAuto?.animeProvider).toBe("auto");
+
+    const pinnedSettings: AppSettings = {
+      ...SAMPLE_SETTINGS,
+      animeProvider: "anizone",
+    };
+
+    const nativeReq = buildPlayNativeRequest(switched!, pinnedSettings, undefined, {
       preservePosition: true,
       reuseActivePlayer: true,
+      providers,
     });
     expect(nativeReq.contentId).toBe("21:dub:1011");
     expect(nativeReq.startMs).toBe(522_400);
     expect(nativeReq.preservePosition).toBe(true);
     expect(nativeReq.reuseActivePlayer).toBe(true);
+    expect(nativeReq.provider).toBeUndefined();
 
     expect(buildAnimeAudioSwitchTarget(SAMPLE_TARGET, "dub", 10_000, providers)).toBeNull();
+  });
+
+  it("respects explicit auto, exclusions, and audio-incompatible providers in buildPlayNativeRequest", () => {
+    const providers: AnimeProviderInfo[] = [
+      { name: "anizone", label: "AniZone", supportsSub: true, supportsDub: false, configured: true },
+      { name: "senshi", label: "Senshi", supportsSub: true, supportsDub: true, configured: true },
+      { name: "dubonly", label: "DubOnly", supportsSub: false, supportsDub: true, configured: true },
+    ];
+    const baseAnime: ActivePlaybackTarget = {
+      ott: "anime",
+      titleId: "21",
+      contentId: "21:sub:1011",
+      seasonId: "21:sub",
+      title: "One Piece",
+      epLabel: "S1 E1011",
+      epTitle: "It's Not Okay!",
+      poster: "poster.jpg",
+      backdrop: "backdrop.jpg",
+      startSec: 0,
+    };
+    const senshiPinned: AppSettings = { ...SAMPLE_SETTINGS, animeProvider: "senshi" };
+    const subOnlyPinned: AppSettings = { ...SAMPLE_SETTINGS, animeProvider: "anizone" };
+
+    // Explicit "auto" (TitleDetailView / recovery / audio switch) never reapplies Settings pin.
+    const explicitAutoReq = buildPlayNativeRequest(
+      { ...baseAnime, animeProvider: "auto" },
+      senshiPinned,
+      undefined,
+      { providers },
+    );
+    expect(explicitAutoReq.provider).toBeUndefined();
+
+    // Case-insensitive / padded "AUTO" also stays auto.
+    const paddedAutoReq = buildPlayNativeRequest(
+      { ...baseAnime, animeProvider: " AUTO " },
+      senshiPinned,
+      undefined,
+      { providers },
+    );
+    expect(paddedAutoReq.provider).toBeUndefined();
+
+    // Exclusions suppress Settings pin and strip an excluded target pin.
+    const excludedSettingsReq = buildPlayNativeRequest(
+      { ...baseAnime, animeExcludeProviders: ["senshi"] },
+      senshiPinned,
+      undefined,
+      { providers },
+    );
+    expect(excludedSettingsReq.provider).toBeUndefined();
+    expect(excludedSettingsReq.excludeProviders).toEqual(["senshi"]);
+
+    const excludedTargetReq = buildPlayNativeRequest(
+      { ...baseAnime, animeProvider: "senshi", animeExcludeProviders: ["Senshi"] },
+      senshiPinned,
+      undefined,
+      { providers },
+    );
+    expect(excludedTargetReq.provider).toBeUndefined();
+    expect(excludedTargetReq.excludeProviders).toEqual(["senshi"]);
+
+    // Incompatible Settings pin (sub-only provider on dub episode) is never applied even without providers list.
+    const dubWithSubOnlySettings = buildPlayNativeRequest(
+      { ...baseAnime, contentId: "21:dub:1011", seasonId: "21:dub" },
+      subOnlyPinned,
+    );
+    expect(dubWithSubOnlySettings.provider).toBeUndefined();
+
+    // Incompatible explicit target pin (dub-only provider on sub episode) is dropped without reapplying Settings pin.
+    const subWithDubOnlyTarget = buildPlayNativeRequest(
+      { ...baseAnime, animeProvider: "dubonly" },
+      senshiPinned,
+      undefined,
+      { providers },
+    );
+    expect(subWithDubOnlyTarget.provider).toBeUndefined();
+
+    // Compatible Settings pin still applies when target omits animeProvider and has no exclusions.
+    const compatibleSettingsReq = buildPlayNativeRequest(
+      { ...baseAnime, contentId: "21:dub:1011", seasonId: "21:dub" },
+      senshiPinned,
+      undefined,
+      { providers },
+    );
+    expect(compatibleSettingsReq.provider).toBe("senshi");
   });
 });

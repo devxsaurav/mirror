@@ -1,4 +1,14 @@
-use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+use serde::{Deserialize, Deserializer, Serialize};
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 pub const EVENT_PLAYER_PROGRESS: &str = "mirror-player-progress";
 pub const EVENT_PLAYER_ENDED: &str = "mirror-player-ended";
@@ -116,6 +126,41 @@ impl AudioSwitchFeedbackRequest {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSubtitleTrack {
+    pub url: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default, alias = "lang")]
+    pub language: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub default: bool,
+}
+
+impl NativeSubtitleTrack {
+    pub fn normalized(&self) -> Option<Self> {
+        let url = self.url.trim();
+        if url.is_empty() {
+            return None;
+        }
+        Some(Self {
+            url: url.to_string(),
+            label: self.label.trim().to_string(),
+            language: self.language.trim().to_string(),
+            mime_type: self
+                .mime_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            default: self.default,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenPlayerRequest {
@@ -137,6 +182,12 @@ pub struct OpenPlayerRequest {
     pub skip_outro_mode: Option<String>,
     #[serde(default)]
     pub skip_ranges: Option<NativeSkipRanges>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub subtitles: Vec<NativeSubtitleTrack>,
     #[serde(default)]
     pub anime_audio_edition: Option<String>,
     #[serde(default)]
@@ -171,6 +222,8 @@ pub struct NativeOpenArgs {
     pub skip_outro_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_ranges: Option<NativeSkipRanges>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtitles: Vec<NativeSubtitleTrack>,
 }
 
 impl From<&OpenPlayerRequest> for NativeOpenArgs {
@@ -188,6 +241,14 @@ impl From<&OpenPlayerRequest> for NativeOpenArgs {
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
 
+        let mut seen_sub_urls = HashSet::new();
+        let subtitles: Vec<NativeSubtitleTrack> = req
+            .subtitles
+            .iter()
+            .filter_map(NativeSubtitleTrack::normalized)
+            .filter(|track| seen_sub_urls.insert(track.url.clone()))
+            .collect();
+
         Self {
             url: req.url.trim().to_string(),
             start_ms: req.start_ms.max(0),
@@ -202,6 +263,7 @@ impl From<&OpenPlayerRequest> for NativeOpenArgs {
             skip_intro_mode: trim_opt(&req.skip_intro_mode),
             skip_outro_mode: trim_opt(&req.skip_outro_mode),
             skip_ranges: req.skip_ranges.as_ref().and_then(NativeSkipRanges::normalized),
+            subtitles,
         }
     }
 }

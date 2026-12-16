@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ANIME_PROVIDER_OPTIONS,
   formatUpNextEpLabel,
   getAnimeAudioFromIds,
   getAnimeAudioLabel,
@@ -220,6 +221,33 @@ export function formatPlaybackSubtitle(target: ActivePlaybackTarget): string {
   return parts.join(" — ");
 }
 
+function normalizeProviderId(raw: string | null | undefined): string {
+  return (raw ?? "").trim().toLowerCase();
+}
+
+function isAnimeProviderCompatibleWithAudio(
+  providerId: string,
+  audio: AnimeAudioEdition | null,
+  providers?: readonly AnimeProviderInfo[],
+): boolean {
+  if (!audio) return true;
+  const clean = normalizeProviderId(providerId);
+  if (!clean || clean === "auto") return true;
+
+  if (providers && providers.length > 0) {
+    const meta = providers.find((p) => normalizeProviderId(p.name) === clean);
+    if (meta) {
+      return audio === "dub" ? meta.supportsDub : meta.supportsSub;
+    }
+  }
+
+  const preset = DEFAULT_ANIME_PROVIDER_OPTIONS.find((o) => normalizeProviderId(o.id) === clean);
+  const note = preset?.note?.trim().toLowerCase();
+  if (audio === "dub" && note === "sub only") return false;
+  if (audio === "sub" && note === "dub only") return false;
+  return true;
+}
+
 /**
  * Builds the updated `ActivePlaybackTarget` for an in-playback anime Sub/Dub switch on iOS,
  * preserving the exact playback position and remapping the episode, season, and Up Next queue.
@@ -235,17 +263,17 @@ export function buildAnimeAudioSwitchTarget(
   if (!nextContentId) return null;
   const nextSeasonId =
     switchAnimeSeasonAudio(activeTarget.seasonId, nextAudio) ?? activeTarget.seasonId;
-  const pinned =
-    activeTarget.animeProvider && activeTarget.animeProvider !== "auto"
-      ? activeTarget.animeProvider
-      : undefined;
-  const pinnedMeta = pinned ? providers?.find((p) => p.name === pinned) : undefined;
-  const effectiveProvider =
-    pinnedMeta &&
-    ((nextAudio === "dub" && !pinnedMeta.supportsDub) ||
-      (nextAudio === "sub" && !pinnedMeta.supportsSub))
-      ? undefined
-      : pinned;
+  const rawProvider = normalizeProviderId(activeTarget.animeProvider);
+  let effectiveProvider: string | undefined;
+  if (rawProvider === "auto") {
+    effectiveProvider = "auto";
+  } else if (rawProvider) {
+    effectiveProvider = isAnimeProviderCompatibleWithAudio(rawProvider, nextAudio, providers)
+      ? rawProvider
+      : "auto";
+  } else {
+    effectiveProvider = undefined;
+  }
   const nextEp = activeTarget.nextEpisode
     ? {
         ...activeTarget.nextEpisode,
@@ -278,7 +306,11 @@ export function buildPlayNativeRequest(
   target: ActivePlaybackTarget,
   settings: AppSettings,
   offlineDownloadId?: string,
-  options?: { preservePosition?: boolean; reuseActivePlayer?: boolean },
+  options?: {
+    preservePosition?: boolean;
+    reuseActivePlayer?: boolean;
+    providers?: readonly AnimeProviderInfo[];
+  },
 ): PlayNativeRequest {
   const req: PlayNativeRequest = {
     ott: target.ott,
@@ -305,17 +337,40 @@ export function buildPlayNativeRequest(
 
   if (isAnimeOtt(target.ott)) {
     const animePrefs = resolveAnimePreferences(settings);
-    const provider =
-      target.animeProvider && target.animeProvider !== "auto"
-        ? target.animeProvider
-        : animePrefs.provider !== "auto" && !(target.animeExcludeProviders?.length)
-          ? animePrefs.provider
-          : null;
+    const targetAudio = getAnimeAudioFromIds(target.contentId, target.seasonId);
+    const excludedProviders = Array.from(
+      new Set((target.animeExcludeProviders ?? []).map(normalizeProviderId).filter(Boolean)),
+    );
+    const rawTargetProvider = normalizeProviderId(target.animeProvider);
+    const explicitAuto = rawTargetProvider === "auto";
+    const hasExclusions = excludedProviders.length > 0;
+
+    let provider: string | null = null;
+    if (explicitAuto) {
+      provider = null;
+    } else if (rawTargetProvider) {
+      if (
+        !excludedProviders.includes(rawTargetProvider) &&
+        isAnimeProviderCompatibleWithAudio(rawTargetProvider, targetAudio, options?.providers)
+      ) {
+        provider = rawTargetProvider;
+      }
+    } else if (!hasExclusions) {
+      const settingsProvider = normalizeProviderId(animePrefs.provider);
+      if (
+        settingsProvider &&
+        settingsProvider !== "auto" &&
+        isAnimeProviderCompatibleWithAudio(settingsProvider, targetAudio, options?.providers)
+      ) {
+        provider = settingsProvider;
+      }
+    }
+
     if (provider) {
       req.provider = provider;
     }
-    if (target.animeExcludeProviders && target.animeExcludeProviders.length > 0) {
-      req.excludeProviders = target.animeExcludeProviders;
+    if (hasExclusions) {
+      req.excludeProviders = excludedProviders;
     }
     req.skipIntroMode = animePrefs.skipIntroMode;
     req.skipOutroMode = animePrefs.skipOutroMode;

@@ -156,6 +156,13 @@ mod tests {
                 }),
                 outro: None,
             }),
+            subtitles: vec![NativeSubtitleTrack {
+                url: "http://127.0.0.1:12345/hls/abc/sub.vtt?u=ZW4".into(),
+                label: "English".into(),
+                language: "en".into(),
+                mime_type: Some("text/vtt".into()),
+                default: true,
+            }],
             anime_audio_edition: Some("dub".into()),
             reuse_active_player: true,
             context: Some(sample_context()),
@@ -168,6 +175,8 @@ mod tests {
         assert_eq!(value["preferredSubLang"], "en");
         assert_eq!(value["animeAudioEdition"], "dub");
         assert_eq!(value["reuseActivePlayer"], true);
+        assert_eq!(value["subtitles"][0]["label"], "English");
+        assert_eq!(value["subtitles"][0]["default"], true);
         assert_eq!(value["context"]["titleId"], "show-1");
         assert_eq!(value["context"]["contentId"], "ep-1");
         assert_eq!(value["context"]["seasonId"], "s1");
@@ -192,9 +201,16 @@ mod tests {
         assert_eq!(parsed.skip_intro_mode, None);
         assert_eq!(parsed.skip_outro_mode, None);
         assert_eq!(parsed.skip_ranges, None);
+        assert!(parsed.subtitles.is_empty());
         assert_eq!(parsed.anime_audio_edition, None);
         assert!(!parsed.reuse_active_player);
         assert_eq!(parsed.context, None);
+
+        let with_null_subs: OpenPlayerRequest = serde_json::from_str(
+            r#"{"url":"http://127.0.0.1:9999/media/s1","title":"Anime","subtitles":null}"#,
+        )
+        .unwrap();
+        assert!(with_null_subs.subtitles.is_empty());
     }
 
     #[test]
@@ -221,6 +237,7 @@ mod tests {
                     source: None,
                 }),
             }),
+            subtitles: Vec::new(),
             anime_audio_edition: Some(" DUB ".into()),
             reuse_active_player: false,
             context: Some(sample_context()),
@@ -259,7 +276,75 @@ mod tests {
         assert!(!obj.contains_key("artworkUrl"));
         assert!(!obj.contains_key("preferredSubLang"));
         assert!(!obj.contains_key("skipOutroMode"));
+        assert!(!obj.contains_key("subtitles"));
         assert!(!obj.contains_key("context"));
+    }
+
+    #[test]
+    fn native_open_args_normalizes_and_deduplicates_external_subtitles() {
+        let req = OpenPlayerRequest {
+            url: "http://127.0.0.1:12345/media/sess-mp4".into(),
+            start_ms: 0,
+            title: "Cowboy Bebop".into(),
+            subtitle: "S1 E1".into(),
+            artwork_url: None,
+            preferred_audio_lang: None,
+            preferred_sub_lang: Some("en".into()),
+            skip_intro_mode: None,
+            skip_outro_mode: None,
+            skip_ranges: None,
+            subtitles: vec![
+                NativeSubtitleTrack {
+                    url: "   ".into(),
+                    label: "Blank".into(),
+                    language: "en".into(),
+                    mime_type: None,
+                    default: false,
+                },
+                NativeSubtitleTrack {
+                    url: " http://127.0.0.1:12345/hls/sess-mp4/sub.vtt?u=en ".into(),
+                    label: " English ".into(),
+                    language: " en ".into(),
+                    mime_type: Some(" text/vtt ".into()),
+                    default: true,
+                },
+                NativeSubtitleTrack {
+                    url: "http://127.0.0.1:12345/hls/sess-mp4/sub.vtt?u=en".into(),
+                    label: "Duplicate English".into(),
+                    language: "en".into(),
+                    mime_type: Some("text/vtt".into()),
+                    default: false,
+                },
+                NativeSubtitleTrack {
+                    url: "http://127.0.0.1:12345/hls/sess-mp4/sub.vtt?u=es".into(),
+                    label: "Spanish".into(),
+                    language: "es".into(),
+                    mime_type: Some("   ".into()),
+                    default: false,
+                },
+            ],
+            anime_audio_edition: Some("sub".into()),
+            reuse_active_player: false,
+            context: None,
+        };
+
+        let native = NativeOpenArgs::from(&req);
+        assert_eq!(native.subtitles.len(), 2);
+        assert_eq!(
+            native.subtitles[0],
+            NativeSubtitleTrack {
+                url: "http://127.0.0.1:12345/hls/sess-mp4/sub.vtt?u=en".into(),
+                label: "English".into(),
+                language: "en".into(),
+                mime_type: Some("text/vtt".into()),
+                default: true,
+            }
+        );
+        assert_eq!(native.subtitles[1].label, "Spanish");
+        assert_eq!(native.subtitles[1].mime_type, None);
+
+        let json = serde_json::to_value(&native).unwrap();
+        assert_eq!(json["subtitles"].as_array().unwrap().len(), 2);
     }
 
     #[test]

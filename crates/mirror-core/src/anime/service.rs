@@ -327,7 +327,10 @@ impl AnimeService {
         provider: Option<&str>,
         exclude_providers: &[String],
     ) -> Result<(Media, AnimeStream), AnimeError> {
-        if let Some(explicit) = provider.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(explicit) = provider
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+        {
             return self.resolve_provider(explicit, raw_episode_id).await;
         }
         let (id, audio, ep) = parse_episode_id(raw_episode_id)?;
@@ -658,5 +661,89 @@ fn promote_default_english_subtitle(stream: &mut AnimeStream, audio: AudioEditio
             sub.default = true;
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anime::providers::BoxFuture;
+
+    struct StubProvider {
+        name: &'static str,
+    }
+
+    impl AnimeProvider for StubProvider {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn label(&self) -> &str {
+            self.name
+        }
+
+        fn resolve<'a>(
+            &'a self,
+            _media: &'a Media,
+            _episode: i32,
+            _audio: AudioEdition,
+        ) -> BoxFuture<'a, Result<AnimeStream, AnimeError>> {
+            Box::pin(async move {
+                Ok(AnimeStream {
+                    url: "https://cdn.example/stream.m3u8".into(),
+                    referer: "https://cdn.example/".into(),
+                    headers: HashMap::new(),
+                    mime_type: MIME_HLS.into(),
+                    subtitles: Vec::new(),
+                    skip_ranges: SkipRanges::default(),
+                    chapter_url: None,
+                    provider: String::new(),
+                    failed_providers: Vec::new(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_with_options_ignores_auto_pin_and_honors_exclusions() {
+        let mut media = Media {
+            id: 1,
+            episodes: Some(12),
+            status: Some("FINISHED".into()),
+            ..Default::default()
+        };
+        media.title.english = Some("Test Anime".into());
+        let metadata = Arc::new(AniListClient::new(
+            "http://127.0.0.1:1/unused",
+            build_http_client(),
+        ));
+        metadata.remember(&[media]);
+
+        let svc = AnimeService {
+            metadata,
+            prefix_search: None,
+            episode_metadata: None,
+            skip_client: None,
+            providers: vec![
+                Arc::new(StubProvider { name: "first" }),
+                Arc::new(StubProvider { name: "second" }),
+            ],
+            http: build_http_client(),
+            timeout: Some(Duration::from_secs(2)),
+            concurrent: false,
+        };
+
+        let (_, auto_stream) = svc
+            .resolve_with_options("1:sub:1", Some("auto"), &[])
+            .await
+            .unwrap();
+        assert_eq!(auto_stream.provider, "first");
+
+        let (_, excluded_stream) = svc
+            .resolve_with_options("1:sub:1", Some(" AUTO "), &["first".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(excluded_stream.provider, "second");
+        assert_eq!(excluded_stream.failed_providers, vec!["first".to_string()]);
     }
 }
