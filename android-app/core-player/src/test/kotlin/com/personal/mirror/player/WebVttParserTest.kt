@@ -6,6 +6,20 @@ import org.junit.Test
 
 class WebVttParserTest {
     @Test
+    fun stripsAssFormattingAroundDialogue() {
+        val line = """Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\i1}Hello{\i0}!"""
+        assertEquals(VttCue(1000, 3000, "Hello!"), WebVttParser.parseAss(line).single())
+    }
+
+    @Test
+    fun invalidSubtitleRequestsDoNotAbortPlayback() = kotlinx.coroutines.runBlocking {
+        val fetcher = SubtitleFetcher(okhttp3.OkHttpClient())
+        assertTrue(fetcher.fetchTracksFromMaster("not-a-url", "", "Mirror").isEmpty())
+        assertTrue(fetcher.fetchTracksFromMaster("https://example.invalid/", "", "Mirror",
+            mapOf("X-Invalid" to "bad\nvalue")).isEmpty())
+    }
+
+    @Test
     fun extractsNetflixAndPrimeSubtitlesFromMaster() {
         val master = """
             #EXTM3U

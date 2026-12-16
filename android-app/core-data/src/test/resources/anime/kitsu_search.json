@@ -1,0 +1,63 @@
+{
+  "data": [
+    {
+      "id": "41370",
+      "type": "anime",
+      "attributes": {
+        "canonicalTitle": "Kaguya-sama: Love Is War",
+        "titles": {
+          "en": "Kaguya-sama: Love is War",
+          "en_jp": "Kaguya-sama wa Kokurasetai"
+        },
+        "nsfw": false,
+        "ageRating": "PG",
+        "posterImage": {
+          "large": "https://media.kitsu.app/anime/poster_images/41370/large.jpg"
+        }
+      },
+      "relationships": {
+        "mappings": {
+          "data": [
+            { "id": "m1", "type": "mappings" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "99999",
+      "type": "anime",
+      "attributes": {
+        "canonicalTitle": "Blocked Adult Entry",
+        "titles": { "en": "Blocked Adult Entry" },
+        "nsfw": true,
+        "ageRating": "R",
+        "posterImage": { "large": "https://media.kitsu.app/anime/poster_images/99999/large.jpg" }
+      },
+      "relationships": {
+        "mappings": {
+          "data": [
+            { "id": "m2", "type": "mappings" }
+          ]
+        }
+      }
+    }
+  ],
+  "included": [
+    {
+      "id": "m1",
+      "type": "mappings",
+      "attributes": {
+        "externalSite": "anilist/anime",
+        "externalId": "101921"
+      }
+    },
+    {
+      "id": "m2",
+      "type": "mappings",
+      "attributes": {
+        "externalSite": "anilist/anime",
+        "externalId": "999999"
+      }
+    }
+  ]
+}

@@ -4,10 +4,12 @@ enum class Ott(
     val code: String,
     val displayName: String,
     val shortLabel: String,
+    val requiresToken: Boolean = true,
 ) {
-    NF("nf", "Netflix", "NF"),
-    PV("pv", "Prime Video", "PV"),
-    HS("hs", "Hotstar", "HS");
+    NF("nf", "Netflix", "NF", true),
+    PV("pv", "Prime Video", "PV", true),
+    HS("hs", "Hotstar", "HS", true),
+    ANIME("anime", "Anime", "AN", false);
 
     companion object {
         fun fromCode(code: String?): Ott =
@@ -46,6 +48,7 @@ data class HeroSlide(
     val logo: String,
     val desc: String,
     val rating: String,
+    val title: String = "",
 )
 
 data class CatalogRow(
@@ -58,6 +61,7 @@ data class PosterItem(
     val id: String,
     val ott: Ott,
     val poster: String,
+    val title: String = "",
 )
 
 data class SearchItem(
@@ -100,11 +104,18 @@ data class LangOption(
     val label: String,
 )
 
+data class EditionOption(
+    val id: String,
+    val code: String,
+    val label: String,
+)
+
 data class SeasonInfo(
     val id: String,
     val number: Int,
     val label: String,
     val episodeCount: Int,
+    val editions: List<EditionOption> = emptyList(),
 )
 
 data class EpisodeItem(
@@ -121,14 +132,67 @@ data class EpisodePage(
     val nextPage: Int?,
 )
 
+data class ExternalSubtitleSpec(
+    val url: String,
+    val label: String = "",
+    val language: String = "",
+    val mimeType: String = "text/vtt",
+    val isDefault: Boolean = false,
+)
+
+data class SkipRange(
+    val startMs: Long,
+    val endMs: Long,
+    val source: String = "",
+)
+
+data class SkipRanges(
+    val intro: SkipRange? = null,
+    val outro: SkipRange? = null,
+) {
+    fun forDuration(durationMs: Long): SkipRanges {
+        fun valid(r: SkipRange?): SkipRange? {
+            if (r == null || r.startMs < 0L || r.endMs <= r.startMs) return null
+            if (durationMs > 0L && r.endMs > durationMs) return null
+            return r
+        }
+        return SkipRanges(intro = valid(intro), outro = valid(outro))
+    }
+
+    fun fill(other: SkipRanges): SkipRanges = SkipRanges(
+        intro = intro ?: other.intro,
+        outro = outro ?: other.outro,
+    )
+
+    companion object {
+        fun secondsRange(startSec: Double, endSec: Double, source: String): SkipRange? {
+            if (startSec.isNaN() || endSec.isNaN() || startSec.isInfinite() || endSec.isInfinite()) return null
+            if (startSec < 0.0 || endSec <= startSec || endSec > 24.0 * 60.0 * 60.0) return null
+            val startMs = kotlin.math.round(startSec * 1000.0).toLong()
+            val endMs = kotlin.math.round(endSec * 1000.0).toLong()
+            if (endMs <= startMs) return null
+            return SkipRange(startMs = startMs, endMs = endMs, source = source)
+        }
+    }
+}
+
 data class StreamInfo(
     val url: String,
     val referer: String,
+    val headers: Map<String, String> = emptyMap(),
+    val mimeType: String = "",
+    val subtitles: List<ExternalSubtitleSpec> = emptyList(),
+    val skipRanges: SkipRanges = SkipRanges(),
+    val chapterUrl: String = "",
+    val provider: String = "",
+    val failedProviders: List<String> = emptyList(),
 )
 
 sealed class NetMirrorException(message: String, cause: Throwable? = null) : Exception(message, cause) {
     class NotFound(message: String) : NetMirrorException(message)
     class NoToken(message: String = "Playback requires a valid session token") : NetMirrorException(message)
     class BadOtp(message: String) : NetMirrorException(message)
+    class InvalidArgument(message: String) : NetMirrorException(message)
+    class SourceUnavailable(message: String, cause: Throwable? = null) : NetMirrorException(message, cause)
     class Upstream(val statusCode: Int, message: String) : NetMirrorException(message)
 }

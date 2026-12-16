@@ -17,7 +17,7 @@ import org.junit.Test
 class NetMirrorClientTest {
     private lateinit var server: MockWebServer
     private var token = ""
-    private val requests = mutableListOf<RecordedRequest>()
+    private val requests = java.util.concurrent.CopyOnWriteArrayList<RecordedRequest>()
 
     @Before
     fun setUp() {

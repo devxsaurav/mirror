@@ -24,6 +24,17 @@ enum class SubtitleStyle(val code: String, val label: String) {
     }
 }
 
+enum class SkipMode(val code: String, val label: String) {
+    MANUAL("manual", "Button"),
+    AUTO("auto", "Auto-skip"),
+    OFF("off", "Off");
+
+    companion object {
+        fun fromCode(code: String?): SkipMode =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: MANUAL
+    }
+}
+
 data class TrackPrefs(
     val audioLang: String = "",
     val subtitleLang: String = "en",
@@ -32,6 +43,8 @@ data class TrackPrefs(
     val autoNext: Boolean = true,
     val subtitleSize: SubtitleSize = SubtitleSize.MEDIUM,
     val subtitleStyle: SubtitleStyle = SubtitleStyle.SHADOW,
+    val introSkipMode: SkipMode = SkipMode.MANUAL,
+    val outroSkipMode: SkipMode = SkipMode.MANUAL,
 ) {
     val preferredAudio: String? get() = audioLang.trim().takeIf { it.isNotEmpty() }
     val subtitlesOff: Boolean get() = subtitleLang.equals("off", ignoreCase = true)

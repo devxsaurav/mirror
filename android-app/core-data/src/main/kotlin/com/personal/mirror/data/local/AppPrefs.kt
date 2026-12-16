@@ -2,6 +2,7 @@ package com.personal.mirror.data.local
 
 import android.content.Context
 import com.personal.mirror.data.api.ApiConfig
+import com.personal.mirror.player.SkipMode
 import com.personal.mirror.player.SubtitleSize
 import com.personal.mirror.player.SubtitleStyle
 import com.personal.mirror.player.TrackPrefs
@@ -70,6 +71,8 @@ open class AppPrefs(context: Context) {
             .putBoolean(KEY_AUTO_NEXT, next.autoNext)
             .putString(KEY_SUB_SIZE, next.subtitleSize.code)
             .putString(KEY_SUB_STYLE, next.subtitleStyle.code)
+            .putString(KEY_INTRO_SKIP_MODE, next.introSkipMode.code)
+            .putString(KEY_OUTRO_SKIP_MODE, next.outroSkipMode.code)
             .apply()
         _trackPrefs.value = next
     }
@@ -93,6 +96,8 @@ open class AppPrefs(context: Context) {
         autoNext = prefs.getBoolean(KEY_AUTO_NEXT, true),
         subtitleSize = SubtitleSize.fromCode(prefs.getString(KEY_SUB_SIZE, null)),
         subtitleStyle = SubtitleStyle.fromCode(prefs.getString(KEY_SUB_STYLE, null)),
+        introSkipMode = SkipMode.fromCode(prefs.getString(KEY_INTRO_SKIP_MODE, null)),
+        outroSkipMode = SkipMode.fromCode(prefs.getString(KEY_OUTRO_SKIP_MODE, null)),
     )
 
     companion object {
@@ -109,6 +114,8 @@ open class AppPrefs(context: Context) {
         private const val KEY_AUTO_NEXT = "pref_auto_next"
         private const val KEY_SUB_SIZE = "pref_sub_size"
         private const val KEY_SUB_STYLE = "pref_sub_style"
+        private const val KEY_INTRO_SKIP_MODE = "pref_intro_skip_mode"
+        private const val KEY_OUTRO_SKIP_MODE = "pref_outro_skip_mode"
         private const val KEY_AUTO_UPDATE = "pref_auto_update"
     }
 }

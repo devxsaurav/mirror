@@ -1,0 +1,111 @@
+{
+  "data": {
+    "trending": {
+      "media": [
+        {
+          "id": 1,
+          "idMal": 1,
+          "format": "TV",
+          "status": "FINISHED",
+          "episodes": 26,
+          "duration": 24,
+          "seasonYear": 1998,
+          "averageScore": 86,
+          "description": "Enter a world in the distant future, where <i>Bounty Hunters</i> roam the solar system.",
+          "bannerImage": "https://s4.anilist.co/file/anilistcdn/media/anime/banner/1.jpg",
+          "coverImage": {
+            "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/1.jpg",
+            "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/1.jpg"
+          },
+          "title": {
+            "english": "Cowboy Bebop",
+            "romaji": "Cowboy Bebop",
+            "native": "カウボーイビバップ"
+          },
+          "synonyms": ["CB"],
+          "genres": ["Action", "Adventure", "Sci-Fi"]
+        },
+        {
+          "id": 154587,
+          "idMal": 52991,
+          "format": "TV",
+          "status": "FINISHED",
+          "episodes": 28,
+          "duration": 24,
+          "seasonYear": 2023,
+          "averageScore": 91,
+          "description": "After a ten-year quest to defeat the Demon King, the elven mage Frieren reflects on mortality.",
+          "bannerImage": "https://s4.anilist.co/file/anilistcdn/media/anime/banner/154587.jpg",
+          "coverImage": {
+            "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/154587.jpg",
+            "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/154587.jpg"
+          },
+          "title": {
+            "english": "Frieren: Beyond Journey's End",
+            "romaji": "Sousou no Frieren",
+            "native": "葬送のフリーレン"
+          },
+          "synonyms": [],
+          "genres": ["Adventure", "Drama", "Fantasy"]
+        }
+      ]
+    },
+    "airing": {
+      "media": [
+        {
+          "id": 21,
+          "idMal": 21,
+          "format": "TV",
+          "status": "RELEASING",
+          "episodes": null,
+          "duration": 24,
+          "seasonYear": 1999,
+          "averageScore": 88,
+          "description": "Gold Roger was known as the Pirate King.",
+          "bannerImage": "https://s4.anilist.co/file/anilistcdn/media/anime/banner/21.jpg",
+          "coverImage": {
+            "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/21.jpg",
+            "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/21.jpg"
+          },
+          "title": {
+            "english": "ONE PIECE",
+            "romaji": "ONE PIECE",
+            "native": "ワンピース"
+          },
+          "nextAiringEpisode": {
+            "episode": 1123
+          },
+          "synonyms": [],
+          "genres": ["Action", "Adventure"]
+        }
+      ]
+    },
+    "popular": {
+      "media": [
+        {
+          "id": 16498,
+          "idMal": 16498,
+          "format": "TV",
+          "status": "FINISHED",
+          "episodes": 25,
+          "duration": 24,
+          "seasonYear": 2013,
+          "averageScore": 85,
+          "description": "Humanity lives inside cities surrounded by enormous walls.",
+          "bannerImage": "",
+          "coverImage": {
+            "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/16498.jpg",
+            "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/16498.jpg"
+          },
+          "title": {
+            "english": "Attack on Titan",
+            "romaji": "Shingeki no Kyojin",
+            "native": "進撃の巨人"
+          },
+          "synonyms": ["AoT"],
+          "genres": ["Action", "Drama"]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "data": {
+    "Media": {
+      "id": 1,
+      "idMal": 1,
+      "format": "TV",
+      "status": "FINISHED",
+      "episodes": 26,
+      "duration": 24,
+      "seasonYear": 1998,
+      "averageScore": 86,
+      "description": "Enter a world in the distant future, where <b>Bounty Hunters</b> roam the solar system.<br>Spike and Jet chase bounties.",
+      "bannerImage": "https://s4.anilist.co/file/anilistcdn/media/anime/banner/1.jpg",
+      "coverImage": {
+        "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/1.jpg",
+        "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/1.jpg"
+      },
+      "startDate": { "year": 1998 },
+      "title": {
+        "english": "Cowboy Bebop",
+        "romaji": "Cowboy Bebop",
+        "native": "カウボーイビバップ"
+      },
+      "synonyms": ["CB"],
+      "genres": ["Action", "Adventure", "Sci-Fi"],
+      "relations": {
+        "edges": [
+          {
+            "relationType": "SEQUEL",
+            "node": {
+              "id": 2,
+              "idMal": 2,
+              "type": "ANIME",
+              "format": "TV",
+              "status": "FINISHED",
+              "episodes": 12,
+              "duration": 24,
+              "seasonYear": 2000,
+              "startDate": { "year": 2000 },
+              "title": { "english": "Cowboy Bebop Season 2", "romaji": "Cowboy Bebop 2" },
+              "coverImage": { "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/2.jpg" }
+            }
+          },
+          {
+            "relationType": "SIDE_STORY",
+            "node": {
+              "id": 5,
+              "idMal": 5,
+              "type": "ANIME",
+              "format": "MOVIE",
+              "status": "FINISHED",
+              "episodes": 1,
+              "seasonYear": 2001,
+              "title": { "english": "Cowboy Bebop: Knockin' on Heaven's Door", "romaji": "Cowboy Bebop: Tengoku no Tobira" },
+              "coverImage": { "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/5.jpg" }
+            }
+          }
+        ]
+      },
+      "recommendations": {
+        "nodes": [
+          {
+            "mediaRecommendation": {
+              "id": 205,
+              "format": "TV",
+              "status": "FINISHED",
+              "title": { "english": "Samurai Champloo", "romaji": "Samurai Champloo" },
+              "coverImage": { "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/205.jpg" }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,6 +1,7 @@
 package com.personal.mirror.player
 
 import android.util.Log
+import com.personal.mirror.data.api.ExternalSubtitleSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -17,7 +18,42 @@ data class ExternalSubtitleTrack(
     val lang: String,
     val playlistUrl: String,
     val isDefault: Boolean = false,
-)
+) {
+    companion object {
+        fun fromSpec(spec: ExternalSubtitleSpec, index: Int): ExternalSubtitleTrack {
+            val lang = spec.language.trim()
+            val label = TrackLogic.cleanTrackLabel(spec.label.ifBlank { null }, lang)
+            return ExternalSubtitleTrack(
+                id = "ext_sub_${index}_${lang.ifBlank { "und" }}",
+                label = label,
+                lang = lang,
+                playlistUrl = spec.url,
+                isDefault = spec.isDefault,
+            )
+        }
+
+        fun mergeUnique(
+            providerSpecs: List<ExternalSubtitleSpec>,
+            masterTracks: List<ExternalSubtitleTrack>,
+        ): List<ExternalSubtitleTrack> {
+            val seenUrls = HashSet<String>()
+            val merged = mutableListOf<ExternalSubtitleTrack>()
+            providerSpecs.forEachIndexed { idx, spec ->
+                val url = spec.url.trim()
+                if (url.isNotEmpty() && seenUrls.add(url)) {
+                    merged.add(fromSpec(spec, idx))
+                }
+            }
+            for (track in masterTracks) {
+                val url = track.playlistUrl.trim()
+                if (url.isNotEmpty() && seenUrls.add(url)) {
+                    merged.add(track)
+                }
+            }
+            return merged
+        }
+    }
+}
 
 data class VttCue(
     val startMs: Long,
@@ -30,6 +66,8 @@ object WebVttParser {
     private val cueTimingRe = Regex(
         """^\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3}).*$""",
     )
+    private val assTimingRe = Regex("""^(\d+):(\d{2}):(\d{2})[.,](\d{2,3})$""")
+    private val assOverrideTagRe = Regex("""\{[^}]*\}""")
 
     /** Extracts `#EXT-X-MEDIA:TYPE=SUBTITLES,...` entries from an HLS master playlist. */
     fun parseSubtitleTracksFromMaster(masterM3u8: String, masterUrl: String): List<ExternalSubtitleTrack> {
@@ -80,6 +118,68 @@ object WebVttParser {
             .filter { it.isNotEmpty() && !it.startsWith("#") }
             .map { resolveUrl(playlistUrl, it) }
             .toList()
+    }
+
+    /** Parses WebVTT, SRT, or ASS/SSA subtitle text into time-sorted cues. */
+    fun parseSubtitles(rawText: String): List<VttCue> {
+        val cleaned = rawText.removePrefix("\uFEFF").trimStart()
+        if (cleaned.startsWith("[Script Info]", ignoreCase = true) || cleaned.contains("\nDialogue:", ignoreCase = true)) {
+            val assCues = parseAss(cleaned)
+            if (assCues.isNotEmpty()) return assCues
+        }
+        return parseVtt(rawText)
+    }
+
+    /** Parses ASS/SSA `Dialogue:` events into plain-text [VttCue]s. */
+    fun parseAss(rawText: String): List<VttCue> {
+        val normalized = rawText
+            .removePrefix("\uFEFF")
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+        val cues = mutableListOf<VttCue>()
+        for (rawLine in normalized.lineSequence()) {
+            val line = rawLine.trim()
+            if (!line.startsWith("Dialogue:", ignoreCase = true)) continue
+            val payload = line.substringAfter(':').trimStart()
+            // Standard ASS Dialogue format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+            val parts = payload.split(',', limit = 10)
+            if (parts.size < 10) continue
+            val startMs = parseAssTimestamp(parts[1].trim()) ?: continue
+            val endMs = parseAssTimestamp(parts[2].trim()) ?: continue
+            if (endMs <= startMs) continue
+            val text = assOverrideTagRe.replace(parts[9], "")
+                .replace("\\N", "\n")
+                .replace("\\n", "\n")
+                .replace("\\h", " ")
+                .trim()
+            if (text.isNotEmpty()) {
+                cues.add(VttCue(startMs = startMs, endMs = endMs, text = text))
+            }
+        }
+        cues.sortBy { it.startMs }
+        return cues
+    }
+
+    internal fun isDirectSubtitleDocument(rawText: String): Boolean {
+        val trimmed = rawText.removePrefix("\uFEFF").trimStart()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith("WEBVTT", ignoreCase = true)) return true
+        if (trimmed.startsWith("[Script Info]", ignoreCase = true) || trimmed.contains("\nDialogue:", ignoreCase = true)) return true
+        return cueTimingRe.containsMatchIn(trimmed)
+    }
+
+    private fun parseAssTimestamp(raw: String): Long? {
+        val m = assTimingRe.matchEntire(raw) ?: return null
+        val h = m.groupValues[1].toLongOrNull() ?: return null
+        val min = m.groupValues[2].toLongOrNull() ?: return null
+        val sec = m.groupValues[3].toLongOrNull() ?: return null
+        val frac = m.groupValues[4]
+        val ms = when (frac.length) {
+            2 -> (frac.toLongOrNull() ?: return null) * 10L
+            3 -> frac.toLongOrNull() ?: return null
+            else -> return null
+        }
+        return ((h * 3600L) + (min * 60L) + sec) * 1000L + ms
     }
 
     /** Parses WebVTT or SRT text into time-sorted cues. */
@@ -182,8 +282,9 @@ class SubtitleFetcher(private val http: OkHttpClient) {
         masterUrl: String,
         referer: String,
         userAgent: String,
+        headers: Map<String, String> = emptyMap(),
     ): List<ExternalSubtitleTrack> = withContext(Dispatchers.IO) {
-        val body = fetchText(masterUrl, referer, userAgent) ?: return@withContext emptyList()
+        val body = fetchText(masterUrl, referer, userAgent, headers) ?: return@withContext emptyList()
         WebVttParser.parseSubtitleTracksFromMaster(body, masterUrl)
     }
 
@@ -193,17 +294,17 @@ class SubtitleFetcher(private val http: OkHttpClient) {
         userAgent: String,
         batchSize: Int = 3,
         batchDelayMs: Long = 35L,
+        headers: Map<String, String> = emptyMap(),
         onPartialCues: ((List<VttCue>) -> Unit)? = null,
     ): List<VttCue> = withContext(Dispatchers.IO) {
-        val playlistBody = fetchText(track.playlistUrl, referer, userAgent)
+        val playlistBody = fetchText(track.playlistUrl, referer, userAgent, headers)
         if (playlistBody == null) {
             Log.w("MirrorSub", "Playlist fetch failed: ${track.playlistUrl}")
             return@withContext emptyList()
         }
-        val trimmed = playlistBody.trim()
-        if (trimmed.startsWith("WEBVTT", ignoreCase = true)) {
-            val parsed = WebVttParser.parseVtt(trimmed)
-            Log.i("MirrorSub", "Parsed direct VTT: ${parsed.size} cues from ${track.playlistUrl}")
+        if (WebVttParser.isDirectSubtitleDocument(playlistBody)) {
+            val parsed = WebVttParser.parseSubtitles(playlistBody)
+            Log.i("MirrorSub", "Parsed direct subtitles: ${parsed.size} cues from ${track.playlistUrl}")
             onPartialCues?.invoke(parsed)
             return@withContext parsed
         }
@@ -219,13 +320,13 @@ class SubtitleFetcher(private val http: OkHttpClient) {
         segments.chunked(effectiveBatch).forEachIndexed { batchIdx, batch ->
             val batchResults = coroutineScope {
                 batch.map { segUrl ->
-                    async { fetchText(segUrl, referer, userAgent) }
+                    async { fetchText(segUrl, referer, userAgent, headers) }
                 }.awaitAll()
             }
             var added = false
             for (vttText in batchResults) {
                 if (vttText != null) {
-                    val parsed = WebVttParser.parseVtt(vttText)
+                    val parsed = WebVttParser.parseSubtitles(vttText)
                     if (parsed.isNotEmpty()) {
                         allCues.addAll(parsed)
                         added = true
@@ -245,24 +346,36 @@ class SubtitleFetcher(private val http: OkHttpClient) {
         allCues
     }
 
-    private fun fetchText(url: String, referer: String, userAgent: String): String? {
-        val safeUrl = url.replace("[", "%5B").replace("]", "%5D").replace(" ", "%20")
-        val req = Request.Builder()
-            .url(safeUrl)
-            .header("Referer", referer)
-            .header("User-Agent", userAgent)
-            .build()
+    private fun fetchText(
+        url: String,
+        referer: String,
+        userAgent: String,
+        headers: Map<String, String> = emptyMap(),
+    ): String? {
         return runCatching {
-            http.newCall(req).execute().use { resp ->
+            val safeUrl = url.replace("[", "%5B").replace("]", "%5D").replace(" ", "%20")
+            val reqBuilder = Request.Builder()
+                .url(safeUrl)
+                .header("User-Agent", userAgent)
+            var hasReferer = false
+            for ((k, v) in headers) {
+                if (k.isBlank() || v.isBlank()) continue
+                if (k.equals("Referer", ignoreCase = true)) hasReferer = true
+                reqBuilder.header(k, v)
+            }
+            if (!hasReferer && referer.isNotBlank()) {
+                reqBuilder.header("Referer", referer)
+            }
+            http.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    Log.w("MirrorSub", "HTTP ${resp.code} for $safeUrl")
+                    Log.w("MirrorSub", "Subtitle HTTP ${resp.code}")
                     null
                 } else {
                     resp.body?.string()
                 }
             }
         }.onFailure {
-            Log.w("MirrorSub", "Network error for $safeUrl: ${it.message}")
+            Log.w("MirrorSub", "Subtitle request failed: ${it.javaClass.simpleName}")
         }.getOrNull()
     }
 }

@@ -1,0 +1,34 @@
+{
+  "mappings": {
+    "anilist_id": 1,
+    "mal_id": 1
+  },
+  "episodes": {
+    "1": {
+      "episodeNumber": 1,
+      "title": {
+        "en": "Asteroid Blues",
+        "x-jat": "Asteroid Blues"
+      },
+      "overview": "Spike and Jet hunt Asimov Solensan on Tijuana.",
+      "image": "https://artworks.thetvdb.com/banners/episodes/76885/241614.jpg",
+      "length": 25
+    },
+    "2": {
+      "episodeNumber": 2,
+      "title": {
+        "en": "Stray Dog Strut"
+      },
+      "overview": "A data dog leads to chaos on Mars.",
+      "image": "https://artworks.thetvdb.com/banners/episodes/76885/241615.jpg",
+      "runtime": 24
+    },
+    "3": {
+      "episodeNumber": 99,
+      "title": {
+        "en": "Honky Tonk Women"
+      },
+      "overview": "Overview from a different episode."
+    }
+  }
+}

@@ -153,6 +153,19 @@ class LocalRepository internal constructor(
     }
 
     /**
+     * Atomically inserts only bookmarks that do not already exist in SQLite for `(ott, titleId)`,
+     * preserving existing bookmarks and their `addedAt` timestamps. Returns the count inserted.
+     */
+    suspend fun addBookmarksIfMissing(entries: List<BookmarkEntry>): Int = withContext(dbDispatcher) {
+        if (entries.isEmpty()) return@withContext 0
+        val added = db.insertMissingBookmarks(entries)
+        if (added > 0) {
+            _bookmarks.value = db.getAllBookmarks()
+        }
+        added
+    }
+
+    /**
      * Immediately updates the in-memory [watchHistory] StateFlow so returning screens see the
      * exact millisecond with zero lag, then commits to SQLite in strict FIFO order on [writeScope]
      * (never cancelled by Activity lifecycle teardown).

@@ -1,5 +1,7 @@
 package com.personal.mirror.data.local
 
+import com.personal.mirror.data.anime.AnimeCanonicalId
+import com.personal.mirror.data.anime.AnimeEpisodeUxLogic
 import com.personal.mirror.data.api.EpisodeItem
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
@@ -66,8 +68,8 @@ suspend fun resolveNextEpisodeFromApi(
     if (!detail.isSeries || detail.seasons.isEmpty()) return NextEpisodeResolution.Unknown
 
     val orderedSeasons = detail.seasons.sortedBy { it.number }
-    val currentSeasonIdx = orderedSeasons.indexOfFirst {
-        (lastSeasonId.isNotEmpty() && it.id == lastSeasonId)
+    val currentSeasonIdx = orderedSeasons.indexOfFirst { season ->
+        lastSeasonId.isNotEmpty() && (season.id == lastSeasonId || season.editions.any { it.id == lastSeasonId })
     }.let { idx ->
         if (idx >= 0) idx
         else if (lastSeasonNum > 0) orderedSeasons.indexOfFirst { it.number == lastSeasonNum }
@@ -76,10 +78,17 @@ suspend fun resolveNextEpisodeFromApi(
     if (currentSeasonIdx < 0) return NextEpisodeResolution.Unknown
 
     val currentSeason = orderedSeasons[currentSeasonIdx]
-    val firstPage = if (detail.selectedSeasonId == currentSeason.id && detail.episodes != null) {
+    val activeEdition = currentSeason.editions.firstOrNull { it.id == lastSeasonId }
+    val effectiveCurrentSeasonId = activeEdition?.id ?: currentSeason.id
+    val directStartPage = if (ott == Ott.ANIME && lastEpisodeNum > 0) {
+        AnimeEpisodeUxLogic.pageForEpisode(lastEpisodeNum)
+    } else {
+        1
+    }
+    val firstPage = if (directStartPage == 1 && detail.selectedSeasonId == effectiveCurrentSeasonId && detail.episodes != null) {
         detail.episodes
     } else {
-        runCatching { api.season(ott, currentSeason.id, page = 1) }.getOrNull()
+        runCatching { api.season(ott, effectiveCurrentSeasonId, page = directStartPage) }.getOrNull()
             ?: return NextEpisodeResolution.Unknown
     }
 
@@ -93,7 +102,7 @@ suspend fun resolveNextEpisodeFromApi(
             return NextEpisodeResolution.Next(
                 ref = NextEpisodeRef(
                     contentId = nextInSeason.id,
-                    seasonId = currentSeason.id,
+                    seasonId = effectiveCurrentSeasonId,
                     seasonNum = currentSeason.number,
                     episodeNum = nextInSeason.num,
                     episodeTitle = nextInSeason.title,
@@ -104,7 +113,7 @@ suspend fun resolveNextEpisodeFromApi(
         }
         val pageToLoad = nextPageNum ?: break
         if (pagesFetched >= 10) return NextEpisodeResolution.Unknown
-        val page = runCatching { api.season(ott, currentSeason.id, page = pageToLoad) }.getOrNull()
+        val page = runCatching { api.season(ott, effectiveCurrentSeasonId, page = pageToLoad) }.getOrNull()
             ?: return NextEpisodeResolution.Unknown
         if (page.items.isEmpty()) break
         loaded.addAll(page.items)
@@ -112,21 +121,27 @@ suspend fun resolveNextEpisodeFromApi(
         pagesFetched++
     }
 
-    // Reached the end of currentSeason — advance to the next season if one exists.
+    // Reached the end of currentSeason — advance to the next season if one exists (preserving edition such as sub/dub).
     val nextSeason = orderedSeasons.getOrNull(currentSeasonIdx + 1)
         ?: return NextEpisodeResolution.SeriesFinished
+    val activeEditionCode = activeEdition?.code
+    val nextSeasonId = if (!activeEditionCode.isNullOrEmpty()) {
+        nextSeason.editions.firstOrNull { it.code == activeEditionCode }?.id ?: nextSeason.id
+    } else {
+        nextSeason.id
+    }
 
-    val nextSeasonPage = if (detail.selectedSeasonId == nextSeason.id && detail.episodes != null) {
+    val nextSeasonPage = if (detail.selectedSeasonId == nextSeasonId && detail.episodes != null) {
         detail.episodes
     } else {
-        runCatching { api.season(ott, nextSeason.id, page = 1) }.getOrNull()
+        runCatching { api.season(ott, nextSeasonId, page = 1) }.getOrNull()
             ?: return NextEpisodeResolution.Unknown
     }
     val firstEp = nextSeasonPage.items.firstOrNull() ?: return NextEpisodeResolution.Unknown
     return NextEpisodeResolution.Next(
         ref = NextEpisodeRef(
             contentId = firstEp.id,
-            seasonId = nextSeason.id,
+            seasonId = nextSeasonId,
             seasonNum = nextSeason.number,
             episodeNum = firstEp.num,
             episodeTitle = firstEp.title,
@@ -146,7 +161,13 @@ suspend fun loadSeasonQueueContaining(
     targetEpisodeId: String,
 ): List<EpisodeItem> {
     if (seasonId.isEmpty()) return emptyList()
-    val firstPage = runCatching { api.season(ott, seasonId, page = 1) }.getOrNull() ?: return emptyList()
+    val startPage = if (ott == Ott.ANIME) {
+        val parsedEp = runCatching { AnimeCanonicalId.parseEpisodeId(targetEpisodeId).episode }.getOrNull()
+        if (parsedEp != null && parsedEp >= 1) AnimeEpisodeUxLogic.pageForEpisode(parsedEp) else 1
+    } else {
+        1
+    }
+    val firstPage = runCatching { api.season(ott, seasonId, page = startPage) }.getOrNull() ?: return emptyList()
     val loaded = firstPage.items.toMutableList()
     var nextPageNum = firstPage.nextPage
     var pagesFetched = 1
@@ -185,11 +206,19 @@ fun resolveSeriesPrimaryCta(
     historyEntry: WatchHistoryEntry?,
     episodeProgress: Map<String, EpisodeProgressEntry>,
     defaultStillUrl: String,
+    selectedSeasonId: String = selectedSeason?.id.orEmpty(),
 ): SeriesPrimaryCta? {
-    // 1. Active history entry exists
-    if (historyEntry != null && historyEntry.isSeries) {
+    val activeSeasonId = selectedSeasonId.ifEmpty { selectedSeason?.id.orEmpty() }
+    val hasEditions = selectedSeason?.editions?.isNotEmpty() == true
+    val historyMatchesActiveEdition = !hasEditions ||
+        historyEntry == null ||
+        historyEntry.lastSeasonId == activeSeasonId ||
+        historyEntry.nextSeasonId == activeSeasonId
+
+    // 1. Active history entry exists (for editioned anime, only resume when active edition matches)
+    if (historyEntry != null && historyEntry.isSeries && historyMatchesActiveEdition) {
         val completed = TrackLogic.isCompleted(historyEntry.positionMs, historyEntry.durationMs)
-        if (!completed && historyEntry.lastContentId.isNotEmpty()) {
+        if (!completed && historyEntry.lastContentId.isNotEmpty() && (!hasEditions || historyEntry.lastSeasonId == activeSeasonId)) {
             val sNum = historyEntry.lastSeasonNum.coerceAtLeast(1)
             val eNum = historyEntry.lastEpisodeNum.coerceAtLeast(1)
             val resumePos = if (historyEntry.positionMs > 5_000L) historyEntry.positionMs else 0L
@@ -212,7 +241,7 @@ fun resolveSeriesPrimaryCta(
 
         // Last watched episode is completed -> point to next episode!
         if (completed) {
-            if (historyEntry.nextContentId.isNotEmpty()) {
+            if (historyEntry.nextContentId.isNotEmpty() && (!hasEditions || historyEntry.nextSeasonId == activeSeasonId)) {
                 val nextProg = episodeProgress[historyEntry.nextContentId]
                 val resumePos = if (
                     nextProg != null &&
@@ -243,7 +272,7 @@ fun resolveSeriesPrimaryCta(
             }
 
             // Same season loaded locally -> compute immediate next episode without waiting for network.
-            if (selectedSeason != null && selectedSeason.id == historyEntry.lastSeasonId) {
+            if (selectedSeason != null && activeSeasonId == historyEntry.lastSeasonId) {
                 val nextEp = findNextEpisodeInList(episodes, historyEntry.lastContentId, historyEntry.lastEpisodeNum)
                 if (nextEp != null) {
                     val prog = episodeProgress[nextEp.id]
@@ -266,7 +295,7 @@ fun resolveSeriesPrimaryCta(
                     return SeriesPrimaryCta(
                         label = label,
                         contentId = nextEp.id,
-                        seasonId = selectedSeason.id,
+                        seasonId = activeSeasonId,
                         seasonNum = sNum,
                         episodeNum = eNum,
                         episodeTitle = nextEp.title,
@@ -284,7 +313,7 @@ fun resolveSeriesPrimaryCta(
                 return SeriesPrimaryCta(
                     label = "Watch Again · S$sNum · E$eNum",
                     contentId = first.id,
-                    seasonId = selectedSeason?.id.orEmpty(),
+                    seasonId = activeSeasonId,
                     seasonNum = sNum,
                     episodeNum = eNum,
                     episodeTitle = first.title,
@@ -295,9 +324,14 @@ fun resolveSeriesPrimaryCta(
         }
     }
 
-    // 2. Fallback to per-episode progress map (if historyEntry is missing or unresolved)
-    if (episodeProgress.isNotEmpty()) {
-        val latest = episodeProgress.values.maxByOrNull { it.updatedAt }
+    // 2. Fallback to per-episode progress map (filtered to active edition for anime)
+    val relevantProgress = if (hasEditions) {
+        episodeProgress.values.filter { it.seasonId == activeSeasonId }
+    } else {
+        episodeProgress.values
+    }
+    if (relevantProgress.isNotEmpty()) {
+        val latest = relevantProgress.maxByOrNull { it.updatedAt }
         if (latest != null) {
             val latestCompleted = TrackLogic.isCompleted(latest.positionMs, latest.durationMs)
             if (!latestCompleted) {
@@ -319,7 +353,7 @@ fun resolveSeriesPrimaryCta(
                     stillUrl = latest.stillUrl.ifEmpty { defaultStillUrl },
                     startPositionMs = resumePos,
                 )
-            } else if (selectedSeason != null && selectedSeason.id == latest.seasonId) {
+            } else if (selectedSeason != null && activeSeasonId == latest.seasonId) {
                 val nextEp = findNextEpisodeInList(episodes, latest.episodeId, latest.episodeNum)
                 if (nextEp != null) {
                     val sNum = selectedSeason.number.coerceAtLeast(1)
@@ -327,7 +361,7 @@ fun resolveSeriesPrimaryCta(
                     return SeriesPrimaryCta(
                         label = "Play S$sNum · E$eNum",
                         contentId = nextEp.id,
-                        seasonId = selectedSeason.id,
+                        seasonId = activeSeasonId,
                         seasonNum = sNum,
                         episodeNum = eNum,
                         episodeTitle = nextEp.title,
@@ -356,7 +390,7 @@ fun resolveSeriesPrimaryCta(
     return SeriesPrimaryCta(
         label = if (resumePos > 0L) "Resume S$sNum · E$eNum (${TrackLogic.formatTimeMs(resumePos)})" else "Play S$sNum · E$eNum",
         contentId = first.id,
-        seasonId = selectedSeason?.id.orEmpty(),
+        seasonId = activeSeasonId,
         seasonNum = sNum,
         episodeNum = eNum,
         episodeTitle = first.title,

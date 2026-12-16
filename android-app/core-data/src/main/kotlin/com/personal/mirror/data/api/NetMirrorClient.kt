@@ -1,5 +1,6 @@
 package com.personal.mirror.data.api
 
+import com.personal.mirror.data.anime.AnimeService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -18,17 +19,29 @@ class NetMirrorClient(
     private val configProvider: () -> ApiConfig,
     private val tokenProvider: () -> String,
     private val http: OkHttpClient = defaultHttpClient(),
+    private val animeService: AnimeService? = null,
 ) {
     private val stillTemplates = ConcurrentHashMap<Ott, String>()
     private val homeCache = ConcurrentHashMap<Ott, HomeFeed>()
+    private val fallbackAnimeService: AnimeService by lazy {
+        AnimeService.createDefault(http = http)
+    }
+
+    private fun requireAnime(): AnimeService = animeService ?: fallbackAnimeService
 
     fun clearCache() {
         homeCache.clear()
+        animeService?.clearCache()
     }
 
     suspend fun home(ott: Ott, forceRefresh: Boolean = false): HomeFeed {
         if (!forceRefresh) {
             homeCache[ott]?.let { return it }
+        }
+        if (ott == Ott.ANIME) {
+            val feed = requireAnime().home()
+            homeCache[ott] = feed
+            return feed
         }
         val json = getJson(ott, "main.php")
         val wide = json.looseString("imgcdn_h").ifEmpty { json.looseString("imgcdn") }
@@ -89,6 +102,9 @@ class NetMirrorClient(
     suspend fun search(ott: Ott, query: String): List<SearchItem> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return emptyList()
+        if (ott == Ott.ANIME) {
+            return requireAnime().search(trimmed)
+        }
         val json = getJson(ott, "search.php", mapOf("s" to trimmed))
         val imgTmpl = json.looseString("imgcdn")
         val arr = json.optJSONArray("searchResult") ?: return emptyList()
@@ -121,7 +137,12 @@ class NetMirrorClient(
                 failedOtts = emptySet(),
             )
         }
-        val results = Ott.entries.map { ott ->
+        val searchOtts = if (animeService != null) {
+            Ott.entries
+        } else {
+            Ott.entries.filter { it != Ott.ANIME }
+        }
+        val results = searchOtts.map { ott ->
             async {
                 runCatching { ott to search(ott, trimmed) }
                     .getOrElse { ott to null }
@@ -142,7 +163,7 @@ class NetMirrorClient(
         val merged = mutableListOf<SearchItem>()
         val maxLen = perOtt.values.maxOfOrNull { it.size } ?: 0
         for (idx in 0 until maxLen) {
-            for (ott in Ott.entries) {
+            for (ott in searchOtts) {
                 val list = perOtt[ott] ?: continue
                 if (idx < list.size) merged.add(list[idx])
             }
@@ -157,6 +178,9 @@ class NetMirrorClient(
     }
 
     suspend fun title(ott: Ott, id: String): TitleDetail {
+        if (ott == Ott.ANIME) {
+            return requireAnime().title(id)
+        }
         val json = getJson(ott, "post.php", mapOf("id" to id))
         val type = json.looseString("type")
         val isSeries = when (type) {
@@ -240,12 +264,18 @@ class NetMirrorClient(
     }
 
     suspend fun season(ott: Ott, seasonId: String, page: Int = 1): EpisodePage {
+        if (ott == Ott.ANIME) {
+            return requireAnime().season(seasonId, page)
+        }
         val json = getJson(ott, "episodes.php", mapOf("id" to seasonId, "page" to page.toString()))
         val tmpl = stillTemplates[ott].orEmpty()
         return parseEpisodes(json, tmpl)
     }
 
     suspend fun resolve(ott: Ott, contentId: String): StreamInfo {
+        if (ott == Ott.ANIME) {
+            return requireAnime().resolve(contentId)
+        }
         val token = tokenProvider().trim()
         if (token.isEmpty()) {
             throw NetMirrorException.NoToken()
@@ -263,6 +293,25 @@ class NetMirrorClient(
         }
         val referer = json.looseString("referer").ifEmpty { configProvider().streamReferer }
         return StreamInfo(url = link, referer = referer)
+    }
+
+    suspend fun recoverStream(ott: Ott, contentId: String, failed: StreamInfo): StreamInfo {
+        if (ott == Ott.ANIME) {
+            return requireAnime().recover(contentId, failed)
+        }
+        return resolve(ott, contentId)
+    }
+
+    suspend fun recoverStream(ott: Ott, contentId: String, failedProviders: List<String>): StreamInfo {
+        if (ott == Ott.ANIME) {
+            return requireAnime().recover(contentId, failedProviders)
+        }
+        return resolve(ott, contentId)
+    }
+
+    suspend fun skipTimes(ott: Ott, contentId: String, stream: StreamInfo, durationMs: Long): SkipRanges {
+        if (ott != Ott.ANIME) return SkipRanges()
+        return requireAnime().skipTimes(contentId, stream, durationMs)
     }
 
     suspend fun loginImage(): String {

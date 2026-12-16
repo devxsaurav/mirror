@@ -1,0 +1,31 @@
+{
+  "data": {
+    "Media": {
+      "id": 21000,
+      "idMal": 55000,
+      "format": "TV",
+      "status": "RELEASING",
+      "episodes": 12,
+      "duration": 24,
+      "seasonYear": 2026,
+      "averageScore": 84,
+      "description": "Currently airing seasonal show.",
+      "bannerImage": "https://s4.anilist.co/file/anilistcdn/media/anime/banner/21000.jpg",
+      "coverImage": {
+        "extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/21000.jpg",
+        "large": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/21000.jpg"
+      },
+      "startDate": { "year": 2026 },
+      "nextAiringEpisode": {
+        "episode": 5
+      },
+      "title": {
+        "english": "Airing Sample",
+        "romaji": "Airing Sample",
+        "native": "エアリング"
+      },
+      "synonyms": [],
+      "genres": ["Action"]
+    }
+  }
+}

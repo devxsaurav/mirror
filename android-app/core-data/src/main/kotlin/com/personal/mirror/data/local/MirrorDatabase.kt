@@ -69,6 +69,18 @@ data class EpisodeProgressEntry(
 interface LocalDataStore {
     fun getAllBookmarks(): List<BookmarkEntry>
     fun upsertBookmark(entry: BookmarkEntry)
+    fun insertMissingBookmarks(entries: List<BookmarkEntry>): Int {
+        val existingKeys = getAllBookmarks()
+            .mapTo(HashSet()) { it.ott to it.titleId }
+        var added = 0
+        for (entry in entries) {
+            if (existingKeys.add(entry.ott to entry.titleId)) {
+                upsertBookmark(entry)
+                added++
+            }
+        }
+        return added
+    }
     fun deleteBookmark(ott: Ott, titleId: String)
     fun getAllWatchHistory(): List<WatchHistoryEntry>
     fun getWatchHistoryEntry(ott: Ott, titleId: String): WatchHistoryEntry?
@@ -181,6 +193,12 @@ open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME,
 
     protected open fun onUpgradeExtraTables(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
+    override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // The earlier v4 beta only added tables and columns with defaults. Keep them intact.
+        if (oldVersion == 4 && newVersion == 3) return
+        super.onDowngrade(db, oldVersion, newVersion)
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE watch_history ADD COLUMN next_content_id TEXT NOT NULL DEFAULT ''")
@@ -217,19 +235,38 @@ open class MirrorDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME,
         }
     }
 
+    private fun bookmarkValues(entry: BookmarkEntry) = ContentValues().apply {
+        put("ott", entry.ott.code)
+        put("title_id", entry.titleId)
+        put("title", entry.title)
+        put("is_series", if (entry.isSeries) 1 else 0)
+        put("poster", entry.poster)
+        put("backdrop", entry.backdrop)
+        put("year", entry.year)
+        put("rating", entry.rating)
+        put("added_at", entry.addedAt)
+    }
+
     override fun upsertBookmark(entry: BookmarkEntry) {
-        val cv = ContentValues().apply {
-            put("ott", entry.ott.code)
-            put("title_id", entry.titleId)
-            put("title", entry.title)
-            put("is_series", if (entry.isSeries) 1 else 0)
-            put("poster", entry.poster)
-            put("backdrop", entry.backdrop)
-            put("year", entry.year)
-            put("rating", entry.rating)
-            put("added_at", entry.addedAt)
+        writableDatabase.insertWithOnConflict("bookmarks", null, bookmarkValues(entry), SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    override fun insertMissingBookmarks(entries: List<BookmarkEntry>): Int {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val existing = getAllBookmarks().mapTo(HashSet()) { it.ott to it.titleId }
+            var added = 0
+            for (entry in entries) {
+                if (!existing.add(entry.ott to entry.titleId)) continue
+                db.insertOrThrow("bookmarks", null, bookmarkValues(entry))
+                added++
+            }
+            db.setTransactionSuccessful()
+            return added
+        } finally {
+            db.endTransaction()
         }
-        writableDatabase.insertWithOnConflict("bookmarks", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     override fun deleteBookmark(ott: Ott, titleId: String) {

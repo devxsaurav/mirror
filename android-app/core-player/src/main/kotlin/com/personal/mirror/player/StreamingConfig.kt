@@ -280,10 +280,18 @@ object StreamingConfig {
         streamHttpClient: OkHttpClient,
         mediaCache: SimpleCache?,
         retryCount: Int = MIN_LOADABLE_RETRY_COUNT,
+        headers: Map<String, String> = emptyMap(),
+        mimeType: String = "",
     ): MediaSource {
+        val requestHeaders = buildStreamHeaders(referer = referer, extraHeaders = headers)
+        val effectiveUserAgent = headers.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) && it.value.isNotBlank() }
+            ?.value
+            ?: userAgent
+
         val upstreamFactory = OkHttpDataSource.Factory(streamHttpClient)
-            .setUserAgent(userAgent)
-            .setDefaultRequestProperties(mapOf("Referer" to referer))
+            .setUserAgent(effectiveUserAgent)
+            .setDefaultRequestProperties(requestHeaders)
 
         val dataSourceFactory: DataSource.Factory = if (mediaCache != null) {
             val cacheDsFactory = CacheDataSource.Factory()
@@ -301,7 +309,7 @@ object StreamingConfig {
         val retryPolicy = DefaultLoadErrorHandlingPolicy(retryCount)
         val mediaItem = MediaItem.fromUri(streamUrl)
 
-        return if (isHlsUrl(streamUrl)) {
+        return if (isHlsStream(streamUrl, mimeType)) {
             HlsMediaSource.Factory(dataSourceFactory)
                 .setAllowChunklessPreparation(true)
                 .setLoadErrorHandlingPolicy(retryPolicy)
@@ -311,6 +319,30 @@ object StreamingConfig {
                 .setLoadErrorHandlingPolicy(retryPolicy)
                 .createMediaSource(mediaItem)
         }
+    }
+
+    internal fun buildStreamHeaders(
+        referer: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Map<String, String> {
+        val merged = LinkedHashMap<String, String>()
+        var hasReferer = false
+        for ((k, v) in extraHeaders) {
+            if (k.isBlank() || v.isBlank()) continue
+            if (k.equals("User-Agent", ignoreCase = true)) continue
+            if (k.equals("Referer", ignoreCase = true)) hasReferer = true
+            merged[k] = v
+        }
+        if (!hasReferer && referer.isNotBlank()) {
+            merged["Referer"] = referer
+        }
+        return merged
+    }
+
+    fun isHlsStream(url: String, mimeType: String = ""): Boolean {
+        if (mimeType.equals("application/x-mpegURL", ignoreCase = true)) return true
+        if (mimeType.equals("video/mp4", ignoreCase = true)) return false
+        return isHlsUrl(url)
     }
 
     internal fun isHlsUrl(url: String): Boolean {
