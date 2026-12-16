@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::discovery::parse_explicit_imdb_rating_text;
 use super::types::*;
 use super::wire::*;
 
@@ -457,13 +458,15 @@ impl NetMirrorClient {
         let mut imdb_rating = String::new();
         let mut genres = Vec::new();
         let mut more_details = Vec::new();
-        for md in raw.moredetails {
+        for md in raw.moredetails.into_iter().chain(raw.more_details) {
             if md.k.0.is_empty() || md.v.0.is_empty() {
                 continue;
             }
             let kl = md.k.0.to_lowercase();
-            if (kl == "imdb" || kl.contains("imdb rating")) && imdb_rating.is_empty() {
-                imdb_rating = md.v.0.clone();
+            if is_explicit_imdb_detail_key(&md.k.0) {
+                if imdb_rating.is_empty() && parse_explicit_imdb_rating_text(&md.v.0).is_some() {
+                    imdb_rating = md.v.0.clone();
+                }
             } else if kl.contains("genre") && genres.is_empty() {
                 genres =
                     md.v.0
@@ -477,6 +480,19 @@ impl NetMirrorClient {
                     key: md.k.0,
                     value: md.v.0,
                 });
+            }
+        }
+
+        if imdb_rating.is_empty() {
+            for candidate in [
+                raw.imdb_rating.0.as_str(),
+                raw.imdb_rating_camel.0.as_str(),
+                raw.imdb.0.as_str(),
+            ] {
+                if parse_explicit_imdb_rating_text(candidate).is_some() {
+                    imdb_rating = candidate.trim().to_string();
+                    break;
+                }
             }
         }
 
@@ -647,6 +663,13 @@ impl Default for NetMirrorClient {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn is_explicit_imdb_detail_key(key: &str) -> bool {
+    let normalized = key.trim().trim_end_matches(':').trim().to_ascii_lowercase();
+    normalized == "imdb"
+        || normalized.contains("imdb rating")
+        || normalized.contains("imdb score")
 }
 
 fn has_valid_stream_token(link: &str) -> bool {
@@ -888,16 +911,50 @@ mod tests {
                         ]
                     })
                     .to_string(),
+                    Some("pv_series_moredetails_imdb") => serde_json::json!({
+                        "main_id": "pv_series_moredetails_imdb",
+                        "title": "Breaking Bad",
+                        "type": "t",
+                        "year": "2008-2013",
+                        "ua": "TV-MA",
+                        "runtime": "49m",
+                        "hdsd": "HD",
+                        "desc": "Chemistry teacher turns to crime.",
+                        "more_details": {"IMDb Score": "9.5/10", "Genre": "Crime, Drama"},
+                        "season": [{"s": "Season 1 (7 EP)", "id": "s1", "selected": true}],
+                        "episodes": []
+                    })
+                    .to_string(),
+                    Some("hs_series_top_level_imdb") => serde_json::json!({
+                        "main_id": "hs_series_top_level_imdb",
+                        "title": "Fargo",
+                        "type": "t",
+                        "year": "2014-",
+                        "ua": "U/A 16+",
+                        "imdbRating": "8.9",
+                        "runtime": "53m",
+                        "hdsd": "HD",
+                        "desc": "Anthology crime drama.",
+                        "moredetails": [
+                            {"k": "IMDb", "v": "tt2802850"},
+                            {"k": "Rating", "v": "96%"}
+                        ],
+                        "season": [{"s": "Season 1 (10 EP)", "id": "s1", "selected": true}],
+                        "episodes": []
+                    })
+                    .to_string(),
                     _ => serde_json::json!({
                         "main_id": "nf_no_imdb",
                         "title": "No Imdb Movie",
                         "type": "m",
                         "year": "2024",
                         "ua": "U/A 16+",
+                        "imdb": "tt0133093",
                         "runtime": "2h",
                         "hdsd": "HD",
                         "desc": "Drama.",
                         "moredetails": [
+                            {"k": "IMDb Rating", "v": "0.0"},
                             {"k": "Rating", "v": "92%"},
                             {"k": "Genre", "v": "Drama"}
                         ]
@@ -918,9 +975,31 @@ mod tests {
         let with_imdb = client.title(Ott::Pv, "pv_with_imdb").await.unwrap();
         assert_eq!(with_imdb.imdb_rating, "8");
         assert_eq!(with_imdb.rating, "U/A 18+ [A]");
+        assert!(with_imdb.more_details.iter().all(|f| !f.key.to_lowercase().contains("imdb")));
+
+        let series_moredetails = client
+            .title(Ott::Pv, "pv_series_moredetails_imdb")
+            .await
+            .unwrap();
+        assert_eq!(series_moredetails.kind, "series");
+        assert_eq!(series_moredetails.imdb_rating, "9.5/10");
+        assert_eq!(series_moredetails.rating, "TV-MA");
+        assert!(series_moredetails.more_details.is_empty());
+
+        let series_top_level = client
+            .title(Ott::Hs, "hs_series_top_level_imdb")
+            .await
+            .unwrap();
+        assert_eq!(series_top_level.kind, "series");
+        assert_eq!(series_top_level.imdb_rating, "8.9");
+        assert_eq!(series_top_level.rating, "U/A 16+");
+        assert_eq!(series_top_level.more_details.len(), 1);
+        assert_eq!(series_top_level.more_details[0].key, "Rating");
 
         let without_imdb = client.title(Ott::Nf, "nf_no_imdb").await.unwrap();
         assert_eq!(without_imdb.imdb_rating, "");
         assert_eq!(without_imdb.rating, "U/A 16+");
+        assert_eq!(without_imdb.more_details.len(), 1);
+        assert_eq!(without_imdb.more_details[0].key, "Rating");
     }
 }

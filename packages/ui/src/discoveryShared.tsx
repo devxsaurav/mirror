@@ -703,6 +703,7 @@ export interface DiscoveryShelfRailProps {
   errorHeading?: string;
   emptyMessage: string;
   emptyActionLabel?: string;
+  emptyActionAriaLabel?: string;
   onEmptyAction?: () => void;
   secondaryEmptyActionLabel?: string;
   onSecondaryEmptyAction?: () => void;
@@ -731,6 +732,7 @@ export const DiscoveryShelfRail = memo(function DiscoveryShelfRail({
   errorHeading,
   emptyMessage,
   emptyActionLabel,
+  emptyActionAriaLabel,
   onEmptyAction,
   secondaryEmptyActionLabel,
   onSecondaryEmptyAction,
@@ -906,6 +908,7 @@ export const DiscoveryShelfRail = memo(function DiscoveryShelfRail({
                 <button
                   type="button"
                   onClick={onEmptyAction}
+                  aria-label={emptyActionAriaLabel}
                   className={`btn-press rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] font-medium cursor-pointer ${
                     isIos ? "min-h-[44px] px-3.5 text-[12.5px]" : "h-8 px-3 text-[12px]"
                   }`}

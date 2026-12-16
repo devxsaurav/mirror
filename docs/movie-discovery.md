@@ -16,7 +16,7 @@ Scroll vertically to browse different genres and horizontally to see more films 
 
 ## Source checks
 
-Cinemeta is a third-party metadata service. Movie queries do not require an account or API key. A fallback lookup sends the movie title to Cinemeta. Keep Mirror session credentials out of these requests.
+Cinemeta is a third-party metadata service. Movie and series queries require no account or API key. A fallback lookup sends the title to Cinemeta. Keep Mirror session credentials out of these requests.
 
 | Check | Expected behavior |
 | --- | --- |
@@ -24,6 +24,8 @@ Cinemeta is a third-party metadata service. Movie queries do not require an acco
 | Open a movie and return | Keep the selected genre and return to the same row and poster. On TV, restore remote focus. |
 | One row fails to load | Keep other rows usable and offer a retry for the affected row. |
 | The Matrix (1999) | Search may return only a name, releaseInfo and IMDb ID. Fetch metadata for tt0133093 to obtain the score. |
+| Breaking Bad (2008–2013) | Match the series using 2008. If search lacks a score, verify the metadata for tt0903747. |
+| Movie and series sharing a title | Keep lookups and cache entries separate by type. |
 | Dune (1984) and Dune (2021) | Each release must resolve to its own IMDb ID. Omit uncertain results. |
 | Provider supplies an explicit IMDb score | Show it once, alongside title metadata, without waiting for enrichment. |
 | Only an age certificate or an invalid score is present | Keep the certificate distinct. No zero placeholder or fabricated rating. |

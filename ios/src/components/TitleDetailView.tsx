@@ -48,13 +48,14 @@ import {
 } from "@mirror/client";
 import {
   DetailFacts,
+  filterNonImdbDetailFacts,
   GenrePills,
   MediaImage,
   OttBadge,
   PosterCard,
   resolveTitleScoreBadge,
   Select,
-  useMovieImdbRating,
+  useTitleImdbRating,
 } from "@mirror/ui";
 import { api } from "../api";
 import { isPortraitPosterUrl } from "../layout";
@@ -129,7 +130,7 @@ export function TitleDetailView({
   const downloadsEnabled = !isAnime && canStartDownloads(capabilities, false);
   const preferredAnimeAudio = resolveAnimePreferences(settings).audioEdition;
   const prevPreferredAudioRef = useRef<AnimeAudioEdition>(preferredAnimeAudio);
-  const fetchedMovieImdb = useMovieImdbRating(bundle?.detail ?? null, api.getMovieImdbRating);
+  const fetchedTitleImdb = useTitleImdbRating(bundle?.detail ?? null, api.getTitleImdbRating);
 
   useEffect(() => {
     setSelectedProvider(resolveAnimePreferences(settings).provider);
@@ -453,11 +454,13 @@ export function TitleDetailView({
   }
 
   const { detail } = bundle;
+  const displayMoreDetails = filterNonImdbDetailFacts(detail.moreDetails);
   const scoreBadge = resolveTitleScoreBadge({
     type: detail.type,
     ott: detail.ott,
     providerImdbRating: detail.imdbRating,
-    fetchedMovieImdbRating: fetchedMovieImdb,
+    providerMoreDetails: detail.moreDetails,
+    fetchedTitleImdbRating: fetchedTitleImdb,
   });
   const movieProgress = detail.type === "movie" ? progressMap[detail.id] : undefined;
   const movieStartSec =
@@ -754,14 +757,10 @@ export function TitleDetailView({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <OttBadge ott={ott} />
-              {detail.year && <span className="font-mono-num text-[12px] text-[#9b9ba8]">{detail.year}</span>}
-              {detail.rating && (
-                <span className="px-1.5 py-0.5 rounded text-[11px] font-mono-num bg-[#17171d] border border-white/[0.08] text-[#d4d4dc]">
-                  {detail.rating}
+              {detail.year && (
+                <span className="font-mono-num tabular-nums text-[12px] text-[#9b9ba8]">
+                  {detail.year}
                 </span>
-              )}
-              {detail.runtime && (
-                <span className="font-mono-num text-[12px] text-[#9b9ba8]">{detail.runtime}</span>
               )}
               {scoreBadge && (
                 <span
@@ -770,6 +769,16 @@ export function TitleDetailView({
                 >
                   <Star className="h-3 w-3 fill-current" aria-hidden="true" />
                   <span>{scoreBadge.text}</span>
+                </span>
+              )}
+              {detail.rating && (
+                <span className="px-1.5 py-0.5 rounded text-[11px] font-mono-num bg-[#17171d] border border-white/[0.08] text-[#d4d4dc]">
+                  {detail.rating}
+                </span>
+              )}
+              {detail.runtime && (
+                <span className="font-mono-num tabular-nums text-[12px] text-[#9b9ba8]">
+                  {detail.runtime}
                 </span>
               )}
             </div>
@@ -1157,7 +1166,7 @@ export function TitleDetailView({
             </section>
           )}
 
-          {detail.moreDetails.length > 0 && <DetailFacts facts={detail.moreDetails} />}
+          {displayMoreDetails.length > 0 && <DetailFacts facts={displayMoreDetails} />}
 
           {detail.suggest.length > 0 && (
             <section className="space-y-3 pt-1">

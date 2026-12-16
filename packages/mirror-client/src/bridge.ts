@@ -273,6 +273,12 @@ export function createMirrorApi(transport: MirrorTransport) {
       invoke<DiscoveryMovie[]>("get_discovery_movies", { mode, genre }),
     getMovieImdbRating: (title: string, year: string): Promise<number | null> =>
       invoke<number | null>("get_movie_imdb_rating", { title, year }),
+    getTitleImdbRating: (
+      title: string,
+      year: string,
+      kind: "movie" | "series",
+    ): Promise<number | null> =>
+      invoke<number | null>("get_title_imdb_rating", { title, year, kind }),
     resolvePlayback: (ott: Ott, contentId: string) =>
       invoke<PlaybackSession>("resolve_playback", { ott, contentId }),
     listAnimeProviders: () => invoke<AnimeProviderInfo[]>("list_anime_providers"),

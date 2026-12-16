@@ -87,7 +87,7 @@ mirror/
 
 Open **Explore** to browse **Trending** and **Highly rated** movies in separate rows. Scroll down for more rows by genre, or select a genre at the top to narrow both rankings. Choose **All** to return to the full selection. Open a poster to read the synopsis and check for matches in Mirror.
 
-Movie details show an IMDb score when the provider supplies one or the title and year identify a unique movie. No API key is required. See [how discovery and rating matches work](docs/movie-discovery.md).
+Movie and series details show the IMDb score beside the year when the provider supplies one or the title, type and release year identify a unique match. Series use their premiere year. No API key is required. See [how discovery and rating matches work](docs/movie-discovery.md).
 
 ## Anime
 

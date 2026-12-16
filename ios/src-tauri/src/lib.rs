@@ -26,7 +26,7 @@ use mirror_core::db::{
     WatchlistItem,
 };
 use mirror_core::device::DeviceNameProvider;
-use mirror_core::discovery::{DiscoveryMode, DiscoveryMovie, DiscoveryService};
+use mirror_core::discovery::{DiscoveryMode, DiscoveryMovie, DiscoveryService, ImdbTitleKind};
 use mirror_core::downloader::{
     DownloadManager, EnqueueDownloadRequest, NoRemuxHlsRemuxer, Remuxer,
 };
@@ -562,6 +562,22 @@ async fn get_movie_imdb_rating(
     year: String,
 ) -> Result<Option<f64>, String> {
     Ok(state.discovery.get_movie_imdb_rating(&title, &year).await)
+}
+
+#[tauri::command]
+async fn get_title_imdb_rating(
+    state: State<'_, AppState>,
+    title: String,
+    year: String,
+    kind: String,
+) -> Result<Option<f64>, String> {
+    let Some(parsed_kind) = ImdbTitleKind::from_str_opt(&kind) else {
+        return Ok(None);
+    };
+    Ok(state
+        .discovery
+        .get_title_imdb_rating(&title, &year, parsed_kind)
+        .await)
 }
 
 #[tauri::command]
@@ -1637,6 +1653,7 @@ pub fn run() {
             get_enriched_metadata,
             get_discovery_movies,
             get_movie_imdb_rating,
+            get_title_imdb_rating,
             resolve_playback,
             list_anime_providers,
             resolve_anime_playback,

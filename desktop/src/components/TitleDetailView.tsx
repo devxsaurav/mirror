@@ -49,12 +49,13 @@ import {
 } from "@mirror/client";
 import {
   DetailFacts,
+  filterNonImdbDetailFacts,
   GenrePills,
   MediaImage,
   OttBadge,
   resolveTitleScoreBadge,
   Select,
-  useMovieImdbRating,
+  useTitleImdbRating,
 } from "@mirror/ui";
 import { isCastStatusActive } from "./CastMiniBar";
 import { MoreLikeThisSection } from "./MoreLikeThisSection";
@@ -159,7 +160,7 @@ export function TitleDetailView({
   const episodeActionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const preferredAnimeAudio = resolveAnimePreferences(settings).audioEdition;
   const prevPreferredAudioRef = useRef<AnimeAudioEdition>(preferredAnimeAudio);
-  const fetchedMovieImdb = useMovieImdbRating(bundle?.detail ?? null, api.getMovieImdbRating);
+  const fetchedTitleImdb = useTitleImdbRating(bundle?.detail ?? null, api.getTitleImdbRating);
 
   useEffect(() => {
     if (prevPreferredAudioRef.current === preferredAnimeAudio) return;
@@ -827,11 +828,13 @@ export function TitleDetailView({
   const currentDetailKey = `${detail.ott}:${detail.id}`;
   const meta = metaState && metaState.key === currentDetailKey ? metaState.data : null;
   const displayGenres = meta?.genres.length ? meta.genres : detail.genres;
+  const displayMoreDetails = filterNonImdbDetailFacts(detail.moreDetails);
   const scoreBadge = resolveTitleScoreBadge({
     type: detail.type,
     ott: detail.ott,
     providerImdbRating: detail.imdbRating,
-    fetchedMovieImdbRating: fetchedMovieImdb,
+    providerMoreDetails: detail.moreDetails,
+    fetchedTitleImdbRating: fetchedTitleImdb,
     tmdbRating: meta?.rating ?? null,
   });
 
@@ -868,6 +871,9 @@ export function TitleDetailView({
           <div className="space-y-4 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-[12px]">
               <OttBadge ott={detail.ott} />
+              {detail.year && (
+                <span className="font-mono-num tabular-nums text-[#c8c8d2]">{detail.year}</span>
+              )}
               {scoreBadge && (
                 <span
                   aria-label={scoreBadge.ariaLabel}
@@ -876,9 +882,6 @@ export function TitleDetailView({
                   <Star className="h-3 w-3 fill-current" aria-hidden="true" />
                   <span>{scoreBadge.text}</span>
                 </span>
-              )}
-              {detail.year && (
-                <span className="font-mono-num tabular-nums text-[#c8c8d2]">{detail.year}</span>
               )}
               {detail.rating && (
                 <span className="px-1.5 py-0.5 rounded bg-white/[0.08] font-mono-num text-[11px] text-[#e4e4ec]">
@@ -1190,14 +1193,14 @@ export function TitleDetailView({
             </div>
           </div>
 
-          {(detail.moreDetails.length > 0 || detail.langs.length > 0) && (
+          {(displayMoreDetails.length > 0 || detail.langs.length > 0) && (
             <DetailFacts
               className="rounded-xl bg-[#0e0e13]/92 border border-white/[0.08] p-4 !space-y-2.5"
               facts={[
                 ...(detail.langs.length > 0
                   ? [{ key: "Audio", value: detail.langs.map((l) => l.label).join(", ") }]
                   : []),
-                ...detail.moreDetails.slice(0, 4),
+                ...displayMoreDetails.slice(0, 4),
               ]}
             />
           )}

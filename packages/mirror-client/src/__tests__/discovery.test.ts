@@ -78,4 +78,34 @@ describe("movie discovery and IMDb rating client contract", () => {
     const miss = await api.getMovieImdbRating("Ambiguous", "2015");
     expect(miss).toBeNull();
   });
+
+  it("invokes get_title_imdb_rating with title, year, and explicit kind for movies and series", async () => {
+    const { transport, invoke } = makeMockTransport({
+      get_title_imdb_rating: (args) => {
+        if (args?.title === "Breaking Bad" && args?.kind === "series") return 9.5;
+        if (args?.title === "The Matrix" && args?.kind === "movie") return 8.7;
+        return null;
+      },
+    });
+    const api = createMirrorApi(transport);
+
+    const seriesHit = await api.getTitleImdbRating("Breaking Bad", "2008–2013", "series");
+    expect(seriesHit).toBe(9.5);
+    expect(invoke).toHaveBeenCalledWith("get_title_imdb_rating", {
+      title: "Breaking Bad",
+      year: "2008–2013",
+      kind: "series",
+    });
+
+    const movieHit = await api.getTitleImdbRating("The Matrix", "1999", "movie");
+    expect(movieHit).toBe(8.7);
+    expect(invoke).toHaveBeenCalledWith("get_title_imdb_rating", {
+      title: "The Matrix",
+      year: "1999",
+      kind: "movie",
+    });
+
+    const wrongKind = await api.getTitleImdbRating("Breaking Bad", "2008", "movie");
+    expect(wrongKind).toBeNull();
+  });
 });

@@ -34,12 +34,19 @@ export {
   type MovieExploreViewProps,
 } from "./MovieExploreView.tsx";
 export {
+  extractProviderImdbRating,
+  filterNonImdbDetailFacts,
   formatImdbRating,
   formatImdbScoreShort,
+  isExplicitImdbDetailFactKey,
   parseImdbRating,
+  parseStrictTitleStartYear,
   resolveTitleScoreBadge,
   shouldFetchMovieImdbRating,
+  shouldFetchTitleImdbRating,
   useMovieImdbRating,
+  useTitleImdbRating,
   type MovieImdbLookupTarget,
+  type TitleImdbLookupTarget,
   type TitleScoreBadge,
 } from "./imdbRating.ts";

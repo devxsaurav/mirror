@@ -137,6 +137,12 @@ pub struct RawPost {
     #[serde(default)]
     pub ua: LooseString,
     #[serde(default)]
+    pub imdb: LooseString,
+    #[serde(default)]
+    pub imdb_rating: LooseString,
+    #[serde(default, rename = "imdbRating")]
+    pub imdb_rating_camel: LooseString,
+    #[serde(default)]
     pub runtime: LooseString,
     #[serde(default)]
     pub hdsd: LooseString,
@@ -150,8 +156,10 @@ pub struct RawPost {
     pub morelike_poster: LooseString,
     #[serde(default, deserialize_with = "vec_or_empty")]
     pub lang: Vec<RawLang>,
-    #[serde(default, deserialize_with = "vec_or_empty")]
+    #[serde(default, deserialize_with = "detail_facts")]
     pub moredetails: Vec<RawMoreDetail>,
+    #[serde(default, deserialize_with = "detail_facts")]
+    pub more_details: Vec<RawMoreDetail>,
     #[serde(default, deserialize_with = "vec_or_empty")]
     pub season: Vec<RawSeason>,
     #[serde(default, deserialize_with = "vec_or_empty")]
@@ -178,6 +186,20 @@ pub struct RawMoreDetail {
     pub k: LooseString,
     #[serde(default)]
     pub v: LooseString,
+}
+
+// Providers return either a list of {k, v} pairs or a map keyed by fact name.
+fn detail_facts<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<RawMoreDetail>, D::Error> {
+    Ok(match Value::deserialize(de)? {
+        Value::Object(map) => map.into_iter().filter_map(|(key, value)| {
+            let v = serde_json::from_value(value).ok()?;
+            Some(RawMoreDetail { k: LooseString(key), v })
+        }).collect(),
+        Value::Array(items) => items.into_iter()
+            .filter_map(|item| serde_json::from_value(item).ok())
+            .collect(),
+        _ => Vec::new(),
+    })
 }
 
 #[derive(Debug, Deserialize)]

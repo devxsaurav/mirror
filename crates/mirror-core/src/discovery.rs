@@ -41,6 +41,7 @@ const MIN_TOP_RATED_BEFORE_FALLBACK: usize = 24;
 const FULL_FEED_THRESHOLD: usize = 24;
 const FALLBACK_SKIP: usize = 48;
 const MAX_SEARCH_CANDIDATES: usize = 50;
+const MAX_SPARSE_META_FOLLOWUPS: usize = 4;
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -94,10 +95,47 @@ enum GenreSelection {
     Unsupported,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImdbTitleKind {
+    Movie,
+    Series,
+}
+
+impl ImdbTitleKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ImdbTitleKind::Movie => "movie",
+            ImdbTitleKind::Series => "series",
+        }
+    }
+
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "movie" => Some(ImdbTitleKind::Movie),
+            "series" => Some(ImdbTitleKind::Series),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct SearchCandidate {
     imdb_id: String,
     imdb_rating: Option<f64>,
+    matched_year: bool,
+}
+
+#[derive(Debug, Default)]
+struct SearchPartition {
+    exact_year: Vec<SearchCandidate>,
+    missing_year: Vec<SearchCandidate>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MetaVerification {
+    NoMatch,
+    Matched(Option<f64>),
 }
 
 /// Keyless global movie discovery and IMDb rating resolver backed by Cinemeta.
@@ -155,8 +193,18 @@ impl DiscoveryService {
     }
 
     pub async fn get_movie_imdb_rating(&self, title: &str, year: &str) -> Option<f64> {
+        self.get_title_imdb_rating(title, year, ImdbTitleKind::Movie)
+            .await
+    }
+
+    pub async fn get_title_imdb_rating(
+        &self,
+        title: &str,
+        year: &str,
+        kind: ImdbTitleKind,
+    ) -> Option<f64> {
         let now = Utc::now();
-        self.get_movie_imdb_rating_at(title, year, now.date_naive(), now.timestamp())
+        self.get_title_imdb_rating_at(title, year, kind, now.date_naive(), now.timestamp())
             .await
     }
 
@@ -230,6 +278,7 @@ impl DiscoveryService {
         }
     }
 
+    #[cfg(test)]
     async fn get_movie_imdb_rating_at(
         &self,
         title: &str,
@@ -237,13 +286,25 @@ impl DiscoveryService {
         today: NaiveDate,
         now_ts: i64,
     ) -> Option<f64> {
+        self.get_title_imdb_rating_at(title, year, ImdbTitleKind::Movie, today, now_ts)
+            .await
+    }
+
+    async fn get_title_imdb_rating_at(
+        &self,
+        title: &str,
+        year: &str,
+        kind: ImdbTitleKind,
+        today: NaiveDate,
+        now_ts: i64,
+    ) -> Option<f64> {
         let norm_title = normalize_title(title);
-        let target_year = parse_strict_year(year)?;
+        let target_year = parse_strict_title_year(year, kind)?;
         if norm_title.is_empty() || target_year > today.year() {
             return None;
         }
 
-        let cache_key = format!("imdb_rating:v1:{norm_title}:{target_year}");
+        let cache_key = imdb_rating_cache_key(kind, &norm_title, target_year);
         let mut stale_fallback: Option<Option<f64>> = None;
 
         if let Ok(guard) = self.imdb_cache.read() {
@@ -268,7 +329,7 @@ impl DiscoveryService {
         }
 
         match self
-            .fetch_strict_movie_imdb_rating(title.trim(), &norm_title, target_year, today)
+            .fetch_strict_title_imdb_rating(title.trim(), &norm_title, target_year, kind, today)
             .await
         {
             Ok(resolved) => {
@@ -408,49 +469,142 @@ impl DiscoveryService {
         Ok((raw_count, items))
     }
 
-    async fn fetch_strict_movie_imdb_rating(
+    async fn fetch_strict_title_imdb_rating(
         &self,
         raw_title: &str,
         norm_title: &str,
         target_year: i32,
+        kind: ImdbTitleKind,
         today: NaiveDate,
     ) -> Result<Option<f64>, String> {
         let encoded = encode_path_value(raw_title);
-        let search_url = format!("{}/catalog/movie/top/search={encoded}.json", self.base_url);
+        let search_url = format!(
+            "{}/catalog/{}/top/search={encoded}.json",
+            self.base_url,
+            kind.as_str()
+        );
         let val = self.fetch_json_bounded(&search_url).await?;
         let metas = val
             .get("metas")
             .and_then(|m| m.as_array())
             .ok_or_else(|| "Cinemeta search missing metas array".to_string())?;
 
-        let matches = collect_strict_search_matches(metas, norm_title, target_year, today);
-        if matches.len() != 1 {
+        let partition =
+            collect_strict_search_candidates(metas, kind, norm_title, target_year, today);
+
+        if partition.exact_year.len() > 1 {
+            return Ok(None);
+        }
+        if partition.exact_year.is_empty() && partition.missing_year.is_empty() {
+            return Ok(None);
+        }
+        if partition.missing_year.len() > MAX_SPARSE_META_FOLLOWUPS {
             return Ok(None);
         }
 
-        let unique = &matches[0];
-        if let Some(rating) = unique.imdb_rating {
-            return Ok(Some(rating));
+        if partition.missing_year.is_empty() {
+            let unique = &partition.exact_year[0];
+            if let Some(rating) = unique.imdb_rating {
+                return Ok(Some(rating));
+            }
+            return match self
+                .fetch_verified_meta_candidate(
+                    &unique.imdb_id,
+                    kind,
+                    norm_title,
+                    target_year,
+                    today,
+                    false,
+                )
+                .await?
+            {
+                MetaVerification::Matched(rating) => Ok(rating),
+                MetaVerification::NoMatch => Ok(None),
+            };
         }
 
-        // Bounded single follow-up to `/meta/movie/{id}.json` when search result omits `imdbRating`.
-        let encoded_id = encode_path_value(&unique.imdb_id);
-        let meta_url = format!("{}/meta/movie/{encoded_id}.json", self.base_url);
+        // Bounded follow-up to `/meta/{kind}/{id}.json` when search results omit year metadata.
+        let mut verified_matches: Vec<(&str, Option<f64>, bool)> = Vec::new();
+        if let Some(unique) = partition.exact_year.first() {
+            verified_matches.push((unique.imdb_id.as_str(), unique.imdb_rating, false));
+        }
+
+        for cand in &partition.missing_year {
+            if let MetaVerification::Matched(meta_rating) = self
+                .fetch_verified_meta_candidate(
+                    &cand.imdb_id,
+                    kind,
+                    norm_title,
+                    target_year,
+                    today,
+                    true,
+                )
+                .await?
+            {
+                verified_matches.push((
+                    cand.imdb_id.as_str(),
+                    meta_rating.or(cand.imdb_rating),
+                    true,
+                ));
+                if verified_matches.len() > 1 {
+                    return Ok(None);
+                }
+            }
+        }
+
+        if verified_matches.len() != 1 {
+            return Ok(None);
+        }
+
+        let (imdb_id, rating, meta_fetched) = verified_matches[0];
+        if let Some(score) = rating {
+            return Ok(Some(score));
+        }
+        if meta_fetched {
+            return Ok(None);
+        }
+
+        match self
+            .fetch_verified_meta_candidate(imdb_id, kind, norm_title, target_year, today, false)
+            .await?
+        {
+            MetaVerification::Matched(meta_rating) => Ok(meta_rating),
+            MetaVerification::NoMatch => Ok(None),
+        }
+    }
+
+    async fn fetch_verified_meta_candidate(
+        &self,
+        imdb_id: &str,
+        kind: ImdbTitleKind,
+        norm_title: &str,
+        target_year: i32,
+        today: NaiveDate,
+        require_year_in_meta: bool,
+    ) -> Result<MetaVerification, String> {
+        let encoded_id = encode_path_value(imdb_id);
+        let meta_url = format!("{}/meta/{}/{encoded_id}.json", self.base_url, kind.as_str());
         let meta_val = self.fetch_json_bounded(&meta_url).await?;
         let Some(meta) = meta_val.get("meta") else {
-            return Ok(None);
+            return Ok(MetaVerification::NoMatch);
         };
 
-        let returned_id = meta.get("imdb_id").or_else(|| meta.get("id")).and_then(Value::as_str);
-        if returned_id != Some(unique.imdb_id.as_str()) {
-            return Ok(None);
+        let returned_id = meta
+            .get("imdb_id")
+            .or_else(|| meta.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim);
+        if !returned_id.is_some_and(|id| id.eq_ignore_ascii_case(imdb_id)) {
+            return Ok(MetaVerification::NoMatch);
         }
 
-        Ok(extract_verified_meta_imdb_rating(
+        Ok(verify_meta_candidate(
             meta,
+            kind,
             norm_title,
             target_year,
             today,
+            require_year_in_meta,
         ))
     }
 
@@ -536,6 +690,10 @@ fn imdb_ttl_for(value: Option<f64>) -> i64 {
     } else {
         IMDB_MISS_FRESH_TTL_SEC
     }
+}
+
+fn imdb_rating_cache_key(kind: ImdbTitleKind, norm_title: &str, target_year: i32) -> String {
+    format!("imdb_rating:v2:{}:{norm_title}:{target_year}", kind.as_str())
 }
 
 fn encode_path_value(raw: &str) -> String {
@@ -632,6 +790,45 @@ pub fn parse_valid_imdb_rating(v: Option<&Value>) -> Option<f64> {
     }
 }
 
+/// Parses an explicit provider IMDb score string such as `"8"`, `"8.4"`, `"8.4/10"`,
+/// `"IMDb 8.4 / 10"`, or `"IMDb: 9.5"`. Rejects zero placeholders, maturity labels,
+/// percentages, IMDb IDs (`tt...`), non-IMDb prefixes (`"TMDB 7.9"`), and out-of-range values.
+pub fn parse_explicit_imdb_rating_text(raw: &str) -> Option<f64> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.is_char_boundary(4) && s[..4].eq_ignore_ascii_case("imdb") {
+        let after = &s[4..];
+        if after.is_empty()
+            || after.starts_with(':')
+            || after.starts_with(char::is_whitespace)
+        {
+            s = after.trim_start();
+            if let Some(stripped) = s.strip_prefix(':') {
+                s = stripped.trim_start();
+            }
+        } else {
+            return None;
+        }
+    }
+    if let Some((num_part, denom_part)) = s.split_once('/') {
+        let denom = denom_part.trim();
+        let valid_denom = if denom == "10" {
+            true
+        } else if let Some(frac) = denom.strip_prefix("10.") {
+            !frac.is_empty() && frac.bytes().all(|b| b == b'0')
+        } else {
+            false
+        };
+        if !valid_denom {
+            return None;
+        }
+        s = num_part.trim();
+    }
+    parse_imdb_rating_str(s)
+}
+
 fn parse_iso_date(raw: &str) -> Option<NaiveDate> {
     let s = raw.trim();
     if s.len() >= 10 && s.is_char_boundary(10) {
@@ -655,13 +852,69 @@ pub fn parse_strict_year(raw: &str) -> Option<i32> {
         .filter(|y| (1888..=2100).contains(y))
 }
 
+/// Parses a 4-digit premiere/start year (`1888..=2100`) from a series year or range.
+///
+/// Accepts single years (`"2008"`), ISO dates (`"2008-01-20"`), open-ended ranges
+/// (`"2016-"`, `"2016–"`, `"2016 - Present"`), and closed ranges (`"2008-2013"`, `"2008–2013"`)
+/// where `end_year >= start_year`. Rejects malformed or inverted ranges.
+pub fn parse_series_start_year(raw: &str) -> Option<i32> {
+    let s = raw.trim();
+    if let Some(y) = parse_strict_year(s) {
+        return Some(y);
+    }
+
+    let bytes = s.as_bytes();
+    if bytes.len() < 4 || !bytes[..4].iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let start_year = s[..4]
+        .parse::<i32>()
+        .ok()
+        .filter(|y| (1888..=2100).contains(y))?;
+
+    let rest = s[4..].trim_start();
+    let after_dash = rest
+        .strip_prefix('-')
+        .or_else(|| rest.strip_prefix('\u{2013}'))
+        .or_else(|| rest.strip_prefix('\u{2014}'))
+        .or_else(|| rest.strip_prefix('\u{2212}'))?
+        .trim();
+
+    if after_dash.is_empty()
+        || after_dash.eq_ignore_ascii_case("present")
+        || after_dash.eq_ignore_ascii_case("ongoing")
+        || after_dash.eq_ignore_ascii_case("now")
+    {
+        return Some(start_year);
+    }
+
+    if after_dash.len() == 4 && after_dash.bytes().all(|b| b.is_ascii_digit()) {
+        let end_year = after_dash
+            .parse::<i32>()
+            .ok()
+            .filter(|y| (1888..=2100).contains(y))?;
+        if end_year >= start_year {
+            return Some(start_year);
+        }
+    }
+
+    None
+}
+
+pub fn parse_strict_title_year(raw: &str, kind: ImdbTitleKind) -> Option<i32> {
+    match kind {
+        ImdbTitleKind::Movie => parse_strict_year(raw),
+        ImdbTitleKind::Series => parse_series_start_year(raw),
+    }
+}
+
 fn extract_release_date(v: &Value) -> Option<NaiveDate> {
     ["released", "releaseDate", "release_date"]
         .iter()
         .find_map(|key| v.get(*key).and_then(|x| x.as_str()).and_then(parse_iso_date))
 }
 
-fn extract_strict_movie_year(v: &Value) -> Option<i32> {
+fn extract_strict_title_year(v: &Value, kind: ImdbTitleKind) -> Option<i32> {
     for key in ["year", "releaseInfo", "released", "releaseDate", "release_date"] {
         if let Some(field) = v.get(key) {
             let parsed = match field {
@@ -669,7 +922,7 @@ fn extract_strict_movie_year(v: &Value) -> Option<i32> {
                     .as_i64()
                     .and_then(|y| i32::try_from(y).ok())
                     .filter(|y| (1888..=2100).contains(y)),
-                Value::String(s) => parse_strict_year(s),
+                Value::String(s) => parse_strict_title_year(s, kind),
                 _ => None,
             };
             if parsed.is_some() {
@@ -769,15 +1022,16 @@ fn is_unreleased_status(raw: &str) -> bool {
     )
 }
 
-fn is_movie_type(v: &Value) -> bool {
-    match v.get("type").and_then(|x| x.as_str()) {
-        None => true,
-        Some(t) => t.trim().eq_ignore_ascii_case("movie"),
+fn matches_title_kind(v: &Value, kind: ImdbTitleKind) -> bool {
+    match v.get("type").and_then(|x| x.as_str()).map(str::trim) {
+        None | Some("") => true,
+        Some(t) => t.eq_ignore_ascii_case(kind.as_str()),
     }
 }
 
 fn is_explicitly_future_or_unreleased(
     v: &Value,
+    kind: ImdbTitleKind,
     parsed_year: Option<i32>,
     release_date: Option<NaiveDate>,
     today: NaiveDate,
@@ -790,7 +1044,14 @@ fn is_explicitly_future_or_unreleased(
     }
     for key in ["year", "releaseInfo"] {
         if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
-            if is_unreleased_status(s) || contains_future_year_token(s, today.year()) {
+            if is_unreleased_status(s) {
+                return true;
+            }
+            let check_tokens = match kind {
+                ImdbTitleKind::Movie => true,
+                ImdbTitleKind::Series => parse_series_start_year(s).is_none(),
+            };
+            if check_tokens && contains_future_year_token(s, today.year()) {
                 return true;
             }
         }
@@ -811,7 +1072,8 @@ fn is_future_or_unreleased_for_discovery(
     imdb_rating: Option<f64>,
     today: NaiveDate,
 ) -> bool {
-    if is_explicitly_future_or_unreleased(v, parsed_year, release_date, today) {
+    if is_explicitly_future_or_unreleased(v, ImdbTitleKind::Movie, parsed_year, release_date, today)
+    {
         return true;
     }
     match parsed_year {
@@ -843,7 +1105,7 @@ fn valid_imdb_id(id: &str) -> bool {
 }
 
 fn parse_discovery_movie(v: &Value, today: NaiveDate) -> Option<DiscoveryMovie> {
-    if !is_movie_type(v) {
+    if !matches_title_kind(v, ImdbTitleKind::Movie) {
         return None;
     }
 
@@ -871,7 +1133,7 @@ fn parse_discovery_movie(v: &Value, today: NaiveDate) -> Option<DiscoveryMovie> 
     }
 
     let imdb_rating = parse_valid_imdb_rating(v.get("imdbRating"));
-    let parsed_year = extract_strict_movie_year(v);
+    let parsed_year = extract_strict_title_year(v, ImdbTitleKind::Movie);
     let release_date = extract_release_date(v);
 
     if is_future_or_unreleased_for_discovery(v, parsed_year, release_date, imdb_rating, today) {
@@ -939,17 +1201,19 @@ fn merge_dedup_movies(items: Vec<DiscoveryMovie>) -> Vec<DiscoveryMovie> {
     out
 }
 
-fn collect_strict_search_matches(
+fn collect_strict_search_candidates(
     metas: &[Value],
+    kind: ImdbTitleKind,
     norm_title: &str,
     target_year: i32,
     today: NaiveDate,
-) -> Vec<SearchCandidate> {
-    let mut seen_ids: HashMap<String, usize> = HashMap::new();
-    let mut matches: Vec<SearchCandidate> = Vec::new();
+) -> SearchPartition {
+    let mut by_id: HashMap<String, SearchCandidate> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    let mut rejected_ids: HashSet<String> = HashSet::new();
 
     for item in metas.iter().take(MAX_SEARCH_CANDIDATES) {
-        if !is_movie_type(item) {
+        if !matches_title_kind(item, kind) {
             continue;
         }
         let imdb_id = item
@@ -964,59 +1228,89 @@ fn collect_strict_search_matches(
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .trim();
-        if !valid_imdb_id(&imdb_id) || title.is_empty() {
+        if !valid_imdb_id(imdb_id) || title.is_empty() {
             continue;
         }
-
-        let genres = parse_str_array(item.get("genres").or_else(|| item.get("genre")));
-        if is_adult_item(item, &genres) {
-            continue;
-        }
-
         if normalize_title(title) != norm_title {
             continue;
         }
 
-        let cand_year = extract_strict_movie_year(item);
-        if cand_year != Some(target_year) {
+        let key = imdb_id.to_ascii_lowercase();
+        let genres = parse_str_array(item.get("genres").or_else(|| item.get("genre")));
+        if is_adult_item(item, &genres) {
+            rejected_ids.insert(key.clone());
+            by_id.remove(&key);
             continue;
         }
 
+        let cand_year = extract_strict_title_year(item, kind);
         let release_date = extract_release_date(item);
-        if is_explicitly_future_or_unreleased(item, cand_year, release_date, today) {
+        if is_explicitly_future_or_unreleased(item, kind, cand_year, release_date, today) {
+            rejected_ids.insert(key.clone());
+            by_id.remove(&key);
+            continue;
+        }
+
+        let matched_year = match cand_year {
+            Some(y) if y != target_year => {
+                rejected_ids.insert(key.clone());
+                by_id.remove(&key);
+                continue;
+            }
+            Some(_) => true,
+            None => false,
+        };
+
+        if rejected_ids.contains(&key) {
             continue;
         }
 
         let rating = parse_valid_imdb_rating(item.get("imdbRating"));
-        let key = imdb_id.to_ascii_lowercase();
-        if let Some(&idx) = seen_ids.get(&key) {
-            if matches[idx].imdb_rating.is_none() && rating.is_some() {
-                matches[idx].imdb_rating = rating;
+        if let Some(existing) = by_id.get_mut(&key) {
+            existing.matched_year |= matched_year;
+            if existing.imdb_rating.is_none() && rating.is_some() {
+                existing.imdb_rating = rating;
             }
         } else {
-            seen_ids.insert(key, matches.len());
-            matches.push(SearchCandidate {
-                imdb_id: imdb_id.to_string(),
-                imdb_rating: rating,
-            });
+            order.push(key.clone());
+            by_id.insert(
+                key,
+                SearchCandidate {
+                    imdb_id: imdb_id.to_string(),
+                    imdb_rating: rating,
+                    matched_year,
+                },
+            );
         }
     }
 
-    matches
+    let mut partition = SearchPartition::default();
+    for key in order {
+        if let Some(cand) = by_id.remove(&key) {
+            if cand.matched_year {
+                partition.exact_year.push(cand);
+            } else {
+                partition.missing_year.push(cand);
+            }
+        }
+    }
+    partition
 }
 
-fn extract_verified_meta_imdb_rating(
+fn verify_meta_candidate(
     meta: &Value,
+    kind: ImdbTitleKind,
     norm_title: &str,
     target_year: i32,
     today: NaiveDate,
-) -> Option<f64> {
-    if !is_movie_type(meta) {
-        return None;
+    require_year_in_meta: bool,
+) -> MetaVerification {
+    if !matches_title_kind(meta, kind) {
+        return MetaVerification::NoMatch;
     }
     let genres = parse_str_array(meta.get("genres").or_else(|| meta.get("genre")));
     if is_adult_item(meta, &genres) {
-        return None;
+        return MetaVerification::NoMatch;
     }
     if let Some(title) = meta
         .get("name")
@@ -1024,20 +1318,20 @@ fn extract_verified_meta_imdb_rating(
         .and_then(|x| x.as_str())
     {
         if !title.trim().is_empty() && normalize_title(title) != norm_title {
-            return None;
+            return MetaVerification::NoMatch;
         }
     }
-    let meta_year = extract_strict_movie_year(meta);
-    if let Some(y) = meta_year {
-        if y != target_year {
-            return None;
-        }
+    let meta_year = extract_strict_title_year(meta, kind);
+    match meta_year {
+        Some(y) if y != target_year => return MetaVerification::NoMatch,
+        None if require_year_in_meta => return MetaVerification::NoMatch,
+        _ => {}
     }
     let release_date = extract_release_date(meta);
-    if is_explicitly_future_or_unreleased(meta, meta_year, release_date, today) {
-        return None;
+    if is_explicitly_future_or_unreleased(meta, kind, meta_year, release_date, today) {
+        return MetaVerification::NoMatch;
     }
-    parse_valid_imdb_rating(meta.get("imdbRating"))
+    MetaVerification::Matched(parse_valid_imdb_rating(meta.get("imdbRating")))
 }
 
 #[cfg(test)]
@@ -1503,6 +1797,366 @@ mod tests {
             )
             .await,
             Some(8.8)
+        );
+    }
+
+    #[test]
+    fn parses_series_year_ranges_and_explicit_imdb_rating_text_strictly() {
+        assert_eq!(parse_series_start_year("2008"), Some(2008));
+        assert_eq!(parse_series_start_year("2008-01-20"), Some(2008));
+        assert_eq!(parse_series_start_year("2008-2013"), Some(2008));
+        assert_eq!(parse_series_start_year("2008\u{2013}2013"), Some(2008));
+        assert_eq!(parse_series_start_year("2008 \u{2014} 2013"), Some(2008));
+        assert_eq!(parse_series_start_year("2016-"), Some(2016));
+        assert_eq!(parse_series_start_year("2016\u{2013}"), Some(2016));
+        assert_eq!(parse_series_start_year("2016 - Present"), Some(2016));
+        assert_eq!(parse_series_start_year("2016\u{2013}ongoing"), Some(2016));
+        assert_eq!(parse_series_start_year("2008-2008"), Some(2008));
+
+        // Rejects inverted ranges, malformed text, and series ranges on movies
+        assert_eq!(parse_series_start_year("2013-2008"), None);
+        assert_eq!(parse_series_start_year("2008/2013"), None);
+        assert_eq!(parse_series_start_year("PG-13"), None);
+        assert_eq!(parse_series_start_year(""), None);
+        assert_eq!(
+            parse_strict_title_year("2008\u{2013}2013", ImdbTitleKind::Movie),
+            None
+        );
+        assert_eq!(
+            parse_strict_title_year("2008\u{2013}2013", ImdbTitleKind::Series),
+            Some(2008)
+        );
+
+        // Explicit provider IMDb text parsing
+        assert_eq!(parse_explicit_imdb_rating_text("8"), Some(8.0));
+        assert_eq!(parse_explicit_imdb_rating_text("8.4/10"), Some(8.4));
+        assert_eq!(parse_explicit_imdb_rating_text("IMDb 8.4 / 10"), Some(8.4));
+        assert_eq!(parse_explicit_imdb_rating_text("IMDb: 9.5/10.0"), Some(9.5));
+        assert_eq!(parse_explicit_imdb_rating_text("0"), None);
+        assert_eq!(parse_explicit_imdb_rating_text("0.0"), None);
+        assert_eq!(parse_explicit_imdb_rating_text("PG-13"), None);
+        assert_eq!(parse_explicit_imdb_rating_text("U/A 16+"), None);
+        assert_eq!(parse_explicit_imdb_rating_text("TV-MA"), None);
+        assert_eq!(parse_explicit_imdb_rating_text("95%"), None);
+        assert_eq!(parse_explicit_imdb_rating_text("TMDB 7.9"), None);
+        assert_eq!(parse_explicit_imdb_rating_text("tt0903747"), None);
+        assert_eq!(parse_explicit_imdb_rating_text("\u{2605} 8.7"), None);
+    }
+
+    #[tokio::test]
+    async fn series_imdb_rating_handles_ranges_sparse_meta_and_separate_type_cache_keys() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let req_clone = Arc::clone(&requests);
+
+        let router = Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
+            let req_clone = Arc::clone(&req_clone);
+            async move {
+                req_clone.fetch_add(1, Ordering::SeqCst);
+                assert!(headers.get("authorization").is_none());
+                assert!(headers.get("cookie").is_none());
+                assert!(headers.get("usertoken").is_none());
+                assert!(headers.get("x-requested-with").is_none());
+                assert!(headers.get("ott").is_none());
+
+                match uri.path() {
+                    "/catalog/series/top/search=Breaking%20Bad.json" => (
+                        StatusCode::OK,
+                        json!({
+                            "metas": [
+                                {"id": "tt9999001", "type": "movie", "name": "Breaking Bad", "year": "2008", "imdbRating": "4.0"},
+                                {"id": "tt0903747", "type": "series", "name": "Breaking Bad", "releaseInfo": "2008\u{2013}2013"}
+                            ]
+                        })
+                        .to_string(),
+                    )
+                        .into_response(),
+                    "/meta/series/tt0903747.json" => (
+                        StatusCode::OK,
+                        json!({
+                            "meta": {
+                                "id": "tt0903747",
+                                "type": "series",
+                                "name": "Breaking Bad",
+                                "releaseInfo": "2008\u{2013}2013",
+                                "imdbRating": "9.5"
+                            }
+                        })
+                        .to_string(),
+                    )
+                        .into_response(),
+                    "/catalog/series/top/search=Severance.json" => (
+                        StatusCode::OK,
+                        json!({
+                            "metas": [
+                                {"id": "tt11280740", "type": "series", "name": "Severance", "releaseInfo": "2022\u{2013}2027", "imdbRating": "8.7"}
+                            ]
+                        })
+                        .to_string(),
+                    )
+                        .into_response(),
+                    "/catalog/movie/top/search=Fargo.json" => (
+                        StatusCode::OK,
+                        json!({
+                            "metas": [
+                                {"id": "tt8000001", "type": "movie", "name": "Fargo", "year": "2014", "imdbRating": "6.1"}
+                            ]
+                        })
+                        .to_string(),
+                    )
+                        .into_response(),
+                    "/catalog/series/top/search=Fargo.json" => (
+                        StatusCode::OK,
+                        json!({
+                            "metas": [
+                                {"id": "tt2802850", "type": "series", "name": "Fargo", "releaseInfo": "2014\u{2013}", "imdbRating": "8.9"}
+                            ]
+                        })
+                        .to_string(),
+                    )
+                        .into_response(),
+                    _ => StatusCode::NOT_FOUND.into_response(),
+                }
+            }
+        });
+
+        let base = spawn_mock_cinemeta(router).await;
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let svc = DiscoveryService::with_base_url(db, base);
+
+        // Series range matches start year 2008, ignores movie distractor, follows up /meta/series
+        assert_eq!(
+            svc.get_title_imdb_rating_at(
+                "Breaking Bad",
+                "2008\u{2013}2013",
+                ImdbTitleKind::Series,
+                test_today(),
+                1_700_000_000,
+            )
+            .await,
+            Some(9.5)
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+
+        // Re-querying with plain start year "2008" hits the same normalized series cache key
+        assert_eq!(
+            svc.get_title_imdb_rating_at(
+                "Breaking Bad",
+                "2008",
+                ImdbTitleKind::Series,
+                test_today(),
+                1_700_000_060,
+            )
+            .await,
+            Some(9.5)
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+
+        // Ongoing series with future end year (2022–2027, today=2026) is allowed
+        assert_eq!(
+            svc.get_title_imdb_rating_at(
+                "Severance",
+                "2022\u{2013}2027",
+                ImdbTitleKind::Series,
+                test_today(),
+                1_700_000_000,
+            )
+            .await,
+            Some(8.7)
+        );
+
+        // Future start year makes zero requests and returns None
+        let before_future = requests.load(Ordering::SeqCst);
+        assert_eq!(
+            svc.get_title_imdb_rating_at(
+                "Future Show",
+                "2027\u{2013}2028",
+                ImdbTitleKind::Series,
+                test_today(),
+                1_700_000_000,
+            )
+            .await,
+            None
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), before_future);
+
+        // Movie and series sharing the same title and start year keep separate cache keys
+        assert_eq!(
+            svc.get_title_imdb_rating_at(
+                "Fargo",
+                "2014",
+                ImdbTitleKind::Movie,
+                test_today(),
+                1_700_000_000,
+            )
+            .await,
+            Some(6.1)
+        );
+        assert_eq!(
+            svc.get_title_imdb_rating_at(
+                "Fargo",
+                "2014\u{2013}",
+                ImdbTitleKind::Series,
+                test_today(),
+                1_700_000_000,
+            )
+            .await,
+            Some(8.9)
+        );
+        let after_both = requests.load(Ordering::SeqCst);
+        // Cached hits stay strictly separated by type
+        assert_eq!(
+            svc.get_title_imdb_rating_at(
+                "Fargo",
+                "2014",
+                ImdbTitleKind::Movie,
+                test_today(),
+                1_700_000_060,
+            )
+            .await,
+            Some(6.1)
+        );
+        assert_eq!(
+            svc.get_title_imdb_rating_at(
+                "Fargo",
+                "2014",
+                ImdbTitleKind::Series,
+                test_today(),
+                1_700_000_060,
+            )
+            .await,
+            Some(8.9)
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), after_both);
+    }
+
+    #[tokio::test]
+    async fn sparse_search_missing_year_verifies_via_bounded_meta_followup_and_rejects_ambiguity() {
+        let router = Router::new().fallback(|uri: Uri| async move {
+            match uri.path() {
+                "/catalog/movie/top/search=The%20Matrix.json" => (
+                    StatusCode::OK,
+                    json!({
+                        "metas": [
+                            {"id": "tt0133093", "type": "movie", "name": "The Matrix"}
+                        ]
+                    })
+                    .to_string(),
+                )
+                    .into_response(),
+                "/meta/movie/tt0133093.json" => (
+                    StatusCode::OK,
+                    json!({
+                        "meta": {"id": "tt0133093", "type": "movie", "name": "The Matrix", "releaseInfo": "1999", "imdbRating": "8.7"}
+                    })
+                    .to_string(),
+                )
+                    .into_response(),
+                "/catalog/movie/top/search=Dune.json" => (
+                    StatusCode::OK,
+                    json!({
+                        "metas": [
+                            {"id": "tt0087182", "type": "movie", "name": "Dune"},
+                            {"id": "tt1160419", "type": "movie", "name": "Dune"}
+                        ]
+                    })
+                    .to_string(),
+                )
+                    .into_response(),
+                "/meta/movie/tt0087182.json" => (
+                    StatusCode::OK,
+                    json!({
+                        "meta": {"id": "tt0087182", "type": "movie", "name": "Dune", "year": "1984", "imdbRating": "6.3"}
+                    })
+                    .to_string(),
+                )
+                    .into_response(),
+                "/meta/movie/tt1160419.json" => (
+                    StatusCode::OK,
+                    json!({
+                        "meta": {"id": "tt1160419", "type": "movie", "name": "Dune", "year": "2021", "imdbRating": "8.0"}
+                    })
+                    .to_string(),
+                )
+                    .into_response(),
+                "/catalog/series/top/search=Double.json" => (
+                    StatusCode::OK,
+                    json!({
+                        "metas": [
+                            {"id": "tt7000001", "type": "series", "name": "Double"},
+                            {"id": "tt7000002", "type": "series", "name": "Double"}
+                        ]
+                    })
+                    .to_string(),
+                )
+                    .into_response(),
+                "/meta/series/tt7000001.json" => (
+                    StatusCode::OK,
+                    json!({
+                        "meta": {"id": "tt7000001", "type": "series", "name": "Double", "releaseInfo": "2020\u{2013}2022", "imdbRating": "7.5"}
+                    })
+                    .to_string(),
+                )
+                    .into_response(),
+                "/meta/series/tt7000002.json" => (
+                    StatusCode::OK,
+                    json!({
+                        "meta": {"id": "tt7000002", "type": "series", "name": "Double", "releaseInfo": "2020\u{2013}", "imdbRating": "8.1"}
+                    })
+                    .to_string(),
+                )
+                    .into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        });
+
+        let base = spawn_mock_cinemeta(router).await;
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let svc = DiscoveryService::with_base_url(db, base);
+
+        assert_eq!(
+            svc.get_title_imdb_rating_at(
+                "The Matrix",
+                "1999",
+                ImdbTitleKind::Movie,
+                test_today(),
+                1_700_000_000,
+            )
+            .await,
+            Some(8.7)
+        );
+        assert_eq!(
+            svc.get_title_imdb_rating_at(
+                "Dune",
+                "2021",
+                ImdbTitleKind::Movie,
+                test_today(),
+                1_700_000_000,
+            )
+            .await,
+            Some(8.0)
+        );
+        assert_eq!(
+            svc.get_title_imdb_rating_at(
+                "Dune",
+                "1984",
+                ImdbTitleKind::Movie,
+                test_today(),
+                1_700_000_000,
+            )
+            .await,
+            Some(6.3)
+        );
+        // Two distinct series matching the same title + start year after meta follow-up -> ambiguous -> None
+        assert_eq!(
+            svc.get_title_imdb_rating_at(
+                "Double",
+                "2020",
+                ImdbTitleKind::Series,
+                test_today(),
+                1_700_000_000,
+            )
+            .await,
+            None
         );
     }
 }

@@ -9,12 +9,18 @@ import {
 import { diversifyShelfMovies } from "../discoveryShared.tsx";
 import { MovieExploreView, type ExploreViewState } from "../MovieExploreView.tsx";
 import {
+  extractProviderImdbRating,
+  filterNonImdbDetailFacts,
   formatImdbRating,
   parseImdbRating,
+  parseStrictTitleStartYear,
   resolveTitleScoreBadge,
   shouldFetchMovieImdbRating,
+  shouldFetchTitleImdbRating,
   useMovieImdbRating,
+  useTitleImdbRating,
   type MovieImdbLookupTarget,
+  type TitleImdbLookupTarget,
 } from "../imdbRating.ts";
 
 afterEach(() => {
@@ -93,6 +99,35 @@ function MovieImdbProbe({
       })
     : null;
   return <div data-testid="score-badge">{badge ? badge.text : "NONE"}</div>;
+}
+
+function TitleImdbProbe({
+  detail,
+  fetchRating,
+  tmdbRating = null,
+}: {
+  detail: (TitleImdbLookupTarget & { rating?: string }) | null;
+  fetchRating: (title: string, year: string, kind: "movie" | "series") => Promise<number | null>;
+  tmdbRating?: number | null;
+}) {
+  const fetched = useTitleImdbRating(detail, fetchRating);
+  const badge = detail
+    ? resolveTitleScoreBadge({
+        type: detail.type,
+        ott: detail.ott,
+        providerImdbRating: detail.imdbRating,
+        providerMoreDetails: detail.moreDetails,
+        fetchedTitleImdbRating: fetched,
+        tmdbRating,
+      })
+    : null;
+  return (
+    <div>
+      {detail?.year && <span data-testid="year">{detail.year}</span>}
+      <span data-testid="score-badge">{badge ? badge.text : "NONE"}</span>
+      {detail?.rating && <span data-testid="maturity">{detail.rating}</span>}
+    </div>
+  );
 }
 
 describe("IMDb rating helpers and hook", () => {
@@ -250,6 +285,146 @@ describe("IMDb rating helpers and hook", () => {
     await waitFor(() => {
       expect(screen.getByTestId("score-badge").textContent).toBe("IMDb 7.9/10");
     });
+  });
+
+  it("supports keyless IMDb fallback for both movies and series, respects explicit provider facts, and keeps maturity separate", async () => {
+    expect(parseStrictTitleStartYear("1999", "movie")).toBe(1999);
+    expect(parseStrictTitleStartYear("2008–2013", "movie")).toBeNull();
+    expect(parseStrictTitleStartYear("2008–2013", "series")).toBe(2008);
+    expect(parseStrictTitleStartYear("2016–", "series")).toBe(2016);
+    expect(parseStrictTitleStartYear("2016 - Present", "series")).toBe(2016);
+    expect(parseStrictTitleStartYear("2013-2008", "series")).toBeNull();
+
+    // Explicit provider metadata in moreDetails wins without calling Cinemeta; non-IMDb facts remain
+    const providerFacts = [
+      { key: "IMDb Score", value: "9.5/10" },
+      { key: "Rating", value: "96%" },
+      { key: "Director", value: "Vince Gilligan" },
+    ];
+    expect(extractProviderImdbRating({ imdbRating: "", moreDetails: providerFacts })).toBe(9.5);
+    expect(filterNonImdbDetailFacts(providerFacts)).toEqual([
+      { key: "Rating", value: "96%" },
+      { key: "Director", value: "Vince Gilligan" },
+    ]);
+
+    expect(
+      shouldFetchTitleImdbRating({
+        id: "s1",
+        ott: "nf",
+        type: "series",
+        title: "Breaking Bad",
+        year: "2008–2013",
+        imdbRating: "",
+      }),
+    ).toBe(true);
+    expect(
+      shouldFetchTitleImdbRating({
+        id: "s2",
+        ott: "nf",
+        type: "series",
+        title: "Breaking Bad",
+        year: "",
+        imdbRating: "",
+      }),
+    ).toBe(false);
+    expect(
+      shouldFetchTitleImdbRating({
+        id: "s3",
+        ott: "nf",
+        type: "series",
+        title: "Breaking Bad",
+        year: "2008–2013",
+        imdbRating: "",
+        moreDetails: providerFacts,
+      }),
+    ).toBe(false);
+    expect(
+      shouldFetchTitleImdbRating({
+        id: "a1",
+        ott: "anime",
+        type: "series",
+        title: "Frieren",
+        year: "2023",
+        imdbRating: "",
+      }),
+    ).toBe(false);
+
+    // Keyless series fallback beats TMDB when resolved and returns null on miss without fabricating
+    expect(
+      resolveTitleScoreBadge({
+        type: "series",
+        ott: "nf",
+        providerImdbRating: "",
+        fetchedTitleImdbRating: 9.5,
+        tmdbRating: 8.9,
+      }),
+    ).toMatchObject({ source: "IMDb", text: "IMDb 9.5/10" });
+    expect(
+      resolveTitleScoreBadge({
+        type: "series",
+        ott: "nf",
+        providerImdbRating: "TV-MA",
+        fetchedTitleImdbRating: null,
+        tmdbRating: null,
+      }),
+    ).toBeNull();
+
+    const movieLookup = deferred<number | null>();
+    const seriesLookup = deferred<number | null>();
+    const fetchTitleRating = vi.fn(
+      (_title: string, _year: string, kind: "movie" | "series") =>
+        kind === "movie" ? movieLookup.promise : seriesLookup.promise,
+    );
+
+    const { rerender } = render(
+      <TitleImdbProbe
+        detail={{
+          id: "shared-1",
+          ott: "nf",
+          type: "movie",
+          title: "Fargo",
+          year: "2014",
+          imdbRating: "",
+          rating: "R",
+        }}
+        fetchRating={fetchTitleRating}
+      />,
+    );
+
+    // Nonblocking: year and maturity render immediately with no placeholder score
+    expect(screen.getByTestId("year").textContent).toBe("2014");
+    expect(screen.getByTestId("maturity").textContent).toBe("R");
+    expect(screen.getByTestId("score-badge").textContent).toBe("NONE");
+    expect(fetchTitleRating).toHaveBeenCalledWith("Fargo", "2014", "movie");
+
+    // Switch to same-id/title series before movie resolves
+    rerender(
+      <TitleImdbProbe
+        detail={{
+          id: "shared-1",
+          ott: "nf",
+          type: "series",
+          title: "Fargo",
+          year: "2014–",
+          imdbRating: "",
+          rating: "TV-MA",
+        }}
+        fetchRating={fetchTitleRating}
+      />,
+    );
+
+    expect(fetchTitleRating).toHaveBeenCalledWith("Fargo", "2014–", "series");
+    // Late movie response must NOT leak onto the series view
+    movieLookup.resolve(6.1);
+    await Promise.resolve();
+    expect(screen.getByTestId("score-badge").textContent).toBe("NONE");
+    expect(screen.getByTestId("maturity").textContent).toBe("TV-MA");
+
+    seriesLookup.resolve(8.9);
+    await waitFor(() => {
+      expect(screen.getByTestId("score-badge").textContent).toBe("IMDb 8.9/10");
+    });
+    expect(screen.getByTestId("maturity").textContent).toBe("TV-MA");
   });
 });
 
@@ -797,9 +972,13 @@ describe("MovieExploreView", () => {
     expect(within(trendingShelf).queryByText("Mystery Heist")).toBeNull();
     expect(within(topRatedShelf).queryByText("Mad Max: Fury Road")).toBeNull();
 
-    // Reset via pinned Reset button brings back cached All rankings + genre shelves without refetching
+    // Pinned clear action explicitly says "Clear filter", names the selected genre in accessible name,
+    // never renders "All genres ×" or "Reset", and brings back cached All rankings without refetching
     const callCountBeforeReset = loadMovies.mock.calls.length;
-    fireEvent.click(screen.getByRole("button", { name: /Clear Sci-Fi filter/i }));
+    const clearFilterBtn = screen.getByRole("button", { name: "Clear Sci-Fi filter" });
+    expect(clearFilterBtn.textContent?.trim()).toBe("Clear filter");
+    expect(screen.queryByText(/All genres/i)).toBeNull();
+    fireEvent.click(clearFilterBtn);
     expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
     await within(trendingShelf).findByText("The Princess Bride");
     await within(topRatedShelf).findByText("The Shawshank Redemption");

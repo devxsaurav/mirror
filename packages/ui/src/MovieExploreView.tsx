@@ -825,7 +825,7 @@ export const MovieExploreView = memo(function MovieExploreView({
           </div>
         )}
 
-        {/* Genre filter strip + pinned Reset button when filtered */}
+        {/* Genre filter strip + pinned Clear filter button when filtered */}
         <div className="flex items-center gap-2 min-w-0">
           <div
             role="group"
@@ -874,7 +874,7 @@ export const MovieExploreView = memo(function MovieExploreView({
               }`}
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Reset</span>
+              <span>Clear filter</span>
             </button>
           )}
         </div>
@@ -939,7 +939,8 @@ export const MovieExploreView = memo(function MovieExploreView({
                     ? `No trending ${selectedGenre} movies returned right now.`
                     : "No trending movies returned right now."
                 }
-                emptyActionLabel={selectedGenre ? "Show all genres" : undefined}
+                emptyActionLabel={selectedGenre ? "Clear filter" : undefined}
+                emptyActionAriaLabel={selectedGenre ? `Clear ${selectedGenre} filter` : undefined}
                 onEmptyAction={selectedGenre ? handleResetGenre : undefined}
                 onRetry={handleRetryTrending}
                 proxyBaseUrl={proxyBaseUrl}
@@ -967,7 +968,8 @@ export const MovieExploreView = memo(function MovieExploreView({
                     ? `No ${selectedGenre} movies rated 7.0+ in this selection.`
                     : "No movies rated 7.0+ in this selection right now."
                 }
-                emptyActionLabel={selectedGenre ? "Show all genres" : undefined}
+                emptyActionLabel={selectedGenre ? "Clear filter" : undefined}
+                emptyActionAriaLabel={selectedGenre ? `Clear ${selectedGenre} filter` : undefined}
                 onEmptyAction={selectedGenre ? handleResetGenre : undefined}
                 onRetry={handleRetryTopRated}
                 proxyBaseUrl={proxyBaseUrl}
