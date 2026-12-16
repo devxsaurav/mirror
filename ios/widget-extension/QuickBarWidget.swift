@@ -12,20 +12,30 @@ struct QuickBarProvider: TimelineProvider {
   }
 
   func getSnapshot(in context: Context, completion: @escaping (QuickBarEntry) -> Void) {
+    let snapshot = MirrorWidgetStore.loadSnapshot()
+    if snapshot.updatedAt > 0 {
+      completion(QuickBarEntry(date: Date(), state: snapshot.quickBar))
+      return
+    }
     if context.isPreview {
       completion(placeholder(in: context))
       return
     }
-    let snapshot = MirrorWidgetStore.loadSnapshot()
     completion(QuickBarEntry(date: Date(), state: snapshot.quickBar))
   }
 
   func getTimeline(in context: Context, completion: @escaping (Timeline<QuickBarEntry>) -> Void) {
     let snapshot = MirrorWidgetStore.loadSnapshot()
     let entry = QuickBarEntry(date: Date(), state: snapshot.quickBar)
-    let nextRefresh = Calendar.current.date(byAdding: .hour, value: 1, to: Date())
-      ?? Date().addingTimeInterval(3600)
-    completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+    let policy: TimelineReloadPolicy
+    if snapshot.updatedAt > 0 {
+      let nextRefresh = Calendar.current.date(byAdding: .hour, value: 6, to: Date())
+        ?? Date().addingTimeInterval(21_600)
+      policy = .after(nextRefresh)
+    } else {
+      policy = .never
+    }
+    completion(Timeline(entries: [entry], policy: policy))
   }
 }
 

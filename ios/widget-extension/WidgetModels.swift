@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftUI
 import UIKit
 import WidgetKit
@@ -121,15 +122,60 @@ struct WatchlistWidgetItem: Codable, Equatable, Identifiable {
 // MARK: - App Group Storage & Artwork Loader
 
 enum MirrorWidgetStore {
+  private static let logger = Logger(subsystem: "com.netmirror.ios.MirrorWidgets", category: "WidgetStore")
   private static let defaultAppGroupId = "group.com.netmirror.ios"
   private static let extensionBundleSuffix = ".MirrorWidgets"
 
-  /// Resolves the shared App Group container for both standard Xcode signing and
-  /// AltStore / SideStore sideload re-signing (via `ALTAppGroups` or a Team-ID-suffixed
-  /// bundle identifier such as `com.netmirror.ios.TEAM.MirrorWidgets` or
-  /// `com.netmirror.ios.MirrorWidgets.TEAM`).
-  static func resolveAppGroupContainerURL() -> URL? {
+  /// Reads the containing host `.app` bundle's `Info.plist` when running inside `.appex`, so
+  /// sideloaders that inject `ALTAppGroups` only into `Mirror.app/Info.plist` still align.
+  private static func hostAppInfoDictionary() -> [String: Any]? {
+    let extURL = Bundle.main.bundleURL
+    guard extURL.pathExtension.lowercased() == "appex" else {
+      return nil
+    }
+    let hostAppURL = extURL.deletingLastPathComponent().deletingLastPathComponent()
+    let hostPlistURL = hostAppURL.appendingPathComponent("Info.plist", isDirectory: false)
+    return NSDictionary(contentsOf: hostPlistURL) as? [String: Any]
+  }
+
+  /// Extracts `com.apple.security.application-groups` from `embedded.mobileprovision` when present
+  /// so dynamically re-signed builds resolve the exact provisioned App Group container.
+  private static func provisionedAppGroups() -> [String] {
+    guard let provisionURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+          let raw = try? Data(contentsOf: provisionURL),
+          let startRange = raw.range(of: Data("<plist".utf8)),
+          let endRange = raw.range(of: Data("</plist>".utf8), options: .backwards),
+          startRange.lowerBound < endRange.upperBound else {
+      return []
+    }
+    let plistData = raw.subdata(in: startRange.lowerBound..<endRange.upperBound)
+    guard let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any],
+          let entitlements = plist["Entitlements"] as? [String: Any],
+          let groups = entitlements["com.apple.security.application-groups"] as? [String] else {
+      return []
+    }
+    return groups
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty && !$0.contains("$(") }
+  }
+
+  private static func derivedMainBundleId(from bundleId: String) -> String {
+    if bundleId.hasSuffix(extensionBundleSuffix) {
+      return String(bundleId.dropLast(extensionBundleSuffix.count))
+    }
+    if bundleId.contains("\(extensionBundleSuffix).") {
+      return bundleId.replacingOccurrences(of: "\(extensionBundleSuffix).", with: ".")
+    }
+    if let lastDot = bundleId.lastIndex(of: ".") {
+      return String(bundleId[..<lastDot])
+    }
+    return bundleId
+  }
+
+  /// Ordered, deduplicated App Group candidates matching `MirrorWidgetsPlugin`.
+  static func appGroupCandidates() -> [String] {
     var candidates: [String] = []
+    let hostInfo = hostAppInfoDictionary()
 
     if let altGroups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] {
       for raw in altGroups {
@@ -140,21 +186,29 @@ enum MirrorWidgetStore {
       }
     }
 
+    if let hostAltGroups = hostInfo?["ALTAppGroups"] as? [String] {
+      for raw in hostAltGroups {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && !trimmed.contains("$(") {
+          candidates.append(trimmed)
+        }
+      }
+    }
+
+    candidates.append(contentsOf: provisionedAppGroups())
+
     if let bundleId = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
        !bundleId.isEmpty {
-      let mainBundleId: String
-      if bundleId.hasSuffix(extensionBundleSuffix) {
-        mainBundleId = String(bundleId.dropLast(extensionBundleSuffix.count))
-      } else if bundleId.contains("\(extensionBundleSuffix).") {
-        mainBundleId = bundleId.replacingOccurrences(of: "\(extensionBundleSuffix).", with: ".")
-      } else if let lastDot = bundleId.lastIndex(of: ".") {
-        mainBundleId = String(bundleId[..<lastDot])
-      } else {
-        mainBundleId = bundleId
-      }
+      let mainBundleId = derivedMainBundleId(from: bundleId)
       if !mainBundleId.isEmpty {
         candidates.append("group.\(mainBundleId)")
       }
+    }
+
+    if let hostBundleId = (hostInfo?["CFBundleIdentifier"] as? String)?
+      .trimmingCharacters(in: .whitespacesAndNewlines),
+       !hostBundleId.isEmpty {
+      candidates.append("group.\(hostBundleId)")
     }
 
     if let configured = Bundle.main.object(forInfoDictionaryKey: "MirrorAppGroupIdentifier") as? String {
@@ -164,42 +218,127 @@ enum MirrorWidgetStore {
       }
     }
 
+    if let hostConfigured = (hostInfo?["MirrorAppGroupIdentifier"] as? String)?
+      .trimmingCharacters(in: .whitespacesAndNewlines),
+       !hostConfigured.isEmpty && !hostConfigured.contains("$(") {
+      candidates.append(hostConfigured)
+    }
+
     candidates.append(defaultAppGroupId)
 
+    var unique: [String] = []
     var seen = Set<String>()
+    for groupId in candidates where seen.insert(groupId).inserted {
+      unique.append(groupId)
+    }
+    return unique
+  }
+
+  /// Resolves all accessible shared App Group containers in priority order.
+  static func resolveAppGroupContainers() -> [(groupId: String, url: URL)] {
     let fm = FileManager.default
-    for groupId in candidates {
-      guard seen.insert(groupId).inserted else { continue }
+    var resolved: [(groupId: String, url: URL)] = []
+    for groupId in appGroupCandidates() {
       if let url = fm.containerURL(forSecurityApplicationGroupIdentifier: groupId) {
-        return url
+        resolved.append((groupId, url))
       }
     }
-    return nil
+    return resolved
+  }
+
+  /// Resolves the primary shared App Group container for both standard Xcode signing and
+  /// AltStore / SideStore / Sideloadly sideload re-signing.
+  static func resolveAppGroupContainerURL() -> URL? {
+    resolveAppGroupContainers().first?.url
+  }
+
+  private static func readCoordinatedSnapshot(at snapshotURL: URL) -> (snapshot: WidgetSnapshot, mtime: Date)? {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: snapshotURL.path) else {
+      return nil
+    }
+    var coordinationError: NSError?
+    var loadedData: Data?
+    var readError: Error?
+    let coordinator = NSFileCoordinator(filePresenter: nil)
+    coordinator.coordinate(readingItemAt: snapshotURL, options: [], error: &coordinationError) { coordinatedURL in
+      do {
+        loadedData = try Data(contentsOf: coordinatedURL)
+      } catch {
+        readError = error
+      }
+    }
+    if let coordinationError = coordinationError {
+      logger.error("Failed to coordinate read for snapshot.json: \(coordinationError.localizedDescription, privacy: .public)")
+      return nil
+    }
+    if let readError = readError {
+      logger.error("Failed to read snapshot.json: \(readError.localizedDescription, privacy: .public)")
+      return nil
+    }
+    guard let data = loadedData else {
+      return nil
+    }
+    do {
+      let decoded = try JSONDecoder().decode(WidgetSnapshot.self, from: data)
+      let attrs = try? fm.attributesOfItem(atPath: snapshotURL.path)
+      let mtime = (attrs?[.modificationDate] as? Date) ?? .distantPast
+      return (decoded, mtime)
+    } catch {
+      logger.error("Failed to decode snapshot.json: \(error.localizedDescription, privacy: .public)")
+      return nil
+    }
+  }
+
+  /// Loads the freshest valid `WidgetSnapshot` alongside its source App Group container URL
+  /// so artwork is always loaded from the exact container that holds `snapshot.json`.
+  static func loadSnapshotWithContainer() -> (snapshot: WidgetSnapshot, container: URL?) {
+    let containers = resolveAppGroupContainers()
+    guard !containers.isEmpty else {
+      let tried = appGroupCandidates().joined(separator: ", ")
+      logger.error("No App Group container accessible from widget extension; tried: \(tried, privacy: .public)")
+      return (.empty, nil)
+    }
+
+    var best: (snapshot: WidgetSnapshot, container: URL, mtime: Date)?
+    for entry in containers {
+      let snapshotURL = entry.url
+        .appendingPathComponent("MirrorWidgets", isDirectory: true)
+        .appendingPathComponent("snapshot.json", isDirectory: false)
+      guard let parsed = readCoordinatedSnapshot(at: snapshotURL) else {
+        continue
+      }
+      if let current = best {
+        if parsed.snapshot.updatedAt > current.snapshot.updatedAt
+          || (parsed.snapshot.updatedAt == current.snapshot.updatedAt && parsed.mtime > current.mtime) {
+          best = (parsed.snapshot, entry.url, parsed.mtime)
+        }
+      } else {
+        best = (parsed.snapshot, entry.url, parsed.mtime)
+      }
+    }
+
+    if let best = best {
+      return (best.snapshot, best.container)
+    }
+    logger.info("No snapshot.json found yet in \(containers[0].groupId, privacy: .public)")
+    return (.empty, containers[0].url)
   }
 
   static func loadSnapshot() -> WidgetSnapshot {
-    guard let container = resolveAppGroupContainerURL() else {
-      return .empty
-    }
-    let snapshotURL = container
-      .appendingPathComponent("MirrorWidgets", isDirectory: true)
-      .appendingPathComponent("snapshot.json", isDirectory: false)
-    guard let data = try? Data(contentsOf: snapshotURL) else {
-      return .empty
-    }
-    return (try? JSONDecoder().decode(WidgetSnapshot.self, from: data)) ?? .empty
+    loadSnapshotWithContainer().snapshot
   }
 
-  static func loadArtwork(fileName: String?) -> UIImage? {
+  static func loadArtwork(fileName: String?, from container: URL? = nil) -> UIImage? {
     guard let rawName = fileName?.trimmingCharacters(in: .whitespacesAndNewlines),
           !rawName.isEmpty,
           !rawName.contains("/"),
           !rawName.contains("\\"),
           !rawName.contains(".."),
-          let container = resolveAppGroupContainerURL() else {
+          let resolvedContainer = container ?? resolveAppGroupContainerURL() else {
       return nil
     }
-    let artworkURL = container
+    let artworkURL = resolvedContainer
       .appendingPathComponent("MirrorWidgets", isDirectory: true)
       .appendingPathComponent("artwork", isDirectory: true)
       .appendingPathComponent(rawName, isDirectory: false)
@@ -258,6 +397,7 @@ enum MirrorTheme {
     case "nf": return Color(hex: 0xE50914)
     case "pv": return Color(hex: 0x00A8E1)
     case "hs": return Color(hex: 0x1F80E0)
+    case "anime": return amber
     default: return amber
     }
   }
@@ -267,6 +407,7 @@ enum MirrorTheme {
     case "nf": return "Netflix"
     case "pv": return "Prime Video"
     case "hs": return "Hotstar"
+    case "anime": return "Anime"
     default: return "Mirror"
     }
   }
@@ -276,6 +417,7 @@ enum MirrorTheme {
     case "nf": return "NF"
     case "pv": return "PV"
     case "hs": return "HS"
+    case "anime": return "ANI"
     default: return "MR"
     }
   }

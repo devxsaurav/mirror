@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use tauri::{
     plugin::{Builder, TauriPlugin},
     Manager, Runtime,
@@ -5,6 +7,8 @@ use tauri::{
 
 pub use error::{Error, Result};
 pub use models::*;
+
+pub type WidgetLifecycleHandler = Arc<dyn Fn(WidgetLifecycleEvent) + Send + Sync + 'static>;
 
 #[cfg(desktop)]
 mod desktop;
@@ -96,6 +100,13 @@ pub(crate) fn validate_open_external_url_request(req: &OpenExternalUrlRequest) -
     Ok(())
 }
 
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn parse_lifecycle_event(raw_json: &str) -> Option<WidgetLifecycleEvent> {
+    serde_json::from_str::<WidgetLifecyclePayload>(raw_json)
+        .ok()
+        .map(|payload| payload.event)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +120,7 @@ mod tests {
                 source_path: "/var/mobile/Library/Caches/images/abc123.bin".into(),
             }],
             active_artwork_files: vec!["abc123.jpg".into(), "def456.jpg".into()],
+            reload_timelines: false,
         };
 
         let value = serde_json::to_value(&req).unwrap();
@@ -120,18 +132,39 @@ mod tests {
         );
         assert_eq!(value["activeArtworkFiles"][0], "abc123.jpg");
         assert_eq!(value["activeArtworkFiles"][1], "def456.jpg");
+        assert_eq!(value["reloadTimelines"], false);
 
         let parsed: SyncWidgetsRequest = serde_json::from_value(value).unwrap();
         assert_eq!(parsed, req);
     }
 
     #[test]
-    fn sync_widgets_request_defaults_optional_lists() {
+    fn sync_widgets_request_defaults_optional_lists_and_reload_flag() {
         let raw = r#"{"snapshotJson":"{}"}"#;
         let parsed: SyncWidgetsRequest = serde_json::from_str(raw).unwrap();
         assert_eq!(parsed.snapshot_json, "{}");
         assert!(parsed.artwork.is_empty());
         assert!(parsed.active_artwork_files.is_empty());
+        assert!(parsed.reload_timelines);
+        assert!(SyncWidgetsRequest::default().reload_timelines);
+    }
+
+    #[test]
+    fn parses_native_widget_lifecycle_events() {
+        assert_eq!(
+            parse_lifecycle_event(r#"{"event":"willResignActive"}"#),
+            Some(WidgetLifecycleEvent::WillResignActive)
+        );
+        assert_eq!(
+            parse_lifecycle_event(r#"{"event":"didEnterBackground"}"#),
+            Some(WidgetLifecycleEvent::DidEnterBackground)
+        );
+        assert_eq!(
+            parse_lifecycle_event(r#"{"event":"didBecomeActive"}"#),
+            Some(WidgetLifecycleEvent::DidBecomeActive)
+        );
+        assert_eq!(parse_lifecycle_event(r#"{"event":"unknown"}"#), None);
+        assert_eq!(parse_lifecycle_event("{bad-json"), None);
     }
 
     #[test]
@@ -139,6 +172,7 @@ mod tests {
         #[cfg(desktop)]
         {
             let widgets = desktop::MirrorWidgets::<()>::new();
+            widgets.set_lifecycle_handler(Arc::new(|_| {}));
             widgets
                 .sync_snapshot(SyncWidgetsRequest {
                     snapshot_json: r#"{"schemaVersion":1}"#.into(),
@@ -147,6 +181,7 @@ mod tests {
                         source_path: "/tmp/hero.bin".into(),
                     }],
                     active_artwork_files: vec!["hero.jpg".into()],
+                    reload_timelines: true,
                 })
                 .expect("desktop sync_snapshot should no-op cleanly");
             widgets
@@ -158,6 +193,7 @@ mod tests {
                     snapshot_json: "   ".into(),
                     artwork: vec![],
                     active_artwork_files: vec![],
+                    reload_timelines: true,
                 })
                 .unwrap_err();
             assert_eq!(
@@ -173,6 +209,7 @@ mod tests {
                         source_path: "/tmp/escape.bin".into(),
                     }],
                     active_artwork_files: vec![],
+                    reload_timelines: true,
                 })
                 .unwrap_err();
             assert!(traversal_err

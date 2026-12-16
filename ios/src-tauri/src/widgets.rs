@@ -197,6 +197,7 @@ fn ott_display_name(ott: &str) -> &'static str {
         "nf" => "Netflix",
         "pv" => "Prime Video",
         "hs" => "Hotstar",
+        "anime" => "Anime",
         _ => "Mirror",
     }
 }
@@ -290,9 +291,26 @@ fn format_history_subtitle(row: &WatchProgress, is_up_next: bool) -> String {
     ott_display_name(&row.ott).to_string()
 }
 
+fn is_short_in_progress_series(row: &WatchProgress) -> bool {
+    if !row.is_series() || row.series_finished {
+        return false;
+    }
+    let pos_ms = row.resolved_position_ms().max(0);
+    let dur_ms = row.resolved_duration_ms().max(0);
+    let completed = row.completed || is_completed_ms(pos_ms, dur_ms);
+    !completed && pos_ms < 5_000
+}
+
 /// Returns active Continue Watching rows sorted by `updated_at DESC`, deduplicated by `(ott, title_id)`,
 /// and filtered with the shared `mirror_core::resume::is_progress_continue_watching_visible` rules.
-fn active_continue_watching_rows(history: &[WatchProgress]) -> Vec<&WatchProgress> {
+///
+/// When `trust_short_series_progress` is true (rows already vetted by `AppDb::continue_watching`),
+/// newly-started next episodes (`pos_ms < 5_000`) whose prior episode had an Up Next target are
+/// preserved instead of being dropped.
+fn active_continue_watching_rows_inner(
+    history: &[WatchProgress],
+    trust_short_series_progress: bool,
+) -> Vec<&WatchProgress> {
     let mut sorted: Vec<&WatchProgress> = history.iter().collect();
     sorted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
 
@@ -303,7 +321,9 @@ fn active_continue_watching_rows(history: &[WatchProgress]) -> Vec<&WatchProgres
         if !seen.insert(key) {
             continue;
         }
-        if is_progress_continue_watching_visible(row) {
+        if is_progress_continue_watching_visible(row)
+            || (trust_short_series_progress && is_short_in_progress_series(row))
+        {
             out.push(row);
         }
     }
@@ -325,7 +345,28 @@ pub fn build_widget_snapshot(
     downloads: &[DownloadRecord],
     now_sec: i64,
 ) -> (WidgetSnapshot, Vec<WidgetArtworkRef>) {
-    let active_cw = active_continue_watching_rows(history);
+    build_widget_snapshot_inner(history, bookmarks, downloads, now_sec, false)
+}
+
+/// Variant of [`build_widget_snapshot`] for rows already filtered by `AppDb::continue_watching`,
+/// preserving newly-started next episodes (`pos_ms < 5_000`) from an active Up Next chain.
+pub fn build_widget_snapshot_from_continue_watching(
+    history: &[WatchProgress],
+    bookmarks: &[WatchlistItem],
+    downloads: &[DownloadRecord],
+    now_sec: i64,
+) -> (WidgetSnapshot, Vec<WidgetArtworkRef>) {
+    build_widget_snapshot_inner(history, bookmarks, downloads, now_sec, true)
+}
+
+fn build_widget_snapshot_inner(
+    history: &[WatchProgress],
+    bookmarks: &[WatchlistItem],
+    downloads: &[DownloadRecord],
+    now_sec: i64,
+    trust_short_series_progress: bool,
+) -> (WidgetSnapshot, Vec<WidgetArtworkRef>) {
+    let active_cw = active_continue_watching_rows_inner(history, trust_short_series_progress);
     let completed_dls = completed_offline_downloads(downloads);
 
     let completed_content_keys: HashSet<String> = completed_dls
@@ -511,15 +552,24 @@ pub fn build_widget_snapshot(
 }
 
 /// Compact structural signature of widget-relevant fields so active download progress ticks or
-/// sub-percent playback position updates do not trigger redundant WidgetKit timeline reloads.
+/// sub-percent / sub-minute playback ticks do not trigger redundant disk writes or reloads.
 pub fn snapshot_signature(
     history: &[WatchProgress],
     bookmarks: &[WatchlistItem],
     downloads: &[DownloadRecord],
 ) -> String {
+    snapshot_signature_inner(history, bookmarks, downloads, false)
+}
+
+fn snapshot_signature_inner(
+    history: &[WatchProgress],
+    bookmarks: &[WatchlistItem],
+    downloads: &[DownloadRecord],
+    trust_short_series_progress: bool,
+) -> String {
     let mut out = String::with_capacity(256);
     out.push_str("H:");
-    for row in active_continue_watching_rows(history)
+    for row in active_continue_watching_rows_inner(history, trust_short_series_progress)
         .into_iter()
         .take(MAX_WATCHLIST_WIDGET_ITEMS)
     {
@@ -548,8 +598,7 @@ pub fn snapshot_signature(
         out.push(':');
         out.push(if is_up_next { '1' } else { '0' });
         out.push(':');
-        // Whole minutes watched/remaining drive the "24m left" label and `S1 · E3 · 28:14`
-        // subtitle, which change well before the percentage does on long titles.
+        // Whole minutes watched drive periodic disk-warm cadence during continuous playback.
         out.push_str(&(pos_ms / 60_000).to_string());
         out.push(':');
         out.push_str(row.title.trim());
@@ -567,6 +616,12 @@ pub fn snapshot_signature(
         out.push_str(&normalize_ott(&item.ott));
         out.push(':');
         out.push_str(item.title_id.trim());
+        out.push(':');
+        out.push_str(item.title.trim());
+        out.push(':');
+        out.push_str(item.year.trim());
+        out.push(':');
+        out.push_str(item.kind.trim());
         out.push(':');
         out.push_str(&pick_watchlist_artwork_url(item));
         out.push(';');
@@ -590,6 +645,68 @@ pub fn snapshot_signature(
         out.push(';');
     }
 
+    out
+}
+
+/// Exact signature of every rendered widget field (excluding `updated_at`) plus the sorted set
+/// of artwork files currently ready on disk. Used for explicit timeline reloads so pause/close
+/// timestamp updates (`30:05` -> `30:45`, `1h 30m left` -> `1h 29m left`) and newly cached
+/// artwork always flush cleanly.
+pub fn rendered_snapshot_signature(
+    snapshot: &WidgetSnapshot,
+    ready_artwork_files: &[String],
+) -> String {
+    let mut normalized = snapshot.clone();
+    normalized.updated_at = 0;
+    let payload = serde_json::to_string(&normalized).unwrap_or_default();
+    let mut sorted_art: Vec<&str> = ready_artwork_files.iter().map(String::as_str).collect();
+    sorted_art.sort_unstable();
+    sorted_art.dedup();
+    format!("{payload}|ART:{}", sorted_art.join(","))
+}
+
+/// Structural identity signature (ignoring sub-episode playback position/time labels) used to
+/// decide whether a periodic playback tick introduced a new title, episode, Up Next transition,
+/// offline status, or watchlist change that warrants an immediate WidgetKit timeline reload.
+pub fn structural_snapshot_signature(snapshot: &WidgetSnapshot) -> String {
+    let mut out = String::with_capacity(256);
+    out.push_str("CW:");
+    if let Some(cw) = &snapshot.continue_watching {
+        out.push_str(&cw.ott);
+        out.push(':');
+        out.push_str(&cw.title_id);
+        out.push(':');
+        out.push_str(&cw.title);
+        out.push(':');
+        out.push_str(&cw.cta_label);
+        out.push(':');
+        out.push(if cw.is_up_next { '1' } else { '0' });
+        out.push(':');
+        out.push(if cw.is_offline { '1' } else { '0' });
+        out.push(':');
+        if let Some(art) = &cw.artwork_file {
+            out.push_str(art);
+        }
+    }
+    out.push_str("|QB:");
+    out.push(if snapshot.quick_bar.has_continue_watching {
+        '1'
+    } else {
+        '0'
+    });
+    out.push(':');
+    out.push_str(&snapshot.quick_bar.completed_download_count.to_string());
+    out.push_str("|WL:");
+    for item in &snapshot.watchlist {
+        out.push_str(&item.ott);
+        out.push(':');
+        out.push_str(&item.title_id);
+        out.push(':');
+        out.push(if item.is_continue_watching { '1' } else { '0' });
+        out.push(if item.is_up_next { '1' } else { '0' });
+        out.push(if item.is_offline { '1' } else { '0' });
+        out.push(';');
+    }
     out
 }
 
@@ -699,15 +816,33 @@ pub fn parse_widget_url(raw: &str) -> Option<WidgetActionPayload> {
     }
 }
 
-/// Coordinates signature-deduplicated, non-blocking WidgetKit snapshot synchronization and
-/// landscape artwork warm-up through `ImageCache`.
+#[derive(Default)]
+struct SyncTrackingState {
+    last_rendered_sig: String,
+    last_periodic_sig: String,
+    last_structural_sig: String,
+    last_had_reload: bool,
+}
+
+#[derive(Default)]
+struct SyncScheduleState {
+    running: bool,
+    pending: bool,
+    pending_force: bool,
+    pending_reload: bool,
+}
+
+/// Coordinates coalesced, signature-deduplicated, non-blocking WidgetKit snapshot synchronization
+/// and detached landscape artwork warm-up through `ImageCache`.
 pub struct WidgetSyncCoordinator {
     app: AppHandle,
     db: Arc<AppDb>,
     images: Arc<ImageCache>,
     images_dir: PathBuf,
-    last_signature: Arc<Mutex<String>>,
-    sync_lock: Arc<tokio::sync::Mutex<()>>,
+    tracking: Arc<Mutex<SyncTrackingState>>,
+    schedule: Arc<Mutex<SyncScheduleState>>,
+    warming_urls: Arc<Mutex<HashSet<String>>>,
+    publish_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl WidgetSyncCoordinator {
@@ -722,68 +857,184 @@ impl WidgetSyncCoordinator {
             db,
             images,
             images_dir,
-            last_signature: Arc::new(Mutex::new(String::new())),
-            sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            tracking: Arc::new(Mutex::new(SyncTrackingState::default())),
+            schedule: Arc::new(Mutex::new(SyncScheduleState::default())),
+            warming_urls: Arc::new(Mutex::new(HashSet::new())),
+            publish_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
-    /// Triggers an asynchronous, signature-deduplicated widget snapshot sync.
+    /// Triggers an asynchronous, coalesced widget snapshot sync that reloads WidgetKit timelines.
     pub fn trigger(&self, force: bool) {
-        let app = self.app.clone();
-        let db = Arc::clone(&self.db);
-        let images = Arc::clone(&self.images);
-        let images_dir = self.images_dir.clone();
-        let last_signature = Arc::clone(&self.last_signature);
-        let sync_lock = Arc::clone(&self.sync_lock);
-
-        tauri::async_runtime::spawn(async move {
-            let _guard = sync_lock.lock().await;
-            if let Err(err) =
-                run_widget_sync(&app, &db, &images, &images_dir, &last_signature, force).await
-            {
-                tracing::warn!("widget sync skipped/failed: {err}");
-            }
-        });
+        schedule_widget_sync(
+            self.app.clone(),
+            Arc::clone(&self.db),
+            Arc::clone(&self.images),
+            self.images_dir.clone(),
+            Arc::clone(&self.tracking),
+            Arc::clone(&self.schedule),
+            Arc::clone(&self.warming_urls),
+            Arc::clone(&self.publish_lock),
+            force,
+            true,
+        );
     }
 
-    /// Awaits a widget snapshot sync (used by the explicit `sync_widgets` command).
+    /// Triggers a low-budget sync for periodic in-playback ticks: keeps `snapshot.json` warm on
+    /// disk at minute/percent cadence without burning WidgetKit's daily reload budget, while still
+    /// reloading immediately if the active show/episode/Up Next/Watchlist structure changed.
+    pub fn trigger_periodic(&self) {
+        schedule_widget_sync(
+            self.app.clone(),
+            Arc::clone(&self.db),
+            Arc::clone(&self.images),
+            self.images_dir.clone(),
+            Arc::clone(&self.tracking),
+            Arc::clone(&self.schedule),
+            Arc::clone(&self.warming_urls),
+            Arc::clone(&self.publish_lock),
+            false,
+            false,
+        );
+    }
+
+    /// Awaits an immediate widget snapshot sync and timeline reload (used by `sync_widgets`).
     pub async fn sync_now(&self, force: bool) -> Result<(), String> {
-        let _guard = self.sync_lock.lock().await;
+        let _guard = self.publish_lock.lock().await;
         run_widget_sync(
             &self.app,
             &self.db,
             &self.images,
             &self.images_dir,
-            &self.last_signature,
+            &self.tracking,
+            &self.schedule,
+            &self.warming_urls,
+            &self.publish_lock,
             force,
+            true,
         )
         .await
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn schedule_widget_sync(
+    app: AppHandle,
+    db: Arc<AppDb>,
+    images: Arc<ImageCache>,
+    images_dir: PathBuf,
+    tracking: Arc<Mutex<SyncTrackingState>>,
+    schedule: Arc<Mutex<SyncScheduleState>>,
+    warming_urls: Arc<Mutex<HashSet<String>>>,
+    publish_lock: Arc<tokio::sync::Mutex<()>>,
+    force: bool,
+    reload_timelines: bool,
+) {
+    let should_spawn = match schedule.lock() {
+        Ok(mut state) => {
+            state.pending = true;
+            state.pending_force |= force;
+            state.pending_reload |= reload_timelines;
+            if state.running {
+                false
+            } else {
+                state.running = true;
+                true
+            }
+        }
+        Err(_) => return,
+    };
+
+    if !should_spawn {
+        return;
+    }
+
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let (run_force, run_reload) = match schedule.lock() {
+                Ok(mut state) => {
+                    if !state.pending {
+                        state.running = false;
+                        break;
+                    }
+                    let f = state.pending_force;
+                    let r = state.pending_reload;
+                    state.pending = false;
+                    state.pending_force = false;
+                    state.pending_reload = false;
+                    (f, r)
+                }
+                Err(_) => break,
+            };
+
+            let _guard = publish_lock.lock().await;
+            if let Err(err) = run_widget_sync(
+                &app,
+                &db,
+                &images,
+                &images_dir,
+                &tracking,
+                &schedule,
+                &warming_urls,
+                &publish_lock,
+                run_force,
+                run_reload,
+            )
+            .await
+            {
+                tracing::warn!("widget sync skipped/failed: {err}");
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_widget_sync(
     app: &AppHandle,
     db: &Arc<AppDb>,
     images: &Arc<ImageCache>,
-    images_dir: &PathBuf,
-    last_signature: &Arc<Mutex<String>>,
+    images_dir: &std::path::Path,
+    tracking: &Arc<Mutex<SyncTrackingState>>,
+    schedule: &Arc<Mutex<SyncScheduleState>>,
+    warming_urls: &Arc<Mutex<HashSet<String>>>,
+    publish_lock: &Arc<tokio::sync::Mutex<()>>,
     force: bool,
+    reload_timelines: bool,
 ) -> Result<(), String> {
     let history = db.continue_watching(24).unwrap_or_default();
     let bookmarks = db.list_watchlist().unwrap_or_default();
     let downloads = db.list_downloads().unwrap_or_default();
 
-    let sig = snapshot_signature(&history, &bookmarks, &downloads);
-    if !force {
-        if let Ok(prev) = last_signature.lock() {
-            if *prev == sig {
-                return Ok(());
-            }
-        }
-    }
-
+    let periodic_sig = snapshot_signature_inner(&history, &bookmarks, &downloads, true);
     let (snapshot, artwork_refs) =
-        build_widget_snapshot(&history, &bookmarks, &downloads, Utc::now().timestamp());
+        build_widget_snapshot_inner(&history, &bookmarks, &downloads, Utc::now().timestamp(), true);
+
+    let (ready, missing) = split_ready_artwork(&artwork_refs, images_dir).await;
+    let ready_names: Vec<String> = ready.iter().map(|art| art.file_name.clone()).collect();
+    let rendered_sig = rendered_snapshot_signature(&snapshot, &ready_names);
+    let structural_sig = structural_snapshot_signature(&snapshot);
+
+    let (should_publish, effective_reload) = if force {
+        (true, true)
+    } else {
+        match tracking.lock() {
+            Ok(prev) => {
+                let structural_changed = prev.last_structural_sig != structural_sig;
+                if reload_timelines || structural_changed {
+                    let changed = prev.last_rendered_sig != rendered_sig || !prev.last_had_reload;
+                    (changed, true)
+                } else {
+                    let coarse_changed = prev.last_periodic_sig != periodic_sig;
+                    (coarse_changed, false)
+                }
+            }
+            Err(_) => (true, reload_timelines),
+        }
+    };
+
+    if !should_publish {
+        return Ok(());
+    }
 
     let active_artwork_files: Vec<String> = artwork_refs
         .iter()
@@ -791,39 +1042,82 @@ async fn run_widget_sync(
         .collect();
     let snapshot_json = serde_json::to_string(&snapshot).map_err(|e| e.to_string())?;
 
-    // Phase 1: publish the snapshot immediately using only artwork already on disk. The widget's
-    // text/progress must never wait on artwork network fetches: iOS suspends the app shortly after
-    // it leaves the foreground (e.g. player closed -> Home Screen), so a slow fetch here would
-    // leave the Continue Watching widget stale until the next launch.
-    let (ready, missing) = split_ready_artwork(&artwork_refs, images_dir).await;
+    // Publish the snapshot immediately using artwork already on disk without ever holding
+    // `publish_lock` across network artwork fetches.
     app.mirror_widgets()
         .sync_snapshot_async(SyncWidgetsRequest {
-            snapshot_json: snapshot_json.clone(),
-            artwork: ready.clone(),
-            active_artwork_files: active_artwork_files.clone(),
+            snapshot_json,
+            artwork: ready,
+            active_artwork_files,
+            reload_timelines: effective_reload,
         })
         .await
         .map_err(|e| e.to_string())?;
 
-    if let Ok(mut prev) = last_signature.lock() {
-        *prev = sig;
+    if let Ok(mut prev) = tracking.lock() {
+        prev.last_rendered_sig = rendered_sig;
+        prev.last_periodic_sig = periodic_sig;
+        prev.last_structural_sig = structural_sig;
+        prev.last_had_reload = effective_reload;
     }
 
-    // Phase 2: warm any missing artwork (bounded) and re-publish once so images appear.
-    if missing.is_empty() {
-        return Ok(());
-    }
-    warm_artwork(images, images_dir, &missing).await;
-    let (ready_now, _) = split_ready_artwork(&artwork_refs, images_dir).await;
-    if ready_now.len() > ready.len() {
-        app.mirror_widgets()
-            .sync_snapshot_async(SyncWidgetsRequest {
-                snapshot_json,
-                artwork: ready_now,
-                active_artwork_files,
-            })
-            .await
-            .map_err(|e| e.to_string())?;
+    // Detached artwork warm-up: fetch missing artwork concurrently outside `publish_lock` and
+    // schedule a fresh DB-backed sync once any new artwork lands on disk (never re-publishing a
+    // stale pre-warm snapshot_json).
+    if !missing.is_empty() {
+        let mut to_warm = Vec::new();
+        if let Ok(mut inflight) = warming_urls.lock() {
+            for art in missing {
+                if inflight.insert(art.url.clone()) {
+                    to_warm.push(art);
+                }
+            }
+        }
+        if !to_warm.is_empty() {
+            let app_clone = app.clone();
+            let db_clone = Arc::clone(db);
+            let images_clone = Arc::clone(images);
+            let images_dir_clone = images_dir.to_path_buf();
+            let tracking_clone = Arc::clone(tracking);
+            let schedule_clone = Arc::clone(schedule);
+            let warming_clone = Arc::clone(warming_urls);
+            let publish_lock_clone = Arc::clone(publish_lock);
+
+            tauri::async_runtime::spawn(async move {
+                warm_artwork(&images_clone, &images_dir_clone, &to_warm).await;
+
+                if let Ok(mut inflight) = warming_clone.lock() {
+                    for art in &to_warm {
+                        inflight.remove(&art.url);
+                    }
+                }
+
+                let mut any_newly_ready = false;
+                for art in &to_warm {
+                    let bin_path =
+                        images_dir_clone.join(format!("{}.bin", image_cache_hex_key(&art.url)));
+                    if artwork_ready_on_disk(&bin_path).await {
+                        any_newly_ready = true;
+                        break;
+                    }
+                }
+
+                if any_newly_ready {
+                    schedule_widget_sync(
+                        app_clone,
+                        db_clone,
+                        images_clone,
+                        images_dir_clone,
+                        tracking_clone,
+                        schedule_clone,
+                        warming_clone,
+                        publish_lock_clone,
+                        false,
+                        true,
+                    );
+                }
+            });
+        }
     }
 
     Ok(())
@@ -1287,6 +1581,58 @@ mod tests {
             "proxy-no-token",
             &serde_json::json!({})
         ));
+    }
+
+    #[test]
+    fn rendered_signature_tracks_exact_subtitles_and_ready_artwork_while_structural_ignores_ticks() {
+        let at_30_05 = sample_movie_progress("nf", "m1", "Dune", 1_805_000, 7_200_000, 100);
+        let at_30_45 = sample_movie_progress("nf", "m1", "Dune", 1_845_000, 7_200_000, 200);
+        let other = sample_movie_progress("pv", "m2", "Arrival", 600_000, 6_000_000, 300);
+
+        let (snap_a, art_a) = build_widget_snapshot(&[at_30_05], &[], &[], 1_700_000_000);
+        let (snap_b, _) = build_widget_snapshot(&[at_30_45], &[], &[], 1_700_000_040);
+        let (snap_other, _) = build_widget_snapshot(&[other], &[], &[], 1_700_000_100);
+
+        let art_file = art_a[0].file_name.clone();
+        assert_ne!(
+            rendered_snapshot_signature(&snap_a, &[art_file.clone()]),
+            rendered_snapshot_signature(&snap_b, &[art_file.clone()]),
+            "pause/close timestamp changes within same minute must change rendered signature"
+        );
+        assert_ne!(
+            rendered_snapshot_signature(&snap_a, &[]),
+            rendered_snapshot_signature(&snap_a, &[art_file]),
+            "newly cached artwork file must change rendered signature"
+        );
+        assert_eq!(
+            structural_snapshot_signature(&snap_a),
+            structural_snapshot_signature(&snap_b),
+            "same-title progress ticks must keep structural signature stable"
+        );
+        assert_ne!(
+            structural_snapshot_signature(&snap_a),
+            structural_snapshot_signature(&snap_other),
+            "different active title must change structural signature"
+        );
+    }
+
+    #[test]
+    fn continue_watching_variant_preserves_short_newly_started_series_episode() {
+        let just_started_ep2 =
+            sample_series_progress("nf", "dark", "ep-2", "Dark", "S1 E2", 2_000, 3_000_000, 900);
+        let (raw_snap, _) =
+            build_widget_snapshot(&[just_started_ep2.clone()], &[], &[], 1_700_000_000);
+        assert!(raw_snap.continue_watching.is_none());
+
+        let (cw_snap, _) = build_widget_snapshot_from_continue_watching(
+            &[just_started_ep2],
+            &[],
+            &[],
+            1_700_000_000,
+        );
+        let cw = cw_snap.continue_watching.expect("short next episode kept");
+        assert_eq!(cw.title_id, "dark");
+        assert_eq!(cw.subtitle, "S1 · E2 · 00:02");
     }
 
     #[test]

@@ -18,31 +18,44 @@ struct WatchlistProvider: TimelineProvider {
   }
 
   func getSnapshot(in context: Context, completion: @escaping (WatchlistEntry) -> Void) {
+    let loaded = loadEntry(for: context.family)
+    if !loaded.entry.items.isEmpty {
+      completion(loaded.entry)
+      return
+    }
     if context.isPreview {
       completion(placeholder(in: context))
       return
     }
-    completion(loadEntry())
+    completion(loaded.entry)
   }
 
   func getTimeline(in context: Context, completion: @escaping (Timeline<WatchlistEntry>) -> Void) {
-    let entry = loadEntry()
-    let nextRefresh = Calendar.current.date(byAdding: .minute, value: 30, to: Date())
-      ?? Date().addingTimeInterval(1800)
-    completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+    let loaded = loadEntry(for: context.family)
+    let policy: TimelineReloadPolicy
+    if loaded.updatedAt > 0 {
+      let nextRefresh = Calendar.current.date(byAdding: .hour, value: 4, to: Date())
+        ?? Date().addingTimeInterval(14_400)
+      policy = .after(nextRefresh)
+    } else {
+      policy = .never
+    }
+    completion(Timeline(entries: [loaded.entry], policy: policy))
   }
 
-  private func loadEntry() -> WatchlistEntry {
-    let snapshot = MirrorWidgetStore.loadSnapshot()
+  private func loadEntry(for family: WidgetFamily) -> (entry: WatchlistEntry, updatedAt: Int64) {
+    let (snapshot, container) = MirrorWidgetStore.loadSnapshotWithContainer()
+    let maxArtworkCount = family == .systemLarge ? 4 : 2
     var images: [String: UIImage] = [:]
-    for item in snapshot.watchlist.prefix(4) {
+    for item in snapshot.watchlist.prefix(maxArtworkCount) {
       if let file = item.artworkFile,
          images[file] == nil,
-         let img = MirrorWidgetStore.loadArtwork(fileName: file) {
+         let img = MirrorWidgetStore.loadArtwork(fileName: file, from: container) {
         images[file] = img
       }
     }
-    return WatchlistEntry(date: Date(), items: snapshot.watchlist, artworks: images)
+    let entry = WatchlistEntry(date: Date(), items: snapshot.watchlist, artworks: images)
+    return (entry, snapshot.updatedAt)
   }
 }
 

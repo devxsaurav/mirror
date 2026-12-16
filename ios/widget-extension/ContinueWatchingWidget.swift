@@ -18,24 +18,36 @@ struct ContinueWatchingProvider: TimelineProvider {
   }
 
   func getSnapshot(in context: Context, completion: @escaping (ContinueWatchingEntry) -> Void) {
+    let (snapshot, container) = MirrorWidgetStore.loadSnapshotWithContainer()
+    if let item = snapshot.continueWatching {
+      let art = MirrorWidgetStore.loadArtwork(fileName: item.artworkFile, from: container)
+      completion(ContinueWatchingEntry(date: Date(), item: item, artwork: art))
+      return
+    }
     if context.isPreview {
       completion(placeholder(in: context))
       return
     }
-    let snapshot = MirrorWidgetStore.loadSnapshot()
-    let item = snapshot.continueWatching
-    let art = MirrorWidgetStore.loadArtwork(fileName: item?.artworkFile)
-    completion(ContinueWatchingEntry(date: Date(), item: item, artwork: art))
+    completion(ContinueWatchingEntry(date: Date(), item: nil, artwork: nil))
   }
 
   func getTimeline(in context: Context, completion: @escaping (Timeline<ContinueWatchingEntry>) -> Void) {
-    let snapshot = MirrorWidgetStore.loadSnapshot()
+    let (snapshot, container) = MirrorWidgetStore.loadSnapshotWithContainer()
     let item = snapshot.continueWatching
-    let art = MirrorWidgetStore.loadArtwork(fileName: item?.artworkFile)
+    let art = MirrorWidgetStore.loadArtwork(fileName: item?.artworkFile, from: container)
     let entry = ContinueWatchingEntry(date: Date(), item: item, artwork: art)
-    let nextRefresh = Calendar.current.date(byAdding: .minute, value: 30, to: Date())
-      ?? Date().addingTimeInterval(1800)
-    completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+    // App-driven widget: avoid burning WidgetKit's daily budget with 30-minute no-op polls.
+    // Wait for `WidgetCenter.shared.reloadAllTimelines()` when uninitialized, and keep a gentle
+    // 4-hour safety-net refresh once populated.
+    let policy: TimelineReloadPolicy
+    if snapshot.updatedAt > 0 {
+      let nextRefresh = Calendar.current.date(byAdding: .hour, value: 4, to: Date())
+        ?? Date().addingTimeInterval(14_400)
+      policy = .after(nextRefresh)
+    } else {
+      policy = .never
+    }
+    completion(Timeline(entries: [entry], policy: policy))
   }
 }
 

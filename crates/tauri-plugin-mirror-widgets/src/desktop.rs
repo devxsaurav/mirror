@@ -5,7 +5,9 @@ use tauri::plugin::PluginApi;
 use tauri::{AppHandle, Runtime};
 
 use crate::models::{OpenExternalUrlRequest, SyncWidgetsRequest};
-use crate::{validate_open_external_url_request, validate_sync_request, Result};
+use crate::{
+    validate_open_external_url_request, validate_sync_request, Result, WidgetLifecycleHandler,
+};
 
 pub fn init<R: Runtime, C: DeserializeOwned>(
     _app: &AppHandle<R>,
@@ -32,6 +34,8 @@ impl<R> MirrorWidgets<R> {
             _marker: PhantomData,
         }
     }
+
+    pub fn set_lifecycle_handler(&self, _handler: WidgetLifecycleHandler) {}
 
     pub fn sync_snapshot(&self, req: SyncWidgetsRequest) -> Result<()> {
         validate_sync_request(&req)?;

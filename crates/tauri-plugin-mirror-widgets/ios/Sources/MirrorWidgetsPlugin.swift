@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import os
 import SwiftRs
 import Tauri
 import UIKit
@@ -17,15 +18,39 @@ private struct SyncWidgetsArgs: Decodable {
   let snapshotJson: String
   let artwork: [WidgetArtworkTransferArgs]?
   let activeArtworkFiles: [String]?
+  let reloadTimelines: Bool?
 }
 
 private struct OpenExternalUrlArgs: Decodable {
   let url: String
 }
 
+private struct LifecyclePayload: Encodable {
+  let event: String
+}
+
+private enum MirrorWidgetsPluginError: LocalizedError {
+  case noAppGroupContainer(candidates: [String])
+
+  var errorDescription: String? {
+    switch self {
+    case .noAppGroupContainer(let candidates):
+      let joined = candidates.joined(separator: ", ")
+      return "No App Group container provisioned (tried: \(joined))"
+    }
+  }
+}
+
 /// Main-thread-confined holder for a `UIBackgroundTaskIdentifier`; `end()` is idempotent.
 private final class BackgroundTaskBox {
   var id: UIBackgroundTaskIdentifier = .invalid
+
+  func begin(name: String) {
+    end()
+    id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+      self?.end()
+    }
+  }
 
   func end() {
     guard id != .invalid else { return }
@@ -35,14 +60,111 @@ private final class BackgroundTaskBox {
 }
 
 final class MirrorWidgetsPlugin: Plugin {
+  private static let logger = Logger(subsystem: "com.netmirror.ios", category: "MirrorWidgetsPlugin")
   private static let defaultAppGroupId = "group.com.netmirror.ios"
   private static let maxArtworkPixelWidth: CGFloat = 640
   private static let artworkJpegQuality: CGFloat = 0.82
+  private static let xpcFlushTimeoutSeconds: TimeInterval = 1.5
+  private static let lifecycleTaskTimeoutSeconds: TimeInterval = 6.0
 
   private let workQueue = DispatchQueue(
     label: "com.netmirror.ios.widgets.sync",
     qos: .utility
   )
+
+  private var didInstallLifecycleObservers = false
+  private var lifecycleObservers: [NSObjectProtocol] = []
+  private let lifecycleBackgroundTask = BackgroundTaskBox()
+  private var lifecycleTaskEndWorkItem: DispatchWorkItem?
+
+  deinit {
+    let nc = NotificationCenter.default
+    for observer in lifecycleObservers {
+      nc.removeObserver(observer)
+    }
+    lifecycleObservers.removeAll()
+    lifecycleTaskEndWorkItem?.cancel()
+    lifecycleTaskEndWorkItem = nil
+    if Thread.isMainThread {
+      lifecycleBackgroundTask.end()
+    } else {
+      let box = lifecycleBackgroundTask
+      DispatchQueue.main.async {
+        box.end()
+      }
+    }
+  }
+
+  /// Registers native `UIApplication` lifecycle observers so Mirror can flush snapshots and
+  /// reload WidgetKit while holding a `UIBackgroundTask` the instant the user leaves the app.
+  func installLifecycleObservers() {
+    guard !didInstallLifecycleObservers else { return }
+    didInstallLifecycleObservers = true
+
+    let nc = NotificationCenter.default
+    let resignObs = nc.addObserver(
+      forName: UIApplication.willResignActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.handleBackgroundTransition(eventName: "willResignActive")
+    }
+
+    let bgObs = nc.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.handleBackgroundTransition(eventName: "didEnterBackground")
+    }
+
+    let activeObs = nc.addObserver(
+      forName: UIApplication.didBecomeActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.endLifecycleBackgroundTaskOnMain()
+      try? self.trigger("lifecycle", data: LifecyclePayload(event: "didBecomeActive"))
+    }
+
+    lifecycleObservers = [resignObs, bgObs, activeObs]
+  }
+
+  private func handleBackgroundTransition(eventName: String) {
+    lifecycleTaskEndWorkItem?.cancel()
+    lifecycleBackgroundTask.begin(name: "mirror.widgets.lifecycle.\(eventName)")
+
+    let endWork = DispatchWorkItem { [weak self] in
+      self?.endLifecycleBackgroundTaskOnMain()
+    }
+    lifecycleTaskEndWorkItem = endWork
+    DispatchQueue.main.asyncAfter(
+      deadline: .now() + Self.lifecycleTaskTimeoutSeconds,
+      execute: endWork
+    )
+
+    try? trigger("lifecycle", data: LifecyclePayload(event: eventName))
+  }
+
+  private func endLifecycleBackgroundTaskOnMain() {
+    lifecycleTaskEndWorkItem?.cancel()
+    lifecycleTaskEndWorkItem = nil
+    lifecycleBackgroundTask.end()
+  }
+
+  private func beginBackgroundTaskSync(name: String) -> BackgroundTaskBox {
+    let box = BackgroundTaskBox()
+    let start = {
+      box.begin(name: name)
+    }
+    if Thread.isMainThread {
+      start()
+    } else {
+      DispatchQueue.main.sync(execute: start)
+    }
+    return box
+  }
 
   @objc public func syncSnapshot(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(SyncWidgetsArgs.self)
@@ -50,45 +172,53 @@ final class MirrorWidgetsPlugin: Plugin {
       invoke.reject("Invalid widget snapshot JSON")
       return
     }
+    let shouldReload = args.reloadTimelines ?? true
 
-    // Keep the process alive long enough to write snapshot.json and reload timelines even if the
-    // user leaves the app right after closing the player; otherwise iOS can suspend us mid-write
-    // and the widgets stay stale until the next launch. UIApplication must be touched on main.
-    let backgroundTask = BackgroundTaskBox()
-    let beginTask = {
-      backgroundTask.id = UIApplication.shared.beginBackgroundTask(withName: "mirror.widgets.sync") {
-        backgroundTask.end()
-      }
-    }
-    if Thread.isMainThread {
-      beginTask()
-    } else {
-      DispatchQueue.main.sync(execute: beginTask)
-    }
+    // Keep the process alive long enough to coordinate-write snapshot.json and flush the
+    // WidgetCenter XPC reload even if the user leaves Mirror right after closing the player.
+    let backgroundTask = beginBackgroundTaskSync(name: "mirror.widgets.sync")
 
     workQueue.async { [weak self] in
-      defer { DispatchQueue.main.async { backgroundTask.end() } }
       guard let self = self else {
+        DispatchQueue.main.async { backgroundTask.end() }
         invoke.resolve()
         return
       }
       do {
-        try self.persistSnapshot(
+        let groupId = try self.persistSnapshot(
           snapshotData: snapshotData,
           artwork: args.artwork ?? [],
           activeArtworkFiles: args.activeArtworkFiles ?? []
         )
-        invoke.resolve()
+        if shouldReload {
+          self.reloadWidgetTimelinesAndFlush {
+            Self.logger.debug("Widget timeline reload flushed for \(groupId, privacy: .public)")
+            DispatchQueue.main.async { backgroundTask.end() }
+            invoke.resolve()
+          }
+        } else {
+          DispatchQueue.main.async { backgroundTask.end() }
+          invoke.resolve()
+        }
       } catch {
+        DispatchQueue.main.async { backgroundTask.end() }
         invoke.reject("Failed to persist widget snapshot: \(error.localizedDescription)")
       }
     }
   }
 
   @objc public func reloadAll(_ invoke: Invoke) throws {
+    let backgroundTask = beginBackgroundTaskSync(name: "mirror.widgets.reload")
     workQueue.async { [weak self] in
-      self?.reloadWidgetTimelines()
-      invoke.resolve()
+      guard let self = self else {
+        DispatchQueue.main.async { backgroundTask.end() }
+        invoke.resolve()
+        return
+      }
+      self.reloadWidgetTimelinesAndFlush {
+        DispatchQueue.main.async { backgroundTask.end() }
+        invoke.resolve()
+      }
     }
   }
 
@@ -113,10 +243,31 @@ final class MirrorWidgetsPlugin: Plugin {
     }
   }
 
-  /// Resolves the shared App Group container dynamically so both standard Xcode signing and
-  /// AltStore / SideStore sideload re-signing (which appends a Team ID suffix to the bundle ID)
-  /// resolve the active App Group container cleanly without crashing when unprovisioned.
-  private func resolveAppGroupContainerURL() -> URL? {
+  /// Extracts `com.apple.security.application-groups` from `embedded.mobileprovision` when present
+  /// so dynamically re-signed builds (Xcode, AltStore, SideStore, Sideloadly) resolve the exact
+  /// provisioned App Group even if its identifier does not follow `group.<bundleId>`.
+  private static func provisionedAppGroups() -> [String] {
+    guard let provisionURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+          let raw = try? Data(contentsOf: provisionURL),
+          let startRange = raw.range(of: Data("<plist".utf8)),
+          let endRange = raw.range(of: Data("</plist>".utf8), options: .backwards),
+          startRange.lowerBound < endRange.upperBound else {
+      return []
+    }
+    let plistData = raw.subdata(in: startRange.lowerBound..<endRange.upperBound)
+    guard let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any],
+          let entitlements = plist["Entitlements"] as? [String: Any],
+          let groups = entitlements["com.apple.security.application-groups"] as? [String] else {
+      return []
+    }
+    return groups
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty && !$0.contains("$(") }
+  }
+
+  /// Resolves the shared App Group container dynamically for standard Xcode signing,
+  /// AltStore / SideStore (`ALTAppGroups` / Team-ID-suffixed bundle IDs), and Sideloadly.
+  private func resolveAppGroupContainer() -> (resolved: (groupId: String, url: URL)?, candidates: [String]) {
     var candidates: [String] = []
 
     if let altGroups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] {
@@ -127,6 +278,8 @@ final class MirrorWidgetsPlugin: Plugin {
         }
       }
     }
+
+    candidates.append(contentsOf: Self.provisionedAppGroups())
 
     if let bundleId = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
        !bundleId.isEmpty {
@@ -142,35 +295,43 @@ final class MirrorWidgetsPlugin: Plugin {
 
     candidates.append(Self.defaultAppGroupId)
 
+    var uniqueCandidates: [String] = []
     var seen = Set<String>()
+    for groupId in candidates where seen.insert(groupId).inserted {
+      uniqueCandidates.append(groupId)
+    }
+
     let fm = FileManager.default
-    for groupId in candidates {
-      guard seen.insert(groupId).inserted else { continue }
+    for groupId in uniqueCandidates {
       if let url = fm.containerURL(forSecurityApplicationGroupIdentifier: groupId) {
-        return url
+        return ((groupId, url), uniqueCandidates)
       }
     }
 
-    return nil
+    return (nil, uniqueCandidates)
   }
 
   private func persistSnapshot(
     snapshotData: Data,
     artwork: [WidgetArtworkTransferArgs],
     activeArtworkFiles: [String]
-  ) throws {
-    guard let containerURL = resolveAppGroupContainerURL() else {
-      NSLog("[MirrorWidgetsPlugin] No App Group container provisioned; skipping widget sync.")
-      return
+  ) throws -> String {
+    let resolution = resolveAppGroupContainer()
+    guard let resolved = resolution.resolved else {
+      let tried = resolution.candidates.joined(separator: ", ")
+      Self.logger.error("No App Group container provisioned; tried: \(tried, privacy: .public)")
+      NSLog("[MirrorWidgetsPlugin] No App Group container provisioned; tried: %@", tried)
+      throw MirrorWidgetsPluginError.noAppGroupContainer(candidates: resolution.candidates)
     }
 
     let fm = FileManager.default
-    let widgetsDir = containerURL.appendingPathComponent("MirrorWidgets", isDirectory: true)
+    let widgetsDir = resolved.url.appendingPathComponent("MirrorWidgets", isDirectory: true)
     let artworkDir = widgetsDir.appendingPathComponent("artwork", isDirectory: true)
 
     do {
       try fm.createDirectory(at: artworkDir, withIntermediateDirectories: true)
     } catch {
+      Self.logger.error("Failed to create widget directories: \(error.localizedDescription, privacy: .public)")
       NSLog("[MirrorWidgetsPlugin] Failed to create widget directories: %@", error.localizedDescription)
       throw error
     }
@@ -180,12 +341,14 @@ final class MirrorWidgetsPlugin: Plugin {
       keepFiles.insert(name)
     }
 
+    // 1. Write any missing or 0-byte artwork files BEFORE publishing snapshot.json so WidgetKit
+    //    always finds referenced artwork already on disk.
     for item in artwork {
       guard isSafeFileName(item.fileName) else { continue }
       keepFiles.insert(item.fileName)
 
       let destURL = artworkDir.appendingPathComponent(item.fileName, isDirectory: false)
-      if fm.fileExists(atPath: destURL.path) {
+      if hasNonEmptyFile(at: destURL, fileManager: fm) {
         continue
       }
 
@@ -194,24 +357,61 @@ final class MirrorWidgetsPlugin: Plugin {
 
       if let encoded = downscaleArtworkToJPEG(at: sourceURL) {
         do {
-          try encoded.write(to: destURL, options: [.atomic])
+          try encoded.write(
+            to: destURL,
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+          )
         } catch {
+          Self.logger.error("Failed to write artwork \(item.fileName, privacy: .public): \(error.localizedDescription, privacy: .public)")
           NSLog("[MirrorWidgetsPlugin] Failed to write artwork %@: %@", item.fileName, error.localizedDescription)
         }
       }
     }
 
-    pruneStaleArtwork(in: artworkDir, keeping: keepFiles, fileManager: fm)
-
+    // 2. Coordinate-write snapshot.json atomically with first-unlock file protection so WidgetKit
+    //    can safely read it from a separate process even while the device is locked.
     let snapshotURL = widgetsDir.appendingPathComponent("snapshot.json", isDirectory: false)
-    do {
-      try snapshotData.write(to: snapshotURL, options: [.atomic])
-    } catch {
-      NSLog("[MirrorWidgetsPlugin] Failed to write snapshot.json: %@", error.localizedDescription)
-      throw error
+    var coordinationError: NSError?
+    var writeError: Error?
+    let coordinator = NSFileCoordinator(filePresenter: nil)
+    coordinator.coordinate(
+      writingItemAt: snapshotURL,
+      options: .forReplacing,
+      error: &coordinationError
+    ) { coordinatedURL in
+      do {
+        try snapshotData.write(
+          to: coordinatedURL,
+          options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        )
+      } catch {
+        writeError = error
+      }
+    }
+    if let writeError = writeError {
+      Self.logger.error("Failed to write snapshot.json: \(writeError.localizedDescription, privacy: .public)")
+      NSLog("[MirrorWidgetsPlugin] Failed to write snapshot.json: %@", writeError.localizedDescription)
+      throw writeError
+    }
+    if let coordinationError = coordinationError {
+      Self.logger.error("Failed to coordinate write for snapshot.json: \(coordinationError.localizedDescription, privacy: .public)")
+      NSLog("[MirrorWidgetsPlugin] Failed to coordinate write for snapshot.json: %@", coordinationError.localizedDescription)
+      throw coordinationError
     }
 
-    reloadWidgetTimelines()
+    // 3. Prune unreferenced artwork AFTER snapshot.json is atomically in place so a concurrent
+    //    WidgetKit read of the previous snapshot never loses its artwork mid-transition.
+    pruneStaleArtwork(in: artworkDir, keeping: keepFiles, fileManager: fm)
+
+    return resolved.groupId
+  }
+
+  private func hasNonEmptyFile(at url: URL, fileManager: FileManager) -> Bool {
+    guard let attrs = try? fileManager.attributesOfItem(atPath: url.path),
+          let size = attrs[.size] as? NSNumber else {
+      return false
+    }
+    return size.int64Value > 0
   }
 
   private func isSafeFileName(_ name: String) -> Bool {
@@ -277,16 +477,46 @@ final class MirrorWidgetsPlugin: Plugin {
     }
   }
 
-  private func reloadWidgetTimelines() {
+  /// Requests WidgetKit timeline reloads and performs a bounded `getCurrentConfigurations` XPC
+  /// round-trip barrier so `chronod` receives the reload request before any background task ends.
+  private func reloadWidgetTimelinesAndFlush(completion: @escaping () -> Void) {
     #if canImport(WidgetKit)
     if #available(iOS 14.0, *) {
       WidgetCenter.shared.reloadAllTimelines()
+
+      let queue = self.workQueue
+      var didFinish = false
+      var timeoutItem: DispatchWorkItem?
+
+      let finishOnce = {
+        queue.async {
+          guard !didFinish else { return }
+          didFinish = true
+          timeoutItem?.cancel()
+          timeoutItem = nil
+          completion()
+        }
+      }
+
+      let timeout = DispatchWorkItem {
+        finishOnce()
+      }
+      timeoutItem = timeout
+      queue.asyncAfter(deadline: .now() + Self.xpcFlushTimeoutSeconds, execute: timeout)
+
+      WidgetCenter.shared.getCurrentConfigurations { _ in
+        finishOnce()
+      }
+      return
     }
     #endif
+    completion()
   }
 }
 
 @_cdecl("init_plugin_mirror_widgets")
 public func initPlugin() -> Plugin {
-  return MirrorWidgetsPlugin()
+  let plugin = MirrorWidgetsPlugin()
+  plugin.installLifecycleObservers()
+  return plugin
 }

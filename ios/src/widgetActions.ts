@@ -9,7 +9,7 @@ import type { MobileTab } from "./layout";
 export const WIDGET_ACTION_EVENT = "widget-action";
 
 const VALID_TABS = new Set<MobileTab>(["home", "search", "downloads", "settings"]);
-const VALID_OTTS = new Set<Ott>(["nf", "pv", "hs"]);
+const VALID_OTTS = new Set<Ott>(["nf", "pv", "hs", "anime"]);
 
 export type WidgetAction =
   | { kind: "openTab"; tab: MobileTab }

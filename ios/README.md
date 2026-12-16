@@ -74,11 +74,32 @@ Mirror registers the `mirror://` custom URL scheme so tapping any widget opens o
 | `mirror://resume/{nf\|pv\|hs}/{titleId}` | Launches native `AVPlayer` directly at the reconciled resume / Up Next point |
 | `mirror://resume-latest` | Resumes the most recent Continue Watching item (or opens Home if empty) |
 
-### Sideloading & App Groups (AltStore / SideStore)
+### Sideloading & App Groups (AltStore / SideStore / Sideloadly)
 - Both the main app (`Mirror.app`) and `MirrorWidgets.appex` declare the `group.com.netmirror.ios` App Group entitlement.
-- When AltStore or SideStore re-signs the IPA with a personal Apple ID, it rewrites the bundle IDs (e.g. `com.netmirror.ios.<TEAM>` and `com.netmirror.ios.<TEAM>.MirrorWidgets`) and provisions a matching `group.com.netmirror.ios.<TEAM>` App Group.
-- Both `tauri-plugin-mirror-widgets` and `MirrorWidgets.appex` resolve the active App Group container dynamically from the runtime bundle identifier before falling back to `group.com.netmirror.ios`, so widgets keep syncing across sideload installs.
-- Note: Free Apple IDs have a 3-app / 10-App-ID weekly quota; embedding `MirrorWidgets.appex` uses 1 additional App ID alongside the main app (select **"Keep App Extensions"** in AltStore / SideStore when prompted during install).
+- During unsigned IPA packaging (`scripts/ios-build.sh`), both `MirrorWidgets.appex` and `Mirror.app` are ad-hoc signed inside-out (`codesign --force --sign - --entitlements ...`) so `com.apple.security.application-groups` is actually embedded in each Mach-O binary's code signature (required because `tauri ios build --no-sign` compiles with `CODE_SIGNING_ALLOWED=NO`). Sideloaders inspect these embedded entitlements when re-signing with your Apple ID certificate.
+- When AltStore or SideStore re-signs the IPA with a personal Apple ID, it rewrites the bundle IDs (e.g. `com.netmirror.ios.<TEAM>` and `com.netmirror.ios.<TEAM>.MirrorWidgets`) and provisions a matching App Group (`ALTAppGroups` + `embedded.mobileprovision`).
+- Both `tauri-plugin-mirror-widgets` and `MirrorWidgets.appex` resolve the active App Group container dynamically (checking `ALTAppGroups`, `embedded.mobileprovision` entitlements, runtime/host bundle IDs, `MirrorAppGroupIdentifier`, and `group.com.netmirror.ios`) and coordinate reads/writes with `NSFileCoordinator` and first-unlock file protection.
+- Note: Free Apple IDs have a 3-app / 10-App-ID weekly quota and Apple restricts custom App Group provisioning on some free-account signing toolchains. Embedding `MirrorWidgets.appex` uses 1 additional App ID alongside the main app — select **"Keep App Extensions"** in AltStore / SideStore when prompted during install. If your signer strips App Groups for a free Apple ID, the main app remains fully functional while widgets stay empty and `MirrorWidgetsPlugin` logs the exact probed App Group IDs.
+
+### Widget Verification Checklist (macOS / Device)
+
+1. **IPA Packaging & Embedded Entitlements (macOS):**
+   After `./scripts/ios-build.sh --release`, unzip `ios/build/Mirror-unsigned.ipa` and verify both bundles carry matching App Group entitlements and matching versions:
+   ```bash
+   codesign -d --entitlements :- Payload/Mirror.app
+   codesign -d --entitlements :- Payload/Mirror.app/PlugIns/MirrorWidgets.appex
+   ```
+   Confirm `com.apple.security.application-groups` includes `group.com.netmirror.ios` on both, `CFBundleIdentifier` is `com.netmirror.ios` / `com.netmirror.ios.MirrorWidgets`, `CFBundleShortVersionString` and `CFBundleVersion` match, and `NSExtension.NSExtensionPointIdentifier` is `com.apple.widgetkit-extension`.
+2. **App Group & Data Path (Console.app / Xcode Device Logs):**
+   Filter logs by subsystems `com.netmirror.ios` (`MirrorWidgetsPlugin`) and `com.netmirror.ios.MirrorWidgets` (`WidgetStore`). Confirm no `No App Group container provisioned` error appears and `Widget timeline reload flushed for <groupId>` logs after mutations.
+3. **Widget Gallery Preview:**
+   After launching Mirror and saving at least one Continue Watching or Watchlist item, open the iOS Widget Gallery for Mirror — previews should show your real titles (falling back to placeholder sample titles only when empty).
+4. **Refresh Triggers & Background Flush:**
+   - Start playback, seek/watch > 5s, then tap **Done** or swipe straight to the Home Screen: Continue Watching widget updates immediately with exact timestamp, remaining time, progress bar, and artwork.
+   - Finish a series episode: once Up Next resolves, widget transitions to `UP NEXT` + `Play Next`.
+   - Toggle Watchlist bookmark, remove a Continue Watching item, complete or delete an offline download, or pull-to-refresh Home: Watchlist / Quick Bar widgets update immediately.
+5. **Timeline & WidgetKit Budget:**
+   During continuous playback of the same episode, periodic 5s ticks update `snapshot.json` on disk at minute/percent cadence without spamming `WidgetCenter.shared.reloadAllTimelines()`; timeline reloads fire on structural changes, pause/close/end, mutations, and resign-active/background/foreground transitions, with conservative 4–6h safety-net timeline policies instead of 30m polling.
 
 ---
 
