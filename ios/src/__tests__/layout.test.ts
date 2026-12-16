@@ -14,6 +14,7 @@ import {
   getPosterGridColumns,
   isRegularWidth,
   isSplitDetailWidth,
+  PRIMARY_MOBILE_TABS,
   resolveNextEpisodeAfterEnd,
 } from "../layout.ts";
 
@@ -47,6 +48,10 @@ const SAMPLE_TARGET: ActivePlaybackTarget = {
 };
 
 describe("iOS adaptive layout helpers", () => {
+  it("places Explore right after Home while preserving Search, Downloads, and Settings tabs", () => {
+    expect(PRIMARY_MOBILE_TABS).toEqual(["home", "explore", "search", "downloads", "settings"]);
+  });
+
   it("switches between iPhone compact layout and iPad regular sidebar layout at 768px and gates on height", () => {
     expect(isRegularWidth(390)).toBe(false);
     expect(isRegularWidth(430)).toBe(false);

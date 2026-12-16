@@ -18,8 +18,7 @@ import {
   type WatchlistItem,
   type WatchProgress,
 } from "@mirror/client";
-import { MediaImage, MediaRow, MirrorLogo, MovieDiscoverySection, PosterCard } from "@mirror/ui";
-import { api } from "../api";
+import { MediaImage, MediaRow, MirrorLogo, PosterCard } from "@mirror/ui";
 import { isPortraitPosterUrl, isVerticalMediaRow } from "../layout";
 
 interface HomeViewProps {
@@ -79,7 +78,6 @@ export function HomeView({
   const [togglingBookmarkKey, setTogglingBookmarkKey] = useState<string | null>(null);
   const [failedHeroImgKey, setFailedHeroImgKey] = useState<string | null>(null);
   const [failedHeroLogoKey, setFailedHeroLogoKey] = useState<string | null>(null);
-  const [discoveryRefreshNonce, setDiscoveryRefreshNonce] = useState(0);
 
   const slides = home?.slider ?? [];
   const activeSlide = slides[heroIdx % Math.max(1, slides.length)] ?? slides[0];
@@ -97,7 +95,6 @@ export function HomeView({
   const triggerRefresh = async () => {
     if (refreshing) return;
     setRefreshing(true);
-    setDiscoveryRefreshNonce((n) => n + 1);
     try {
       await onRefresh();
     } finally {
@@ -468,18 +465,6 @@ export function HomeView({
                 })}
               </div>
             </section>
-          )}
-
-          {!isAnimeOtt(ott) && (
-            <MovieDiscoverySection
-              proxyBaseUrl={proxyBaseUrl}
-              loadMovies={api.getDiscoveryMovies}
-              searchCatalog={api.searchCatalog}
-              onOpenTitle={onOpenTitle}
-              onPrefetchTitle={onPrefetchTitle}
-              variant="ios"
-              refreshNonce={discoveryRefreshNonce}
-            />
           )}
 
           {watchlist.length > 0 && (

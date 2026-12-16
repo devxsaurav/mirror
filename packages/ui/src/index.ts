@@ -24,6 +24,16 @@ export {
   type RankedCatalogMatch,
 } from "./MovieDiscoverySection.tsx";
 export {
+  diversifyShelfMovies,
+  type DiscoveryShelfStatus,
+} from "./discoveryShared.tsx";
+export {
+  MovieExploreView,
+  createEmptyExploreState,
+  type ExploreViewState,
+  type MovieExploreViewProps,
+} from "./MovieExploreView.tsx";
+export {
   formatImdbRating,
   formatImdbScoreShort,
   parseImdbRating,

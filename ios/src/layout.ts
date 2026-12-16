@@ -18,7 +18,16 @@ import {
   type WatchProgress,
 } from "@mirror/client";
 
-export type MobileTab = "home" | "search" | "downloads" | "settings";
+export type MobileTab = "home" | "explore" | "search" | "downloads" | "settings";
+
+/** Canonical primary tab order shared by the iPhone tab bar, iPad sidebar, and deep links. */
+export const PRIMARY_MOBILE_TABS: readonly MobileTab[] = [
+  "home",
+  "explore",
+  "search",
+  "downloads",
+  "settings",
+] as const;
 
 /** Regular-width threshold matching iPad sidebar ergonomics (768pt). */
 export const REGULAR_WIDTH_MIN_PX = 768;

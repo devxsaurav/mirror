@@ -4,11 +4,11 @@ import {
   type Ott,
   type WatchProgress,
 } from "@mirror/client";
-import type { MobileTab } from "./layout";
+import { PRIMARY_MOBILE_TABS, type MobileTab } from "./layout";
 
 export const WIDGET_ACTION_EVENT = "widget-action";
 
-const VALID_TABS = new Set<MobileTab>(["home", "search", "downloads", "settings"]);
+const VALID_TABS = new Set<MobileTab>(PRIMARY_MOBILE_TABS);
 const VALID_OTTS = new Set<Ott>(["nf", "pv", "hs", "anime"]);
 
 export type WidgetAction =

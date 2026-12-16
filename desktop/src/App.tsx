@@ -22,12 +22,13 @@ import {
   useUpdaterStore,
   type AnimeAudioEdition,
 } from "@mirror/client";
-import { SplashScreen } from "@mirror/ui";
+import { SplashScreen, type ExploreViewState } from "@mirror/ui";
 import pkg from "../package.json";
 import { api, buildCastPlayRequest } from "./api";
 import { CastMiniBar, isCastStatusActive, isCastStatusError } from "./components/CastMiniBar";
 import { DiscoverView } from "./components/DiscoverView";
 import { DownloadsView } from "./components/DownloadsView";
+import { ExploreView } from "./components/ExploreView";
 import { OtpModal } from "./components/OtpModal";
 import { SearchPalette, SearchView } from "./components/SearchView";
 import { SettingsView } from "./components/SettingsView";
@@ -158,6 +159,8 @@ export function App() {
   const [restartPromptDismissed, setRestartPromptDismissed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [discoveryPreviewOpen, setDiscoveryPreviewOpen] = useState(false);
+  const [exploreRefreshNonce, setExploreRefreshNonce] = useState(0);
+  const exploreStateRef = useRef<ExploreViewState | null>(null);
   const [activePlayback, setActivePlayback] = useState<{
     target: ActivePlaybackTarget;
     session: PlaybackSession | null;
@@ -785,6 +788,8 @@ export function App() {
     try {
       await useSettingsStore.getState().clearCaches();
       useCatalogStore.getState().clearHomes();
+      exploreStateRef.current = null;
+      setExploreRefreshNonce((n) => n + 1);
       showToast("Artwork & catalog caches cleared");
     } catch (e) {
       showToast(`Cache clear failed: ${e}`);
@@ -1148,7 +1153,6 @@ export function App() {
                 onRetryOnline={handleRetryOnline}
                 onOpenDownloads={handleOpenDownloads}
                 onOpenSearch={handleOpenSearch}
-                onDiscoveryPreviewChange={setDiscoveryPreviewOpen}
                 onPlayOffline={(target) => startPlayback(target, false)}
                 onOpenTitle={openDetail}
                 onPlayNow={handlePlayNow}
@@ -1162,6 +1166,34 @@ export function App() {
                     .removeContinueWatching(o, tid)
                     .catch(() => {});
                 }}
+              />
+            </div>
+          )}
+
+          {nav === "explore" && (
+            <div
+              className={
+                detailTarget
+                  ? "invisible pointer-events-none absolute inset-0"
+                  : "h-full w-full animate-view"
+              }
+              aria-hidden={Boolean(detailTarget) || undefined}
+              inert={Boolean(detailTarget) || undefined}
+            >
+              <ExploreView
+                proxyBaseUrl={proxyBaseUrl}
+                isOffline={isOffline}
+                checkingOnline={checkingOnline}
+                isMac={isMac}
+                isWindowFullscreen={isWindowFullscreen}
+                visible={!detailTarget}
+                stateRef={exploreStateRef}
+                refreshNonce={exploreRefreshNonce}
+                onRetryOnline={handleRetryOnline}
+                onOpenDownloads={handleOpenDownloads}
+                onOpenSearch={handleOpenSearch}
+                onOpenTitle={openDetail}
+                onPreviewOpenChange={setDiscoveryPreviewOpen}
               />
             </div>
           )}

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
-import { Download, Home, KeyRound, Search, Settings } from "lucide-react";
+import { Compass, Download, Home, KeyRound, Search, Settings } from "lucide-react";
 import { MirrorLogo } from "@mirror/ui";
-import type { MobileTab } from "../layout";
+import { PRIMARY_MOBILE_TABS, type MobileTab } from "../layout";
 
 interface AppShellProps {
   activeTab: MobileTab;
@@ -14,12 +14,21 @@ interface AppShellProps {
   splitDetail?: ReactNode;
 }
 
-const NAV_ITEMS: { id: MobileTab; label: string; icon: typeof Home }[] = [
-  { id: "home", label: "Home", icon: Home },
-  { id: "search", label: "Search", icon: Search },
-  { id: "downloads", label: "Downloads", icon: Download },
-  { id: "settings", label: "Settings", icon: Settings },
-];
+const NAV_META: Record<MobileTab, { label: string; icon: typeof Home }> = {
+  home: { label: "Home", icon: Home },
+  explore: { label: "Explore", icon: Compass },
+  search: { label: "Search", icon: Search },
+  downloads: { label: "Downloads", icon: Download },
+  settings: { label: "Settings", icon: Settings },
+};
+
+const NAV_ITEMS: { id: MobileTab; label: string; icon: typeof Home }[] = PRIMARY_MOBILE_TABS.map(
+  (id) => ({
+    id,
+    label: NAV_META[id].label,
+    icon: NAV_META[id].icon,
+  }),
+);
 
 export function AppShell({
   activeTab,
@@ -103,7 +112,7 @@ export function AppShell({
 
       <nav
         aria-label="Primary"
-        className="ios-tab-bar shrink-0 border-t border-white/[0.08] grid grid-cols-4 px-2 pt-1.5"
+        className="ios-tab-bar shrink-0 border-t border-white/[0.08] grid grid-cols-5 px-1.5 pt-1.5"
       >
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = activeTab === id;
@@ -113,7 +122,7 @@ export function AppShell({
               type="button"
               onClick={() => onSelectTab(id)}
               aria-current={active ? "page" : undefined}
-              className={`btn-press min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-lg cursor-pointer relative ${
+              className={`btn-press min-h-[48px] min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 rounded-lg cursor-pointer relative ${
                 active ? "text-[#f4f4f6]" : "text-[#838391]"
               }`}
             >
@@ -125,7 +134,9 @@ export function AppShell({
                   </span>
                 )}
               </span>
-              <span className="text-[10.5px] font-medium leading-tight">{label}</span>
+              <span className="text-[10px] font-medium leading-tight truncate max-w-full">
+                {label}
+              </span>
             </button>
           );
         })}

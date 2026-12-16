@@ -85,7 +85,7 @@ mirror/
 
 ## Movie discovery
 
-On Home, choose **Trending** to browse Cinemeta’s worldwide popular movies or **Highly rated** to see popular and featured titles rated at least 7.0 on IMDb. Filter either selection by genre. Open a poster to read the synopsis and check for matches in Mirror.
+Open **Explore** to browse **Trending** and **Highly rated** movies in separate rows. Scroll down for more rows by genre, or select a genre at the top to narrow both rankings. Choose **All** to return to the full selection. Open a poster to read the synopsis and check for matches in Mirror.
 
 Movie details show an IMDb score when the provider supplies one or the title and year identify a unique movie. No API key is required. See [how discovery and rating matches work](docs/movie-discovery.md).
 

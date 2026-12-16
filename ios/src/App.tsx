@@ -36,7 +36,7 @@ import {
   type Slide,
   type TokenStatus,
 } from "@mirror/client";
-import { MirrorLogo, SplashScreen } from "@mirror/ui";
+import { MirrorLogo, SplashScreen, type ExploreViewState } from "@mirror/ui";
 import { api, syncWidgets, takePendingWidgetAction } from "./api";
 import {
   getValidDiscordInviteUrl,
@@ -46,6 +46,7 @@ import {
 import { AppShell } from "./components/AppShell";
 import { DiscordInviteModal } from "./components/DiscordInviteModal";
 import { DownloadsView } from "./components/DownloadsView";
+import { ExploreView } from "./components/ExploreView";
 import { HomeView } from "./components/HomeView";
 import { OtpModal } from "./components/OtpModal";
 import { SearchView } from "./components/SearchView";
@@ -147,6 +148,8 @@ export function App() {
   const [animeRecovery, setAnimeRecovery] = useState<AnimePlaybackRecovery | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [discordInviteOpen, setDiscordInviteOpen] = useState(false);
+  const [exploreRefreshNonce, setExploreRefreshNonce] = useState(0);
+  const exploreStateRef = useRef<ExploreViewState | null>(null);
 
   const discordInviteUrl = useMemo(() => getValidDiscordInviteUrl(), []);
   const discordPromptEvaluatedRef = useRef(false);
@@ -987,6 +990,8 @@ export function App() {
     />
   ) : null;
 
+  const overlayDetail = !isSplitDetail ? detailNode : null;
+
   const tabView = (() => {
     switch (activeTab) {
       case "home":
@@ -1024,6 +1029,22 @@ export function App() {
                 .removeContinueWatching(o, id, api)
                 .catch((err) => showToast(`Could not remove title: ${String(err)}`))
             }
+          />
+        );
+      case "explore":
+        return (
+          <ExploreView
+            proxyBaseUrl={boot.proxyBaseUrl}
+            isRegular={isRegular}
+            visible={!overlayDetail}
+            stateRef={exploreStateRef}
+            refreshNonce={exploreRefreshNonce}
+            onOpenTitle={openDetail}
+            onPrefetchTitle={(o, id) => void api.prefetchTitle(o, id)}
+            onOpenSearch={() => {
+              setActiveTab("search");
+              if (!isSplitDetail) closeDetail();
+            }}
           />
         );
       case "search":
@@ -1068,6 +1089,8 @@ export function App() {
             onClearCaches={async () => {
               try {
                 await useSettingsStore.getState().clearCaches(api);
+                exploreStateRef.current = null;
+                setExploreRefreshNonce((n) => n + 1);
                 showToast("Caches cleared");
               } catch (err) {
                 showToast(`Could not clear caches: ${String(err)}`);
@@ -1081,8 +1104,6 @@ export function App() {
         );
     }
   })();
-
-  const overlayDetail = !isSplitDetail ? detailNode : null;
 
   return (
     <>

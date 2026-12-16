@@ -1,6 +1,10 @@
 # Movie discovery
 
-Mirror separates two questions a viewer might ask. Trending shows what is popular worldwide. Highly rated helps someone who already knows the genre they want and wants a short list sorted by IMDb score.
+Home keeps Continue Watching and the selected catalog together. Explore gives worldwide movie discovery its own destination. Trending and Highly rated each have a row so viewers can compare popularity and audience scores without switching modes.
+
+## Browsing Explore
+
+Scroll vertically to browse different genres and horizontally to see more films in a row. To compare popular comedies with the best-rated comedies, select Comedy at the top. Both rankings now show comedies. Clear the filter to bring back the genre rows.
 
 ## Reading the results
 
@@ -16,6 +20,9 @@ Cinemeta is a third-party metadata service. Movie queries do not require an acco
 
 | Check | Expected behavior |
 | --- | --- |
+| Launch into Home | No worldwide movie rows or discovery feed requests until Explore opens. |
+| Open a movie and return | Keep the selected genre and return to the same row and poster. On TV, restore remote focus. |
+| One row fails to load | Keep other rows usable and offer a retry for the affected row. |
 | The Matrix (1999) | Search may return only a name, releaseInfo and IMDb ID. Fetch metadata for tt0133093 to obtain the score. |
 | Dune (1984) and Dune (2021) | Each release must resolve to its own IMDb ID. Omit uncertain results. |
 | Provider supplies an explicit IMDb score | Show it once, alongside title metadata, without waiting for enrichment. |

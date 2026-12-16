@@ -59,6 +59,13 @@ describe("iOS widget deep-link actions", () => {
     });
 
     expect(
+      parseWidgetActionEnvelope({ id: 5, action: { kind: "openTab", tab: "EXPLORE" } }),
+    ).toEqual({
+      id: 5,
+      action: { kind: "openTab", tab: "explore" },
+    });
+
+    expect(
       parseWidgetActionEnvelope({
         id: 2,
         action: { kind: "openDetail", ott: "NF", titleId: " 80100172 " },
@@ -119,6 +126,10 @@ describe("iOS widget deep-link actions", () => {
     await executeWidgetAction({ kind: "openTab", tab: "downloads" }, regular.handlers);
     expect(regular.handlers.setActiveTab).toHaveBeenCalledWith("downloads");
     expect(regular.handlers.closeDetail).not.toHaveBeenCalled();
+
+    await executeWidgetAction({ kind: "openTab", tab: "explore" }, compact.handlers);
+    expect(compact.handlers.setActiveTab).toHaveBeenCalledWith("explore");
+    expect(compact.handlers.closeDetail).toHaveBeenCalledTimes(2);
   });
 
   it("handles openDetail by returning to home tab when needed and opening detail", async () => {

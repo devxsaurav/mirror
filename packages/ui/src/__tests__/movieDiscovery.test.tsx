@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { DiscoveryMode, DiscoveryMovie, Ott, SearchItem } from "@mirror/client";
 import {
   filterDiscoveryMovies,
   MovieDiscoverySection,
   rankCatalogMatches,
 } from "../MovieDiscoverySection.tsx";
+import { diversifyShelfMovies } from "../discoveryShared.tsx";
+import { MovieExploreView, type ExploreViewState } from "../MovieExploreView.tsx";
 import {
   formatImdbRating,
   parseImdbRating,
@@ -489,5 +491,446 @@ describe("MovieDiscoverySection", () => {
       "pv:1:false",
       "hs:3:false",
     ]);
+  });
+});
+
+const COMEDY_HIT: DiscoveryMovie = {
+  imdbId: "tt0093779",
+  title: "The Princess Bride",
+  year: "1987",
+  poster: "https://images.metahub.space/poster/medium/tt0093779/img",
+  genres: ["Adventure", "Comedy"],
+  imdbRating: 8.0,
+  overview: "A fairy tale adventure about true love and high adventure.",
+};
+
+const FRESH_ACTION: DiscoveryMovie = {
+  imdbId: "tt1392190",
+  title: "Mad Max: Fury Road",
+  year: "2015",
+  poster: "https://images.metahub.space/poster/medium/tt1392190/img",
+  genres: ["Action", "Adventure", "Sci-Fi"],
+  imdbRating: 8.1,
+  overview: "In a post-apocalyptic wasteland, Furiosa rebels against a tyrannical ruler.",
+};
+
+const FRESH_DRAMA: DiscoveryMovie = {
+  imdbId: "tt0111161",
+  title: "The Shawshank Redemption",
+  year: "1994",
+  poster: "https://images.metahub.space/poster/medium/tt0111161/img",
+  genres: ["Drama"],
+  imdbRating: 9.3,
+  overview: "Two imprisoned men bond over a number of years.",
+};
+
+const EXPLORE_GENRES = ["Action", "Comedy", "Drama", "Sci-Fi", "Thriller"] as const;
+
+describe("MovieExploreView", () => {
+  it("avoids repetitive posters across stacked shelves while never emptying sparse shelves", () => {
+    const seen = new Set<string>([DUNE_2021.imdbId, MATRIX.imdbId]);
+
+    // Promotes unseen movies first and backfills only up to minItems
+    const mixed = diversifyShelfMovies([DUNE_2021, FRESH_ACTION, MATRIX, UNRATED_ACTION], seen, 3);
+    expect(mixed.map((m) => m.imdbId)).toEqual([
+      FRESH_ACTION.imdbId,
+      UNRATED_ACTION.imdbId,
+      DUNE_2021.imdbId,
+    ]);
+
+    // Drops repeats entirely once minItems fresh movies exist
+    const plentyFresh = diversifyShelfMovies(
+      [DUNE_2021, FRESH_ACTION, COMEDY_HIT, FRESH_DRAMA],
+      seen,
+      3,
+    );
+    expect(plentyFresh.map((m) => m.imdbId)).toEqual([
+      FRESH_ACTION.imdbId,
+      COMEDY_HIT.imdbId,
+      FRESH_DRAMA.imdbId,
+    ]);
+
+    // Never empties a shelf when every returned movie was already shown above
+    const allSeen = diversifyShelfMovies([DUNE_2021, MATRIX], seen, 8);
+    expect(allSeen.map((m) => m.imdbId)).toEqual([DUNE_2021.imdbId, MATRIX.imdbId]);
+  });
+
+  it("loads Trending and Highly rated simultaneously and lazily loads genre shelves with bounded concurrency", async () => {
+    const originalIO = globalThis.IntersectionObserver;
+    const observed = new Map<string, Element>();
+    let ioCallback: IntersectionObserverCallback | null = null;
+
+    class MockIntersectionObserver implements IntersectionObserver {
+      readonly root = null;
+      readonly rootMargin = "200px 0px";
+      readonly thresholds = [0.01];
+      constructor(cb: IntersectionObserverCallback) {
+        ioCallback = cb;
+      }
+      observe(target: Element) {
+        const genre = target.getAttribute("data-genre");
+        if (genre) observed.set(genre, target);
+      }
+      unobserve(target: Element) {
+        const genre = target.getAttribute("data-genre");
+        if (genre) observed.delete(genre);
+      }
+      disconnect() {
+        observed.clear();
+      }
+      takeRecords() {
+        return [];
+      }
+    }
+
+    globalThis.IntersectionObserver = MockIntersectionObserver;
+
+    try {
+      const actionReq = deferred<DiscoveryMovie[]>();
+      const comedyReq = deferred<DiscoveryMovie[]>();
+      const dramaReq = deferred<DiscoveryMovie[]>();
+
+      const loadMovies = vi.fn((mode: DiscoveryMode, genre: string | null) => {
+        if (genre === null && mode === "trending") {
+          return Promise.resolve([DUNE_2021, LOW_RATED_SCIFI, UNRATED_ACTION]);
+        }
+        if (genre === null && mode === "topRated") {
+          return Promise.resolve([DUNE_2021, LOW_RATED_SCIFI, MATRIX]);
+        }
+        if (genre === "Action") return actionReq.promise;
+        if (genre === "Comedy") return comedyReq.promise;
+        if (genre === "Drama") return dramaReq.promise;
+        return Promise.resolve([]);
+      });
+
+      const { container } = render(
+        <MovieExploreView
+          proxyBaseUrl="http://127.0.0.1:9000"
+          loadMovies={loadMovies}
+          searchCatalog={vi.fn(async () => [])}
+          onOpenTitle={vi.fn()}
+          genres={EXPLORE_GENRES}
+          maxConcurrentGenreLoads={2}
+        />,
+      );
+
+      // Default All selected; both ranking shelves visible simultaneously
+      expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByRole("heading", { name: "Trending" })).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "Highly rated" })).toBeTruthy();
+      expect(screen.getByText("Popular movies worldwide")).toBeTruthy();
+      expect(screen.getByText("Popular and featured movies rated 7.0+ on IMDb")).toBeTruthy();
+
+      // Only the 2 headline rankings fetch on mount — zero genre fanout
+      expect(loadMovies).toHaveBeenCalledTimes(2);
+      expect(loadMovies).toHaveBeenCalledWith("trending", null);
+      expect(loadMovies).toHaveBeenCalledWith("topRated", null);
+
+      const trendingShelf = container.querySelector('[data-shelf-id="trending"]') as HTMLElement;
+      const topRatedShelf = container.querySelector('[data-shelf-id="topRated"]') as HTMLElement;
+
+      await within(trendingShelf).findByText("Orbit Zero");
+      await within(topRatedShelf).findByText("The Matrix");
+      // Highly rated enforces IMDb >= 7.0
+      expect(within(topRatedShelf).queryByText("Orbit Zero")).toBeNull();
+
+      // Trigger intersection for 3 genre shelves simultaneously -> concurrency cap = 2
+      const triggerIntersect = (genresToShow: string[]) => {
+        const entries = genresToShow
+          .map((g) => observed.get(g))
+          .filter((el): el is Element => Boolean(el))
+          .map(
+            (target) =>
+              ({
+                isIntersecting: true,
+                target,
+              }) as IntersectionObserverEntry,
+          );
+        act(() => {
+          ioCallback?.(entries, {} as IntersectionObserver);
+        });
+      };
+
+      triggerIntersect(["Action", "Comedy", "Drama"]);
+
+      expect(loadMovies).toHaveBeenCalledWith("trending", "Action");
+      expect(loadMovies).toHaveBeenCalledWith("trending", "Comedy");
+      expect(loadMovies).not.toHaveBeenCalledWith("trending", "Drama");
+
+      // Resolving Action frees a slot and starts Drama automatically
+      actionReq.resolve([MATRIX, FRESH_ACTION]);
+      await waitFor(() => {
+        expect(loadMovies).toHaveBeenCalledWith("trending", "Drama");
+      });
+
+      comedyReq.resolve([COMEDY_HIT]);
+      dramaReq.resolve([FRESH_DRAMA]);
+
+      const actionShelf = container.querySelector('[data-shelf-id="genre:Action"]') as HTMLElement;
+      await within(actionShelf).findByText("Mad Max: Fury Road");
+      // Fresh Action poster is promoted ahead of Matrix (already shown in Highly rated)
+      const actionCards = within(actionShelf)
+        .getAllByRole("button")
+        .filter((b) => b.hasAttribute("data-card-key"));
+      expect(actionCards[0]?.textContent).toContain("Mad Max: Fury Road");
+    } finally {
+      globalThis.IntersectionObserver = originalIO;
+    }
+  });
+
+  it("caps eager genre loads when IntersectionObserver is unavailable and supports manual load + independent shelf Retry", async () => {
+    let trendingAttempts = 0;
+    let actionAttempts = 0;
+
+    const loadMovies = vi.fn((mode: DiscoveryMode, genre: string | null) => {
+      if (mode === "trending" && genre === null) {
+        trendingAttempts += 1;
+        if (trendingAttempts === 1) return Promise.reject(new Error("Trending feed down"));
+        return Promise.resolve([DUNE_2021]);
+      }
+      if (mode === "topRated" && genre === null) {
+        return Promise.resolve([MATRIX]);
+      }
+      if (genre === "Action") {
+        actionAttempts += 1;
+        if (actionAttempts === 1) return Promise.reject(new Error("Action timeout"));
+        return Promise.resolve([FRESH_ACTION]);
+      }
+      if (genre === "Comedy") {
+        return Promise.resolve([COMEDY_HIT]);
+      }
+      return Promise.resolve([]);
+    });
+
+    const { container } = render(
+      <MovieExploreView
+        proxyBaseUrl="http://127.0.0.1:9000"
+        loadMovies={loadMovies}
+        searchCatalog={vi.fn(async () => [])}
+        onOpenTitle={vi.fn()}
+        genres={EXPLORE_GENRES}
+        initialEagerGenres={1}
+      />,
+    );
+
+    // Only 2 rankings + 1 eager genre fetched; Comedy/Drama/Sci-Fi/Thriller remain idle
+    expect(loadMovies).toHaveBeenCalledTimes(3);
+    expect(loadMovies).not.toHaveBeenCalledWith("trending", "Comedy");
+
+    const trendingShelf = container.querySelector('[data-shelf-id="trending"]') as HTMLElement;
+    const topRatedShelf = container.querySelector('[data-shelf-id="topRated"]') as HTMLElement;
+    const actionShelf = container.querySelector('[data-shelf-id="genre:Action"]') as HTMLElement;
+    const comedyShelf = container.querySelector('[data-shelf-id="genre:Comedy"]') as HTMLElement;
+
+    // Highly rated stays usable even while Trending and Action fail
+    await within(topRatedShelf).findByText("The Matrix");
+    const trendingAlert = await within(trendingShelf).findByRole("alert");
+    expect(trendingAlert.textContent).toMatch(/Trending feed down/i);
+    const actionAlert = await within(actionShelf).findByRole("alert");
+    expect(actionAlert.textContent).toMatch(/Action timeout/i);
+
+    // Retry Trending independently
+    fireEvent.click(within(trendingAlert).getByRole("button", { name: /Retry/i }));
+    await within(trendingShelf).findByText("Dune");
+
+    // Retry Action independently
+    fireEvent.click(within(actionAlert).getByRole("button", { name: /Retry/i }));
+    await within(actionShelf).findByText("Mad Max: Fury Road");
+
+    // Manual lazy load for idle Comedy shelf
+    fireEvent.click(within(comedyShelf).getByRole("button", { name: /Load Comedy/i }));
+    await within(comedyShelf).findByText("The Princess Bride");
+  });
+
+  it("narrows both rankings on genre selection, ignores stale responses, and resets cleanly to All", async () => {
+    const actionTrending = deferred<DiscoveryMovie[]>();
+    const actionTopRated = deferred<DiscoveryMovie[]>();
+    const scifiTrending = deferred<DiscoveryMovie[]>();
+    const scifiTopRated = deferred<DiscoveryMovie[]>();
+
+    const loadMovies = vi.fn((mode: DiscoveryMode, genre: string | null) => {
+      if (genre === null && mode === "trending") return Promise.resolve([DUNE_2021, COMEDY_HIT]);
+      if (genre === null && mode === "topRated") return Promise.resolve([MATRIX, FRESH_DRAMA]);
+      if (genre === "Action" && mode === "trending") return actionTrending.promise;
+      if (genre === "Action" && mode === "topRated") return actionTopRated.promise;
+      if (genre === "Sci-Fi" && mode === "trending") return scifiTrending.promise;
+      if (genre === "Sci-Fi" && mode === "topRated") return scifiTopRated.promise;
+      return Promise.resolve([]);
+    });
+
+    const { container } = render(
+      <MovieExploreView
+        proxyBaseUrl="http://127.0.0.1:9000"
+        loadMovies={loadMovies}
+        searchCatalog={vi.fn(async () => [])}
+        onOpenTitle={vi.fn()}
+        genres={TEST_GENRES}
+        initialEagerGenres={0}
+      />,
+    );
+
+    const trendingShelf = container.querySelector('[data-shelf-id="trending"]') as HTMLElement;
+    const topRatedShelf = container.querySelector('[data-shelf-id="topRated"]') as HTMLElement;
+
+    await within(trendingShelf).findByText("The Princess Bride");
+    await within(topRatedShelf).findByText("The Shawshank Redemption");
+    expect(screen.getByText("Browse by genre")).toBeTruthy();
+
+    // Rapidly switch Action -> Sci-Fi while Action is still pending
+    fireEvent.click(screen.getByRole("button", { name: "Action" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sci-Fi" }));
+
+    expect(screen.getByRole("button", { name: "Sci-Fi" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByText("Browse by genre")).toBeNull();
+
+    scifiTrending.resolve([LOW_RATED_SCIFI, DUNE_2021]);
+    scifiTopRated.resolve([LOW_RATED_SCIFI, MATRIX, DUNE_2021]);
+
+    await within(trendingShelf).findByText("Orbit Zero");
+    await within(topRatedShelf).findByText("The Matrix");
+    expect(within(topRatedShelf).queryByText("Orbit Zero")).toBeNull();
+
+    // Late Action responses must NOT overwrite Sci-Fi shelves
+    actionTrending.resolve([UNRATED_ACTION]);
+    actionTopRated.resolve([FRESH_ACTION]);
+    await Promise.resolve();
+    expect(within(trendingShelf).queryByText("Mystery Heist")).toBeNull();
+    expect(within(topRatedShelf).queryByText("Mad Max: Fury Road")).toBeNull();
+
+    // Reset via pinned Reset button brings back cached All rankings + genre shelves without refetching
+    const callCountBeforeReset = loadMovies.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: /Clear Sci-Fi filter/i }));
+    expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
+    await within(trendingShelf).findByText("The Princess Bride");
+    await within(topRatedShelf).findByText("The Shawshank Redemption");
+    expect(screen.getByText("Browse by genre")).toBeTruthy();
+    expect(loadMovies).toHaveBeenCalledTimes(callCountBeforeReset);
+  });
+
+  it("preserves preview dialog keyboard/focus/exact-match warnings and restores genre + scroll state across detail views", async () => {
+    const onOpenTitle = vi.fn();
+    const onPreviewOpenChange = vi.fn();
+    const stateRef: { current: ExploreViewState | null } = { current: null };
+    const loadMovies = vi.fn(async (mode: DiscoveryMode, genre: string | null) => {
+      if (genre === "Sci-Fi") {
+        return mode === "topRated" ? [MATRIX, DUNE_2021] : [DUNE_2021, MATRIX];
+      }
+      return mode === "topRated" ? [MATRIX] : [DUNE_2021];
+    });
+    const searchCatalog = vi.fn(async (_ott: Ott | "all", query: string): Promise<SearchItem[]> => {
+      if (query === "The Matrix") {
+        return [{ ott: "pv", id: "mx-rev", title: "The Matrix Revolutions", poster: "" }];
+      }
+      return [{ ott: "nf", id: "dune-1", title: "Dune", poster: "" }];
+    });
+
+    const { container, rerender, unmount } = render(
+      <MovieExploreView
+        proxyBaseUrl="http://127.0.0.1:9000"
+        loadMovies={loadMovies}
+        searchCatalog={searchCatalog}
+        onOpenTitle={onOpenTitle}
+        onPreviewOpenChange={onPreviewOpenChange}
+        genres={TEST_GENRES}
+        initialEagerGenres={0}
+        stateRef={stateRef}
+        visible
+      />,
+    );
+
+    // Filter to Sci-Fi
+    fireEvent.click(screen.getByRole("button", { name: "Sci-Fi" }));
+    const topRatedShelf = container.querySelector('[data-shelf-id="topRated"]') as HTMLElement;
+    const matrixCard = await within(topRatedShelf).findByRole("button", {
+      name: /The Matrix, 1999/i,
+    });
+
+    // Simulate user scrolling vertically and horizontally
+    const verticalScroller = container.querySelector(".overflow-y-auto") as HTMLElement;
+    const topRatedScroller = topRatedShelf.querySelector(".overflow-x-auto") as HTMLElement;
+    verticalScroller.scrollTop = 240;
+    fireEvent.scroll(verticalScroller);
+    topRatedScroller.scrollLeft = 180;
+    fireEvent.scroll(topRatedScroller);
+
+    // Open preview -> check non-exact warning & Escape focus restore
+    fireEvent.click(matrixCard);
+    const dialog = await screen.findByRole("dialog", { name: "The Matrix" });
+    expect(onPreviewOpenChange).toHaveBeenCalledWith(true);
+    await within(dialog).findByText(/No exact title match/i);
+    expect(onOpenTitle).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(document.activeElement).toBe(matrixCard);
+    expect(onPreviewOpenChange).toHaveBeenLastCalledWith(false);
+
+    // Open Dune preview -> select Mirror match -> navigate to detail (visible=false) -> return (visible=true)
+    const duneCard = within(topRatedShelf).getByRole("button", { name: /Dune, 2021/i });
+    fireEvent.click(duneCard);
+    const duneDialog = await screen.findByRole("dialog", { name: "Dune" });
+    const matchBtn = await within(duneDialog).findByRole("button", { name: /Netflix/i });
+    fireEvent.click(matchBtn);
+    expect(onOpenTitle).toHaveBeenCalledWith("nf", "dune-1");
+
+    // Simulate detail hiding Explore and browser wiping scroll offsets
+    rerender(
+      <MovieExploreView
+        proxyBaseUrl="http://127.0.0.1:9000"
+        loadMovies={loadMovies}
+        searchCatalog={searchCatalog}
+        onOpenTitle={onOpenTitle}
+        onPreviewOpenChange={onPreviewOpenChange}
+        genres={TEST_GENRES}
+        initialEagerGenres={0}
+        stateRef={stateRef}
+        visible={false}
+      />,
+    );
+    verticalScroller.scrollTop = 0;
+    topRatedScroller.scrollLeft = 0;
+
+    // Return from detail -> restores scroll positions and focus to the opened card
+    rerender(
+      <MovieExploreView
+        proxyBaseUrl="http://127.0.0.1:9000"
+        loadMovies={loadMovies}
+        searchCatalog={searchCatalog}
+        onOpenTitle={onOpenTitle}
+        onPreviewOpenChange={onPreviewOpenChange}
+        genres={TEST_GENRES}
+        initialEagerGenres={0}
+        stateRef={stateRef}
+        visible
+      />,
+    );
+
+    expect(verticalScroller.scrollTop).toBe(240);
+    expect(topRatedScroller.scrollLeft).toBe(180);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(duneCard);
+    });
+
+    // Unmount and remount with same stateRef -> keeps Sci-Fi filter and cache without refetching
+    const callsBeforeRemount = loadMovies.mock.calls.length;
+    unmount();
+
+    render(
+      <MovieExploreView
+        proxyBaseUrl="http://127.0.0.1:9000"
+        loadMovies={loadMovies}
+        searchCatalog={searchCatalog}
+        onOpenTitle={onOpenTitle}
+        genres={TEST_GENRES}
+        initialEagerGenres={0}
+        stateRef={stateRef}
+        visible
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Sci-Fi" }).getAttribute("aria-pressed")).toBe("true");
+    expect(loadMovies).toHaveBeenCalledTimes(callsBeforeRemount);
   });
 });

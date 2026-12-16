@@ -4,6 +4,7 @@ import {
   Cast,
   Compass,
   Download,
+  Home,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
@@ -16,7 +17,7 @@ import { formatTime } from "../api";
 import type { SavedTvDevice } from "../types";
 import { MirrorLogo } from "./MirrorLogo";
 
-export type NavTab = "discover" | "watchlist" | "downloads" | "search" | "settings";
+export type NavTab = "discover" | "explore" | "watchlist" | "downloads" | "search" | "settings";
 
 export interface MpvLiveStatus {
   running: boolean;
@@ -83,7 +84,8 @@ export const Sidebar = memo(function Sidebar({
     icon: typeof Compass;
     badge?: number;
   }[] = [
-    { id: "discover", label: "Discover", icon: Compass },
+    { id: "discover", label: "Home", icon: Home },
+    { id: "explore", label: "Explore", icon: Compass },
     { id: "search", label: "Search", icon: Search },
     { id: "watchlist", label: "Watchlist", icon: Bookmark, badge: watchlistCount || undefined },
     {

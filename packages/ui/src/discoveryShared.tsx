@@ -1,0 +1,958 @@
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
+import { createPortal } from "react-dom";
+import {
+  AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  RefreshCw,
+  Search,
+  Star,
+  X,
+} from "lucide-react";
+import type { DiscoveryMode, DiscoveryMovie, Ott, SearchItem } from "@mirror/client";
+import { GenrePills } from "./DetailFacts.tsx";
+import { formatImdbRating, formatImdbScoreShort, parseImdbRating } from "./imdbRating.ts";
+import { MediaImage } from "./MediaImage.tsx";
+import { OttBadge } from "./OttBadge.tsx";
+
+export interface RankedCatalogMatch {
+  item: SearchItem;
+  exactTitle: boolean;
+}
+
+export type DiscoveryShelfStatus = "idle" | "loading" | "ready" | "error";
+
+const TRAILING_YEAR_RE = /\s*\((\d{4})\)\s*$/;
+
+export function normalizeMovieTitle(title: string): string {
+  return title
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+export function getDiscoveryMovieKey(movie: DiscoveryMovie): string {
+  const imdb = movie.imdbId.trim();
+  if (imdb) return imdb;
+  return `${movie.title.trim().toLowerCase()}:${movie.year.trim()}`;
+}
+
+export function getDiscoveryCacheKey(mode: DiscoveryMode, genre: string | null): string {
+  return `${mode}:${genre ?? "__all__"}`;
+}
+
+export function normalizeDiscoveryGenres(genres: readonly string[]): string[] {
+  const seen = new Set<string>(["all"]);
+  const normalized: string[] = [];
+  for (const raw of genres) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    normalized.push(clean);
+  }
+  return normalized;
+}
+
+export function formatDiscoveryError(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  const str = typeof err === "string" ? err.trim() : String(err ?? "").trim();
+  if (!str || str === "[object Object]") return fallback;
+  return str;
+}
+
+function isExactTitleMatch(candidateTitle: string, movie: DiscoveryMovie): boolean {
+  const movieNorm = normalizeMovieTitle(movie.title);
+  if (!movieNorm) return false;
+
+  const candidateNorm = normalizeMovieTitle(candidateTitle);
+  if (candidateNorm === movieNorm) return true;
+
+  const yearMatch = TRAILING_YEAR_RE.exec(candidateTitle);
+  const movieYear = movie.year.trim().slice(0, 4);
+  if (yearMatch && movieYear && yearMatch[1] === movieYear) {
+    const stripped = normalizeMovieTitle(candidateTitle.replace(TRAILING_YEAR_RE, ""));
+    if (stripped === movieNorm) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Verifies returned discovery movies against the active mode and genre:
+ * - Deduplicates by IMDb ID while preserving order.
+ * - Filters out unrelated genre entries when a genre is selected.
+ * - Enforces IMDb >= 7.0 and descending IMDb score order in `topRated` mode.
+ * - Preserves Cinemeta popular catalog order in `trending` mode.
+ */
+export function filterDiscoveryMovies(
+  movies: readonly DiscoveryMovie[],
+  mode: DiscoveryMode,
+  genre: string | null,
+): DiscoveryMovie[] {
+  const normalizedGenre = genre ? genre.trim().toLowerCase() : null;
+  const seen = new Set<string>();
+  const out: DiscoveryMovie[] = [];
+
+  for (const movie of movies) {
+    const key = getDiscoveryMovieKey(movie);
+    if (!movie.title.trim() || seen.has(key)) continue;
+
+    if (normalizedGenre) {
+      const hasGenre =
+        Array.isArray(movie.genres) &&
+        movie.genres.some((g) => g.trim().toLowerCase() === normalizedGenre);
+      if (!hasGenre) continue;
+    }
+
+    const score = parseImdbRating(movie.imdbRating);
+    if (mode === "topRated" && (score === null || score < 7)) {
+      continue;
+    }
+
+    seen.add(key);
+    out.push(movie);
+  }
+
+  if (mode === "topRated") {
+    return out.sort(
+      (a, b) => (parseImdbRating(b.imdbRating) ?? 0) - (parseImdbRating(a.imdbRating) ?? 0),
+    );
+  }
+  return out;
+}
+
+/**
+ * Reorders a genre shelf so posters not already prominent in higher shelves appear first,
+ * dropping excess repeats once enough fresh titles exist while never emptying sparse shelves.
+ */
+export function diversifyShelfMovies(
+  movies: readonly DiscoveryMovie[],
+  seenIds: ReadonlySet<string>,
+  minItems = 8,
+): DiscoveryMovie[] {
+  if (movies.length === 0 || seenIds.size === 0) return [...movies];
+
+  const fresh: DiscoveryMovie[] = [];
+  const repeated: DiscoveryMovie[] = [];
+
+  for (const movie of movies) {
+    if (seenIds.has(getDiscoveryMovieKey(movie))) {
+      repeated.push(movie);
+    } else {
+      fresh.push(movie);
+    }
+  }
+
+  if (fresh.length === 0) return [...movies];
+  if (fresh.length >= minItems) return fresh;
+  return [...fresh, ...repeated.slice(0, minItems - fresh.length)];
+}
+
+/**
+ * Ranks actual Mirror catalog search results for a previewed movie without dropping
+ * results or making automatic guesses. Exact title matches are surfaced first.
+ */
+export function rankCatalogMatches(
+  movie: DiscoveryMovie,
+  results: readonly SearchItem[],
+): { matches: RankedCatalogMatch[]; hasExactTitleMatch: boolean } {
+  const seen = new Set<string>();
+  const deduped: RankedCatalogMatch[] = [];
+
+  for (const item of results) {
+    if (!item.id || !item.title.trim()) continue;
+    const key = `${item.ott}:${item.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push({
+      item,
+      exactTitle: isExactTitleMatch(item.title, movie),
+    });
+  }
+
+  deduped.sort((a, b) => {
+    if (a.exactTitle !== b.exactTitle) return a.exactTitle ? -1 : 1;
+    const aAnime = a.item.ott === "anime" ? 1 : 0;
+    const bAnime = b.item.ott === "anime" ? 1 : 0;
+    return aAnime - bAnime;
+  });
+
+  return {
+    matches: deduped,
+    hasExactTitleMatch: deduped.some((m) => m.exactTitle),
+  };
+}
+
+export interface DiscoveryMovieCardProps {
+  movie: DiscoveryMovie;
+  proxyBaseUrl: string;
+  cardKey: string;
+  isIos?: boolean;
+  onSelect: (movie: DiscoveryMovie, triggerEl: HTMLElement, cardKey: string) => void;
+  registerCardRef?: (cardKey: string, el: HTMLButtonElement | null) => void;
+}
+
+export const DiscoveryMovieCard = memo(function DiscoveryMovieCard({
+  movie,
+  proxyBaseUrl,
+  cardKey,
+  isIos = false,
+  onSelect,
+  registerCardRef,
+}: DiscoveryMovieCardProps) {
+  const shortScore = formatImdbScoreShort(movie.imdbRating);
+  const yearText = movie.year.trim().slice(0, 4);
+  const cardAriaLabel = [
+    movie.title,
+    yearText || null,
+    shortScore ? `IMDb ${shortScore} out of 10` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+  return (
+    <button
+      ref={registerCardRef ? (el) => registerCardRef(cardKey, el) : undefined}
+      type="button"
+      data-card-key={cardKey}
+      aria-label={cardAriaLabel}
+      onClick={(e) => onSelect(movie, e.currentTarget, cardKey)}
+      className={`card-tile btn-press group relative shrink-0 text-left rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer ${
+        isIos ? "w-[126px] sm:w-[144px]" : "w-[132px] sm:w-[148px]"
+      }`}
+    >
+      <div className="relative aspect-[2/3] overflow-hidden bg-[#0c0c10]">
+        <MediaImage
+          proxyBaseUrl={proxyBaseUrl}
+          src={movie.poster}
+          alt={movie.title}
+          className="object-top"
+        />
+        {shortScore && (
+          <span
+            aria-hidden="true"
+            className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-[#08080a]/85 border border-white/[0.12] font-mono-num tabular-nums text-[10.5px] font-medium text-[#f3ca74] inline-flex items-center gap-0.5"
+          >
+            <Star className="h-2.5 w-2.5 fill-current" />
+            <span>{shortScore}</span>
+          </span>
+        )}
+      </div>
+
+      <div className="px-2.5 py-2 space-y-0.5 min-w-0">
+        <p className="text-[12.5px] font-medium text-[#f4f4f6] leading-snug truncate">
+          {movie.title}
+        </p>
+        {yearText && (
+          <p className="font-mono-num tabular-nums text-[11px] text-[#858593] truncate">
+            {yearText}
+          </p>
+        )}
+      </div>
+    </button>
+  );
+});
+
+export interface DiscoveryPreviewDialogProps {
+  movie: DiscoveryMovie | null;
+  proxyBaseUrl: string;
+  searchCatalog: (ott: Ott | "all", query: string) => Promise<SearchItem[]>;
+  onOpenTitle: (ott: Ott, id: string) => void;
+  onPrefetchTitle?: (ott: Ott, id: string) => void;
+  onClose: (restoreFocus: boolean) => void;
+  onPreviewOpenChange?: (open: boolean) => void;
+  triggerElRef: MutableRefObject<HTMLElement | null>;
+  isIos?: boolean;
+}
+
+export const DiscoveryPreviewDialog = memo(function DiscoveryPreviewDialog({
+  movie,
+  proxyBaseUrl,
+  searchCatalog,
+  onOpenTitle,
+  onPrefetchTitle,
+  onClose,
+  onPreviewOpenChange,
+  triggerElRef,
+  isIos = false,
+}: DiscoveryPreviewDialogProps) {
+  const [catalogResults, setCatalogResults] = useState<SearchItem[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogSearched, setCatalogSearched] = useState(false);
+  const [catalogRetryNonce, setCatalogRetryNonce] = useState(0);
+
+  const searchSeqRef = useRef(0);
+  const restoreFocusOnCloseRef = useRef(true);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const searchCatalogRef = useRef(searchCatalog);
+  searchCatalogRef.current = searchCatalog;
+  const onPreviewOpenChangeRef = useRef(onPreviewOpenChange);
+  onPreviewOpenChangeRef.current = onPreviewOpenChange;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const dialogTitleId = useId();
+
+  const requestClose = useCallback((restoreFocus: boolean) => {
+    restoreFocusOnCloseRef.current = restoreFocus;
+    searchSeqRef.current += 1;
+    onCloseRef.current(restoreFocus);
+  }, []);
+
+  // Notify host shell when preview opens/closes (e.g. to suppress global shortcuts on desktop)
+  useEffect(() => {
+    const open = movie !== null;
+    onPreviewOpenChangeRef.current?.(open);
+    return () => {
+      if (open) {
+        onPreviewOpenChangeRef.current?.(false);
+      }
+    };
+  }, [movie]);
+
+  // Move focus into preview dialog on open, and restore focus to triggering card on close
+  useEffect(() => {
+    if (!movie) return;
+    restoreFocusOnCloseRef.current = true;
+    const frame = requestAnimationFrame(() => {
+      if (closeBtnRef.current) {
+        closeBtnRef.current.focus();
+      } else {
+        dialogRef.current?.focus();
+      }
+    });
+
+    return () => {
+      cancelAnimationFrame(frame);
+      if (restoreFocusOnCloseRef.current) {
+        const trigger = triggerElRef.current;
+        if (trigger && trigger.isConnected) {
+          trigger.focus({ preventScroll: true });
+        }
+      }
+    };
+  }, [movie, triggerElRef]);
+
+  // Capture-phase Escape + Tab focus trap while preview dialog is open
+  useEffect(() => {
+    if (!movie) return;
+
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        requestClose(true);
+        return;
+      }
+
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.getAttribute("aria-hidden") !== "true");
+
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogRef.current.focus();
+          return;
+        }
+
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+
+        if (e.shiftKey) {
+          if (!active || !dialogRef.current.contains(active) || active === first) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || !dialogRef.current.contains(active) || active === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleWindowKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleWindowKeyDown, true);
+    };
+  }, [movie, requestClose]);
+
+  // Search Mirror catalog for the previewed movie's title with stale-response protection
+  useEffect(() => {
+    if (!movie) {
+      setCatalogResults([]);
+      setCatalogLoading(false);
+      setCatalogError(null);
+      setCatalogSearched(false);
+      return;
+    }
+
+    const query = movie.title.trim();
+    const seq = ++searchSeqRef.current;
+
+    if (!query) {
+      setCatalogResults([]);
+      setCatalogLoading(false);
+      setCatalogError(null);
+      setCatalogSearched(true);
+      return;
+    }
+
+    setCatalogResults([]);
+    setCatalogError(null);
+    setCatalogLoading(true);
+    setCatalogSearched(false);
+
+    searchCatalogRef
+      .current("all", query)
+      .then((items) => {
+        if (searchSeqRef.current !== seq) return;
+        setCatalogResults(Array.isArray(items) ? items : []);
+        setCatalogError(null);
+        setCatalogSearched(true);
+        setCatalogLoading(false);
+      })
+      .catch((err) => {
+        if (searchSeqRef.current !== seq) return;
+        setCatalogResults([]);
+        setCatalogError(formatDiscoveryError(err, "Couldn’t search Mirror catalog."));
+        setCatalogSearched(true);
+        setCatalogLoading(false);
+      });
+
+    return () => {
+      searchSeqRef.current += 1;
+    };
+  }, [movie, catalogRetryNonce]);
+
+  const rankedMatches = useMemo(() => {
+    if (!movie) return { matches: [] as RankedCatalogMatch[], hasExactTitleMatch: false };
+    return rankCatalogMatches(movie, catalogResults);
+  }, [movie, catalogResults]);
+
+  if (!movie || typeof document === "undefined") return null;
+
+  const previewScoreText = formatImdbRating(movie.imdbRating);
+  const previewYear = movie.year.trim().slice(0, 4);
+  const allMatchesExact =
+    rankedMatches.matches.length > 0 && rankedMatches.matches.every((m) => m.exactTitle);
+
+  const handleSelectCatalogResult = (item: SearchItem) => {
+    requestClose(false);
+    onOpenTitle(item.ott, item.id);
+  };
+
+  return createPortal(
+    <div
+      className="animate-backdrop fixed inset-0 z-50 bg-black/72 flex items-end sm:items-center justify-center sm:p-4"
+      onClick={() => requestClose(true)}
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchMove={(e) => e.stopPropagation()}
+    >
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={dialogTitleId}
+        className="animate-modal surface-popover w-full sm:max-w-[560px] max-h-[88vh] flex flex-col rounded-t-2xl sm:rounded-2xl overflow-hidden outline-none"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header: poster + title + IMDb + genres */}
+        <div className="flex items-start gap-3.5 p-4 sm:p-5 pb-3.5">
+          <div className="w-[84px] sm:w-[98px] aspect-[2/3] shrink-0 rounded-xl overflow-hidden bg-[#111115] border border-white/[0.08]">
+            <MediaImage
+              proxyBaseUrl={proxyBaseUrl}
+              src={movie.poster}
+              alt={movie.title}
+              fallbackLabel={movie.title}
+              eager
+              className="object-top"
+            />
+          </div>
+
+          <div className="flex-1 min-w-0 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <h3
+                id={dialogTitleId}
+                className="font-display text-[19px] sm:text-[21px] font-semibold leading-tight text-[#f4f4f6] break-words"
+              >
+                {movie.title}
+              </h3>
+              <button
+                ref={closeBtnRef}
+                type="button"
+                onClick={() => requestClose(true)}
+                aria-label="Close movie preview"
+                className={`btn-press shrink-0 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[#9b9ba8] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer ${
+                  isIos ? "min-h-[44px] min-w-[44px] -mt-1 -mr-1" : "h-7.5 w-7.5"
+                }`}
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              {previewYear && (
+                <span className="font-mono-num tabular-nums text-[#c8c8d2]">{previewYear}</span>
+              )}
+              {previewScoreText && (
+                <span
+                  aria-label={`IMDb rating ${previewScoreText}`}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#e5a93b]/15 border border-[#e5a93b]/30 text-[#f3ca74] font-mono-num tabular-nums font-medium"
+                >
+                  <Star className="h-3 w-3 fill-current" aria-hidden="true" />
+                  <span>IMDb {previewScoreText}</span>
+                </span>
+              )}
+            </div>
+
+            {movie.genres.length > 0 && <GenrePills genres={movie.genres} />}
+          </div>
+        </div>
+
+        {/* Scrollable body: Overview + Mirror Catalog Availability */}
+        <div className="flex-1 overflow-y-auto px-4 sm:px-5 pb-[calc(16px+env(safe-area-inset-bottom,0px))] sm:pb-5 space-y-4">
+          {movie.overview.trim() && (
+            <p className="text-[13.5px] leading-[1.6] text-[#c8c8d2]">{movie.overview.trim()}</p>
+          )}
+
+          <div className="border-t border-white/[0.08] pt-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[#f4f4f6]">
+                <Search className="h-3.5 w-3.5 text-[#9b9ba8]" aria-hidden="true" />
+                <span>Mirror catalog</span>
+              </div>
+              <span className="font-mono-num text-[11.5px] text-[#858593]">
+                {catalogLoading
+                  ? "Checking…"
+                  : catalogError
+                    ? "Unavailable"
+                    : rankedMatches.matches.length === 0 && catalogSearched
+                      ? "Not found"
+                      : rankedMatches.hasExactTitleMatch
+                        ? `${rankedMatches.matches.length} ${rankedMatches.matches.length === 1 ? "match" : "matches"}`
+                        : `${rankedMatches.matches.length} possible ${rankedMatches.matches.length === 1 ? "match" : "matches"}`}
+              </span>
+            </div>
+
+            {catalogLoading ? (
+              <div aria-live="polite" className="space-y-2">
+                <div className="flex items-center gap-2 text-[12.5px] text-[#9b9ba8]">
+                  <Loader2
+                    className="h-3.5 w-3.5 animate-spin text-[#e5a93b]"
+                    aria-hidden="true"
+                  />
+                  <span>Searching Mirror for “{movie.title}”…</span>
+                </div>
+                <div className="space-y-1.5">
+                  {[0, 1].map((i) => (
+                    <div
+                      key={i}
+                      className="h-14 rounded-xl skeleton-shimmer border border-white/[0.05]"
+                    />
+                  ))}
+                </div>
+              </div>
+            ) : catalogError ? (
+              <div
+                role="alert"
+                className="rounded-xl bg-rose-500/10 border border-rose-500/25 p-3 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-[12.5px] font-medium text-rose-100">
+                    Couldn’t check Mirror availability
+                  </p>
+                  <p className="text-[11.5px] text-rose-200/85 break-words">{catalogError}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCatalogRetryNonce((n) => n + 1)}
+                  className={`btn-press shrink-0 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                    isIos ? "min-h-[44px] px-3.5 text-[12.5px]" : "h-8 px-3 text-[12px]"
+                  }`}
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            ) : rankedMatches.matches.length === 0 ? (
+              <div className="rounded-xl bg-[#111115] border border-white/[0.07] p-3.5 space-y-2.5">
+                <div className="space-y-1">
+                  <p className="text-[13px] font-medium text-[#f4f4f6]">
+                    No matches found in Mirror
+                  </p>
+                  <p className="text-[12px] leading-relaxed text-[#9b9ba8]">
+                    Try again later. Catalog availability can change.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCatalogRetryNonce((n) => n + 1)}
+                    className={`btn-press rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#e4e4ec] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                      isIos ? "min-h-[44px] px-3.5 text-[12.5px]" : "h-8 px-3 text-[12px]"
+                    }`}
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <span>Retry search</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => requestClose(true)}
+                    className={`btn-press rounded-lg bg-white/[0.04] hover:bg-white/[0.09] text-[#c8c8d2] font-medium cursor-pointer ${
+                      isIos ? "min-h-[44px] px-3.5 text-[12.5px]" : "h-8 px-3 text-[12px]"
+                    }`}
+                  >
+                    Back to movies
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-[12px] text-[#9b9ba8]">
+                  {rankedMatches.hasExactTitleMatch
+                    ? "Check the release year on the title page before playing."
+                    : "No exact title match. Check the title and year before playing."}
+                </p>
+                <div className="space-y-1.5 max-h-[248px] overflow-y-auto pr-0.5">
+                  {rankedMatches.matches.map(({ item, exactTitle }) => (
+                    <button
+                      key={`${item.ott}:${item.id}`}
+                      type="button"
+                      onMouseEnter={() => onPrefetchTitle?.(item.ott, item.id)}
+                      onClick={() => handleSelectCatalogResult(item)}
+                      className={`btn-press w-full rounded-xl bg-[#111115] hover:bg-[#17171d] border border-white/[0.075] hover:border-white/[0.16] px-2.5 py-2 flex items-center gap-3 text-left cursor-pointer ${
+                        isIos ? "min-h-[56px]" : ""
+                      }`}
+                    >
+                      <div
+                        className={`${
+                          item.ott === "anime"
+                            ? "w-[36px] aspect-[2/3]"
+                            : "w-[64px] aspect-video"
+                        } shrink-0 rounded-lg overflow-hidden bg-[#0c0c10] border border-white/[0.08]`}
+                      >
+                        <MediaImage
+                          proxyBaseUrl={proxyBaseUrl}
+                          src={item.poster}
+                          alt=""
+                          eager
+                          className={item.ott === "anime" ? "object-top" : undefined}
+                        />
+                      </div>
+
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <p className="text-[13px] font-medium text-[#f4f4f6] truncate">
+                          {item.title}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <OttBadge ott={item.ott} />
+                          {exactTitle && !allMatchesExact && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/15 text-emerald-300">
+                              Exact title
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <ChevronRight
+                        className="h-4 w-4 text-[#858593] shrink-0"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+});
+
+export interface DiscoveryShelfRailProps {
+  shelfId: string;
+  title: string;
+  subtitle?: string;
+  movies: DiscoveryMovie[];
+  status: DiscoveryShelfStatus;
+  error: string | null;
+  errorHeading?: string;
+  emptyMessage: string;
+  emptyActionLabel?: string;
+  onEmptyAction?: () => void;
+  secondaryEmptyActionLabel?: string;
+  onSecondaryEmptyAction?: () => void;
+  headerActionLabel?: string;
+  headerActionAriaLabel?: string;
+  onHeaderAction?: () => void;
+  onRetry: () => void;
+  onLoadNow?: () => void;
+  proxyBaseUrl: string;
+  isIos?: boolean;
+  onOpenPreview: (movie: DiscoveryMovie, triggerEl: HTMLElement, cardKey: string) => void;
+  registerCardRef?: (cardKey: string, el: HTMLButtonElement | null) => void;
+  registerScrollerRef?: (shelfId: string, el: HTMLDivElement | null) => void;
+  onScrollLeftChange?: (shelfId: string, scrollLeft: number) => void;
+  sectionRef?: (el: HTMLElement | null) => void;
+  reserveLazyHeight?: boolean;
+}
+
+export const DiscoveryShelfRail = memo(function DiscoveryShelfRail({
+  shelfId,
+  title,
+  subtitle,
+  movies,
+  status,
+  error,
+  errorHeading,
+  emptyMessage,
+  emptyActionLabel,
+  onEmptyAction,
+  secondaryEmptyActionLabel,
+  onSecondaryEmptyAction,
+  headerActionLabel,
+  headerActionAriaLabel,
+  onHeaderAction,
+  onRetry,
+  onLoadNow,
+  proxyBaseUrl,
+  isIos = false,
+  onOpenPreview,
+  registerCardRef,
+  registerScrollerRef,
+  onScrollLeftChange,
+  sectionRef,
+  reserveLazyHeight = false,
+}: DiscoveryShelfRailProps) {
+  const headingId = useId();
+  const localScrollerRef = useRef<HTMLDivElement | null>(null);
+
+  const setScrollerRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      localScrollerRef.current = el;
+      registerScrollerRef?.(shelfId, el);
+    },
+    [registerScrollerRef, shelfId],
+  );
+
+  const scrollRail = (dir: number) => {
+    const el = localScrollerRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * el.clientWidth * 0.82, behavior: "smooth" });
+  };
+
+  const cardWidthClass = isIos ? "w-[126px] sm:w-[144px]" : "w-[132px] sm:w-[148px]";
+
+  return (
+    <section
+      ref={sectionRef}
+      aria-labelledby={headingId}
+      data-shelf-id={shelfId}
+      className={`space-y-3 group/shelf ${reserveLazyHeight ? "min-h-[264px]" : ""}`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+          <h2
+            id={headingId}
+            className="font-display text-[17px] font-semibold text-[#f4f4f6] shrink-0"
+          >
+            {title}
+          </h2>
+          {subtitle && <p className="text-[12px] text-[#838391] truncate">{subtitle}</p>}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {headerActionLabel && onHeaderAction && (
+            <button
+              type="button"
+              onClick={onHeaderAction}
+              aria-label={headerActionAriaLabel ?? headerActionLabel}
+              className={`btn-press rounded-lg text-[#9b9ba8] hover:text-[#f4f4f6] hover:bg-white/[0.06] font-medium cursor-pointer ${
+                isIos ? "min-h-[44px] px-2.5 text-[12.5px]" : "h-7 px-2 text-[12px]"
+              }`}
+            >
+              {headerActionLabel}
+            </button>
+          )}
+
+          {status === "ready" && movies.length > 0 && (
+            <div className="hidden [@media(hover:hover)_and_(pointer:fine)]:flex items-center gap-1 opacity-0 group-hover/shelf:opacity-100 group-focus-within/shelf:opacity-100 transition-opacity duration-150">
+              <button
+                type="button"
+                onClick={() => scrollRail(-1)}
+                aria-label={`Scroll ${title} left`}
+                className="btn-press h-7 w-7 rounded-md bg-white/[0.05] hover:bg-white/[0.11] text-[#d4d4dc] flex items-center justify-center cursor-pointer"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollRail(1)}
+                aria-label={`Scroll ${title} right`}
+                className="btn-press h-7 w-7 rounded-md bg-white/[0.05] hover:bg-white/[0.11] text-[#d4d4dc] flex items-center justify-center cursor-pointer"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {status === "idle" ? (
+        <div className="space-y-2">
+          <div className="flex gap-3 overflow-hidden pb-1" aria-hidden="true">
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <div
+                key={i}
+                className={`${cardWidthClass} shrink-0 rounded-xl overflow-hidden bg-[#111115]/70 border border-white/[0.045]`}
+              >
+                <div className="aspect-[2/3] bg-[#0e0e13]" />
+                <div className="px-2.5 py-2 space-y-1.5">
+                  <div className="h-3 w-3/4 rounded bg-white/[0.04]" />
+                  <div className="h-2.5 w-1/3 rounded bg-white/[0.03]" />
+                </div>
+              </div>
+            ))}
+          </div>
+          {onLoadNow && (
+            <div>
+              <button
+                type="button"
+                onClick={onLoadNow}
+                className={`btn-press rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[#d4d4dc] font-medium cursor-pointer ${
+                  isIos ? "min-h-[44px] px-3.5 text-[12.5px]" : "h-7.5 px-3 text-[12px]"
+                }`}
+              >
+                Load {title}
+              </button>
+            </div>
+          )}
+        </div>
+      ) : status === "loading" ? (
+        <div
+          aria-busy="true"
+          aria-label={`Loading ${title}`}
+          className="flex gap-3 overflow-hidden pb-1"
+        >
+          {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+            <div
+              key={i}
+              className={`${cardWidthClass} shrink-0 rounded-xl overflow-hidden bg-[#111115] border border-white/[0.06]`}
+            >
+              <div className="aspect-[2/3] skeleton-shimmer" />
+              <div className="px-2.5 py-2 space-y-1.5">
+                <div className="h-3 w-4/5 rounded skeleton-shimmer" />
+                <div className="h-2.5 w-1/3 rounded skeleton-shimmer" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : status === "error" ? (
+        <div
+          role="alert"
+          className="rounded-xl bg-[#111115] border border-rose-500/25 px-3.5 py-3 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle className="h-4 w-4 text-rose-300 shrink-0" aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="text-[13px] font-medium text-[#f4f4f6]">
+                {errorHeading ?? `Couldn’t load ${title.toLowerCase()}`}
+              </p>
+              {error && <p className="text-[12px] text-[#9b9ba8] truncate">{error}</p>}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onRetry}
+            className={`btn-press shrink-0 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+              isIos ? "min-h-[44px] px-3.5 text-[12.5px]" : "h-8 px-3 text-[12px]"
+            }`}
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Retry</span>
+          </button>
+        </div>
+      ) : movies.length === 0 ? (
+        <div className="rounded-xl bg-[#111115] border border-white/[0.07] px-4 py-5 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-[13px] text-[#9b9ba8]">{emptyMessage}</p>
+          {(emptyActionLabel && onEmptyAction) ||
+          (secondaryEmptyActionLabel && onSecondaryEmptyAction) ? (
+            <div className="flex items-center gap-2">
+              {emptyActionLabel && onEmptyAction && (
+                <button
+                  type="button"
+                  onClick={onEmptyAction}
+                  className={`btn-press rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] font-medium cursor-pointer ${
+                    isIos ? "min-h-[44px] px-3.5 text-[12.5px]" : "h-8 px-3 text-[12px]"
+                  }`}
+                >
+                  {emptyActionLabel}
+                </button>
+              )}
+              {secondaryEmptyActionLabel && onSecondaryEmptyAction && (
+                <button
+                  type="button"
+                  onClick={onSecondaryEmptyAction}
+                  className={`btn-press rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[#d4d4dc] font-medium cursor-pointer ${
+                    isIos ? "min-h-[44px] px-3.5 text-[12.5px]" : "h-8 px-3 text-[12px]"
+                  }`}
+                >
+                  {secondaryEmptyActionLabel}
+                </button>
+              )}
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <div
+          ref={setScrollerRef}
+          onScroll={
+            onScrollLeftChange
+              ? (e) => onScrollLeftChange(shelfId, e.currentTarget.scrollLeft)
+              : undefined
+          }
+          className="flex gap-3 overflow-x-auto no-scrollbar pb-1"
+        >
+          {movies.map((movie) => {
+            const key = `${shelfId}:${getDiscoveryMovieKey(movie)}`;
+            return (
+              <DiscoveryMovieCard
+                key={key}
+                movie={movie}
+                proxyBaseUrl={proxyBaseUrl}
+                cardKey={key}
+                isIos={isIos}
+                onSelect={onOpenPreview}
+                registerCardRef={registerCardRef}
+              />
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+});
