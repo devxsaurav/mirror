@@ -20,6 +20,10 @@ use chrono::Utc;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
+use mirror_core::anime::{
+    parse_episode_id, AnimeProviderInfo, AnimeService, AnimeSkipTimesRequest,
+    ExternalSubtitleTrack, MalBatchMapResponse, ResolveAnimePlaybackRequest, SkipRanges,
+};
 use mirror_core::cache::{CacheStats, ImageCache};
 use mirror_core::cast::{
     CastControlRequest, CastPairingPayload, CastPlayRequest, CastProbeResponse, CastSnapshot,
@@ -36,7 +40,9 @@ use mirror_core::netmirror::{
     token_issued_at, EpisodePage, Home, NetMirrorClient, NetMirrorError, Ott, SearchItem,
     TitleDetail, TokenStatus,
 };
-use mirror_core::proxy::{start_proxy_server_with_config, ProxyConfig, ProxyState, StreamSession};
+use mirror_core::proxy::{
+    start_proxy_server_with_config, ProxyConfig, ProxyExternalSubtitle, ProxyState, StreamSession,
+};
 use mirror_core::recommend::embedder::SemanticModelStatus;
 use mirror_core::recommend::{
     DiscoverShelf, Recommender, TitleRecommendRequest, TitleRecommendationsResponse,
@@ -98,6 +104,7 @@ pub struct MpvLaunchRequest {
 
 pub struct AppState {
     pub client: Arc<NetMirrorClient>,
+    pub anime: Arc<AnimeService>,
     pub db: Arc<AppDb>,
     pub images: Arc<ImageCache>,
     pub proxy: ProxyState,
@@ -148,6 +155,122 @@ pub struct PlaybackSession {
     pub title: String,
     pub ep: String,
     pub ep_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub headers: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtitles: Vec<ExternalSubtitleTrack>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_providers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_providers: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_ranges: Option<SkipRanges>,
+}
+
+async fn resolve_and_register_anime(
+    anime: &AnimeService,
+    proxy: &ProxyState,
+    content_id: &str,
+    provider: Option<&str>,
+    exclude_providers: &[String],
+) -> Result<PlaybackSession, String> {
+    let (_, _, ep_num) = parse_episode_id(content_id).map_err(|e| e.to_string())?;
+    let (media, stream) = anime
+        .resolve_with_options(content_id, provider, exclude_providers)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let proxy_ext_subs: Vec<ProxyExternalSubtitle> = stream
+        .subtitles
+        .iter()
+        .map(|s| ProxyExternalSubtitle {
+            url: s.url.clone(),
+            label: s.label.clone(),
+            language: s.language.clone(),
+            mime_type: s.mime_type.clone(),
+            is_default: s.default,
+        })
+        .collect();
+    let inline_skips = (!stream.skip_ranges.is_empty()).then_some(stream.skip_ranges.clone());
+
+    let (session_id, proxy_master_url) = proxy
+        .register_session(StreamSession {
+            ott: Ott::Anime,
+            content_id: content_id.to_string(),
+            master_url: stream.url.clone(),
+            referer: stream.referer.clone(),
+            headers: stream.headers.clone(),
+            mime_type: stream.mime_type.clone(),
+            external_subtitles: proxy_ext_subs,
+            provider: Some(stream.provider.clone()),
+            chapter_url: stream.chapter_url.clone(),
+            skip_ranges: inline_skips.clone(),
+        })
+        .await;
+
+    let subtitles: Vec<ExternalSubtitleTrack> = stream
+        .subtitles
+        .into_iter()
+        .map(|s| ExternalSubtitleTrack {
+            url: proxy.proxy_subtitle_url(&session_id, &s.url),
+            direct_url: s.url,
+            label: s.label,
+            language: s.language,
+            mime_type: "text/vtt".to_string(),
+            default: s.default,
+        })
+        .collect();
+
+    let available_providers: Vec<String> = anime
+        .providers_info()
+        .into_iter()
+        .filter(|p| p.configured)
+        .map(|p| p.name)
+        .collect();
+
+    Ok(PlaybackSession {
+        session_id,
+        proxy_master_url,
+        direct_url: stream.url,
+        referer: stream.referer,
+        title: media.name(),
+        ep: format!("Episode {ep_num}"),
+        ep_title: format!("Episode {ep_num}"),
+        mime_type: Some(stream.mime_type),
+        headers: stream.headers,
+        subtitles,
+        provider: Some(stream.provider),
+        available_providers,
+        failed_providers: stream.failed_providers,
+        skip_ranges: inline_skips,
+    })
+}
+
+fn interleave_search_results(primary: Vec<SearchItem>, secondary: Vec<SearchItem>) -> Vec<SearchItem> {
+    let mut out = Vec::with_capacity(primary.len() + secondary.len());
+    let mut a = primary.into_iter();
+    let mut b = secondary.into_iter();
+    loop {
+        let mut pushed = false;
+        for _ in 0..3 {
+            if let Some(item) = a.next() {
+                out.push(item);
+                pushed = true;
+            }
+        }
+        if let Some(item) = b.next() {
+            out.push(item);
+            pushed = true;
+        }
+        if !pushed {
+            break;
+        }
+    }
+    out
 }
 
 fn build_token_status(db: &AppDb) -> TokenStatus {
@@ -249,7 +372,11 @@ async fn get_home(
             }
         }
     }
-    let home = state.client.home(parsed).await.map_err(|e| e.to_string())?;
+    let home = if parsed.is_anime() {
+        state.anime.home().await.map_err(|e| e.to_string())?
+    } else {
+        state.client.home(parsed).await.map_err(|e| e.to_string())?
+    };
     if let Ok(json) = serde_json::to_string(&home) {
         let _ = state.db.set_catalog_cache(&cache_key, &json, 900);
     }
@@ -267,9 +394,17 @@ async fn search_catalog(
         return Ok(Vec::new());
     }
     if ott == "all" {
-        return Ok(state.client.search_all(q).await);
+        let (netmirror_items, anime_items) =
+            tokio::join!(state.client.search_all(q), state.anime.search(q));
+        return Ok(interleave_search_results(
+            netmirror_items,
+            anime_items.unwrap_or_default(),
+        ));
     }
     let parsed = Ott::from_str_opt(&ott).ok_or_else(|| format!("invalid OTT: {ott}"))?;
+    if parsed.is_anime() {
+        return state.anime.search(q).await.map_err(|e| e.to_string());
+    }
     state
         .client
         .search(parsed, q)
@@ -290,22 +425,30 @@ async fn get_title(
         if let Ok(d) = serde_json::from_str::<TitleDetail>(&raw) {
             d
         } else {
-            let fresh = state
-                .client
-                .title(parsed, &id)
-                .await
-                .map_err(|e| e.to_string())?;
+            let fresh = if parsed.is_anime() {
+                state.anime.title(&id).await.map_err(|e| e.to_string())?
+            } else {
+                state
+                    .client
+                    .title(parsed, &id)
+                    .await
+                    .map_err(|e| e.to_string())?
+            };
             if let Ok(json) = serde_json::to_string(&fresh) {
                 let _ = state.db.set_catalog_cache(&cache_key, &json, 1800);
             }
             fresh
         }
     } else {
-        let fresh = state
-            .client
-            .title(parsed, &id)
-            .await
-            .map_err(|e| e.to_string())?;
+        let fresh = if parsed.is_anime() {
+            state.anime.title(&id).await.map_err(|e| e.to_string())?
+        } else {
+            state
+                .client
+                .title(parsed, &id)
+                .await
+                .map_err(|e| e.to_string())?
+        };
         if let Ok(json) = serde_json::to_string(&fresh) {
             let _ = state.db.set_catalog_cache(&cache_key, &json, 1800);
         }
@@ -361,10 +504,16 @@ async fn prefetch_title(state: State<'_, AppState>, ott: String, id: String) -> 
         }
     }
     let client = Arc::clone(&state.client);
+    let anime = Arc::clone(&state.anime);
     let db = Arc::clone(&state.db);
     let inflight = Arc::clone(&state.prefetch_inflight);
     tokio::spawn(async move {
-        if let Ok(detail) = client.title(parsed, &id).await {
+        let fetched = if parsed.is_anime() {
+            anime.title(&id).await.ok()
+        } else {
+            client.title(parsed, &id).await.ok()
+        };
+        if let Some(detail) = fetched {
             if let Ok(json) = serde_json::to_string(&detail) {
                 let _ = db.set_catalog_cache(&cache_key, &json, 1800);
             }
@@ -384,6 +533,13 @@ async fn get_season(
     page: i32,
 ) -> Result<EpisodePage, String> {
     let parsed = Ott::from_str_opt(&ott).ok_or_else(|| format!("invalid OTT: {ott}"))?;
+    if parsed.is_anime() {
+        return state
+            .anime
+            .season(&season_id, page)
+            .await
+            .map_err(|e| e.to_string());
+    }
     state
         .client
         .season(parsed, &season_id, page)
@@ -417,6 +573,9 @@ async fn resolve_playback(
     content_id: String,
 ) -> Result<PlaybackSession, String> {
     let parsed = Ott::from_str_opt(&ott).ok_or_else(|| format!("invalid OTT: {ott}"))?;
+    if parsed.is_anime() {
+        return resolve_and_register_anime(&state.anime, &state.proxy, &content_id, None, &[]).await;
+    }
     let token = state
         .db
         .get_token()
@@ -434,12 +593,12 @@ async fn resolve_playback(
 
     let (session_id, proxy_master_url) = state
         .proxy
-        .register_session(StreamSession {
-            ott: parsed,
+        .register_session(StreamSession::netmirror(
+            parsed,
             content_id,
-            master_url: resolved.url.clone(),
-            referer: resolved.referer.clone(),
-        })
+            resolved.url.clone(),
+            resolved.referer.clone(),
+        ))
         .await;
 
     Ok(PlaybackSession {
@@ -450,7 +609,72 @@ async fn resolve_playback(
         title: resolved.title,
         ep: resolved.ep,
         ep_title: resolved.ep_title,
+        mime_type: None,
+        headers: HashMap::new(),
+        subtitles: Vec::new(),
+        provider: None,
+        available_providers: Vec::new(),
+        failed_providers: Vec::new(),
+        skip_ranges: None,
     })
+}
+
+#[tauri::command]
+async fn list_anime_providers(
+    state: State<'_, AppState>,
+) -> Result<Vec<AnimeProviderInfo>, String> {
+    Ok(state.anime.providers_info())
+}
+
+#[tauri::command]
+async fn resolve_anime_playback(
+    state: State<'_, AppState>,
+    req: ResolveAnimePlaybackRequest,
+) -> Result<PlaybackSession, String> {
+    resolve_and_register_anime(
+        &state.anime,
+        &state.proxy,
+        &req.content_id,
+        req.provider.as_deref(),
+        &req.exclude_providers,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn get_anime_skip_times(
+    state: State<'_, AppState>,
+    req: AnimeSkipTimesRequest,
+) -> Result<SkipRanges, String> {
+    let sess = match req.session_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(id) => state.proxy.get_session(id).await,
+        None => None,
+    };
+    let ranges = state
+        .anime
+        .skip_times(
+            &req.content_id,
+            req.duration_ms,
+            sess.as_ref().and_then(|s| s.provider.as_deref()),
+            sess.as_ref().and_then(|s| s.skip_ranges.as_ref()),
+            sess.as_ref().and_then(|s| s.chapter_url.as_deref()),
+            sess.as_ref().map(|s| s.referer.as_str()),
+            sess.as_ref().map(|s| &s.headers),
+        )
+        .await;
+    Ok(ranges)
+}
+
+#[tauri::command]
+async fn map_mal_ids(
+    state: State<'_, AppState>,
+    mal_ids: Vec<i32>,
+) -> Result<MalBatchMapResponse, String> {
+    state
+        .anime
+        .map_mal_ids(&mal_ids)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -484,9 +708,10 @@ async fn get_continue_watching(state: State<'_, AppState>) -> Result<Vec<WatchPr
 
 #[tauri::command]
 async fn save_progress(state: State<'_, AppState>, progress: WatchProgress) -> Result<(), String> {
-    let source = Arc::new(CachedEpisodeSource::new(
+    let source = Arc::new(CachedEpisodeSource::with_anime(
         Arc::clone(&state.client),
         Arc::clone(&state.db),
+        Arc::clone(&state.anime),
     ));
     save_progress_and_spawn_up_next(
         Arc::clone(&state.db),
@@ -536,6 +761,11 @@ async fn get_watchlist(state: State<'_, AppState>) -> Result<Vec<WatchlistItem>,
 }
 
 #[tauri::command]
+async fn add_watchlist(state: State<'_, AppState>, item: WatchlistItem) -> Result<bool, String> {
+    state.db.add_watchlist(&item).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn toggle_watchlist(state: State<'_, AppState>, item: WatchlistItem) -> Result<bool, String> {
     state.db.toggle_watchlist(&item).map_err(|e| e.to_string())
 }
@@ -573,6 +803,7 @@ async fn play_in_mpv(
                 app,
                 Arc::clone(&state.db),
                 Arc::clone(&state.client),
+                Arc::clone(&state.anime),
                 Arc::clone(&state.up_next_inflight),
                 Arc::clone(&state.event_sink),
                 req,
@@ -1121,6 +1352,7 @@ pub fn run() {
         );
         let initial_api_cfg = db.get_settings().map(|s| s.api_config).unwrap_or_default();
         let client = Arc::new(NetMirrorClient::with_api_config(initial_api_cfg));
+        let anime = Arc::new(AnimeService::default());
         let images = Arc::new(ImageCache::new(
             cache_dir.join("images"),
             client.stream_client().clone(),
@@ -1194,6 +1426,7 @@ pub fn run() {
 
         app.manage(AppState {
             client,
+            anime,
             db,
             images,
             proxy,
@@ -1250,6 +1483,10 @@ pub fn run() {
             get_season,
             get_enriched_metadata,
             resolve_playback,
+            list_anime_providers,
+            resolve_anime_playback,
+            get_anime_skip_times,
+            map_mal_ids,
             get_otp_image,
             submit_otp,
             get_continue_watching,
@@ -1258,6 +1495,7 @@ pub fn run() {
             resolve_series_primary_cta,
             remove_continue_watching,
             get_watchlist,
+            add_watchlist,
             toggle_watchlist,
             save_track_pref,
             save_skip_range,

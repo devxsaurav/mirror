@@ -3,13 +3,13 @@ import { Clock, CornerDownLeft, Loader2, Play, Search, X } from "lucide-react";
 import { api } from "../api";
 import type { Ott, SearchItem } from "../types";
 import { MediaImage } from "./MediaImage";
-import { OttBadge } from "./OttBadge";
 
 const FILTERS: { id: "all" | Ott; label: string; short: string }[] = [
   { id: "all", label: "All", short: "All" },
   { id: "nf", label: "Netflix", short: "NF" },
   { id: "pv", label: "Prime Video", short: "PV" },
   { id: "hs", label: "Hotstar", short: "HS" },
+  { id: "anime", label: "Anime", short: "ANI" },
 ];
 
 const IS_MAC =
@@ -72,6 +72,8 @@ export function SearchView({
   const [results, setResults] = useState<SearchItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [recent, setRecent] = useState<string[]>(readRecentSearches);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -84,20 +86,24 @@ export function SearchView({
     if (!trimmed) {
       setResults([]);
       setSearched(false);
+      setSearchError(null);
       setLoading(false);
       return;
     }
     let cancelled = false;
     setLoading(true);
+    setSearchError(null);
     const timer = setTimeout(async () => {
       try {
         const items = await api.searchCatalog(filter, trimmed);
         if (cancelled) return;
         setResults(items);
+        setSearchError(null);
         setSearched(true);
-      } catch {
+      } catch (e) {
         if (cancelled) return;
         setResults([]);
+        setSearchError(String(e) || "Search failed. Please try again.");
         setSearched(true);
       } finally {
         if (!cancelled) setLoading(false);
@@ -107,7 +113,7 @@ export function SearchView({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, filter]);
+  }, [query, filter, retryNonce]);
 
   const openResult = useCallback(
     (item: SearchItem) => {
@@ -174,7 +180,7 @@ export function SearchView({
                 openResult(results[0]);
               }
             }}
-            placeholder="Search movies and series across Netflix, Prime Video, Hotstar…"
+            placeholder="Search movies, series, and anime…"
             className="flex-1 min-w-0 bg-transparent text-[14px] text-[#f3f2ee] placeholder-[#858593] outline-none"
           />
           {loading ? (
@@ -259,18 +265,47 @@ export function SearchView({
           </div>
         )
       ) : loading && results.length === 0 ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+        <div
+          className={`grid gap-3.5 ${
+            filter === "anime"
+              ? "grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6"
+              : "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+          }`}
+        >
           {Array.from({ length: 10 }).map((_, idx) => (
             <div
               key={idx}
               className="rounded-xl overflow-hidden bg-[#111115] border border-white/[0.06]"
             >
-              <div className="aspect-video skeleton-shimmer" />
+              <div
+                className={`${
+                  filter === "anime" ? "aspect-[2/3]" : "aspect-video"
+                } skeleton-shimmer`}
+              />
               <div className="p-3">
                 <div className="h-3.5 w-3/4 rounded skeleton-shimmer" />
               </div>
             </div>
           ))}
+        </div>
+      ) : searchError && !loading ? (
+        <div
+          role="alert"
+          className="animate-view p-5 rounded-xl bg-rose-500/10 border border-rose-500/25 flex flex-wrap items-center justify-between gap-4"
+        >
+          <div className="space-y-0.5 min-w-0">
+            <p className="text-[13.5px] font-medium text-rose-100">
+              Search couldn&apos;t reach the catalog
+            </p>
+            <p className="text-[12.5px] text-rose-200/85 break-words">{searchError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRetryNonce((n) => n + 1)}
+            className="btn-press h-8.5 px-4 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-[12.5px] font-medium text-rose-100 cursor-pointer shrink-0"
+          >
+            Retry
+          </button>
         </div>
       ) : searched && !loading && results.length === 0 ? (
         <div className="animate-view py-24 text-center space-y-2">
@@ -288,39 +323,54 @@ export function SearchView({
           )}
         </div>
       ) : (
-        <div className="animate-view grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
-          {results.map((item) => (
-            <button
-              key={`${item.ott}:${item.id}`}
-              type="button"
-              onMouseEnter={() => api.prefetchTitle(item.ott, item.id)}
-              onClick={() => openResult(item)}
-              className="card-tile btn-press text-left rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer"
+        (() => {
+          const allPortrait =
+            filter === "anime" ||
+            (results.length > 0 && results.every((r) => r.ott === "anime"));
+          return (
+            <div
+              className={`animate-view grid gap-3.5 ${
+                allPortrait
+                  ? "grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6"
+                  : "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+              }`}
             >
-              <div className="relative aspect-video overflow-hidden">
-                <MediaImage
-                  proxyBaseUrl={proxyBaseUrl}
-                  src={item.poster}
-                  alt={item.title}
-                  fallbackLabel={item.title}
-                />
-                <div className="absolute top-2 left-2">
-                  <OttBadge ott={item.ott} compact />
-                </div>
-                <div className="card-overlay absolute inset-0 bg-black/35 flex items-end justify-end p-2.5">
-                  <span className="card-overlay-pill h-7.5 w-7.5 rounded-full bg-[#f3f2ee] text-[#08080a] flex items-center justify-center">
-                    <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
-                  </span>
-                </div>
-              </div>
-              <div className="px-3 py-2.5">
-                <p className="text-[13px] font-medium text-[#f3f2ee] truncate">
-                  {item.title}
-                </p>
-              </div>
-            </button>
-          ))}
-        </div>
+              {results.map((item) => (
+                <button
+                  key={`${item.ott}:${item.id}`}
+                  type="button"
+                  onMouseEnter={() => api.prefetchTitle(item.ott, item.id)}
+                  onClick={() => openResult(item)}
+                  className="card-tile btn-press text-left rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer"
+                >
+                  <div
+                    className={`relative ${
+                      allPortrait ? "aspect-[2/3]" : "aspect-video"
+                    } overflow-hidden`}
+                  >
+                    <MediaImage
+                      proxyBaseUrl={proxyBaseUrl}
+                      src={item.poster}
+                      alt={item.title}
+                      fallbackLabel={item.title}
+                      className={item.ott === "anime" ? "object-top" : undefined}
+                    />
+                    <div className="card-overlay absolute inset-0 bg-black/35 flex items-end justify-end p-2.5">
+                      <span className="card-overlay-pill h-7.5 w-7.5 rounded-full bg-[#f3f2ee] text-[#08080a] flex items-center justify-center">
+                        <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
+                      </span>
+                    </div>
+                  </div>
+                  <div className="px-3 py-2.5">
+                    <p className="text-[13px] font-medium text-[#f3f2ee] truncate">
+                      {item.title}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          );
+        })()
       )}
       </div>
     </div>
@@ -342,6 +392,7 @@ export function SearchPalette({
   const [filter, setFilter] = useState<"all" | Ott>("all");
   const [results, setResults] = useState<SearchItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [paletteError, setPaletteError] = useState<string | null>(null);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [recent, setRecent] = useState<string[]>(readRecentSearches);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -352,6 +403,7 @@ export function SearchPalette({
     if (!open) {
       setQuery("");
       setResults([]);
+      setPaletteError(null);
       setSelectedIdx(0);
       setLoading(false);
       return;
@@ -371,20 +423,24 @@ export function SearchPalette({
     const trimmed = query.trim();
     if (!trimmed) {
       setResults([]);
+      setPaletteError(null);
       setLoading(false);
       return;
     }
     let cancelled = false;
     setLoading(true);
+    setPaletteError(null);
     const t = setTimeout(async () => {
       try {
         const items = await api.searchCatalog(filter, trimmed);
         if (cancelled) return;
         setResults(items.slice(0, 16));
+        setPaletteError(null);
         setSelectedIdx(0);
-      } catch {
+      } catch (e) {
         if (cancelled) return;
         setResults([]);
+        setPaletteError(String(e) || "Search failed");
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -497,7 +553,7 @@ export function SearchPalette({
             aria-label="Search movies and series"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search movies & series…"
+            placeholder="Search movies, series & anime…"
             className="flex-1 min-w-0 bg-transparent text-[14.5px] text-[#f3f2ee] placeholder-[#858593] outline-none"
           />
           {loading ? (
@@ -572,6 +628,11 @@ export function SearchPalette({
                 </div>
               ))}
             </div>
+          ) : paletteError ? (
+            <div className="py-10 px-4 text-center space-y-1.5">
+              <p className="text-[13px] font-medium text-rose-200">Catalog search failed</p>
+              <p className="text-[12px] text-rose-200/75 break-words">{paletteError}</p>
+            </div>
           ) : results.length === 0 ? (
             <div className="py-12 text-center text-[13px] text-[#858593]">
               No matches for "{query.trim()}"
@@ -597,13 +658,21 @@ export function SearchPalette({
                   {selected && (
                     <span className="absolute left-0 top-2.5 bottom-2.5 w-[2.5px] rounded-full bg-[#e5a93c]" />
                   )}
-                  <div className="w-[72px] aspect-video rounded-lg overflow-hidden shrink-0 border border-white/[0.08]">
-                    <MediaImage proxyBaseUrl={proxyBaseUrl} src={item.poster} eager />
+                  <div
+                    className={`${
+                      item.ott === "anime" ? "w-[44px] aspect-[2/3]" : "w-[72px] aspect-video"
+                    } rounded-lg overflow-hidden shrink-0 border border-white/[0.08]`}
+                  >
+                    <MediaImage
+                      proxyBaseUrl={proxyBaseUrl}
+                      src={item.poster}
+                      eager
+                      className={item.ott === "anime" ? "object-top" : undefined}
+                    />
                   </div>
                   <span className="flex-1 text-[13.5px] font-medium truncate">
                     {item.title}
                   </span>
-                  <OttBadge ott={item.ott} compact />
                   {selected && (
                     <CornerDownLeft className="h-3.5 w-3.5 text-[#858593] shrink-0" />
                   )}

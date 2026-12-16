@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -10,6 +10,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use mirror_core::anime::{AnimeService, ExternalSubtitleTrack};
 use mirror_core::db::{AppDb, WatchProgress};
 use mirror_core::events::EventSink;
 use mirror_core::netmirror::NetMirrorClient;
@@ -33,6 +34,10 @@ pub struct MpvLaunchRequest {
     pub hw_accel: bool,
     pub audio_lang: Option<String>,
     pub sub_lang: Option<String>,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub subtitles: Vec<ExternalSubtitleTrack>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,11 +95,13 @@ impl MpvManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
         app: AppHandle,
         db: Arc<AppDb>,
         client: Arc<NetMirrorClient>,
+        anime: Arc<AnimeService>,
         up_next_inflight: Arc<StdMutex<HashSet<String>>>,
         event_sink: Arc<dyn EventSink>,
         req: MpvLaunchRequest,
@@ -161,6 +168,31 @@ impl MpvManager {
                 cmd.arg(format!("--slang={slang}"));
             }
         }
+        if !req.headers.is_empty() {
+            let fields: Vec<String> = req
+                .headers
+                .iter()
+                .filter(|(k, v)| {
+                    !k.eq_ignore_ascii_case("referer")
+                        && !k.contains(['\r', '\n', ','])
+                        && !v.contains(['\r', '\n', ','])
+                })
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect();
+            if !fields.is_empty() {
+                cmd.arg(format!("--http-header-fields={}", fields.join(",")));
+            }
+        }
+        for sub in &req.subtitles {
+            let sub_target = if !sub.url.trim().is_empty() {
+                sub.url.trim()
+            } else {
+                sub.direct_url.trim()
+            };
+            if !sub_target.is_empty() {
+                cmd.arg(format!("--sub-file={sub_target}"));
+            }
+        }
         cmd.arg(&req.url);
 
         #[cfg(windows)]
@@ -214,9 +246,10 @@ impl MpvManager {
                     updated_at: 0,
                     ..Default::default()
                 };
-                let source = Arc::new(CachedEpisodeSource::new(
+                let source = Arc::new(CachedEpisodeSource::with_anime(
                     Arc::clone(&client),
                     Arc::clone(&db),
+                    Arc::clone(&anime),
                 ));
                 let _ = save_progress_and_spawn_up_next(
                     Arc::clone(&db),

@@ -24,7 +24,6 @@ import type {
   WatchProgress,
 } from "../types";
 import { MediaImage } from "./MediaImage";
-import { OttBadge } from "./OttBadge";
 
 interface DownloadsViewProps {
   downloads: DownloadRecord[];
@@ -476,9 +475,6 @@ function DownloadList({
                 alt={d.title}
                 fallbackLabel={d.title}
               />
-              <div className="absolute top-1.5 left-1.5">
-                <OttBadge ott={d.ott} compact />
-              </div>
               {pct > 0 && (
                 <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-white/20">
                   <div

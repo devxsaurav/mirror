@@ -1,6 +1,18 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Cast, Check, Copy, Download, ExternalLink, FolderOpen, KeyRound, Loader2, RefreshCw, RotateCw, Terminal, Trash2 } from "lucide-react";
-import { DEFAULT_API_CONFIG, normalizeApiConfig } from "@mirror/client";
+import {
+  DEFAULT_ANIME_PROVIDER_OPTIONS,
+  DEFAULT_API_CONFIG,
+  normalizeApiConfig,
+  patchAnimePreferencesInSettings,
+  providersToOptions,
+  resolveAnimePreferences,
+  useLibraryStore,
+  type AnimeAudioEdition,
+  type AnimeProviderInfo,
+  type AnimeSkipMode,
+} from "@mirror/client";
+import { MalImportSection } from "@mirror/ui";
 import { api, formatBytes } from "../api";
 import type {
   ApiConfig,
@@ -105,7 +117,7 @@ function buildShortcuts(isMac: boolean): [string, string][] {
       : []),
     [`${mod}+ / -`, "Zoom in / out"],
     [`${mod}0`, "Reset zoom"],
-    ["1 / 2 / 3", "Switch OTT platform"],
+    ["1 / 2 / 3 / 4", "Switch platform (incl. Anime)"],
     ["Space / K", "Play or pause (local & TV)"],
     ["← / →", "Seek ±10s (local & TV)"],
     ["J / L", "Seek ±15s"],
@@ -117,7 +129,7 @@ function buildShortcuts(isMac: boolean): [string, string][] {
     ["P", isMac ? "Picture-in-Picture / Mini-player" : "Mini-player"],
     ["C", "Toggle subtitles"],
     ["[ / ]", "Playback speed"],
-    ["S", "Skip intro"],
+    ["S", "Skip intro / outro"],
     ["Shift + N", "Next episode"],
     ["Esc", "Close / Exit player"],
   ];
@@ -174,6 +186,8 @@ export function SettingsView({
   const terminalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copiedBrewCmd, setCopiedBrewCmd] = useState(false);
   const copiedBrewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [animeProviders, setAnimeProviders] = useState<AnimeProviderInfo[]>([]);
+  const animePrefs = resolveAnimePreferences(settings);
   const isMac =
     isMacProp ?? (dependencies?.platform === "macos" || (!dependencies && IS_MAC));
   const shortcuts = buildShortcuts(isMac);
@@ -244,6 +258,19 @@ export function SettingsView({
   }, []);
 
   useEffect(() => {
+    let active = true;
+    api
+      .listAnimeProviders()
+      .then((list) => {
+        if (active && Array.isArray(list)) setAnimeProviders(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!settings.smartRecommendations) {
       return;
     }
@@ -278,6 +305,28 @@ export function SettingsView({
   const patch = (partial: Partial<AppSettings>) => {
     onUpdateSettings({ ...settings, ...partial });
   };
+
+  const patchAnime = (partial: {
+    audioEdition?: AnimeAudioEdition;
+    provider?: string;
+    skipIntroMode?: AnimeSkipMode;
+    skipOutroMode?: AnimeSkipMode;
+  }) => {
+    onUpdateSettings(patchAnimePreferencesInSettings(settings, partial));
+  };
+
+  const animeProviderOptions: SelectOption[] =
+    animeProviders.length > 0
+      ? providersToOptions(animeProviders).map((o) => ({
+          value: o.id,
+          label: o.label,
+          hint: o.note,
+        }))
+      : DEFAULT_ANIME_PROVIDER_OPTIONS.map((o) => ({
+          value: o.id,
+          label: o.label,
+          hint: o.note,
+        }));
 
   const patchSubStyle = (partial: Partial<AppSettings["subtitleStyle"]>, debounce = false) => {
     const nextSub = { ...subDraft, ...partial };
@@ -435,6 +484,111 @@ export function SettingsView({
                     </button>
                   </div>
                 </div>
+              </div>
+            </section>
+
+            {/* Anime */}
+            <section className="space-y-2">
+              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
+                Anime
+              </h2>
+              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                      Default audio edition
+                    </div>
+                    <div className="text-[11.5px] text-[#858593]">
+                      Used when opening an anime without watch history
+                    </div>
+                  </div>
+                  <div className="inline-flex p-0.5 rounded-lg bg-[#08080a] border border-white/[0.08]">
+                    {(
+                      [
+                        ["sub", "Subtitled"],
+                        ["dub", "English dub"],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        aria-pressed={animePrefs.audioEdition === val}
+                        onClick={() => patchAnime({ audioEdition: val })}
+                        className={`btn-press h-7 px-3 rounded-md text-[12.5px] font-medium cursor-pointer ${
+                          animePrefs.audioEdition === val
+                            ? "bg-[#f4f4f6] text-[#08080a]"
+                            : "text-[#8a8a98] hover:text-[#f4f4f6]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                      Stream source
+                    </div>
+                    <div className="text-[11.5px] text-[#858593]">
+                      Auto races all keyless sources and falls back on errors
+                    </div>
+                  </div>
+                  <Select
+                    ariaLabel="Preferred anime stream source"
+                    value={animePrefs.provider}
+                    options={animeProviderOptions}
+                    onChange={(val) => patchAnime({ provider: val })}
+                    minWidth={176}
+                  />
+                </div>
+
+                {(
+                  [
+                    ["skipIntroMode", "Skip intro", animePrefs.skipIntroMode],
+                    ["skipOutroMode", "Skip outro", animePrefs.skipOutroMode],
+                  ] as const
+                ).map(([key, label, current]) => (
+                  <div
+                    key={key}
+                    className="px-4 py-3.5 flex items-center justify-between gap-4"
+                  >
+                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
+                      {label}
+                    </div>
+                    <div className="inline-flex p-0.5 rounded-lg bg-[#08080a] border border-white/[0.08]">
+                      {(
+                        [
+                          ["manual", "Manual"],
+                          ["auto", "Auto"],
+                          ["off", "Off"],
+                        ] as const
+                      ).map(([mode, modeLabel]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          aria-pressed={current === mode}
+                          onClick={() => patchAnime({ [key]: mode })}
+                          className={`btn-press h-7 px-2.5 rounded-md text-[12px] font-medium cursor-pointer ${
+                            current === mode
+                              ? "bg-[#f4f4f6] text-[#08080a]"
+                              : "text-[#8a8a98] hover:text-[#f4f4f6]"
+                          }`}
+                        >
+                          {modeLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+
+                <MalImportSection
+                  api={api}
+                  variant="desktop"
+                  onWatchlistUpdated={() => useLibraryStore.getState().refreshLibrary(api)}
+                  onToast={onToast}
+                />
               </div>
             </section>
 

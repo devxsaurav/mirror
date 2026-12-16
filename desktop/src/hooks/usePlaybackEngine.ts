@@ -4,6 +4,8 @@ import {
   attemptVideoAutoplay,
   cleanTrackLabel,
   hasMseH264Support,
+  isAnimeOtt,
+  isDirectVideoSession,
   matchesLanguage,
   type AutoplayOutcome,
 } from "@mirror/client";
@@ -27,7 +29,7 @@ export interface QualityLevelOption {
   bitrate: number;
 }
 
-export type PlaybackEngineKind = "hls.js" | "native-hls" | "offline";
+export type PlaybackEngineKind = "hls.js" | "native-hls" | "direct" | "offline";
 
 export interface NativeAudioTrack {
   id?: string;
@@ -81,7 +83,7 @@ export function classifyStallTimeout(params: {
 }): string {
   const timedOutBeforeReady =
     (params.engineKind === "hls.js" && (!params.manifestParsed || !params.fragLoaded)) ||
-    (params.engineKind === "native-hls" && !params.manifestParsed);
+    ((params.engineKind === "native-hls" || params.engineKind === "direct") && !params.manifestParsed);
   if (timedOutBeforeReady) {
     const detail = params.lastHlsError ? ` (${params.lastHlsError})` : "";
     return `Stream timed out while loading${detail}. Check your connection, retry, verify your session,${params.mpvSuffix}`;
@@ -335,6 +337,11 @@ export interface UsePlaybackEngineParams {
   onClearExternalSub: () => void;
   onNeedOtp: (resumeSec?: number) => void;
   onAutoplayOutcome?: (outcome: AutoplayOutcome) => void;
+  onAnimeSourceFallback?: (
+    resumeSec: number,
+    failedProvider: string | undefined,
+    reason: string,
+  ) => Promise<boolean>;
 }
 
 export function usePlaybackEngine({
@@ -362,6 +369,7 @@ export function usePlaybackEngine({
   onClearExternalSub,
   onNeedOtp,
   onAutoplayOutcome,
+  onAnimeSourceFallback,
 }: UsePlaybackEngineParams) {
   const hlsRef = useRef<Hls | null>(null);
   const engineKindRef = useRef<PlaybackEngineKind>("hls.js");
@@ -421,6 +429,39 @@ export function usePlaybackEngine({
       clearBuffering();
     };
 
+    const isAnime = isAnimeOtt(target.ott);
+    const minSeekSec = target.preservePosition ? 0.5 : 5;
+    let animeFallbackRequested = false;
+
+    const tryAnimeFallbackOrError = async (
+      resumeSec: number,
+      fallbackErrorMessage: string,
+    ): Promise<boolean> => {
+      if (!isAnime || !onAnimeSourceFallback || animeFallbackRequested) {
+        showFatalError(fallbackErrorMessage);
+        return false;
+      }
+      animeFallbackRequested = true;
+      clearStallTimer();
+      try {
+        const switched = await onAnimeSourceFallback(
+          resumeSec,
+          session?.provider,
+          fallbackErrorMessage,
+        );
+        if (disposed) return true;
+        if (switched) {
+          return true;
+        }
+      } catch {
+        // fall through to fatal error display
+      }
+      if (!disposed) {
+        showFatalError(fallbackErrorMessage);
+      }
+      return false;
+    };
+
     const armStallTimer = (timeoutMs: number) => {
       clearStallTimer();
       stallTimerRef.current = setTimeout(() => {
@@ -434,13 +475,23 @@ export function usePlaybackEngine({
           decodeErrorMessage,
           mpvSuffix,
         });
-        showFatalError(msg);
         if (hlsRef.current) {
           hlsRef.current.stopLoad();
-        } else if (engineKindRef.current === "native-hls") {
+        } else if (
+          engineKindRef.current === "native-hls" ||
+          engineKindRef.current === "direct"
+        ) {
           video.removeAttribute("src");
           video.load();
         }
+        if (isAnime && onAnimeSourceFallback) {
+          void tryAnimeFallbackOrError(
+            video.currentTime || currentTimeRef.current,
+            msg,
+          );
+          return;
+        }
+        showFatalError(msg);
       }, timeoutMs);
     };
 
@@ -596,7 +647,7 @@ export function usePlaybackEngine({
         const dur =
           Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
         if (dur > 0) durationRef.current = dur;
-        if (target.startSec > 5 && (dur === 0 || target.startSec < dur - 2)) {
+        if (target.startSec > minSeekSec && (dur === 0 || target.startSec < dur - 2)) {
           video.currentTime = target.startSec;
           currentTimeRef.current = target.startSec;
         }
@@ -645,7 +696,7 @@ export function usePlaybackEngine({
         nudgeMaxRetry: 5,
         fragLoadingMaxRetry: 4,
         manifestLoadingMaxRetry: 3,
-        startPosition: target.startSec > 5 ? target.startSec : -1,
+        startPosition: target.startSec > minSeekSec ? target.startSec : -1,
       });
       hls.subtitleDisplay = false;
       hlsRef.current = hls;
@@ -730,6 +781,13 @@ export function usePlaybackEngine({
             hls.subtitleTrack = match.id;
             setActiveSub(match.id);
             lastSubTrackRef.current = match.id;
+          } else if (isAnime && list.length > 0) {
+            // Respect backend subtitle default promotion for anime sub streams
+            const defaultIdx = hls.subtitleTracks.findIndex((t) => Boolean(t.default));
+            const fallbackId = defaultIdx >= 0 ? defaultIdx : 0;
+            hls.subtitleTrack = fallbackId;
+            setActiveSub(fallbackId);
+            lastSubTrackRef.current = fallbackId;
           } else {
             hls.subtitleTrack = -1;
             setActiveSub(-1);
@@ -749,6 +807,13 @@ export function usePlaybackEngine({
             return;
           }
           hls.stopLoad();
+          if (isAnime && onAnimeSourceFallback) {
+            await tryAnimeFallbackOrError(
+              video.currentTime || currentTimeRef.current,
+              decodeErrorMessage,
+            );
+            return;
+          }
           showFatalError(decodeErrorMessage);
           return;
         }
@@ -760,6 +825,16 @@ export function usePlaybackEngine({
           return;
         }
         const resumeAt = video.currentTime || currentTimeRef.current;
+
+        // Anime is 100% keyless: never trigger NetMirror OTP on upstream 401/403; switch provider instead.
+        if (isAnime) {
+          hls.stopLoad();
+          await tryAnimeFallbackOrError(
+            resumeAt,
+            `Anime source failed (${lastHlsError || data.details}).`,
+          );
+          return;
+        }
 
         if (respCode === 401) {
           fatalErrorShown = true;
@@ -903,7 +978,7 @@ export function usePlaybackEngine({
         }
       };
 
-      let pendingSeekSec = target.startSec > 5 ? target.startSec : 0;
+      let pendingSeekSec = target.startSec > minSeekSec ? target.startSec : 0;
 
       // Never set video.currentTime before loadedmetadata on native HLS (WebKit/AVFoundation)
       const onLoadedMetadata = () => {
@@ -913,7 +988,7 @@ export function usePlaybackEngine({
         const dur =
           Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
         if (dur > 0) durationRef.current = dur;
-        if (pendingSeekSec > 5 && (dur === 0 || pendingSeekSec < dur - 2)) {
+        if (pendingSeekSec > minSeekSec && (dur === 0 || pendingSeekSec < dur - 2)) {
           video.currentTime = pendingSeekSec;
           currentTimeRef.current = pendingSeekSec;
           pendingSeekSec = 0;
@@ -932,6 +1007,16 @@ export function usePlaybackEngine({
           return;
         }
         const resumeAt = video.currentTime || currentTimeRef.current;
+
+        if (isAnime) {
+          await tryAnimeFallbackOrError(
+            resumeAt,
+            video.error?.code === 3 || video.error?.code === 4
+              ? decodeErrorMessage
+              : "Anime stream interrupted while loading.",
+          );
+          return;
+        }
 
         // Probe proxy master URL so HTTP 401 (NO_TOKEN) triggers OTP just like the hls.js path
         try {
@@ -1030,6 +1115,139 @@ export function usePlaybackEngine({
       startAutoplay();
     };
 
+    const mountDirectVideo = (directUrl: string) => {
+      engineKindRef.current = "direct";
+      let metadataLoaded = false;
+      let subAutoSelected = false;
+      let pendingSeekSec = target.startSec > minSeekSec ? target.startSec : 0;
+
+      const syncDirectTextTracks = () => {
+        const listObj = video.textTracks;
+        const externalTrackEl = video.querySelector(
+          'track[data-mirror-external="true"]',
+        ) as HTMLTrackElement | null;
+        const excludedTrack = externalTrackEl?.track ?? null;
+
+        const sessionTrackEls = video.querySelectorAll(
+          'track[data-mirror-session-sub="true"]',
+        );
+        const includedSet = new Set<NativeTextTrackLike>();
+        sessionTrackEls.forEach((el) => {
+          const track = (el as HTMLTrackElement).track;
+          if (track) includedSet.add(track);
+        });
+
+        const canAutoSelect =
+          !subAutoSelected &&
+          !subLockedByUserRef.current &&
+          !externalSubUrlRef.current;
+        const prefSub = preferredSubRef.current;
+        const mapped = mapNativeTextTracks(
+          listObj,
+          prefSub,
+          canAutoSelect,
+          excludedTrack,
+          includedSet.size > 0 ? includedSet : null,
+        );
+
+        for (const rawIdx of mapped.rawIndices) {
+          if (listObj[rawIdx].mode === "showing") {
+            listObj[rawIdx].mode = "hidden";
+          }
+        }
+        nativeSubTrackIndicesRef.current = mapped.rawIndices;
+        setSubTracks(mapped.tracks);
+
+        if (externalSubUrlRef.current) {
+          for (const rawIdx of mapped.rawIndices) {
+            if (listObj[rawIdx].mode !== "disabled") {
+              listObj[rawIdx].mode = "disabled";
+            }
+          }
+          setActiveSub(-1);
+          return;
+        }
+
+        if (mapped.autoSelected) {
+          let chosenIdx = mapped.selectedIndex;
+          const prefLower = prefSub.trim().toLowerCase();
+          if (chosenIdx < 0 && isAnime && prefLower !== "off" && mapped.tracks.length > 0) {
+            const defaultSubIdx = (session?.subtitles ?? []).findIndex((s) => s.default);
+            chosenIdx =
+              defaultSubIdx >= 0 && defaultSubIdx < mapped.tracks.length ? defaultSubIdx : 0;
+          }
+          if (
+            shouldLockNativeAutoSelect({
+              matchedPreferred: mapped.matchedPreferred || chosenIdx >= 0,
+              metadataLoaded,
+              trackCount: mapped.tracks.length,
+            })
+          ) {
+            subAutoSelected = true;
+          }
+          for (let k = 0; k < mapped.rawIndices.length; k++) {
+            listObj[mapped.rawIndices[k]].mode = k === chosenIdx ? "hidden" : "disabled";
+          }
+          setActiveSub(chosenIdx);
+          if (chosenIdx >= 0) {
+            lastSubTrackRef.current = chosenIdx;
+          }
+          return;
+        }
+        if (mapped.tracks.length > 0) {
+          setActiveSub(mapped.currentVisibleIndex);
+        }
+      };
+
+      const onMeta = () => {
+        manifestParsed = true;
+        fragLoaded = true;
+        metadataLoaded = true;
+        const dur =
+          Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+        if (dur > 0) durationRef.current = dur;
+        if (pendingSeekSec > minSeekSec && (dur === 0 || pendingSeekSec < dur - 2)) {
+          video.currentTime = pendingSeekSec;
+          currentTimeRef.current = pendingSeekSec;
+          pendingSeekSec = 0;
+        }
+        syncTimelineDom(video.currentTime, dur);
+        syncDirectTextTracks();
+      };
+
+      const onDirectError = async () => {
+        if (disposed || fatalErrorShown) return;
+        const resumeAt = video.currentTime || currentTimeRef.current;
+        const code = video.error?.code;
+        const msg =
+          code === 3 || code === 4
+            ? decodeErrorMessage
+            : `Stream interrupted while playing direct video${code ? ` (error ${code})` : ""}.`;
+        if (isAnime && onAnimeSourceFallback) {
+          await tryAnimeFallbackOrError(resumeAt, msg);
+          return;
+        }
+        showFatalError(msg);
+      };
+
+      video.addEventListener("loadedmetadata", onMeta);
+      video.addEventListener("error", onDirectError);
+      video.textTracks.addEventListener("addtrack", syncDirectTextTracks);
+      video.textTracks.addEventListener("change", syncDirectTextTracks);
+      cleanups.push(() => {
+        video.removeEventListener("loadedmetadata", onMeta);
+        video.removeEventListener("error", onDirectError);
+        video.textTracks.removeEventListener("addtrack", syncDirectTextTracks);
+        video.textTracks.removeEventListener("change", syncDirectTextTracks);
+      });
+
+      video.src = directUrl;
+      video.load();
+      syncDirectTextTracks();
+      armStallTimer(18_000);
+      startAutoplay();
+    };
+
     const mountSource = (hlsUrl: string) => {
       if (hlsRef.current) {
         hlsRef.current.destroy();
@@ -1045,6 +1263,11 @@ export function usePlaybackEngine({
 
       if (target.offlineDownloadId) {
         mountOffline();
+        return;
+      }
+
+      if (isDirectVideoSession(session)) {
+        mountDirectVideo(hlsUrl);
         return;
       }
 

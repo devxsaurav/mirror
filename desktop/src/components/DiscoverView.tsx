@@ -15,10 +15,12 @@ import {
 } from "lucide-react";
 import {
   formatUpNextEpLabel,
+  getAnimeAudioFromIds,
+  getAnimeAudioLabel,
   hasUpNextEpisode,
   isWatchProgressCompleted,
 } from "@mirror/client";
-import { HeroSpotlight, MediaImage, MediaRow, OttBadge } from "@mirror/ui";
+import { HeroSpotlight, MediaImage, MediaRow } from "@mirror/ui";
 import { api, formatBytes, formatTime } from "../api";
 import type {
   ActivePlaybackTarget,
@@ -67,6 +69,7 @@ const OTT_TABS: { id: Ott; label: string }[] = [
   { id: "nf", label: "Netflix" },
   { id: "pv", label: "Prime Video" },
   { id: "hs", label: "Hotstar" },
+  { id: "anime", label: "Anime" },
 ];
 
 export function DiscoverView({
@@ -379,7 +382,6 @@ export function DiscoverView({
                         fallbackLabel={d.title}
                       />
                       <div className="absolute top-2 left-2 flex items-center gap-1.5">
-                        <OttBadge ott={d.ott} compact />
                         <span className="px-1.5 py-0.5 rounded bg-[#08080a]/85 border border-white/[0.12] font-mono-num text-[10px] text-[#d4d4dc] inline-flex items-center gap-1">
                           <HardDrive className="h-2.5 w-2.5" />
                           Offline
@@ -446,11 +448,16 @@ export function DiscoverView({
                 const cardImage = isUpNext
                   ? item.nextStillUrl || item.backdrop || item.poster
                   : item.backdrop || item.poster;
+                const animeAudio =
+                  item.ott === "anime"
+                    ? getAnimeAudioFromIds(targetContentId, isUpNext ? item.nextSeasonId || item.seasonId : item.seasonId)
+                    : null;
+                const audioTag = animeAudio ? `${getAnimeAudioLabel(animeAudio, true)} · ` : "";
                 const subtitleLabel = isUpNext
-                  ? `Up next · ${formatUpNextEpLabel(item)}`
+                  ? `Up next · ${audioTag}${formatUpNextEpLabel(item)}`
                   : item.positionSec === 0 && item.durationSec === 0 && item.epLabel
-                    ? `Up next · ${item.epLabel}`
-                    : item.epLabel || "Resume";
+                    ? `Up next · ${audioTag}${item.epLabel}`
+                    : `${audioTag}${item.epLabel || "Resume"}`;
                 return (
                   <div
                     key={`${item.ott}:${item.contentId}`}
@@ -471,7 +478,6 @@ export function DiscoverView({
                           fallbackLabel={item.title}
                         />
                         <div className="absolute top-2 left-2 flex items-center gap-1.5">
-                          <OttBadge ott={item.ott} compact />
                           {isDownloaded && (
                             <span className="px-1.5 py-0.5 rounded bg-[#08080a]/85 border border-white/[0.12] font-mono-num text-[10px] text-[#d4d4dc] inline-flex items-center gap-1">
                               <HardDrive className="h-2.5 w-2.5" />
@@ -582,7 +588,11 @@ export function DiscoverView({
                   {[0, 1, 2, 3, 4].map((j) => (
                     <div
                       key={j}
-                      className="w-[244px] aspect-video shrink-0 rounded-xl skeleton-shimmer border border-white/[0.05]"
+                      className={`${
+                        ott === "anime"
+                          ? "w-[164px] aspect-[2/3]"
+                          : "w-[244px] aspect-video"
+                      } shrink-0 rounded-xl skeleton-shimmer border border-white/[0.05]`}
                     />
                   ))}
                 </div>
@@ -682,7 +692,6 @@ const PersonalizedRail = memo(function PersonalizedRail({
                   fallbackLabel={item.title}
                 />
                 <div className="absolute top-2 left-2 flex items-center gap-1.5">
-                  <OttBadge ott={item.ott} compact />
                   {item.imdbRating > 0 && (
                     <span className="px-1.5 py-0.5 rounded bg-[#08080a]/85 border border-white/[0.1] font-mono-num text-[10px] text-amber-200 inline-flex items-center gap-0.5">
                       <Star className="h-2.5 w-2.5 fill-amber-300 text-amber-300" />

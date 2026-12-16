@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
   Bookmark,
@@ -31,8 +31,20 @@ import type {
   WatchProgress,
 } from "../types";
 import {
+  findSeasonForSelection,
+  getAnimeAudioFromIds,
+  getAnimeAudioLabel,
+  getReleasedEpisodeCount,
+  isAnimeOtt,
   isWatchProgressCompleted,
+  pickInitialSeasonId,
+  remapAnimeEpisodesAudio,
+  resolveAnimePreferences,
+  resolveSeasonEditionId,
   resolveWatchProgressMs,
+  switchAnimeSeasonAudio,
+  validateAnimeEpisodeJump,
+  type AnimeAudioEdition,
   type SeriesPrimaryCta,
 } from "@mirror/client";
 import { DetailFacts, GenrePills, MediaImage, OttBadge, Select } from "@mirror/ui";
@@ -42,46 +54,6 @@ import { MoreLikeThisSection } from "./MoreLikeThisSection";
 const IS_MAC =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
-
-function pickInitialSeasonId(
-  seasons: Season[],
-  progress: Record<string, WatchProgress>,
-  fallbackSeasonId: string,
-): string {
-  if (seasons.length === 0) return fallbackSeasonId;
-
-  // 1. Resume the most recently watched season for this show
-  let latest: WatchProgress | null = null;
-  for (const p of Object.values(progress)) {
-    if (!latest || p.updatedAt > latest.updatedAt) {
-      latest = p;
-    }
-  }
-  if (latest) {
-    if (
-      isWatchProgressCompleted(latest) &&
-      latest.nextSeasonId &&
-      seasons.some((s) => s.id === latest!.nextSeasonId)
-    ) {
-      return latest.nextSeasonId;
-    }
-    if (latest.seasonId && seasons.some((s) => s.id === latest!.seasonId)) {
-      return latest.seasonId;
-    }
-    const m = latest.epLabel.match(/^S(\d+)/i);
-    if (m) {
-      const sNum = parseInt(m[1], 10);
-      const matched = seasons.find((s) => s.number === sNum);
-      if (matched) return matched.id;
-    }
-  }
-
-  // 2. Otherwise always start from Season 1 (or lowest numbered season)
-  const seasonOne = seasons.find((s) => s.number === 1);
-  if (seasonOne) return seasonOne.id;
-  const lowest = [...seasons].sort((a, b) => a.number - b.number)[0];
-  return lowest?.id || fallbackSeasonId;
-}
 
 interface DownloadItemReq {
   ott: Ott;
@@ -164,13 +136,62 @@ export function TitleDetailView({
   const [meta, setMeta] = useState<EnrichedMetadata | null>(null);
   const [seriesCta, setSeriesCta] = useState<SeriesPrimaryCta | null>(null);
   const [queueingBulk, setQueueingBulk] = useState<"season" | "show" | null>(null);
+  const [loadedMinPage, setLoadedMinPage] = useState(1);
+  const [episodeJumpInput, setEpisodeJumpInput] = useState("");
+  const [episodeJumpError, setEpisodeJumpError] = useState<string | null>(null);
+  const [episodeJumpStatus, setEpisodeJumpStatus] = useState("");
+  const [jumpingEpisode, setJumpingEpisode] = useState(false);
+  const [highlightedEpisodeNum, setHighlightedEpisodeNum] = useState<number | null>(null);
+  const [jumpScrollSeq, setJumpScrollSeq] = useState(0);
   const seasonReqIdRef = useRef(0);
+  const jumpInputId = useId();
+  const jumpErrorId = useId();
+  const jumpInputRef = useRef<HTMLInputElement | null>(null);
+  const episodeRowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const episodeActionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const preferredAnimeAudio = resolveAnimePreferences(settings).audioEdition;
+  const prevPreferredAudioRef = useRef<AnimeAudioEdition>(preferredAnimeAudio);
+
+  useEffect(() => {
+    if (prevPreferredAudioRef.current === preferredAnimeAudio) return;
+    prevPreferredAudioRef.current = preferredAnimeAudio;
+    if (!isAnimeOtt(ott)) return;
+    setSelectedSeasonId((curr) =>
+      curr ? switchAnimeSeasonAudio(curr, preferredAnimeAudio) ?? curr : curr,
+    );
+    setEpisodes((prev) => remapAnimeEpisodesAudio(prev, preferredAnimeAudio));
+  }, [ott, preferredAnimeAudio]);
+
+  useEffect(() => {
+    if (highlightedEpisodeNum === null || jumpScrollSeq === 0) return;
+    const row = episodeRowRefs.current.get(highlightedEpisodeNum);
+    if (!row) return;
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    row.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "center",
+    });
+    const actionBtn = episodeActionRefs.current.get(highlightedEpisodeNum);
+    if (actionBtn) {
+      actionBtn.focus({ preventScroll: true });
+    }
+  }, [highlightedEpisodeNum, jumpScrollSeq, episodes]);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
     setMeta(null);
+    setLoadedMinPage(1);
+    setEpisodeJumpInput("");
+    setEpisodeJumpError(null);
+    setEpisodeJumpStatus("");
+    setJumpingEpisode(false);
+    setHighlightedEpisodeNum(null);
+    setJumpScrollSeq(0);
 
     api
       .getTitle(ott, titleId)
@@ -191,11 +212,23 @@ export function TitleDetailView({
         setInWatchlist(res.inWatchlist);
 
         if (res.detail.type === "series" && sortedSeasons.length > 0) {
-          const desiredSeasonId = pickInitialSeasonId(
+          const hasAnyProgress = Object.keys(res.progress).length > 0;
+          let desiredSeasonId = pickInitialSeasonId(
             sortedSeasons,
             res.progress,
             res.detail.seasonId,
           );
+          if (isAnimeOtt(ott) && !hasAnyProgress) {
+            const prefAudio = resolveAnimePreferences(settings).audioEdition;
+            // Preserve the requested AniList release (detail.seasonId) when user opens Season 2+
+            const targetSeason =
+              findSeasonForSelection(sortedSeasons, res.detail.seasonId) ??
+              findSeasonForSelection(sortedSeasons, desiredSeasonId) ??
+              sortedSeasons[0];
+            if (targetSeason) {
+              desiredSeasonId = resolveSeasonEditionId(targetSeason, prefAudio, ott);
+            }
+          }
           setSelectedSeasonId(desiredSeasonId);
           if (desiredSeasonId && desiredSeasonId !== res.detail.seasonId) {
             setEpisodes([]);
@@ -210,7 +243,17 @@ export function TitleDetailView({
               })
               .catch(() => {
                 if (!active) return;
-                // Fallback to whatever post.php returned if season fetch fails
+                if (isAnimeOtt(ott)) {
+                  const audio = getAnimeAudioFromIds(undefined, desiredSeasonId);
+                  if (audio && res.detail.episodes &&
+                      switchAnimeSeasonAudio(res.detail.seasonId, audio) === desiredSeasonId) {
+                    setEpisodes(remapAnimeEpisodesAudio(res.detail.episodes.items, audio));
+                    setNextPage(res.detail.episodes.nextPage);
+                  } else {
+                    setError("Couldn’t load episodes for this season. Please retry.");
+                  }
+                  return;
+                }
                 setSelectedSeasonId(res.detail.seasonId);
                 setEpisodes(res.detail.episodes?.items ?? []);
                 setNextPage(res.detail.episodes?.nextPage ?? null);
@@ -226,7 +269,7 @@ export function TitleDetailView({
           setNextPage(res.detail.episodes?.nextPage ?? null);
         }
 
-        if (settings.tmdbApiKey) {
+        if (settings.tmdbApiKey && !isAnimeOtt(ott)) {
           api
             .getEnrichedMetadata(res.detail.title, res.detail.year, res.detail.type)
             .then((m) => active && setMeta(m))
@@ -263,8 +306,10 @@ export function TitleDetailView({
       return;
     }
     let active = true;
-    const selectedSeason =
-      bundle.detail.seasons.find((s) => s.id === selectedSeasonId) ?? null;
+    const matchedSeason = findSeasonForSelection(bundle.detail.seasons, selectedSeasonId);
+    const selectedSeason = matchedSeason
+      ? { ...matchedSeason, id: selectedSeasonId || matchedSeason.id }
+      : null;
     api
       .resolveSeriesPrimaryCta({
         ott: bundle.detail.ott,
@@ -285,6 +330,12 @@ export function TitleDetailView({
   const handleSelectSeason = async (seasonId: string) => {
     const reqId = ++seasonReqIdRef.current;
     setSelectedSeasonId(seasonId);
+    setLoadedMinPage(1);
+    setEpisodeJumpInput("");
+    setEpisodeJumpError(null);
+    setEpisodeJumpStatus("");
+    setJumpingEpisode(false);
+    setHighlightedEpisodeNum(null);
     setLoadingSeason(true);
     try {
       const page = await api.getSeason(ott, seasonId, 1);
@@ -302,12 +353,39 @@ export function TitleDetailView({
     }
   };
 
+  const handleLoadEarlierEpisodes = async () => {
+    if (loadedMinPage <= 1 || !selectedSeasonId || loadingSeason || jumpingEpisode) return;
+    const prevPage = loadedMinPage - 1;
+    const reqId = ++seasonReqIdRef.current;
+    setLoadingSeason(true);
+    try {
+      const page = await api.getSeason(ott, selectedSeasonId, prevPage);
+      if (seasonReqIdRef.current !== reqId) return;
+      setEpisodes((prev) => {
+        const seen = new Set(page.items.map((item) => item.id));
+        return [...page.items, ...prev.filter((item) => !seen.has(item.id))];
+      });
+      setLoadedMinPage(prevPage);
+    } catch (e) {
+      if (seasonReqIdRef.current === reqId) {
+        onToast(`Failed to load earlier episodes: ${e}`);
+      }
+    } finally {
+      if (seasonReqIdRef.current === reqId) {
+        setLoadingSeason(false);
+      }
+    }
+  };
+
   const handleLoadMoreEpisodes = async () => {
     if (!nextPage || !selectedSeasonId) return;
     setLoadingSeason(true);
     try {
       const page = await api.getSeason(ott, selectedSeasonId, nextPage);
-      setEpisodes((prev) => [...prev, ...page.items]);
+      setEpisodes((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        return [...prev, ...page.items.filter((item) => !seen.has(item.id))];
+      });
       setNextPage(page.nextPage);
     } catch (e) {
       onToast(`Failed to load episodes: ${e}`);
@@ -405,8 +483,75 @@ export function TitleDetailView({
   }
 
   const { detail, trackPref, skipRange } = bundle;
-  const activeSeason = detail.seasons.find((s) => s.id === selectedSeasonId);
+  const isAnime = isAnimeOtt(detail.ott);
+  const activeSeason = findSeasonForSelection(detail.seasons, selectedSeasonId);
+  const activeAudioEdition: AnimeAudioEdition =
+    getAnimeAudioFromIds(undefined, selectedSeasonId) ??
+    preferredAnimeAudio;
   const seasonNum = activeSeason?.number ?? 1;
+  const releasedEpisodes = getReleasedEpisodeCount(activeSeason, episodes);
+  const isUnreleasedAnime =
+    isAnime &&
+    !loadingSeason &&
+    episodes.length === 0 &&
+    (activeSeason?.episodes ?? 0) === 0;
+
+  const handleEpisodeJumpSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAnime || !selectedSeasonId || jumpingEpisode) return;
+    const validation = validateAnimeEpisodeJump(episodeJumpInput, releasedEpisodes);
+    if (!validation.ok) {
+      setEpisodeJumpError(validation.message);
+      setEpisodeJumpStatus("");
+      jumpInputRef.current?.focus();
+      return;
+    }
+
+    setEpisodeJumpError(null);
+    const alreadyLoaded = episodes.some((ep) => ep.num === validation.episodeNumber);
+    if (alreadyLoaded) {
+      setHighlightedEpisodeNum(validation.episodeNumber);
+      setJumpScrollSeq((n) => n + 1);
+      setEpisodeJumpStatus(`Showing episode ${validation.episodeNumber}`);
+      return;
+    }
+
+    const reqId = ++seasonReqIdRef.current;
+    setJumpingEpisode(true);
+    try {
+      const page = await api.getSeason(detail.ott, selectedSeasonId, validation.page);
+      if (seasonReqIdRef.current !== reqId) return;
+      const found = page.items.some((ep) => ep.num === validation.episodeNumber);
+      if (!found) {
+        setEpisodeJumpError(`Episode ${validation.episodeNumber} isn't released yet.`);
+        setEpisodeJumpStatus("");
+        jumpInputRef.current?.focus();
+        return;
+      }
+      setEpisodes(page.items);
+      setNextPage(page.nextPage);
+      setLoadedMinPage(validation.page);
+      setHighlightedEpisodeNum(validation.episodeNumber);
+      setJumpScrollSeq((n) => n + 1);
+      setEpisodeJumpStatus(`Showing episode ${validation.episodeNumber}`);
+    } catch (err) {
+      if (seasonReqIdRef.current === reqId) {
+        setEpisodeJumpError(`Couldn't load episode ${validation.episodeNumber}: ${String(err)}`);
+        setEpisodeJumpStatus("");
+      }
+    } finally {
+      if (seasonReqIdRef.current === reqId) {
+        setJumpingEpisode(false);
+      }
+    }
+  };
+
+  const handleSelectSeasonRelease = (season: Season) => {
+    const nextId = isAnime
+      ? resolveSeasonEditionId(season, activeAudioEdition, detail.ott)
+      : season.id;
+    void handleSelectSeason(nextId);
+  };
 
   const fetchAllSeasonEpisodes = async (s: Season): Promise<Episode[]> => {
     let items: Episode[] = [];
@@ -598,7 +743,13 @@ export function TitleDetailView({
 
   const target = primaryTarget();
   const primaryOffline = Boolean(target.offlineDownloadId);
-  const primaryCtaLabel =
+  const primaryAudioTag = isAnime
+    ? getAnimeAudioLabel(
+        getAnimeAudioFromIds(target.contentId, target.seasonId) ?? activeAudioEdition,
+        true,
+      )
+    : "";
+  const baseCtaLabel =
     detail.type === "series" && seriesCta
       ? seriesCta.label
       : target.startSec > 5
@@ -606,6 +757,11 @@ export function TitleDetailView({
         : detail.type === "series" && target.epLabel
           ? `Play ${target.epLabel}`
           : "Play";
+  const primaryCtaLabel = isUnreleasedAnime
+    ? "Not yet aired"
+    : primaryAudioTag
+      ? `${baseCtaLabel} · ${primaryAudioTag}`
+      : baseCtaLabel;
 
   const handleToggleWatchlist = async () => {
     try {
@@ -733,8 +889,9 @@ export function TitleDetailView({
             <div className="flex flex-wrap items-center gap-2.5 pt-2">
               <button
                 type="button"
+                disabled={isUnreleasedAnime}
                 onClick={() => onPlay(target, false)}
-                className="btn-press h-10 px-5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold text-[13.5px] inline-flex items-center gap-2 cursor-pointer"
+                className="btn-press h-10 px-5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold text-[13.5px] inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Play className="h-3.5 w-3.5 fill-current translate-x-[1px]" />
                 <span>{primaryCtaLabel}</span>
@@ -763,6 +920,7 @@ export function TitleDetailView({
               </button>
 
               {ffmpegAvailable &&
+                !isAnime &&
                 (() => {
                   // Movie: show live inline download progress + Pause/Resume/Cancel
                   if (detail.type === "movie") {
@@ -1025,73 +1183,159 @@ export function TitleDetailView({
       <div className="px-6 sm:px-8 pt-4 space-y-10">
         {detail.type === "series" && (
           <section className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.065] pb-3">
-              <div className="flex items-baseline gap-2.5">
-                <h2 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
-                  Episodes
-                </h2>
-                <span className="font-mono-num tabular-nums text-[12px] text-[#858593]">
-                  {episodes.length}
-                </span>
+            <div className="space-y-2 border-b border-white/[0.065] pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-baseline gap-2.5">
+                  <h2 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
+                    Episodes
+                  </h2>
+                  <span className="font-mono-num tabular-nums text-[12px] text-[#858593]">
+                    {isAnime && releasedEpisodes > 0 ? releasedEpisodes : episodes.length}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {isAnime && releasedEpisodes > 1 && (
+                    <form
+                      onSubmit={(e) => void handleEpisodeJumpSubmit(e)}
+                      noValidate
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <label htmlFor={jumpInputId} className="sr-only">
+                        Jump to episode number
+                      </label>
+                      <input
+                        ref={jumpInputRef}
+                        id={jumpInputId}
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        autoComplete="off"
+                        enterKeyHint="go"
+                        value={episodeJumpInput}
+                        onChange={(e) => {
+                          setEpisodeJumpInput(e.target.value);
+                          if (episodeJumpError) setEpisodeJumpError(null);
+                        }}
+                        placeholder={`Ep 1–${releasedEpisodes}`}
+                        aria-label={`Jump to episode number, 1 to ${releasedEpisodes}`}
+                        aria-invalid={Boolean(episodeJumpError)}
+                        aria-describedby={episodeJumpError ? jumpErrorId : undefined}
+                        className={`h-8 w-[124px] px-2.5 rounded-lg bg-[#111115] border font-mono-num tabular-nums text-[12px] text-[#f4f4f6] placeholder:text-[#6e6e7c] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60 ${
+                          episodeJumpError
+                            ? "border-rose-400/60"
+                            : "border-white/[0.09] focus:border-white/[0.2]"
+                        }`}
+                      />
+                      <button
+                        type="submit"
+                        disabled={jumpingEpisode || loadingSeason}
+                        aria-label="Jump to episode"
+                        className="btn-press h-8 px-3 rounded-lg bg-[#18181f] hover:bg-[#22222c] border border-white/[0.1] text-[12px] font-medium text-[#f4f4f6] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {jumpingEpisode && <Loader2 className="h-3 w-3 animate-spin" />}
+                        <span>Jump</span>
+                      </button>
+                    </form>
+                  )}
+
+                  {ffmpegAvailable && !isAnime && detail.seasons.length > 1 && activeSeason && (
+                    <button
+                      type="button"
+                      disabled={queueingBulk !== null}
+                      onClick={handleDownloadSeason}
+                      className="btn-press h-8 px-3 rounded-lg bg-[#111115] hover:bg-[#1a1a22] border border-white/[0.08] text-[12px] font-medium text-[#d4d4dc] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {queueingBulk === "season" ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {queueingBulk === "season"
+                          ? "Queueing…"
+                          : `Download ${activeSeason.label}`}
+                      </span>
+                    </button>
+                  )}
+
+                  {detail.seasons.length > 5 ? (
+                    <Select
+                      ariaLabel="Select season"
+                      value={activeSeason?.id ?? selectedSeasonId}
+                      onChange={(id) => {
+                        const matched = detail.seasons.find((s) => s.id === id);
+                        if (matched) handleSelectSeasonRelease(matched);
+                        else void handleSelectSeason(id);
+                      }}
+                      minWidth={172}
+                      options={detail.seasons.map((s) => ({
+                        value: s.id,
+                        label: s.label,
+                        hint: s.episodes > 0 ? `${s.episodes} eps` : undefined,
+                      }))}
+                    />
+                  ) : detail.seasons.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {detail.seasons.map((s) => {
+                        const active = activeSeason?.id === s.id;
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => handleSelectSeasonRelease(s)}
+                            className={`btn-press h-7.5 px-3 rounded-md text-[12.5px] font-medium cursor-pointer ${
+                              active
+                                ? "bg-[#f4f4f6] text-[#08080a]"
+                                : "bg-[#111115] border border-white/[0.07] text-[#9b9ba8] hover:text-[#f4f4f6]"
+                            }`}
+                          >
+                            {s.label}
+                            {s.episodes > 0 ? ` · ${s.episodes}` : ""}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
               </div>
 
-              <div className="flex items-center gap-2.5">
-                {ffmpegAvailable && detail.seasons.length > 1 && activeSeason && (
+              {episodeJumpError && (
+                <p id={jumpErrorId} role="alert" className="text-[12px] text-rose-300">
+                  {episodeJumpError}
+                </p>
+              )}
+              <span className="sr-only" role="status" aria-live="polite">
+                {episodeJumpStatus}
+              </span>
+            </div>
+
+            {loadedMinPage > 1 && episodes.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-[#111115] border border-white/[0.07] text-[12px] text-[#9b9ba8]">
+                <span className="font-mono-num tabular-nums">
+                  Showing episodes {episodes[0].num}–{episodes[episodes.length - 1].num}
+                  {releasedEpisodes > 0 ? ` of ${releasedEpisodes}` : ""}
+                </span>
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={queueingBulk !== null}
-                    onClick={handleDownloadSeason}
-                    className="btn-press h-8 px-3 rounded-lg bg-[#111115] hover:bg-[#1a1a22] border border-white/[0.08] text-[12px] font-medium text-[#d4d4dc] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    disabled={loadingSeason || jumpingEpisode}
+                    onClick={() => void handleLoadEarlierEpisodes()}
+                    className="btn-press h-7 px-2.5 rounded-md bg-white/[0.07] hover:bg-white/[0.12] text-[#e4e4ec] font-medium cursor-pointer disabled:opacity-50"
                   >
-                    {queueingBulk === "season" ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5" />
-                    )}
-                    <span>
-                      {queueingBulk === "season"
-                        ? "Queueing…"
-                        : `Download ${activeSeason.label}`}
-                    </span>
+                    Load earlier
                   </button>
-                )}
-
-                {detail.seasons.length > 5 ? (
-                  <Select
-                    ariaLabel="Select season"
-                    value={selectedSeasonId}
-                    onChange={handleSelectSeason}
-                    minWidth={172}
-                    options={detail.seasons.map((s) => ({
-                      value: s.id,
-                      label: s.label,
-                      hint: s.episodes > 0 ? `${s.episodes} eps` : undefined,
-                    }))}
-                  />
-                ) : detail.seasons.length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {detail.seasons.map((s) => {
-                      const active = s.id === selectedSeasonId;
-                      return (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() => handleSelectSeason(s.id)}
-                          className={`btn-press h-7.5 px-3 rounded-md text-[12.5px] font-medium cursor-pointer ${
-                            active
-                              ? "bg-[#f4f4f6] text-[#08080a]"
-                              : "bg-[#111115] border border-white/[0.07] text-[#9b9ba8] hover:text-[#f4f4f6]"
-                          }`}
-                        >
-                          {s.label}
-                          {s.episodes > 0 ? ` · ${s.episodes}` : ""}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : null}
+                  <button
+                    type="button"
+                    disabled={loadingSeason || jumpingEpisode}
+                    onClick={() => void handleSelectSeason(selectedSeasonId)}
+                    className="btn-press h-7 px-2.5 rounded-md bg-white/[0.05] hover:bg-white/[0.1] text-[#c8c8d2] font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    Back to Ep 1
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             {loadingSeason && episodes.length === 0 ? (
               <div className="space-y-2.5">
@@ -1099,19 +1343,45 @@ export function TitleDetailView({
                   <div key={i} className="h-24 rounded-xl bg-[#111115]" />
                 ))}
               </div>
+            ) : episodes.length === 0 ? (
+              <div className="rounded-xl bg-[#111115] border border-white/[0.07] px-5 py-10 text-center space-y-1.5">
+                <p className="text-[14px] font-medium text-[#e4e4ec]">
+                  {isUnreleasedAnime
+                    ? "Not yet aired"
+                    : "No episodes available"}
+                </p>
+                <p className="text-[12.5px] text-[#8a8a98]">
+                  {isUnreleasedAnime
+                    ? "Episodes will appear here once this release starts airing."
+                    : isAnime
+                      ? "No released episodes were returned for this release yet."
+                      : "No episodes were returned for this season."}
+                </p>
+              </div>
             ) : (
               <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.07] overflow-hidden">
                 {episodes.map((ep, idx) => {
+                  const epNum = ep.num || idx + 1;
                   const epProg = progressMap[ep.id];
                   const pct =
                     epProg && epProg.durationSec > 0
                       ? Math.min(100, (epProg.positionSec / epProg.durationSec) * 100)
                       : 0;
                   const epTarget = buildEpisodeTarget(idx);
+                  const isHighlighted = highlightedEpisodeNum === epNum;
                   return (
                     <div
                       key={ep.id}
-                      className="card-tile flex flex-wrap sm:flex-nowrap items-center gap-3 sm:gap-4 p-3.5 hover:bg-white/[0.025] transition-colors"
+                      ref={(el) => {
+                        if (el) episodeRowRefs.current.set(epNum, el);
+                        else episodeRowRefs.current.delete(epNum);
+                      }}
+                      data-episode-num={epNum}
+                      className={`card-tile flex flex-wrap sm:flex-nowrap items-center gap-3 sm:gap-4 p-3.5 transition-colors ${
+                        isHighlighted
+                          ? "bg-[#e5a93b]/[0.09] ring-1 ring-inset ring-[#e5a93b]/45"
+                          : "hover:bg-white/[0.025]"
+                      }`}
                     >
                       <button
                         type="button"
@@ -1123,7 +1393,7 @@ export function TitleDetailView({
                           proxyBaseUrl={proxyBaseUrl}
                           src={ep.still || detail.backdrop}
                           alt={ep.title}
-                          fallbackLabel={`E${ep.num || idx + 1}`}
+                          fallbackLabel={`E${epNum}`}
                         />
                         <div className="card-overlay absolute inset-0 bg-black/40 flex items-center justify-center">
                           <span className="card-overlay-pill h-9 w-9 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
@@ -1141,16 +1411,20 @@ export function TitleDetailView({
                       </button>
 
                       <button
+                        ref={(el) => {
+                          if (el) episodeActionRefs.current.set(epNum, el);
+                          else episodeActionRefs.current.delete(epNum);
+                        }}
                         type="button"
                         onClick={() => onPlay(epTarget, false)}
-                        className="flex-1 min-w-0 text-left space-y-1 cursor-pointer"
+                        className="flex-1 min-w-0 text-left space-y-1 cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60"
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="font-mono-num tabular-nums text-[11.5px] text-[#9b9ba8] shrink-0">
-                            E{String(ep.num || idx + 1).padStart(2, "0")}
+                            E{String(epNum).padStart(2, "0")}
                           </span>
                           <span className="text-[14px] font-medium text-[#f4f4f6] truncate">
-                            {ep.title || `Episode ${ep.num || idx + 1}`}
+                            {ep.title || `Episode ${epNum}`}
                           </span>
                           {epProg?.completed && (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] bg-emerald-500/15 text-emerald-300 shrink-0">
@@ -1196,6 +1470,7 @@ export function TitleDetailView({
                           )}
                         </button>
                         {ffmpegAvailable &&
+                          !isAnime &&
                           !epTarget.offlineDownloadId &&
                           (() => {
                             const epDl = activeDownloadByContent.get(ep.id);

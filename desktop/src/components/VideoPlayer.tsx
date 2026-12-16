@@ -4,14 +4,30 @@ import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import {
   exitElementFullscreen,
   exitVideoPip,
+  filterAnimeProvidersForAudio,
+  formatAnimePlaybackError,
+  formatAnimeProviderName,
+  getAnimeAudioFromIds,
+  getAnimeAudioLabel,
   getFullscreenElement,
+  isAnimeOtt,
   isCompletedMs,
+  isDirectVideoSession,
   isVideoInPip,
   parseSubtitleLine,
   requestElementFullscreen,
+  resolveAnimePreferences,
+  resolveSkipSegments,
+  SegmentSkipper,
   supportsVideoPip,
+  switchAnimeEpisodeAudio,
+  switchAnimeSeasonAudio,
   toggleVideoPip,
+  type AnimeAudioEdition,
+  type AnimeProviderInfo,
+  type AnimeSkipRanges,
   type AutoplayOutcome,
+  type SkipSegmentKind,
   type WebKitDocumentLike,
   type WebKitFullscreenElementLike,
   type WebKitVideoLike,
@@ -36,6 +52,7 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Server,
   Settings,
   SkipForward,
   SlidersHorizontal,
@@ -71,9 +88,12 @@ interface VideoPlayerProps {
   tvReachable: boolean;
   overlayOpen?: boolean;
   isOffline?: boolean;
+  initialError?: string | null;
   onUpdateSubtitleStyle: (patch: Partial<SubtitleStyle>) => void;
+  onRememberAnimeAudio?: (audio: AnimeAudioEdition) => void;
   onExit: () => void;
   onRetry: (target: ActivePlaybackTarget, currentTime: number) => Promise<void> | void;
+  onReplaceSession?: (nextTarget: ActivePlaybackTarget, nextSession: PlaybackSession) => void;
   onOpenSettings?: () => void;
   onPlayNext: (next: ActivePlaybackTarget, prefetched?: PlaybackSession) => void;
   onHandoffMpv: (target: ActivePlaybackTarget, currentTime: number) => void;
@@ -87,7 +107,7 @@ interface VideoPlayerProps {
   onToast: (msg: string) => void;
 }
 
-type PopoverKind = "audio" | "subs" | "quality" | "speed" | "timing" | "shortcuts" | null;
+type PopoverKind = "source" | "audio" | "subs" | "quality" | "speed" | "timing" | "shortcuts" | null;
 
 type HudPayload =
   | { kind: "text"; text: string; subtext?: string }
@@ -117,7 +137,7 @@ const PLAYER_SHORTCUTS: [string, string][] = [
   ["P", "Mini-player"],
   ["C", "Toggle subtitles"],
   ["[ / ]", "Playback speed"],
-  ["S", "Skip intro"],
+  ["S", "Skip intro / outro"],
   ["Shift + N", "Next episode"],
 ];
 
@@ -172,9 +192,12 @@ export function VideoPlayer({
   tvReachable,
   overlayOpen = false,
   isOffline = false,
+  initialError = null,
   onUpdateSubtitleStyle,
+  onRememberAnimeAudio,
   onExit,
   onRetry,
+  onReplaceSession,
   onOpenSettings,
   onPlayNext,
   onHandoffMpv,
@@ -261,7 +284,7 @@ export function VideoPlayer({
   const [controlsVisible, setControlsVisible] = useState(true);
   const [popover, setPopover] = useState<PopoverKind>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [streamError, setStreamError] = useState<string | null>(null);
+  const [streamError, setStreamError] = useState<string | null>(initialError);
   const [retrying, setRetrying] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
 
@@ -285,7 +308,29 @@ export function VideoPlayer({
   const [skipRange, setSkipRange] = useState<SkipRange | null>(
     target.skipRange ?? null,
   );
-  const [showSkipIntro, setShowSkipIntro] = useState(false);
+  const [animeSkipRanges, setAnimeSkipRanges] = useState<AnimeSkipRanges | null>(
+    session?.skipRanges ?? target.animeSkipRanges ?? null,
+  );
+  const [activeSkipKind, setActiveSkipKind] = useState<SkipSegmentKind | null>(null);
+  const [animeProviders, setAnimeProviders] = useState<AnimeProviderInfo[]>([]);
+  const [switchingSource, setSwitchingSource] = useState(false);
+  const [showErrorSources, setShowErrorSources] = useState(false);
+
+  const segmentSkipperRef = useRef(new SegmentSkipper());
+  const skipFetchKeyRef = useRef<string>("");
+  const pendingAudioRef = useRef<{ contentId: string; audio: AnimeAudioEdition } | null>(null);
+  const failedProvidersRef = useRef<string[]>([]);
+
+  const isAnime = isAnimeOtt(target.ott);
+  const animeAudio: AnimeAudioEdition | null = isAnime
+    ? getAnimeAudioFromIds(target.contentId, target.seasonId) ??
+      resolveAnimePreferences(settings).audioEdition
+    : null;
+  const animePrefs = resolveAnimePreferences(settings);
+  const useSessionSidecarTracks =
+    !target.offlineDownloadId &&
+    isDirectVideoSession(session) &&
+    Boolean(session?.subtitles && session.subtitles.length > 0);
 
   const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
   const [timingPopoverSec, setTimingPopoverSec] = useState<number>(0);
@@ -474,6 +519,250 @@ export function VideoPlayer({
     };
   }, [clearStallTimer]);
 
+  // Reset anime-specific skip & provider recovery tracking when switching episode/session
+  useEffect(() => {
+    setSkipRange(target.skipRange ?? null);
+    setAnimeSkipRanges(session?.skipRanges ?? target.animeSkipRanges ?? null);
+    setActiveSkipKind(null);
+    setShowErrorSources(false);
+    skipFetchKeyRef.current = "";
+  }, [target.contentId, session?.sessionId, target.skipRange, session?.skipRanges, target.animeSkipRanges]);
+
+  useEffect(() => {
+    failedProvidersRef.current = [];
+  }, [target.contentId]);
+
+  // Lazily load configured anime providers for source switcher & error recovery
+  useEffect(() => {
+    if (!isAnime || target.offlineDownloadId) return;
+    let active = true;
+    api
+      .listAnimeProviders()
+      .then((list) => {
+        if (active && Array.isArray(list)) setAnimeProviders(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAnime, target.offlineDownloadId]);
+
+  // Keep SegmentSkipper synchronized with resolved skip ranges and user skip modes
+  useEffect(() => {
+    const segments = resolveSkipSegments(
+      animeSkipRanges,
+      skipRange,
+      durationRef.current > 0 ? durationRef.current : undefined,
+    );
+    const introMode = isAnime
+      ? animePrefs.skipIntroMode
+      : settings.skipIntro
+        ? "manual"
+        : "off";
+    const outroMode = isAnime ? animePrefs.skipOutroMode : "off";
+    segmentSkipperRef.current.load(target.contentId, segments, {
+      intro: introMode,
+      outro: outroMode,
+    });
+  }, [
+    target.contentId,
+    animeSkipRanges,
+    skipRange,
+    isAnime,
+    animePrefs.skipIntroMode,
+    animePrefs.skipOutroMode,
+    settings.skipIntro,
+  ]);
+
+  const fetchAnimeSkipTimesForDuration = useCallback(
+    (durSec: number) => {
+      if (!isAnime || target.offlineDownloadId || durSec <= 0) return;
+      if (animePrefs.skipIntroMode === "off" && animePrefs.skipOutroMode === "off") return;
+      const fetchKey = `${target.contentId}:${session?.sessionId ?? "none"}`;
+      if (skipFetchKeyRef.current === fetchKey) return;
+      skipFetchKeyRef.current = fetchKey;
+      const durationMs = Math.round(durSec * 1000);
+      api
+        .getAnimeSkipTimes({
+          contentId: target.contentId,
+          durationMs,
+          sessionId: session?.sessionId ?? null,
+        })
+        .then((ranges) => {
+          if (skipFetchKeyRef.current !== fetchKey) return;
+          if (ranges && (ranges.intro || ranges.outro)) {
+            setAnimeSkipRanges((prev) => ({
+              intro: ranges.intro ?? prev?.intro ?? null,
+              outro: ranges.outro ?? prev?.outro ?? null,
+            }));
+          }
+        })
+        .catch(() => {});
+    },
+    [
+      isAnime,
+      target.offlineDownloadId,
+      target.contentId,
+      session?.sessionId,
+      animePrefs.skipIntroMode,
+      animePrefs.skipOutroMode,
+    ],
+  );
+
+  const handleSwitchAnimeProvider = useCallback(
+    async (providerSlug: string | null, resumeAtSec?: number, extraExclude?: string[]) => {
+      if (!isAnime || switchingSource) return false;
+      setSwitchingSource(true);
+      const pos = Math.max(0, resumeAtSec ?? videoRef.current?.currentTime ?? currentTimeRef.current);
+      const exclude = Array.from(
+        new Set([...(extraExclude ?? []), ...(providerSlug ? [] : failedProvidersRef.current)]),
+      );
+      try {
+        const nextSession = await api.resolveAnimePlayback({
+          contentId: target.contentId,
+          provider: providerSlug && providerSlug !== "auto" ? providerSlug : null,
+          excludeProviders: exclude.length > 0 ? exclude : undefined,
+        });
+        const nextTarget: ActivePlaybackTarget = {
+          ...target,
+          startSec: pos,
+          animeProvider: providerSlug && providerSlug !== "auto" ? providerSlug : null,
+          animeExcludeProviders: exclude.length > 0 ? exclude : undefined,
+          animeSkipRanges: nextSession.skipRanges ?? null,
+        };
+        setStreamError(null);
+        setShowErrorSources(false);
+        setPopover(null);
+        if (onReplaceSession) {
+          onReplaceSession(nextTarget, nextSession);
+        } else {
+          onPlayNext(nextTarget, nextSession);
+        }
+        if (nextSession.provider) {
+          flashTextHud("Source", formatAnimeProviderName(nextSession.provider), 1100);
+        }
+        return true;
+      } catch (err) {
+        const formatted = formatAnimePlaybackError(err, {
+          audio: animeAudio,
+          provider: providerSlug,
+          epLabel: target.epLabel,
+        });
+        setStreamError(String(err) || formatted.detail);
+        if (String(err).toLowerCase().includes("unknown anime provider")) {
+          api
+            .listAnimeProviders()
+            .then((list) => Array.isArray(list) && setAnimeProviders(list))
+            .catch(() => {});
+        }
+        return false;
+      } finally {
+        setSwitchingSource(false);
+      }
+    },
+    [isAnime, switchingSource, target, animeAudio, onReplaceSession, onPlayNext, flashTextHud],
+  );
+
+  const handleAnimeSourceFallback = useCallback(
+    async (resumeSec: number, failedProvider: string | undefined, _reason: string) => {
+      if (!isAnime || target.offlineDownloadId) return false;
+      if (failedProvider) {
+        const clean = failedProvider.trim().toLowerCase();
+        if (clean && !failedProvidersRef.current.includes(clean)) {
+          failedProvidersRef.current = [...failedProvidersRef.current, clean];
+        }
+      }
+      // Cap automatic fallback retries to avoid endless loops on an offline network
+      if (failedProvidersRef.current.length > 3) return false;
+      return handleSwitchAnimeProvider(null, resumeSec, failedProvidersRef.current);
+    },
+    [isAnime, target.offlineDownloadId, handleSwitchAnimeProvider],
+  );
+
+  const handleSwitchAnimeAudioEdition = useCallback(
+    async (nextAudio: AnimeAudioEdition, rememberChoice = true) => {
+      if (!isAnime || switchingSource || animeAudio === nextAudio) return;
+      const nextContentId = switchAnimeEpisodeAudio(target.contentId, nextAudio);
+      if (!nextContentId) return;
+      const nextSeasonId = switchAnimeSeasonAudio(target.seasonId, nextAudio) ?? target.seasonId;
+      const pos = Math.max(0, videoRef.current?.currentTime ?? currentTimeRef.current);
+      setSwitchingSource(true);
+      try {
+        const preferredProvider =
+          target.animeProvider && target.animeProvider !== "auto"
+            ? target.animeProvider
+            : animePrefs.provider !== "auto"
+              ? animePrefs.provider
+              : null;
+        // Check if pinned provider supports the target audio; otherwise let auto-race pick
+        const pinnedMeta = preferredProvider
+          ? animeProviders.find((p) => p.name === preferredProvider)
+          : undefined;
+        const effectiveProvider =
+          pinnedMeta && ((nextAudio === "dub" && !pinnedMeta.supportsDub) || (nextAudio === "sub" && !pinnedMeta.supportsSub))
+            ? null
+            : preferredProvider;
+        const nextSession = await api.resolveAnimePlayback({
+          contentId: nextContentId,
+          provider: effectiveProvider,
+        });
+        const nextEp = target.nextEpisode
+          ? {
+              ...target.nextEpisode,
+              contentId:
+                switchAnimeEpisodeAudio(target.nextEpisode.contentId, nextAudio) ??
+                target.nextEpisode.contentId,
+              seasonId:
+                switchAnimeSeasonAudio(target.nextEpisode.seasonId, nextAudio) ??
+                target.nextEpisode.seasonId,
+            }
+          : undefined;
+        const nextTarget: ActivePlaybackTarget = {
+          ...target,
+          contentId: nextContentId,
+          seasonId: nextSeasonId,
+          startSec: pos,
+          preservePosition: pos >= 0.5,
+          nextEpisode: nextEp,
+          animeProvider: effectiveProvider,
+          animeExcludeProviders: undefined,
+          animeSkipRanges: nextSession.skipRanges ?? null,
+        };
+        failedProvidersRef.current = [];
+        setStreamError(null);
+        setShowErrorSources(false);
+        setPopover(null);
+        pendingAudioRef.current = rememberChoice ? { contentId: nextContentId, audio: nextAudio } : null;
+        if (onReplaceSession) {
+          onReplaceSession(nextTarget, nextSession);
+        } else {
+          onPlayNext(nextTarget, nextSession);
+        }
+        flashTextHud("Audio", getAnimeAudioLabel(nextAudio), 1100);
+      } catch (err) {
+        const formatted = formatAnimePlaybackError(err, {
+          audio: nextAudio,
+          epLabel: target.epLabel,
+        });
+        onToast(`${formatted.headline} — ${formatted.detail}`);
+      } finally {
+        setSwitchingSource(false);
+      }
+    },
+    [
+      isAnime,
+      switchingSource,
+      animeAudio,
+      target,
+      animePrefs,
+      animeProviders,
+      onReplaceSession,
+      onPlayNext,
+      flashTextHud,
+      onToast,
+    ],
+  );
+
   const handleResetForSource = useCallback(() => {
     const video = videoRef.current;
     preResolvedRef.current = null;
@@ -483,19 +772,27 @@ export function VideoPlayer({
     seekTargetRef.current = null;
     currentTimeRef.current = target.startSec || 0;
     durationRef.current = 0;
-    setStreamError(null);
+    const hasInitialFailure = !session && !target.offlineDownloadId && Boolean(initialError);
+    setStreamError(hasInitialFailure ? initialError : null);
     setHasFirstFrame(false);
-    setBuffering(true);
+    setBuffering(!hasInitialFailure);
     setAutoplayMutedFallback(false);
     setAutoplayBlocked(false);
-    setShowSkipIntro(false);
+    setActiveSkipKind(null);
     setUpNextCountdown(null);
     syncTimelineDom(target.startSec || 0, 0, 0);
     if (video) {
       video.volume = volume;
       video.muted = muted;
     }
-  }, [target.startSec, syncTimelineDom, volume, muted]);
+  }, [target.startSec, target.offlineDownloadId, session, initialError, syncTimelineDom, volume, muted]);
+
+  useEffect(() => {
+    if (!session && !target.offlineDownloadId && initialError) {
+      setStreamError(initialError);
+      clearBuffering();
+    }
+  }, [session, target.offlineDownloadId, initialError, clearBuffering]);
 
   const clearExternalSub = useCallback(() => {
     setExternalSubUrl(null);
@@ -564,6 +861,7 @@ export function VideoPlayer({
     onClearExternalSub: clearExternalSub,
     onNeedOtp,
     onAutoplayOutcome: handleAutoplayOutcome,
+    onAnimeSourceFallback: isAnime ? handleAnimeSourceFallback : undefined,
   });
 
   // Save progress every 5s without causing re-renders
@@ -1056,6 +1354,7 @@ export function VideoPlayer({
       const base = seekTargetRef.current !== null ? seekTargetRef.current : v.currentTime;
       const next = Math.max(0, Math.min(maxTime, base + delta));
       seekTargetRef.current = next;
+      segmentSkipperRef.current.manualSeek(next, dur);
 
       // Accumulate delta while HUD is still active on the same side
       if (seekHudTimerRef.current && seekAccumRef.current.side === side) {
@@ -1108,6 +1407,7 @@ export function VideoPlayer({
       const dur = durationRef.current;
       if (!v || dur <= 0) return;
       const next = Math.max(0, Math.min(dur, dur * pct));
+      segmentSkipperRef.current.manualSeek(next, dur);
       v.currentTime = next;
       currentTimeRef.current = next;
       syncTimelineDom(next, dur);
@@ -1168,6 +1468,7 @@ export function VideoPlayer({
     const dur = durationRef.current;
     if (videoRef.current && dur > 0) {
       const t = ratio * dur;
+      segmentSkipperRef.current.manualSeek(t, dur);
       videoRef.current.currentTime = t;
       currentTimeRef.current = t;
       syncTimelineDom(t, dur);
@@ -1230,15 +1531,26 @@ export function VideoPlayer({
     onToast(`Saved intro skip up to ${formatTime(range.introEnd)}`);
   };
 
-  const handleSkipIntro = useCallback(() => {
-    if (videoRef.current && skipRange) {
-      videoRef.current.currentTime = skipRange.introEnd;
-      currentTimeRef.current = skipRange.introEnd;
-      syncTimelineDom(skipRange.introEnd, durationRef.current);
-      setShowSkipIntro(false);
-      flashTextHud("Skipped intro", formatTime(skipRange.introEnd), 800);
-    }
-  }, [skipRange, syncTimelineDom, flashTextHud]);
+  const handleSkipSegment = useCallback(
+    (kindOverride?: SkipSegmentKind) => {
+      const video = videoRef.current;
+      const kind = kindOverride ?? activeSkipKind;
+      if (!video || !kind) return;
+      const dur = durationRef.current || video.duration || 0;
+      const targetSec = segmentSkipperRef.current.skip(kind, video.currentTime, dur);
+      if (targetSec === null) return;
+      video.currentTime = targetSec;
+      currentTimeRef.current = targetSec;
+      syncTimelineDom(targetSec, dur);
+      setActiveSkipKind(null);
+      flashTextHud(
+        kind === "intro" ? "Skipped intro" : "Skipped outro",
+        formatTime(targetSec),
+        850,
+      );
+    },
+    [activeSkipKind, syncTimelineDom, flashTextHud],
+  );
 
   const handleMouseMove = useCallback(
     (e: React.MouseEvent) => {
@@ -1447,9 +1759,9 @@ export function VideoPlayer({
       }
       case "s":
       case "S":
-        if (showSkipIntro) {
+        if (activeSkipKind) {
           e.preventDefault();
-          handleSkipIntro();
+          handleSkipSegment(activeSkipKind);
         }
         break;
       case "N":
@@ -1561,6 +1873,11 @@ export function VideoPlayer({
         }}
         onWaiting={() => showBufferingDebounced(260)}
         onPlaying={() => {
+          const pending = pendingAudioRef.current;
+          if (pending?.contentId === target.contentId) {
+            pendingAudioRef.current = null;
+            onRememberAnimeAudio?.(pending.audio);
+          }
           clearStallTimer();
           setHasFirstFrame(true);
           clearBuffering();
@@ -1584,7 +1901,8 @@ export function VideoPlayer({
           }
           if (
             engineKindRef.current === "hls.js" ||
-            engineKindRef.current === "native-hls"
+            engineKindRef.current === "native-hls" ||
+            engineKindRef.current === "direct"
           ) {
             return;
           }
@@ -1611,16 +1929,33 @@ export function VideoPlayer({
               ? v.duration
               : durationRef.current;
           currentTimeRef.current = pos;
-          if (dur > 0) durationRef.current = dur;
+          if (dur > 0) {
+            durationRef.current = dur;
+            if (isAnime) {
+              fetchAnimeSkipTimesForDuration(dur);
+            }
+          }
 
           const bufEnd =
             v.buffered.length > 0 ? v.buffered.end(v.buffered.length - 1) : 0;
           syncTimelineDom(pos, dur, bufEnd);
 
-          if (settings.skipIntro && skipRange) {
-            const inside =
-              pos >= skipRange.introStart && pos < skipRange.introEnd - 1;
-            setShowSkipIntro((prev) => (prev === inside ? prev : inside));
+          const nextSkipKind = segmentSkipperRef.current.active(pos, dur);
+          if (nextSkipKind && !v.paused && segmentSkipperRef.current.shouldAutoSkip(nextSkipKind)) {
+            const skipToSec = segmentSkipperRef.current.skip(nextSkipKind, pos, dur);
+            if (skipToSec !== null) {
+              v.currentTime = skipToSec;
+              currentTimeRef.current = skipToSec;
+              syncTimelineDom(skipToSec, dur, bufEnd);
+              setActiveSkipKind(null);
+              flashTextHud(
+                nextSkipKind === "intro" ? "Auto-skipped intro" : "Auto-skipped outro",
+                formatTime(skipToSec),
+                1100,
+              );
+            }
+          } else {
+            setActiveSkipKind((prev) => (prev === nextSkipKind ? prev : nextSkipKind));
           }
 
           if (target.nextEpisode && dur > 60) {
@@ -1634,8 +1969,18 @@ export function VideoPlayer({
               !preResolvingRef.current
             ) {
               preResolvingRef.current = true;
-              api
-                .resolvePlayback(target.ott, target.nextEpisode.contentId)
+              const nextPromise = isAnime
+                ? api.resolveAnimePlayback({
+                    contentId: target.nextEpisode.contentId,
+                    provider:
+                      target.animeProvider && target.animeProvider !== "auto"
+                        ? target.animeProvider
+                        : animePrefs.provider !== "auto"
+                          ? animePrefs.provider
+                          : null,
+                  })
+                : api.resolvePlayback(target.ott, target.nextEpisode.contentId);
+              nextPromise
                 .then((res) => {
                   preResolvedRef.current = res;
                 })
@@ -1683,6 +2028,20 @@ export function VideoPlayer({
               label={sub.name}
               srcLang={sub.lang || undefined}
               src={`${proxyBaseUrl}/offline/${target.offlineDownloadId}/sub/${encodeURIComponent(sub.id)}.vtt`}
+              onLoad={() => {
+                syncCustomSubtitles();
+              }}
+            />
+          ))}
+        {useSessionSidecarTracks &&
+          (session?.subtitles ?? []).map((sub, idx) => (
+            <track
+              key={`${session?.sessionId ?? "session"}-sub-${idx}-${sub.url}`}
+              data-mirror-session-sub="true"
+              kind="subtitles"
+              label={sub.label || sub.language || `Subtitle ${idx + 1}`}
+              srcLang={sub.language || sub.lang || undefined}
+              src={sub.url}
               onLoad={() => {
                 syncCustomSubtitles();
               }}
@@ -1910,80 +2269,208 @@ export function VideoPlayer({
         {/* Stream Error Card */}
         {streamError && (
           <div className="absolute inset-0 bg-black/80 flex items-center justify-center p-6 z-40">
-            <div className="animate-modal max-w-md rounded-xl surface-popover p-6 space-y-4 text-center">
-              <p className="text-[13.5px] text-rose-200">{streamError}</p>
-              <div className="flex flex-wrap items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleExit}
-                  className="btn-press h-9 px-4 rounded-lg bg-white/[0.08] text-[13px] text-[#f4f4f6] cursor-pointer"
-                >
-                  Back
-                </button>
-                {!target.offlineDownloadId && (
+            {isAnime && !target.offlineDownloadId ? (
+              (() => {
+                const formatted = formatAnimePlaybackError(streamError, {
+                  audio: animeAudio,
+                  provider: session?.provider ?? target.animeProvider,
+                  epLabel: target.epLabel,
+                });
+                const otherAudio: AnimeAudioEdition = animeAudio === "dub" ? "sub" : "dub";
+                const eligibleProviders = filterAnimeProvidersForAudio(animeProviders, animeAudio);
+                return (
+                  <div className="animate-modal max-w-lg w-full rounded-xl surface-popover p-6 space-y-4 text-center">
+                    <div className="space-y-1.5">
+                      <h2 className="font-display text-[16px] font-semibold text-[#f4f4f6]">
+                        {formatted.headline}
+                      </h2>
+                      <p className="text-[13px] leading-relaxed text-[#c8c8d2]">
+                        {formatted.detail}
+                      </p>
+                      {session?.provider && (
+                        <p className="font-mono-num text-[11px] text-[#858593]">
+                          Last source: {formatAnimeProviderName(session.provider)}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleExit}
+                        className="btn-press h-9 px-4 rounded-lg bg-white/[0.08] text-[13px] text-[#f4f4f6] cursor-pointer"
+                      >
+                        Back
+                      </button>
+
+                      {formatted.canSwitchProvider && (
+                        <button
+                          type="button"
+                          disabled={switchingSource}
+                          onClick={() => {
+                            const exclude = session?.provider
+                              ? Array.from(new Set([...failedProvidersRef.current, session.provider]))
+                              : failedProvidersRef.current;
+                            failedProvidersRef.current = exclude;
+                            void handleSwitchAnimeProvider(null, currentTimeRef.current, exclude);
+                          }}
+                          className="btn-press h-9 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white disabled:opacity-60 text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${switchingSource ? "animate-spin" : ""}`} />
+                          <span>{switchingSource ? "Switching…" : "Try another source"}</span>
+                        </button>
+                      )}
+
+                      {formatted.canSwitchAudio && (
+                        <button
+                          type="button"
+                          disabled={switchingSource}
+                          onClick={() => void handleSwitchAnimeAudioEdition(otherAudio, false)}
+                          className="btn-press h-9 px-4 rounded-lg bg-[#e5a93b]/18 hover:bg-[#e5a93b]/26 border border-[#e5a93b]/40 text-[#f3ca74] text-[13px] font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          Switch to {getAnimeAudioLabel(otherAudio)}
+                        </button>
+                      )}
+
+                      {eligibleProviders.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowErrorSources((v) => !v)}
+                          className="btn-press h-9 px-3.5 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Server className="h-3.5 w-3.5" />
+                          <span>Pick source</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={retrying || switchingSource}
+                        onClick={async () => {
+                          setRetrying(true);
+                          try {
+                            await onRetry(target, currentTimeRef.current);
+                          } finally {
+                            setRetrying(false);
+                          }
+                        }}
+                        className="btn-press h-9 px-3.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-60 text-[#d4d4dc] text-[13px] font-medium cursor-pointer"
+                      >
+                        {retrying ? "Retrying…" : "Retry"}
+                      </button>
+
+                      {mpvAvailable && (
+                        <button
+                          type="button"
+                          onClick={() => onHandoffMpv(target, currentTimeRef.current)}
+                          className="btn-press h-9 px-3.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#d4d4dc] text-[13px] font-medium cursor-pointer"
+                        >
+                          Open in mpv
+                        </button>
+                      )}
+                    </div>
+
+                    {showErrorSources && eligibleProviders.length > 0 && (
+                      <div className="pt-3 border-t border-white/[0.08] flex flex-wrap justify-center gap-1.5">
+                        {eligibleProviders.map((p) => {
+                          const wasFailed = failedProvidersRef.current.includes(p.name);
+                          return (
+                            <button
+                              key={p.name}
+                              type="button"
+                              disabled={switchingSource}
+                              onClick={() => void handleSwitchAnimeProvider(p.name, currentTimeRef.current)}
+                              className={`btn-press h-7.5 px-2.5 rounded-md text-[12px] font-medium cursor-pointer disabled:opacity-50 ${
+                                wasFailed
+                                  ? "bg-white/[0.04] text-[#858593] border border-white/[0.06]"
+                                  : "bg-white/[0.09] hover:bg-white/[0.16] text-[#f4f4f6] border border-white/[0.1]"
+                              }`}
+                            >
+                              {p.label || formatAnimeProviderName(p.name)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
+            ) : (
+              <div className="animate-modal max-w-md rounded-xl surface-popover p-6 space-y-4 text-center">
+                <p className="text-[13.5px] text-rose-200">{streamError}</p>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
-                    disabled={retrying}
-                    onClick={async () => {
-                      setRetrying(true);
-                      try {
-                        await onRetry(target, currentTimeRef.current);
-                      } finally {
-                        setRetrying(false);
-                      }
-                    }}
-                    className="btn-press h-9 px-4 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] disabled:opacity-60 text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    onClick={handleExit}
+                    className="btn-press h-9 px-4 rounded-lg bg-white/[0.08] text-[13px] text-[#f4f4f6] cursor-pointer"
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 ${retrying ? "animate-spin" : ""}`} />
-                    <span>{retrying ? "Retrying…" : "Retry"}</span>
+                    Back
                   </button>
-                )}
-                {!target.offlineDownloadId && (
-                  <button
-                    type="button"
-                    onClick={() => onNeedOtp(currentTimeRef.current)}
-                    className="btn-press h-9 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <KeyRound className="h-3.5 w-3.5" />
-                    <span>Verify &amp; Resume</span>
-                  </button>
-                )}
-                {mpvAvailable && !target.offlineDownloadId && (
-                  <button
-                    type="button"
-                    onClick={() => onHandoffMpv(target, currentTimeRef.current)}
-                    className="btn-press h-9 px-4 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[#f4f4f6] text-[13px] font-medium cursor-pointer"
-                  >
-                    Open in mpv
-                  </button>
-                )}
-                {!mpvAvailable && !target.offlineDownloadId && onOpenSettings && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await handleExit();
-                      onOpenSettings();
-                    }}
-                    className="btn-press h-9 px-4 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Settings className="h-3.5 w-3.5" />
-                    <span>Settings</span>
-                  </button>
-                )}
+                  {!target.offlineDownloadId && (
+                    <button
+                      type="button"
+                      disabled={retrying}
+                      onClick={async () => {
+                        setRetrying(true);
+                        try {
+                          await onRetry(target, currentTimeRef.current);
+                        } finally {
+                          setRetrying(false);
+                        }
+                      }}
+                      className="btn-press h-9 px-4 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] disabled:opacity-60 text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${retrying ? "animate-spin" : ""}`} />
+                      <span>{retrying ? "Retrying…" : "Retry"}</span>
+                    </button>
+                  )}
+                  {!target.offlineDownloadId && (
+                    <button
+                      type="button"
+                      onClick={() => onNeedOtp(currentTimeRef.current)}
+                      className="btn-press h-9 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>Verify &amp; Resume</span>
+                    </button>
+                  )}
+                  {mpvAvailable && !target.offlineDownloadId && (
+                    <button
+                      type="button"
+                      onClick={() => onHandoffMpv(target, currentTimeRef.current)}
+                      className="btn-press h-9 px-4 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[#f4f4f6] text-[13px] font-medium cursor-pointer"
+                    >
+                      Open in mpv
+                    </button>
+                  )}
+                  {!mpvAvailable && !target.offlineDownloadId && onOpenSettings && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await handleExit();
+                        onOpenSettings();
+                      }}
+                      className="btn-press h-9 px-4 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Settings className="h-3.5 w-3.5" />
+                      <span>Settings</span>
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         )}
 
-        {/* Skip Intro Button */}
-        {showSkipIntro && !miniMode && (
+        {/* Skip Intro / Skip Outro Button */}
+        {activeSkipKind && !miniMode && (
           <button
             type="button"
-            onClick={handleSkipIntro}
+            onClick={() => handleSkipSegment(activeSkipKind)}
             className="btn-press absolute right-8 bottom-28 z-30 h-9.5 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold text-[13px] inline-flex items-center gap-2 cursor-pointer shadow-lg"
           >
             <FastForward className="h-4 w-4" />
-            <span>Skip intro</span>
+            <span>{activeSkipKind === "intro" ? "Skip intro" : "Skip outro"}</span>
             <kbd className="font-mono-num text-[10.5px] px-1.5 py-0.5 rounded bg-black/10 text-[#08080a]/80">
               S
             </kbd>
@@ -2088,10 +2575,14 @@ export function VideoPlayer({
                 <p className="font-display text-[15.5px] font-semibold text-[#f4f4f6] truncate">
                   {target.title}
                 </p>
-                {(target.epLabel || target.epTitle || target.offlineDownloadId) && (
+                {(target.epLabel || target.epTitle || target.offlineDownloadId || (isAnime && (animeAudio || session?.provider))) && (
                   <p className="text-[12px] text-[#9b9ba8] truncate">
                     {target.epLabel}
                     {target.epTitle ? ` · ${target.epTitle}` : ""}
+                    {isAnime && animeAudio ? ` · ${getAnimeAudioLabel(animeAudio, true)}` : ""}
+                    {isAnime && session?.provider
+                      ? ` · ${formatAnimeProviderName(session.provider)}`
+                      : ""}
                     {target.offlineDownloadId ? " · Offline" : ""}
                   </p>
                 )}
@@ -2390,6 +2881,31 @@ export function VideoPlayer({
 
             {!miniMode && (
               <div className="relative flex items-center gap-1 shrink-0">
+                {isAnime && !target.offlineDownloadId && (
+                  <button
+                    type="button"
+                    onClick={() => setPopover(popover === "source" ? null : "source")}
+                    className={`btn-press h-8 px-2 md:px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
+                      popover === "source"
+                        ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
+                        : "hover:bg-white/[0.1] text-[#e4e4ec]"
+                    }`}
+                    title="Anime audio edition & stream source"
+                    aria-label="Anime audio edition and stream source"
+                  >
+                    <Server className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">
+                      {switchingSource
+                        ? "Switching…"
+                        : session?.provider
+                          ? formatAnimeProviderName(session.provider)
+                          : animeAudio
+                            ? getAnimeAudioLabel(animeAudio, true)
+                            : "Source"}
+                    </span>
+                  </button>
+                )}
+
                 {audioTracks.length > 0 && (
                   <button
                     type="button"
@@ -2489,6 +3005,97 @@ export function VideoPlayer({
 
                 {popover && (
                   <div className="animate-popover origin-bottom-right absolute bottom-12 right-0 w-[276px] max-h-[380px] overflow-y-auto rounded-xl surface-popover p-1.5 space-y-0.5 z-50">
+                    {popover === "source" && isAnime && (
+                      <>
+                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#858593] border-b border-white/[0.06] mb-1">
+                          Audio edition
+                        </div>
+                        <div
+                          role="group"
+                          aria-label="Audio edition"
+                          className="grid grid-cols-2 gap-1 px-1 pb-2 mb-1 border-b border-white/[0.06]"
+                        >
+                          {(
+                            [
+                              ["sub", "Subtitled"],
+                              ["dub", "English dub"],
+                            ] as const
+                          ).map(([code, label]) => {
+                            const active = animeAudio === code;
+                            return (
+                              <button
+                                key={code}
+                                type="button"
+                                aria-pressed={active}
+                                disabled={switchingSource}
+                                onClick={() => void handleSwitchAnimeAudioEdition(code, true)}
+                                className={`btn-press h-8 rounded-lg text-[12px] font-medium cursor-pointer disabled:opacity-50 ${
+                                  active
+                                    ? "bg-[#e5a93b] text-[#08080a] font-semibold"
+                                    : "bg-white/[0.06] text-[#c8c8d2] hover:bg-white/[0.12] hover:text-[#f4f4f6]"
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="px-2.5 py-1 text-[11px] font-medium text-[#858593]">
+                          Stream source
+                        </div>
+                        <button
+                          type="button"
+                          disabled={switchingSource}
+                          onClick={() => void handleSwitchAnimeProvider(null)}
+                          className={`w-full px-3 py-2 rounded-lg text-left text-[12.5px] flex items-center justify-between gap-2 cursor-pointer transition-colors disabled:opacity-50 ${
+                            !target.animeProvider || target.animeProvider === "auto"
+                              ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
+                              : "text-[#c8c8d2] hover:bg-white/[0.05] hover:text-[#f4f4f6]"
+                          }`}
+                        >
+                          <span className="truncate">
+                            Auto{session?.provider ? ` · ${formatAnimeProviderName(session.provider)}` : ""}
+                          </span>
+                          {(!target.animeProvider || target.animeProvider === "auto") && (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-[#f4f4f6]" />
+                          )}
+                        </button>
+                        {filterAnimeProvidersForAudio(animeProviders, animeAudio).map((p) => {
+                          const isPinned = target.animeProvider === p.name;
+                          const isActive = session?.provider === p.name;
+                          const wasFailed = failedProvidersRef.current.includes(p.name);
+                          return (
+                            <button
+                              key={p.name}
+                              type="button"
+                              disabled={switchingSource}
+                              onClick={() => void handleSwitchAnimeProvider(p.name)}
+                              className={`w-full px-3 py-2 rounded-lg text-left text-[12.5px] flex items-center justify-between gap-2 cursor-pointer transition-colors disabled:opacity-50 ${
+                                isPinned || isActive
+                                  ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
+                                  : "text-[#c8c8d2] hover:bg-white/[0.05] hover:text-[#f4f4f6]"
+                              }`}
+                            >
+                              <span className="truncate">
+                                {p.label || formatAnimeProviderName(p.name)}
+                              </span>
+                              <span className="flex items-center gap-1.5 shrink-0">
+                                {wasFailed && !isActive && (
+                                  <span className="text-[10px] font-mono-num text-rose-300/80">
+                                    Failed
+                                  </span>
+                                )}
+                                {isActive && (
+                                  <Check className="h-3.5 w-3.5 text-[#e5a93b]" />
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </>
+                    )}
+
                     {popover === "audio" && (
                       <>
                         <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#858593] border-b border-white/[0.06] mb-1">

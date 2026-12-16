@@ -19,7 +19,6 @@ import type {
   TitleRecommendationsResponse,
 } from "../types";
 import { MediaImage } from "./MediaImage";
-import { OttBadge } from "./OttBadge";
 import { Select, SelectOption } from "./Select";
 
 interface MoreLikeThisSectionProps {
@@ -913,7 +912,6 @@ function RefineMoreLikeThisSection({
                     fallbackLabel={item.title}
                   />
                   <div className="absolute top-2 left-2 flex items-center gap-1.5">
-                    <OttBadge ott={item.ott} compact />
                     {item.imdbRating > 0 && (
                       <span className="px-1.5 py-0.5 rounded bg-[#08080a]/85 border border-white/[0.1] font-mono-num text-[10px] text-amber-200 inline-flex items-center gap-0.5">
                         <Star className="h-2.5 w-2.5 fill-amber-300 text-amber-300" />
@@ -958,25 +956,43 @@ function RefineMoreLikeThisSection({
           ))}
         </div>
       ) : (
-        /* NetMirror's native More Like This — shown by default until user clicks Done */
+        /* Native More Like This — shown by default until user clicks Done */
         detail.suggest.length > 0 && (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
-            {detail.suggest.slice(0, 12).map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onMouseEnter={() => api.prefetchTitle(s.ott, s.id)}
-                onClick={() => onOpenTitle(s.ott, s.id)}
-                className="card-tile btn-press relative aspect-video rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer"
-              >
-                <MediaImage proxyBaseUrl={proxyBaseUrl} src={s.poster} />
-                <div className="card-overlay absolute inset-0 bg-black/30 flex items-end justify-end p-2">
-                  <span className="card-overlay-pill h-7 w-7 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
-                    <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
-                  </span>
-                </div>
-              </button>
-            ))}
+            {detail.suggest.slice(0, 12).map((s) => {
+              const isAnimeCard = s.ott === "anime";
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  aria-label={s.title || "Open recommendation"}
+                  onMouseEnter={() => api.prefetchTitle(s.ott, s.id)}
+                  onClick={() => onOpenTitle(s.ott, s.id)}
+                  className={`card-tile btn-press relative ${
+                    isAnimeCard ? "aspect-[2/3]" : "aspect-video"
+                  } rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer`}
+                >
+                  <MediaImage
+                    proxyBaseUrl={proxyBaseUrl}
+                    src={s.poster}
+                    fallbackLabel={s.title}
+                    className={isAnimeCard ? "object-top" : undefined}
+                  />
+                  {isAnimeCard && s.title && (
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#08080a]/95 via-[#08080a]/65 to-transparent px-2.5 pt-7 pb-2 text-left">
+                      <p className="text-[12px] font-medium leading-snug text-[#f4f4f6] line-clamp-2">
+                        {s.title}
+                      </p>
+                    </div>
+                  )}
+                  <div className="card-overlay absolute inset-0 bg-black/30 flex items-end justify-end p-2">
+                    <span className="card-overlay-pill h-7 w-7 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
+                      <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )
       )}

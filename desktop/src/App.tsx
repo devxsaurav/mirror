@@ -3,8 +3,15 @@ import { RefreshCw } from "lucide-react";
 import {
   buildContinueWatchingTarget,
   DEFAULT_API_CONFIG,
+  findSeasonForSelection,
+  formatAnimePlaybackError,
+  getAnimeAudioFromIds,
+  isAnimeOtt,
   isWatchProgressCompleted,
   parseEpisodeLabelNumbers,
+  patchAnimePreferencesInSettings,
+  resolveAnimePreferences,
+  resolveSeasonEditionId,
   resolveWatchProgressMs,
   useAuthStore,
   useCastStore,
@@ -13,6 +20,7 @@ import {
   useLibraryStore,
   useSettingsStore,
   useUpdaterStore,
+  type AnimeAudioEdition,
 } from "@mirror/client";
 import { SplashScreen } from "@mirror/ui";
 import pkg from "../package.json";
@@ -152,6 +160,7 @@ export function App() {
   const [activePlayback, setActivePlayback] = useState<{
     target: ActivePlaybackTarget;
     session: PlaybackSession | null;
+    initialError?: string | null;
   } | null>(null);
 
   const castFromPlayerRef = useRef(false);
@@ -430,34 +439,36 @@ export function App() {
           (target.titleId && target.contentId !== target.titleId),
       );
       let resolvedTarget = target;
-      try {
-        const resolved = await api.resolveResumeTarget({
-          ott: target.ott,
-          titleId: target.titleId,
-          isRestoringInstance: false,
-          isOffline: Boolean(localDownload),
-          intentTarget: {
-            contentId: target.contentId,
-            seasonId: target.seasonId,
-            seasonNum,
-            episodeNum,
-            episodeTitle: target.epTitle,
-            stillUrl: target.backdrop || target.poster,
-            startPositionMs: Math.round(Math.max(0, target.startSec) * 1000),
-            isSeries,
-          },
-          fallbackStillUrl: target.backdrop || target.poster,
-        });
-        resolvedTarget = {
-          ...target,
-          contentId: resolved.contentId || target.contentId,
-          seasonId: resolved.seasonId || target.seasonId,
-          epTitle: resolved.episodeTitle || target.epTitle,
-          backdrop: resolved.stillUrl || target.backdrop,
-          startSec: Math.max(0, resolved.startPositionMs / 1000),
-        };
-      } catch {
-        // Fall back to caller-supplied target if core resume resolution fails
+      if (!target.preservePosition) {
+        try {
+          const resolved = await api.resolveResumeTarget({
+            ott: target.ott,
+            titleId: target.titleId,
+            isRestoringInstance: false,
+            isOffline: Boolean(localDownload),
+            intentTarget: {
+              contentId: target.contentId,
+              seasonId: target.seasonId,
+              seasonNum,
+              episodeNum,
+              episodeTitle: target.epTitle,
+              stillUrl: target.backdrop || target.poster,
+              startPositionMs: Math.round(Math.max(0, target.startSec) * 1000),
+              isSeries,
+            },
+            fallbackStillUrl: target.backdrop || target.poster,
+          });
+          resolvedTarget = {
+            ...target,
+            contentId: resolved.contentId || target.contentId,
+            seasonId: resolved.seasonId || target.seasonId,
+            epTitle: resolved.episodeTitle || target.epTitle,
+            backdrop: resolved.stillUrl || target.backdrop,
+            startSec: Math.max(0, resolved.startPositionMs / 1000),
+          };
+        } catch {
+          // Fall back to caller-supplied target if core resume resolution fails
+        }
       }
 
       if (localDownload) {
@@ -511,9 +522,21 @@ export function App() {
       }
 
       try {
+        const isAnime = isAnimeOtt(resolvedTarget.ott);
+        const animePrefs = resolveAnimePreferences(settings);
+        const preferredAnimeProvider =
+          resolvedTarget.animeProvider ?? (animePrefs.provider !== "auto" ? animePrefs.provider : null);
+        const excludeProviders = resolvedTarget.animeExcludeProviders ?? [];
+
         const session =
           prefetchedSession ??
-          (await api.resolvePlayback(resolvedTarget.ott, resolvedTarget.contentId));
+          (isAnime && (preferredAnimeProvider || excludeProviders.length > 0)
+            ? await api.resolveAnimePlayback({
+                contentId: resolvedTarget.contentId,
+                provider: preferredAnimeProvider,
+                excludeProviders: excludeProviders.length > 0 ? excludeProviders : undefined,
+              })
+            : await api.resolvePlayback(resolvedTarget.ott, resolvedTarget.contentId));
 
         const missingEmbeddedCodecs = boot ? !boot.embeddedCodecsReady : false;
         const useMpv =
@@ -539,6 +562,8 @@ export function App() {
             audioLang:
               resolvedTarget.trackPref?.audioLang ?? settings.defaultAudioLang,
             subLang: resolvedTarget.trackPref?.subLang ?? settings.defaultSubLang,
+            headers: session.headers,
+            subtitles: session.subtitles,
           });
           showToast(
             missingEmbeddedCodecs && !forceMpv && settings.playerEngine === "embedded"
@@ -547,11 +572,33 @@ export function App() {
           );
           setActivePlayback(null);
         } else {
-          setActivePlayback({ target: resolvedTarget, session });
+          setActivePlayback({
+            target: {
+              ...resolvedTarget,
+              animeSkipRanges: session.skipRanges ?? resolvedTarget.animeSkipRanges ?? null,
+            },
+            session,
+            initialError: null,
+          });
         }
       } catch (err) {
         const msg = String(err);
-        if (msg.includes("NO_TOKEN")) {
+        if (isAnimeOtt(resolvedTarget.ott)) {
+          if (!forceMpv) {
+            setActivePlayback({
+              target: resolvedTarget,
+              session: null,
+              initialError: msg,
+            });
+          } else {
+            const formatted = formatAnimePlaybackError(msg, {
+              audio: getAnimeAudioFromIds(resolvedTarget.contentId, resolvedTarget.seasonId),
+              provider: resolvedTarget.animeProvider ?? resolveAnimePreferences(settings).provider,
+              epLabel: resolvedTarget.epLabel,
+            });
+            showToast(`${formatted.headline} — ${formatted.detail}`);
+          }
+        } else if (msg.includes("NO_TOKEN")) {
           useAuthStore.getState().openOtp(() => startPlayback(resolvedTarget, forceMpv));
         } else {
           const lower = msg.toLowerCase();
@@ -685,6 +732,12 @@ export function App() {
     },
     [showToast],
   );
+
+  const handleRememberAnimeAudio = useCallback((audio: AnimeAudioEdition) => {
+    const current = useSettingsStore.getState().settings ?? DEFAULT_SETTINGS;
+    const next = patchAnimePreferencesInSettings(current, { audioEdition: audio });
+    void useSettingsStore.getState().saveSettings(next).catch(() => {});
+  }, []);
 
   const handleRecheckDeps = useCallback(async () => {
     try {
@@ -845,20 +898,37 @@ export function App() {
               : latest?.seasonId;
 
           if (preferredSeasonId && preferredSeasonId !== targetSeasonId) {
-            const matchedSeason = detail.seasons.find((s) => s.id === preferredSeasonId);
+            const matchedSeason = findSeasonForSelection(detail.seasons, preferredSeasonId);
             if (matchedSeason) {
-              targetSeasonId = matchedSeason.id;
+              targetSeasonId = preferredSeasonId;
               try {
-                const loaded = await api.getSeason(o, matchedSeason.id, 1);
+                const loaded = await api.getSeason(o, targetSeasonId, 1);
                 if (loaded.items.length > 0) eps = loaded.items;
               } catch {
                 // fall back to initial episodes
               }
             }
+          } else if (!latest && isAnimeOtt(o)) {
+            const prefAudio = resolveAnimePreferences(settings).audioEdition;
+            const matchedSeason = findSeasonForSelection(detail.seasons, targetSeasonId);
+            if (matchedSeason) {
+              const desiredId = resolveSeasonEditionId(matchedSeason, prefAudio, o);
+              if (desiredId !== targetSeasonId) {
+                targetSeasonId = desiredId;
+                try {
+                  const loaded = await api.getSeason(o, desiredId, 1);
+                  if (loaded.items.length > 0) eps = loaded.items;
+                } catch {
+                  // fall back to initial episodes
+                }
+              }
+            }
           }
 
-          const selectedSeason =
-            detail.seasons.find((s) => s.id === targetSeasonId) ?? null;
+          const matchedSelectedSeason = findSeasonForSelection(detail.seasons, targetSeasonId);
+          const selectedSeason = matchedSelectedSeason
+            ? { ...matchedSelectedSeason, id: targetSeasonId }
+            : null;
           const cta = await api
             .resolveSeriesPrimaryCta({
               ott: o,
@@ -929,7 +999,7 @@ export function App() {
         openDetail(o, id);
       }
     },
-    [startPlayback, showToast, openDetail],
+    [startPlayback, showToast, openDetail, settings],
   );
 
   const handleOpenTvRemote = useCallback(() => {
@@ -1263,17 +1333,26 @@ export function App() {
               tvReachable={castSnapshot.reachable}
               overlayOpen={castDrawerOpen || otpOpen}
               isOffline={isOffline}
+              initialError={activePlayback.initialError ?? null}
               onUpdateSubtitleStyle={(patch) =>
                 handleUpdateSettings({
                   ...settings,
                   subtitleStyle: { ...settings.subtitleStyle, ...patch },
                 })
               }
+              onRememberAnimeAudio={handleRememberAnimeAudio}
               onExit={() => {
                 setActivePlayback(null);
                 useLibraryStore.getState().refreshLibrary().catch(() => {});
               }}
               onRetry={(t, pos) => startPlayback({ ...t, startSec: pos }, false)}
+              onReplaceSession={(nextTarget, nextSession) =>
+                setActivePlayback({
+                  target: nextTarget,
+                  session: nextSession,
+                  initialError: null,
+                })
+              }
               onOpenSettings={() => {
                 closeDetail();
                 setNav("settings");

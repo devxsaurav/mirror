@@ -3,7 +3,6 @@ import { Bookmark, Play, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { Ott, WatchlistItem } from "../types";
 import { MediaImage } from "./MediaImage";
-import { OttBadge } from "./OttBadge";
 
 const IS_MAC =
   typeof navigator !== "undefined" &&
@@ -55,6 +54,7 @@ export function WatchlistView({
               ["nf", "Netflix"],
               ["pv", "Prime"],
               ["hs", "Hotstar"],
+              ["anime", "Anime"],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -82,7 +82,7 @@ export function WatchlistView({
           </div>
           <p className="text-[13.5px] text-[#8a8a98]">
             {items.length > 0 && filter !== "all"
-              ? `No ${filter === "nf" ? "Netflix" : filter === "pv" ? "Prime Video" : "Hotstar"} titles in your watchlist.`
+              ? `No ${filter === "nf" ? "Netflix" : filter === "pv" ? "Prime Video" : filter === "hs" ? "Hotstar" : "Anime"} titles in your watchlist.`
               : "No saved titles yet."}
           </p>
           {items.length > 0 && filter !== "all" ? (
@@ -104,7 +104,13 @@ export function WatchlistView({
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+        <div
+          className={`grid gap-3.5 ${
+            filter === "anime"
+              ? "grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6"
+              : "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+          }`}
+        >
           {filtered.map((item) => (
             <div
               key={`${item.ott}:${item.titleId}`}
@@ -116,16 +122,18 @@ export function WatchlistView({
                 onClick={() => onOpenTitle(item.ott, item.titleId)}
                 className="block w-full text-left cursor-pointer"
               >
-                <div className="relative aspect-video overflow-hidden">
+                <div
+                  className={`relative ${
+                    filter === "anime" ? "aspect-[2/3]" : "aspect-video"
+                  } overflow-hidden`}
+                >
                   <MediaImage
                     proxyBaseUrl={proxyBaseUrl}
-                    src={item.poster || item.backdrop}
+                    src={item.ott === "anime" && filter !== "anime" ? item.backdrop || item.poster : item.poster || item.backdrop}
                     alt={item.title}
                     fallbackLabel={item.title}
+                    className={item.ott === "anime" ? "object-top" : undefined}
                   />
-                  <div className="absolute top-2 left-2">
-                    <OttBadge ott={item.ott} compact />
-                  </div>
                   <div className="card-overlay absolute inset-0 bg-black/30 flex items-end justify-end p-2.5">
                     <span className="card-overlay-pill h-7.5 w-7.5 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
                       <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />

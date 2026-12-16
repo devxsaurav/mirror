@@ -416,6 +416,10 @@ export function useDesktopShortcuts(params: {
         onCloseDetail();
         onSetNav("discover");
         onSelectOtt("hs");
+      } else if (e.key === "4") {
+        onCloseDetail();
+        onSetNav("discover");
+        onSelectOtt("anime");
       } else if (e.key === "Escape" && hasDetailTarget) {
         onCloseDetail();
       }
