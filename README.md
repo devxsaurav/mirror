@@ -83,11 +83,19 @@ mirror/
 └── LICENSE                # MIT License
 ```
 
+## Anime
+
+Choose **Anime** in the catalog switcher or press **4** on desktop. Search by title, then choose **Subtitled** or **English dub** on the title page. Anime uses AniList IDs for bookmarks and progress across source changes. No API key or NetMirror login is required.
+
+Subtitle languages and opening or ending timestamps vary by episode and source. Choose manual skip buttons, automatic skipping, or off in Settings. Anime playback requires an internet connection.
+
+See the [provider guide](docs/anime-backend.md) and [desktop and iOS integration contract](docs/anime-contract.md).
+
 ## Feature Comparison
 
 | Feature | Desktop (`desktop/`) | Android Mobile (`android-app/app/`) | Android TV (`android-app/app-tv/`) | iOS / iPadOS (`ios/`) |
 | --- | --- | --- | --- | --- |
-| Multi-OTT catalog (`nf`, `pv`, `hs`) | Yes (`1` / `2` / `3` hotkeys) | Yes (top switcher) | Yes (left sidebar rail) | Yes (top switcher + iPad sidebar) |
+| Multi-OTT catalog (`nf`, `pv`, `hs`, `anime`) | Yes (`1` / `2` / `3` / `4` hotkeys) | Yes (top switcher) | Yes (left sidebar rail) | Yes (top switcher + iPad sidebar) |
 | Unified parallel cross-OTT search | Yes (`Ctrl+K` / `/`) | Yes (debounced + platform chips + recent queries) | Yes (D-pad search) | Yes (debounced + platform chips + recent queries) |
 | Local Continue Watching & exact resume | Yes (SQLite + TV progress sync) | Yes (SQLite + TV progress sync) | Yes (SQLite) | Yes (SQLite) |
 | Watchlist / Bookmarks & watched episode state | Yes | Yes | Yes | Yes |
