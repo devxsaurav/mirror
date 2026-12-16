@@ -4,17 +4,21 @@ import {
   buildContinueWatchingTarget,
   formatTime,
   formatUpNextEpLabel,
+  getAnimeAudioFromIds,
+  getAnimeAudioLabel,
   hasUpNextEpisode,
+  isAnimeOtt,
   proxyImg,
   resolveWatchProgressMs,
   type ActivePlaybackTarget,
   type DiscoverShelf,
   type Home,
   type Ott,
+  type Slide,
   type WatchlistItem,
   type WatchProgress,
 } from "@mirror/client";
-import { MediaImage, MediaRow, MirrorLogo, OttBadge, PosterCard } from "@mirror/ui";
+import { MediaImage, MediaRow, MirrorLogo, PosterCard } from "@mirror/ui";
 import { isPortraitPosterUrl, isVerticalMediaRow } from "../layout";
 
 interface HomeViewProps {
@@ -33,6 +37,7 @@ interface HomeViewProps {
   onPrefetchTitle: (ott: Ott, id: string) => void;
   onPlayTarget: (target: ActivePlaybackTarget) => void;
   onPlayHeroNow: (ott: Ott, id: string) => Promise<void>;
+  onToggleHeroBookmark: (slide: Slide) => Promise<void>;
   onRemoveContinueWatching: (ott: Ott, titleId: string) => void;
 }
 
@@ -40,6 +45,7 @@ const OTT_TABS: { id: Ott; label: string }[] = [
   { id: "nf", label: "Netflix" },
   { id: "pv", label: "Prime" },
   { id: "hs", label: "Hotstar" },
+  { id: "anime", label: "Anime" },
 ];
 
 export function HomeView({
@@ -58,6 +64,7 @@ export function HomeView({
   onPrefetchTitle,
   onPlayTarget,
   onPlayHeroNow,
+  onToggleHeroBookmark,
   onRemoveContinueWatching,
 }: HomeViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -68,6 +75,7 @@ export function HomeView({
   const [refreshing, setRefreshing] = useState(false);
   const [heroIdx, setHeroIdx] = useState(0);
   const [startingHeroId, setStartingHeroId] = useState<string | null>(null);
+  const [togglingBookmarkKey, setTogglingBookmarkKey] = useState<string | null>(null);
   const [failedHeroImgKey, setFailedHeroImgKey] = useState<string | null>(null);
   const [failedHeroLogoKey, setFailedHeroLogoKey] = useState<string | null>(null);
 
@@ -75,6 +83,12 @@ export function HomeView({
   const activeSlide = slides[heroIdx % Math.max(1, slides.length)] ?? slides[0];
   const activeSlideKey = activeSlide ? `${activeSlide.ott}:${activeSlide.id}` : null;
   const isStartingActiveHero = activeSlideKey !== null && startingHeroId === activeSlideKey;
+  const isTogglingActiveBookmark =
+    activeSlideKey !== null && togglingBookmarkKey === activeSlideKey;
+  const isActiveSlideBookmarked = Boolean(
+    activeSlide &&
+      watchlist.some((w) => w.ott === activeSlide.ott && w.titleId === activeSlide.id),
+  );
   const activeSlideOttLabel =
     OTT_TABS.find((t) => t.id === activeSlide?.ott)?.label ?? "Featured";
 
@@ -165,7 +179,7 @@ export function HomeView({
           <div
             role="tablist"
             aria-label="Streaming platform"
-            className="flex items-center bg-[#111115] border border-white/[0.075] rounded-xl p-1 gap-0.5 flex-1 max-w-[320px]"
+            className="flex items-center bg-[#111115] border border-white/[0.075] rounded-xl p-1 gap-0.5 flex-1 max-w-[360px]"
           >
             {OTT_TABS.map((tab) => {
               const active = ott === tab.id;
@@ -179,7 +193,7 @@ export function HomeView({
                     setHeroIdx(0);
                     onSelectOtt(tab.id);
                   }}
-                  className={`btn-press flex-1 min-h-[44px] px-2.5 rounded-lg text-[13px] font-medium whitespace-nowrap cursor-pointer ${
+                  className={`btn-press flex-1 min-h-[44px] px-2 rounded-lg text-[12.5px] sm:text-[13px] font-medium whitespace-nowrap cursor-pointer ${
                     active ? "bg-[#f4f4f6] text-[#08080a] font-semibold" : "text-[#9b9ba8]"
                   }`}
                 >
@@ -255,14 +269,13 @@ export function HomeView({
             <div className="absolute inset-0 bg-gradient-to-t from-[#08080a] via-[#08080a]/45 to-[#08080a]/25" />
 
             <div className="absolute inset-x-0 bottom-0 p-4 sm:p-6 flex flex-col gap-3">
-              <div className="flex items-center gap-2">
-                <OttBadge ott={activeSlide.ott} />
-                {activeSlide.rating && (
+              {activeSlide.rating && (
+                <div className="flex items-center gap-2">
                   <span className="px-1.5 py-0.5 rounded text-[11px] font-mono-num bg-[#08080a]/85 border border-white/[0.1] text-[#d4d4dc]">
                     {activeSlide.rating}
                   </span>
-                )}
-              </div>
+                </div>
+              )}
 
               {activeSlide.logo && failedHeroLogoKey !== activeSlideKey ? (
                 <img
@@ -273,8 +286,8 @@ export function HomeView({
                   className="max-h-14 max-w-[260px] object-contain object-left"
                 />
               ) : (
-                <h1 className="font-display text-[22px] sm:text-[26px] font-semibold tracking-tight text-[#f4f4f6]">
-                  {activeSlideOttLabel} Spotlight
+                <h1 className="font-display text-[22px] sm:text-[26px] font-semibold tracking-tight text-[#f4f4f6] line-clamp-2">
+                  {activeSlide.title?.trim() || `${activeSlideOttLabel} Spotlight`}
                 </h1>
               )}
 
@@ -304,7 +317,31 @@ export function HomeView({
                   ) : (
                     <Play className="h-4 w-4 fill-current" />
                   )}
-                  <span>{isStartingActiveHero ? "Starting…" : "Watch now"}</span>
+                  <span>{isStartingActiveHero ? "Starting…" : "Watch"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isTogglingActiveBookmark}
+                  onClick={async () => {
+                    const key = `${activeSlide.ott}:${activeSlide.id}`;
+                    setTogglingBookmarkKey(key);
+                    try {
+                      await onToggleHeroBookmark(activeSlide);
+                    } finally {
+                      setTogglingBookmarkKey((curr) => (curr === key ? null : curr));
+                    }
+                  }}
+                  aria-label={isActiveSlideBookmarked ? "Remove from Watchlist" : "Add to Watchlist"}
+                  aria-pressed={isActiveSlideBookmarked}
+                  className={`btn-press min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center cursor-pointer disabled:opacity-60 ${
+                    isActiveSlideBookmarked
+                      ? "bg-[#e5a93b]/15 border-[#e5a93b]/45 text-[#e5a93b]"
+                      : "bg-[#14141a]/90 border-white/[0.12] text-[#f4f4f6]"
+                  }`}
+                >
+                  <Bookmark
+                    className={`h-4.5 w-4.5 ${isActiveSlideBookmarked ? "fill-current" : ""}`}
+                  />
                 </button>
                 <button
                   type="button"
@@ -348,15 +385,23 @@ export function HomeView({
                     !isUpNext && durationMs > 0
                       ? Math.min(100, Math.round((positionMs / durationMs) * 100))
                       : 0;
+                  const animeAudio = isAnimeOtt(item.ott)
+                    ? getAnimeAudioFromIds(
+                        isUpNext ? item.nextContentId || item.contentId : item.contentId,
+                        isUpNext ? item.nextSeasonId || item.seasonId : item.seasonId,
+                      )
+                    : null;
+                  const animeAudioTag = animeAudio ? ` · ${getAnimeAudioLabel(animeAudio, true)}` : "";
                   const subtitle = isUpNext
-                    ? `Up next · ${formatUpNextEpLabel(item)}`
+                    ? `Up next · ${formatUpNextEpLabel(item)}${animeAudioTag}`
                     : item.epLabel
-                      ? `${item.epLabel} · ${formatTime(positionMs / 1000)}`
-                      : formatTime(positionMs / 1000);
+                      ? `${item.epLabel}${animeAudioTag} · ${formatTime(positionMs / 1000)}`
+                      : `${formatTime(positionMs / 1000)}${animeAudioTag}`;
                   const imgSrc =
                     isUpNext && item.nextStillUrl
                       ? item.nextStillUrl
                       : item.backdrop || item.poster;
+                  const topCrop = isPortraitPosterUrl(imgSrc);
 
                   return (
                     <div
@@ -374,6 +419,7 @@ export function HomeView({
                             src={imgSrc}
                             alt={item.title}
                             fallbackLabel={item.title}
+                            className={topCrop ? "object-top" : undefined}
                           />
                           <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
                           <span className="absolute bottom-2.5 left-2.5 h-8 w-8 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center shadow">
@@ -443,10 +489,8 @@ export function HomeView({
                         src={w.backdrop || w.poster}
                         alt={w.title}
                         fallbackLabel={w.title}
+                        className={isPortraitPosterUrl(w.backdrop || w.poster) ? "object-top" : undefined}
                       />
-                      <div className="absolute top-2 left-2">
-                        <OttBadge ott={w.ott} compact />
-                      </div>
                     </div>
                     <div className="px-3 py-2 min-w-0">
                       <div className="text-[13px] font-medium text-[#f4f4f6] truncate">
@@ -480,7 +524,7 @@ export function HomeView({
                     key={`${item.ott}-${item.id}`}
                     item={{ id: item.id, ott: item.ott, poster: item.poster }}
                     proxyBaseUrl={proxyBaseUrl}
-                    vertical={isPortraitPosterUrl(item.poster)}
+                    vertical={item.ott === "anime" || isPortraitPosterUrl(item.poster)}
                     onSelect={onOpenTitle}
                     onPrefetch={onPrefetchTitle}
                   />
@@ -498,7 +542,11 @@ export function HomeView({
                     {[0, 1, 2, 3].map((j) => (
                       <div
                         key={j}
-                        className="w-[216px] sm:w-[244px] aspect-video rounded-xl skeleton-shimmer shrink-0"
+                        className={`${
+                          ott === "anime"
+                            ? "w-[144px] sm:w-[164px] aspect-[2/3]"
+                            : "w-[216px] sm:w-[244px] aspect-video"
+                        } rounded-xl skeleton-shimmer shrink-0`}
                       />
                     ))}
                   </div>

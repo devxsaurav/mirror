@@ -3,9 +3,19 @@ import {
   computeDownloadsSummary,
   DEFAULT_API_CONFIG,
   DEFAULT_IOS_CAPABILITIES,
+  filterAnimeProvidersForAudio,
+  findSeasonForSelection,
+  formatAnimePlaybackError,
+  getAnimeAudioFromIds,
+  getAnimeAudioLabel,
+  isAnimeOtt,
   MIRROR_EVENTS,
+  patchAnimePreferencesInSettings,
   pickInitialSeasonId,
+  resolveAnimePreferences,
   resolveWatchProgressMs,
+  switchAnimeEpisodeAudio,
+  switchAnimeSeasonAudio,
   useAuthStore,
   useCatalogStore,
   useDownloadsStore,
@@ -13,18 +23,28 @@ import {
   useSettingsStore,
   useUpdaterStore,
   type ActivePlaybackTarget,
+  type AnimeAudioEdition,
+  type AnimeProviderInfo,
   type AppSettings,
   type DownloadRecord,
   type EnqueueDownloadRequest,
+  type NativePlayerAudioSwitchEvent,
   type NativePlayerClosedEvent,
   type NativePlayerErrorEvent,
   type NativePlayerProgressEvent,
   type Ott,
+  type Slide,
   type TokenStatus,
 } from "@mirror/client";
 import { MirrorLogo, SplashScreen } from "@mirror/ui";
-import { api, takePendingWidgetAction } from "./api";
+import { api, syncWidgets, takePendingWidgetAction } from "./api";
+import {
+  getValidDiscordInviteUrl,
+  markDiscordInviteSeen,
+  shouldShowDiscordInvite,
+} from "./community";
 import { AppShell } from "./components/AppShell";
+import { DiscordInviteModal } from "./components/DiscordInviteModal";
 import { DownloadsView } from "./components/DownloadsView";
 import { HomeView } from "./components/HomeView";
 import { OtpModal } from "./components/OtpModal";
@@ -34,6 +54,7 @@ import { TitleDetailView } from "./components/TitleDetailView";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { UpNextBanner } from "./components/UpNextBanner";
 import {
+  buildAnimeAudioSwitchTarget,
   buildPlayNativeRequest,
   getPosterGridColumns,
   isRegularWidth,
@@ -63,6 +84,17 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoUpdate: true,
   apiConfig: { ...DEFAULT_API_CONFIG },
 };
+
+interface AnimePlaybackRecovery {
+  target: ActivePlaybackTarget;
+  headline: string;
+  detail: string;
+  canSwitchAudio: boolean;
+  canSwitchProvider: boolean;
+  triedProviders: string[];
+  otherAudio: "sub" | "dub" | null;
+  providers: AnimeProviderInfo[];
+}
 
 function buildOfflineByContentKey(downloads: DownloadRecord[]): Map<string, string> {
   const map = new Map<string, string>();
@@ -112,13 +144,21 @@ export function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [bootAttempt, setBootAttempt] = useState(0);
   const [upNextTarget, setUpNextTarget] = useState<ActivePlaybackTarget | null>(null);
+  const [animeRecovery, setAnimeRecovery] = useState<AnimePlaybackRecovery | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [discordInviteOpen, setDiscordInviteOpen] = useState(false);
+
+  const discordInviteUrl = useMemo(() => getValidDiscordInviteUrl(), []);
+  const discordPromptEvaluatedRef = useRef(false);
 
   const activePlaybackRef = useRef<ActivePlaybackTarget | null>(null);
   const lastPlaybackTargetRef = useRef<ActivePlaybackTarget | null>(null);
   const pendingUpNextSourceRef = useRef<ActivePlaybackTarget | null>(null);
   const lastPositionMsRef = useRef<number>(0);
   const handlingNoTokenRef = useRef<boolean>(false);
+  const pendingAudioRef = useRef<AnimeAudioEdition | null>(null);
+  const switchingNativeAudioRef = useRef<boolean>(false);
+  const cachedAnimeProvidersRef = useRef<AnimeProviderInfo[]>([]);
   const downloadsLoadedRef = useRef<boolean>(false);
   const downloadsLoadPromiseRef = useRef<Promise<void> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -149,11 +189,18 @@ export function App() {
     const onResize = () => {
       setViewport({ width: window.innerWidth, height: window.innerHeight });
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        void syncWidgets().catch(() => {});
+      }
+    };
     window.addEventListener("resize", onResize);
     window.addEventListener("orientationchange", onResize);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("resize", onResize);
       window.removeEventListener("orientationchange", onResize);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
@@ -205,6 +252,30 @@ export function App() {
     [showToast],
   );
 
+  const handleJoinDiscord = useCallback(
+    async (url: string): Promise<boolean> => {
+      const valid = getValidDiscordInviteUrl(url);
+      if (!valid) return false;
+      if (boot?.currentVersion) {
+        markDiscordInviteSeen(boot.currentVersion);
+      }
+      try {
+        await api.openExternalUrl(valid);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [boot?.currentVersion],
+  );
+
+  const handleDismissDiscordInvite = useCallback(() => {
+    if (boot?.currentVersion) {
+      markDiscordInviteSeen(boot.currentVersion);
+    }
+    setDiscordInviteOpen(false);
+  }, [boot?.currentVersion]);
+
   // Bootstrap stores and capabilities
   useEffect(() => {
     let cancelled = false;
@@ -239,25 +310,163 @@ export function App() {
     };
   }, [bootAttempt, ensureDownloadsLoaded, handleCheckUpdates]);
 
+  const openAnimeRecovery = useCallback(
+    (target: ActivePlaybackTarget, rawError: string, resumeSec?: number) => {
+      const audio = getAnimeAudioFromIds(target.contentId, target.seasonId);
+      const otherAudio: "sub" | "dub" | null = audio === "sub" ? "dub" : audio === "dub" ? "sub" : null;
+      const triedSet = new Set<string>(target.animeExcludeProviders ?? []);
+      if (target.animeProvider && target.animeProvider !== "auto") {
+        triedSet.add(target.animeProvider);
+      }
+      const triedProviders = Array.from(triedSet);
+      const nextTarget: ActivePlaybackTarget =
+        resumeSec !== undefined ? { ...target, startSec: Math.max(0, resumeSec) } : target;
+      const formatted = formatAnimePlaybackError(rawError, {
+        audio: audio ?? undefined,
+        provider: target.animeProvider,
+      });
+
+      setAnimeRecovery({
+        target: nextTarget,
+        headline: formatted.headline,
+        detail: formatted.detail,
+        canSwitchAudio: formatted.canSwitchAudio,
+        canSwitchProvider: formatted.canSwitchProvider,
+        triedProviders,
+        otherAudio,
+        providers: [],
+      });
+
+      void api
+        .listAnimeProviders()
+        .then((list) => {
+          if (!Array.isArray(list)) return;
+          const filtered = audio ? filterAnimeProvidersForAudio(list, audio) : list.filter((p) => p.configured);
+          setAnimeRecovery((curr) =>
+            curr && curr.target.contentId === nextTarget.contentId
+              ? { ...curr, providers: filtered }
+              : curr,
+          );
+        })
+        .catch(() => {});
+    },
+    [],
+  );
+
+  const rememberAnimeAudioPreference = useCallback((audio: AnimeAudioEdition) => {
+    const currentSettings = useSettingsStore.getState().settings ?? DEFAULT_SETTINGS;
+    const nextSettings = patchAnimePreferencesInSettings(currentSettings, {
+      audioEdition: audio,
+    });
+    void useSettingsStore.getState().saveSettings(nextSettings, api).catch(() => {});
+  }, []);
+
+  const handleNativeAudioSwitch = useCallback(
+    async (ev: NativePlayerAudioSwitchEvent) => {
+      const targetAudio: AnimeAudioEdition | null =
+        ev.audioEdition === "dub" ? "dub" : ev.audioEdition === "sub" ? "sub" : null;
+      if (!targetAudio || switchingNativeAudioRef.current) return;
+
+      const currentTarget = activePlaybackRef.current;
+      if (!currentTarget || !isAnimeOtt(currentTarget.ott)) return;
+
+      const currentAudio = getAnimeAudioFromIds(currentTarget.contentId, currentTarget.seasonId);
+      if (currentAudio === targetAudio) {
+        void api
+          .setNativeAudioSwitchFeedback({ audioEdition: currentAudio, errorMessage: null })
+          .catch(() => {});
+        return;
+      }
+
+      switchingNativeAudioRef.current = true;
+      try {
+        if (cachedAnimeProvidersRef.current.length === 0) {
+          const list = await api.listAnimeProviders().catch(() => []);
+          if (Array.isArray(list)) {
+            cachedAnimeProvidersRef.current = list;
+          }
+        }
+
+        const posMs = ev.positionMs > 0 ? ev.positionMs : lastPositionMsRef.current;
+        const switchedTarget = buildAnimeAudioSwitchTarget(
+          currentTarget,
+          targetAudio,
+          posMs,
+          cachedAnimeProvidersRef.current,
+        );
+        if (!switchedTarget) {
+          void api
+            .setNativeAudioSwitchFeedback({
+              audioEdition: currentAudio,
+              errorMessage: "Couldn't switch audio for this episode",
+            })
+            .catch(() => {});
+          return;
+        }
+
+        const currentSettings = useSettingsStore.getState().settings ?? DEFAULT_SETTINGS;
+        const req = buildPlayNativeRequest(switchedTarget, currentSettings, undefined, {
+          preservePosition: true,
+          reuseActivePlayer: true,
+        });
+        await api.playNative(req);
+
+        if (activePlaybackRef.current !== currentTarget) return;
+        activePlaybackRef.current = switchedTarget;
+        lastPlaybackTargetRef.current = switchedTarget;
+        lastPositionMsRef.current = Math.max(0, Math.round(posMs));
+        pendingAudioRef.current = targetAudio;
+        useLibraryStore.getState().bumpProgressSync();
+      } catch (err) {
+        const msg = String(err);
+        if (
+          !msg.toLowerCase().includes("player closed") &&
+          activePlaybackRef.current === currentTarget
+        ) {
+          const formatted = formatAnimePlaybackError(msg, {
+            audio: targetAudio,
+            epLabel: currentTarget.epLabel,
+          });
+          void api
+            .setNativeAudioSwitchFeedback({
+              audioEdition: currentAudio,
+              errorMessage: formatted.headline,
+            })
+            .catch(() => {});
+        }
+      } finally {
+        switchingNativeAudioRef.current = false;
+      }
+    },
+    [],
+  );
+
   const launchNativePlayback = useCallback(
     async (rawTarget: ActivePlaybackTarget) => {
       const currentSettings = useSettingsStore.getState().settings ?? DEFAULT_SETTINGS;
       setUpNextTarget(null);
+      setAnimeRecovery(null);
       pendingUpNextSourceRef.current = null;
       handlingNoTokenRef.current = false;
 
-      if (!rawTarget.offlineDownloadId && !downloadsLoadedRef.current) {
+      const isAnime = isAnimeOtt(rawTarget.ott);
+
+      if (!isAnime && !rawTarget.offlineDownloadId && !downloadsLoadedRef.current) {
         await ensureDownloadsLoaded();
       }
 
-      const offlineMap = buildOfflineByContentKey(useDownloadsStore.getState().downloads);
-      const effectiveOfflineId =
-        rawTarget.offlineDownloadId ??
-        offlineMap.get(`${rawTarget.ott}:${rawTarget.contentId}`);
+      const offlineMap = isAnime
+        ? new Map<string, string>()
+        : buildOfflineByContentKey(useDownloadsStore.getState().downloads);
+      const effectiveOfflineId = isAnime
+        ? undefined
+        : rawTarget.offlineDownloadId ??
+          offlineMap.get(`${rawTarget.ott}:${rawTarget.contentId}`);
       const target: ActivePlaybackTarget = effectiveOfflineId
         ? { ...rawTarget, offlineDownloadId: effectiveOfflineId }
         : rawTarget;
 
+      pendingAudioRef.current = null;
       activePlaybackRef.current = target;
       lastPlaybackTargetRef.current = target;
       lastPositionMsRef.current = Math.round((target.startSec || 0) * 1000);
@@ -268,17 +477,21 @@ export function App() {
       } catch (err) {
         activePlaybackRef.current = null;
         const msg = String(err);
-        if (msg.includes("NO_TOKEN")) {
+        if (!isAnime && msg.includes("NO_TOKEN")) {
           useAuthStore.getState().openOtp(() => {
             void launchNativePlayback(target);
           });
           return;
         }
         lastPlaybackTargetRef.current = null;
+        if (isAnime) {
+          openAnimeRecovery(target, msg, target.startSec);
+          return;
+        }
         showToast(`Playback failed: ${msg}`);
       }
     },
-    [ensureDownloadsLoaded, showToast],
+    [ensureDownloadsLoaded, openAnimeRecovery, showToast],
   );
 
   const handlePlayHeroNow = useCallback(
@@ -311,8 +524,17 @@ export function App() {
           return;
         }
 
-        const seasonId = pickInitialSeasonId(detail.seasons, bundle.progress, detail.seasonId);
-        const selectedSeason = detail.seasons.find((s) => s.id === seasonId) ?? null;
+        const isAnime = isAnimeOtt(targetOtt);
+        const currentSettings = useSettingsStore.getState().settings ?? DEFAULT_SETTINGS;
+        const animePrefs = isAnime ? resolveAnimePreferences(currentSettings) : null;
+        let seasonId = pickInitialSeasonId(detail.seasons, bundle.progress, detail.seasonId);
+        if (isAnime && seasonId && animePrefs && Object.keys(bundle.progress).length === 0) {
+          seasonId = switchAnimeSeasonAudio(seasonId, animePrefs.audioEdition) ?? seasonId;
+        }
+        const matchedSeason = findSeasonForSelection(detail.seasons, seasonId);
+        const selectedSeason = matchedSeason
+          ? { ...matchedSeason, id: seasonId || matchedSeason.id }
+          : null;
         const eps =
           seasonId === detail.seasonId && detail.episodes
             ? detail.episodes.items
@@ -340,19 +562,93 @@ export function App() {
             poster: detail.poster,
             backdrop: cta.stillUrl || detail.backdrop || detail.poster,
             startSec: cta.startPositionMs / 1000,
-            offlineDownloadId: offlineMap.get(`${targetOtt}:${cta.contentId}`),
+            offlineDownloadId: isAnime ? undefined : offlineMap.get(`${targetOtt}:${cta.contentId}`),
             trackPref: bundle.trackPref,
             skipRange: bundle.skipRange,
+            animeProvider:
+              isAnime && animePrefs && animePrefs.provider !== "auto"
+                ? animePrefs.provider
+                : undefined,
           });
         } else {
           openDetail(targetOtt, id);
         }
       } catch (e) {
-        showToast(`Failed to start playback: ${String(e)}`);
+        if (isAnimeOtt(targetOtt)) {
+          const formatted = formatAnimePlaybackError(String(e));
+          showToast(formatted.detail ? `${formatted.headline}: ${formatted.detail}` : formatted.headline);
+        } else {
+          showToast(`Failed to start playback: ${String(e)}`);
+        }
       }
     },
     [ensureDownloadsLoaded, launchNativePlayback, openDetail, showToast],
   );
+
+  const handleToggleHeroBookmark = useCallback(
+    async (slide: Slide) => {
+      try {
+        const existing = useLibraryStore
+          .getState()
+          .watchlist.find((w) => w.ott === slide.ott && w.titleId === slide.id);
+        if (existing) {
+          const added = await api.toggleWatchlist(existing);
+          await useLibraryStore.getState().refreshLibrary(api);
+          showToast(added ? "Added to Watchlist" : "Removed from Watchlist");
+          return;
+        }
+        const bundle = await api.getTitle(slide.ott, slide.id).catch(() => null);
+        const detail = bundle?.detail;
+        const added = await api.toggleWatchlist({
+          ott: slide.ott,
+          titleId: slide.id,
+          kind: detail?.type ?? "movie",
+          title: detail?.title?.trim() || slide.title?.trim() || "Saved Title",
+          year: detail?.year ?? "",
+          poster: detail?.poster || slide.img,
+          backdrop: detail?.backdrop || slide.img,
+          addedAt: Math.floor(Date.now() / 1000),
+        });
+        await useLibraryStore.getState().refreshLibrary(api);
+        showToast(added ? "Added to Watchlist" : "Removed from Watchlist");
+      } catch (e) {
+        showToast(`Failed to update Watchlist: ${String(e)}`);
+      }
+    },
+    [showToast],
+  );
+
+  // Show the Discord community invitation once per install/update when Home settles cleanly.
+  const currentVersion = boot?.currentVersion ?? "";
+  const updateBannerVisible = Boolean(
+    !upNextTarget &&
+      !animeRecovery &&
+      activeTab !== "settings" &&
+      updateInfo?.updateAvailable &&
+      !updateBannerDismissed,
+  );
+  useEffect(() => {
+    if (
+      !currentVersion ||
+      discordPromptEvaluatedRef.current ||
+      activeTab !== "home" ||
+      detailTarget ||
+      otpOpen ||
+      upNextTarget ||
+      animeRecovery ||
+      updateBannerVisible
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (discordPromptEvaluatedRef.current) return;
+      discordPromptEvaluatedRef.current = true;
+      if (shouldShowDiscordInvite(currentVersion)) {
+        setDiscordInviteOpen(true);
+      }
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [currentVersion, activeTab, detailTarget, otpOpen, upNextTarget, animeRecovery, updateBannerVisible]);
 
   // Handle cold-start and warm-start iOS Home Screen Widget deep-link actions
   const handleWidgetEnvelope = useCallback(
@@ -455,14 +751,36 @@ export function App() {
           }
         }),
         api.listen<unknown>(MIRROR_EVENTS.PROXY_NO_TOKEN, () => {
+          const activeTarget = activePlaybackRef.current ?? lastPlaybackTargetRef.current;
+          if (activeTarget && isAnimeOtt(activeTarget.ott)) {
+            return;
+          }
           triggerNoTokenRecovery();
         }),
         api.listen<NativePlayerProgressEvent>(MIRROR_EVENTS.NATIVE_PLAYER_PROGRESS, (ev) => {
+          const audio = pendingAudioRef.current;
+          if (audio && (ev.playing || ev.reason === "ready") && activePlaybackRef.current) {
+            pendingAudioRef.current = null;
+            rememberAnimeAudioPreference(audio);
+          }
           if (ev.positionMs > 0) {
             lastPositionMsRef.current = ev.positionMs;
           }
         }),
         api.listen<NativePlayerErrorEvent>(MIRROR_EVENTS.NATIVE_PLAYER_ERROR, (ev) => {
+          pendingAudioRef.current = null;
+          const activeTarget = activePlaybackRef.current ?? lastPlaybackTargetRef.current;
+          if (activeTarget && isAnimeOtt(activeTarget.ott)) {
+            const resumeSec = Math.max(0, lastPositionMsRef.current / 1000);
+            activePlaybackRef.current = null;
+            void api.closeNativePlayer().catch(() => {});
+            openAnimeRecovery(
+              activeTarget,
+              ev.message || `Stream error${ev.statusCode ? ` (HTTP ${ev.statusCode})` : ""}`,
+              resumeSec,
+            );
+            return;
+          }
           if (ev.code === "NO_TOKEN" || ev.statusCode === 401 || ev.statusCode === 403) {
             triggerNoTokenRecovery();
           } else if (ev.message) {
@@ -496,6 +814,9 @@ export function App() {
           void useLibraryStore.getState().refreshLibrary(api);
           useLibraryStore.getState().bumpProgressSync();
         }),
+        api.listen<NativePlayerAudioSwitchEvent>(MIRROR_EVENTS.NATIVE_PLAYER_AUDIO_SWITCH, (ev) => {
+          void handleNativeAudioSwitch(ev);
+        }),
       ]);
 
       if (disposed) {
@@ -510,7 +831,7 @@ export function App() {
       disposed = true;
       unlisteners.forEach((u) => u());
     };
-  }, [launchNativePlayback, showToast]);
+  }, [handleNativeAudioSwitch, rememberAnimeAudioPreference, launchNativePlayback, openAnimeRecovery, showToast]);
 
   const handleSelectOtt = useCallback(
     (nextOtt: Ott) => {
@@ -685,6 +1006,7 @@ export function App() {
               await Promise.all([
                 useCatalogStore.getState().loadHome(ott, true, api),
                 useLibraryStore.getState().refreshLibrary(api),
+                syncWidgets().catch(() => {}),
               ]);
               const refreshErr = useCatalogStore.getState().homeError;
               if (refreshErr && useCatalogStore.getState().homes[ott]) {
@@ -695,6 +1017,7 @@ export function App() {
             onPrefetchTitle={(o, id) => void api.prefetchTitle(o, id)}
             onPlayTarget={(t) => void launchNativePlayback(t)}
             onPlayHeroNow={handlePlayHeroNow}
+            onToggleHeroBookmark={handleToggleHeroBookmark}
             onRemoveContinueWatching={(o, id) =>
               void useLibraryStore
                 .getState()
@@ -751,6 +1074,8 @@ export function App() {
               }
             }}
             onOpenOtp={() => useAuthStore.getState().openOtp(null)}
+            discordInviteAvailable={Boolean(discordInviteUrl)}
+            onOpenDiscord={() => setDiscordInviteOpen(true)}
             onToast={showToast}
           />
         );
@@ -792,6 +1117,7 @@ export function App() {
       </AppShell>
 
       {!upNextTarget &&
+        !animeRecovery &&
         activeTab !== "settings" &&
         updateInfo?.updateAvailable &&
         !updateBannerDismissed && (
@@ -802,6 +1128,107 @@ export function App() {
             onDismiss={() => useUpdaterStore.getState().dismissBanner()}
           />
         )}
+
+      {animeRecovery && (
+        <div
+          className={`fixed inset-x-0 z-40 pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] flex justify-center pointer-events-none ${
+            isRegular
+              ? "bottom-[calc(16px+env(safe-area-inset-bottom,0px))]"
+              : "bottom-[calc(64px+env(safe-area-inset-bottom,0px)+12px)]"
+          }`}
+        >
+          <div
+            role="alertdialog"
+            aria-label="Anime stream recovery"
+            className="pointer-events-auto surface-popover animate-modal w-full max-w-[460px] rounded-2xl p-4 space-y-3"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#e5a93b]">
+                  {animeRecovery.headline}
+                </div>
+                <div className="text-[14px] font-semibold text-[#f4f4f6] truncate">
+                  {animeRecovery.target.title}
+                  {animeRecovery.target.epLabel ? ` · ${animeRecovery.target.epLabel}` : ""}
+                </div>
+                <p className="text-[12.5px] text-[#c8c8d2] leading-snug break-words">
+                  {animeRecovery.detail}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAnimeRecovery(null)}
+                aria-label="Dismiss error"
+                className="btn-press shrink-0 min-h-[36px] min-w-[36px] rounded-lg bg-white/[0.06] text-[#9b9ba8] text-[13px] font-medium flex items-center justify-center cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const { target, triedProviders } = animeRecovery;
+                  void launchNativePlayback({
+                    ...target,
+                    animeProvider: undefined,
+                    animeExcludeProviders: triedProviders.length > 0 ? triedProviders : undefined,
+                  });
+                }}
+                className="btn-press min-h-[44px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold cursor-pointer"
+              >
+                {animeRecovery.triedProviders.length > 0 ? "Try another source" : "Retry"}
+              </button>
+
+              {animeRecovery.otherAudio && animeRecovery.canSwitchAudio && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { target, otherAudio } = animeRecovery;
+                    if (!otherAudio) return;
+                    void launchNativePlayback({
+                      ...target,
+                      contentId: switchAnimeEpisodeAudio(target.contentId, otherAudio) ?? target.contentId,
+                      seasonId: switchAnimeSeasonAudio(target.seasonId, otherAudio) ?? target.seasonId,
+                      preservePosition: target.startSec > 0,
+                      animeProvider: undefined,
+                      animeExcludeProviders: undefined,
+                    });
+                  }}
+                  className="btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] border border-white/[0.1] text-[#f4f4f6] text-[13px] font-medium cursor-pointer"
+                >
+                  Switch to {getAnimeAudioLabel(animeRecovery.otherAudio)}
+                </button>
+              )}
+            </div>
+
+            {animeRecovery.canSwitchProvider && animeRecovery.providers.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+                {animeRecovery.providers
+                  .filter((p) => !animeRecovery.triedProviders.includes(p.name))
+                  .slice(0, 8)
+                  .map((p) => (
+                    <button
+                      key={p.name}
+                      type="button"
+                      onClick={() =>
+                        void launchNativePlayback({
+                          ...animeRecovery.target,
+                          animeProvider: p.name,
+                          animeExcludeProviders: undefined,
+                        })
+                      }
+                      className="btn-press shrink-0 min-h-[36px] px-3 rounded-lg bg-[#17171d] border border-white/[0.08] text-[12px] text-[#d4d4dc] cursor-pointer"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {upNextTarget && (
         <UpNextBanner
@@ -826,6 +1253,14 @@ export function App() {
           useAuthStore.getState().closeOtp();
         }}
         onSuccess={handleOtpSuccess}
+      />
+
+      <DiscordInviteModal
+        open={discordInviteOpen && !otpOpen}
+        inviteUrl={discordInviteUrl}
+        onJoinDiscord={handleJoinDiscord}
+        onDismiss={handleDismissDiscordInvite}
+        onToast={showToast}
       />
 
       {toast && (

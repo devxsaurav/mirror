@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Clock, Loader2, Search, X } from "lucide-react";
 import type { Ott, SearchItem } from "@mirror/client";
-import { MediaImage, OttBadge } from "@mirror/ui";
+import { MediaImage } from "@mirror/ui";
 import { api } from "../api";
 import { isPortraitPosterUrl } from "../layout";
 
@@ -17,6 +17,7 @@ const FILTER_CHIPS: { id: Ott | "all"; label: string }[] = [
   { id: "nf", label: "Netflix" },
   { id: "pv", label: "Prime" },
   { id: "hs", label: "Hotstar" },
+  { id: "anime", label: "Anime" },
 ];
 
 function readRecentSearches(): string[] {
@@ -87,7 +88,10 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
     };
   }, [query, ottFilter, retryNonce]);
 
-  const allPortrait = results.length > 0 && results.every((r) => isPortraitPosterUrl(r.poster));
+  const allPortrait =
+    results.length > 0 &&
+    (ottFilter === "anime" ||
+      results.every((r) => r.ott === "anime" || isPortraitPosterUrl(r.poster)));
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
@@ -107,7 +111,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
               enterKeyHint="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search movies & series"
+              placeholder="Search movies, series & anime"
               aria-label="Search catalog"
               className="flex-1 bg-transparent text-[16px] text-[#f4f4f6] placeholder-[#838391] outline-none min-w-0"
             />
@@ -184,7 +188,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
               </section>
             ) : (
               <div className="py-16 text-center text-[13.5px] text-[#838391]">
-                Search across Netflix, Prime Video, and Hotstar.
+                Search across Netflix, Prime Video, Hotstar, and Anime.
               </div>
             )}
           </div>
@@ -214,7 +218,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
             style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
           >
             {results.map((item) => {
-              const portrait = isPortraitPosterUrl(item.poster);
+              const portrait = item.ott === "anime" || isPortraitPosterUrl(item.poster);
               return (
                 <button
                   key={`${item.ott}-${item.id}`}
@@ -232,9 +236,6 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
                       fallbackLabel={item.title}
                       className={portrait ? "object-top" : undefined}
                     />
-                    <div className="absolute top-1.5 left-1.5">
-                      <OttBadge ott={item.ott} compact />
-                    </div>
                   </div>
                   <div className="p-2.5">
                     <div className="text-[13px] font-medium text-[#f4f4f6] line-clamp-2 leading-snug">

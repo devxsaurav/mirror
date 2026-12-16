@@ -1,8 +1,16 @@
 import {
   formatUpNextEpLabel,
+  getAnimeAudioFromIds,
+  getAnimeAudioLabel,
   hasUpNextEpisode,
+  isAnimeOtt,
   proxyImg,
+  resolveAnimePreferences,
+  switchAnimeEpisodeAudio,
+  switchAnimeSeasonAudio,
   type ActivePlaybackTarget,
+  type AnimeAudioEdition,
+  type AnimeProviderInfo,
   type AppSettings,
   type OpenNativePlayerRequest,
   type PlayNativeRequest,
@@ -131,7 +139,8 @@ export function computeOtpViewportLayout(
   };
 }
 
-const PORTRAIT_POSTER_PATH_RE = /(?:^|\/)(?:poster|hs|pv)\/v\//i;
+const PORTRAIT_POSTER_PATH_RE =
+  /(?:^|\/)(?:poster|hs|pv)\/v\/|\/media\/anime\/cover\/|\/anime\/poster_images\//i;
 
 function decodeProxyUrlParam(rawParam: string): string {
   const trimmed = rawParam.trim();
@@ -179,7 +188,7 @@ export function isPortraitPosterUrl(url: string): boolean {
  */
 export function isVerticalMediaRow(row: Pick<Row, "layout" | "items">): boolean {
   if (row.layout !== "v") return false;
-  return row.items.some((item) => isPortraitPosterUrl(item.poster));
+  return row.items.some((item) => item.ott === "anime" || isPortraitPosterUrl(item.poster));
 }
 
 /**
@@ -193,7 +202,63 @@ export function getOfflineHlsPlaybackUrl(proxyBaseUrl: string, downloadId: strin
 
 export function formatPlaybackSubtitle(target: ActivePlaybackTarget): string {
   const parts = [target.epLabel, target.epTitle].map((s) => s.trim()).filter(Boolean);
+  if (isAnimeOtt(target.ott)) {
+    const audio = getAnimeAudioFromIds(target.contentId, target.seasonId);
+    if (audio) {
+      parts.push(getAnimeAudioLabel(audio, true));
+    }
+  }
   return parts.join(" — ");
+}
+
+/**
+ * Builds the updated `ActivePlaybackTarget` for an in-playback anime Sub/Dub switch on iOS,
+ * preserving the exact playback position and remapping the episode, season, and Up Next queue.
+ */
+export function buildAnimeAudioSwitchTarget(
+  activeTarget: ActivePlaybackTarget,
+  nextAudio: AnimeAudioEdition,
+  positionMs: number,
+  providers?: readonly AnimeProviderInfo[],
+): ActivePlaybackTarget | null {
+  if (!isAnimeOtt(activeTarget.ott)) return null;
+  const nextContentId = switchAnimeEpisodeAudio(activeTarget.contentId, nextAudio);
+  if (!nextContentId) return null;
+  const nextSeasonId =
+    switchAnimeSeasonAudio(activeTarget.seasonId, nextAudio) ?? activeTarget.seasonId;
+  const pinned =
+    activeTarget.animeProvider && activeTarget.animeProvider !== "auto"
+      ? activeTarget.animeProvider
+      : undefined;
+  const pinnedMeta = pinned ? providers?.find((p) => p.name === pinned) : undefined;
+  const effectiveProvider =
+    pinnedMeta &&
+    ((nextAudio === "dub" && !pinnedMeta.supportsDub) ||
+      (nextAudio === "sub" && !pinnedMeta.supportsSub))
+      ? undefined
+      : pinned;
+  const nextEp = activeTarget.nextEpisode
+    ? {
+        ...activeTarget.nextEpisode,
+        contentId:
+          switchAnimeEpisodeAudio(activeTarget.nextEpisode.contentId, nextAudio) ??
+          activeTarget.nextEpisode.contentId,
+        seasonId:
+          switchAnimeSeasonAudio(activeTarget.nextEpisode.seasonId, nextAudio) ??
+          activeTarget.nextEpisode.seasonId,
+      }
+    : undefined;
+
+  return {
+    ...activeTarget,
+    contentId: nextContentId,
+    seasonId: nextSeasonId,
+    startSec: Math.max(0, positionMs / 1000),
+    preservePosition: true,
+    nextEpisode: nextEp,
+    animeProvider: effectiveProvider,
+    animeExcludeProviders: undefined,
+  };
 }
 
 /**
@@ -204,8 +269,9 @@ export function buildPlayNativeRequest(
   target: ActivePlaybackTarget,
   settings: AppSettings,
   offlineDownloadId?: string,
+  options?: { preservePosition?: boolean; reuseActivePlayer?: boolean },
 ): PlayNativeRequest {
-  return {
+  const req: PlayNativeRequest = {
     ott: target.ott,
     titleId: target.titleId,
     contentId: target.contentId,
@@ -220,6 +286,33 @@ export function buildPlayNativeRequest(
     preferredAudioLang: target.trackPref?.audioLang ?? settings.defaultAudioLang ?? "en",
     preferredSubLang: target.trackPref?.subLang ?? settings.defaultSubLang ?? "en",
   };
+
+  if (options?.preservePosition || target.preservePosition) {
+    req.preservePosition = true;
+  }
+  if (options?.reuseActivePlayer) {
+    req.reuseActivePlayer = true;
+  }
+
+  if (isAnimeOtt(target.ott)) {
+    const animePrefs = resolveAnimePreferences(settings);
+    const provider =
+      target.animeProvider && target.animeProvider !== "auto"
+        ? target.animeProvider
+        : animePrefs.provider !== "auto" && !(target.animeExcludeProviders?.length)
+          ? animePrefs.provider
+          : null;
+    if (provider) {
+      req.provider = provider;
+    }
+    if (target.animeExcludeProviders && target.animeExcludeProviders.length > 0) {
+      req.excludeProviders = target.animeExcludeProviders;
+    }
+    req.skipIntroMode = animePrefs.skipIntroMode;
+    req.skipOutroMode = animePrefs.skipOutroMode;
+  }
+
+  return req;
 }
 
 /**
@@ -287,6 +380,7 @@ export function resolveNextEpisodeAfterEnd(
       offlineDownloadId,
       trackPref: finishedTarget.trackPref,
       skipRange: finishedTarget.skipRange,
+      animeProvider: finishedTarget.animeProvider,
     };
   }
 
@@ -315,5 +409,6 @@ export function resolveNextEpisodeAfterEnd(
     offlineDownloadId: offlineByContentKey?.get(`${matched.ott}:${nextId}`),
     trackPref: finishedTarget.trackPref,
     skipRange: finishedTarget.skipRange,
+    animeProvider: finishedTarget.animeProvider,
   };
 }

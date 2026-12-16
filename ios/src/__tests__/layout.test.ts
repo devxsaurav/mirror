@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_API_CONFIG, type ActivePlaybackTarget, type AppSettings, type WatchProgress } from "@mirror/client";
 import {
+  DEFAULT_API_CONFIG,
+  type ActivePlaybackTarget,
+  type AnimeProviderInfo,
+  type AppSettings,
+  type WatchProgress,
+} from "@mirror/client";
+import {
+  buildAnimeAudioSwitchTarget,
   buildNativePlayerRequest,
   buildPlayNativeRequest,
   getOfflineHlsPlaybackUrl,
@@ -165,5 +172,60 @@ describe("iOS adaptive layout helpers", () => {
     expect(fromDb?.contentId).toBe("ep-2");
     expect(fromDb?.epLabel).toBe("S1 E2");
     expect(fromDb?.epTitle).toBe("Lies");
+  });
+
+  it("builds in-playback iOS anime audio switch target preserving position and clearing incompatible pinned providers", () => {
+    const providers: AnimeProviderInfo[] = [
+      { name: "anizone", label: "AniZone", supportsSub: true, supportsDub: false, configured: true },
+      { name: "senshi", label: "Senshi", supportsSub: true, supportsDub: true, configured: true },
+    ];
+    const animeTarget: ActivePlaybackTarget = {
+      ott: "anime",
+      titleId: "21",
+      contentId: "21:sub:1011",
+      seasonId: "21:sub",
+      title: "One Piece",
+      epLabel: "S1 E1011",
+      epTitle: "It's Not Okay!",
+      poster: "poster.jpg",
+      backdrop: "backdrop.jpg",
+      startSec: 0,
+      animeProvider: "anizone",
+      nextEpisode: {
+        contentId: "21:sub:1012",
+        seasonId: "21:sub",
+        epLabel: "S1 E1012",
+        epTitle: "A Turnaround Move!",
+      },
+    };
+
+    const switched = buildAnimeAudioSwitchTarget(animeTarget, "dub", 522_400, providers);
+    expect(switched).not.toBeNull();
+    expect(switched?.contentId).toBe("21:dub:1011");
+    expect(switched?.seasonId).toBe("21:dub");
+    expect(switched?.startSec).toBeCloseTo(522.4);
+    expect(switched?.preservePosition).toBe(true);
+    expect(switched?.animeProvider).toBeUndefined();
+    expect(switched?.nextEpisode?.contentId).toBe("21:dub:1012");
+    expect(switched?.nextEpisode?.seasonId).toBe("21:dub");
+
+    const keptProvider = buildAnimeAudioSwitchTarget(
+      { ...animeTarget, animeProvider: "senshi" },
+      "dub",
+      120_000,
+      providers,
+    );
+    expect(keptProvider?.animeProvider).toBe("senshi");
+
+    const nativeReq = buildPlayNativeRequest(switched!, SAMPLE_SETTINGS, undefined, {
+      preservePosition: true,
+      reuseActivePlayer: true,
+    });
+    expect(nativeReq.contentId).toBe("21:dub:1011");
+    expect(nativeReq.startMs).toBe(522_400);
+    expect(nativeReq.preservePosition).toBe(true);
+    expect(nativeReq.reuseActivePlayer).toBe(true);
+
+    expect(buildAnimeAudioSwitchTarget(SAMPLE_TARGET, "dub", 10_000, providers)).toBeNull();
   });
 });

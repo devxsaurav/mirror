@@ -10,22 +10,33 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  DEFAULT_ANIME_PROVIDER_OPTIONS,
   DEFAULT_API_CONFIG,
   formatBytes,
   normalizeApiConfig,
+  patchAnimePreferencesInSettings,
+  providersToOptions,
+  resolveAnimePreferences,
+  useLibraryStore,
+  writeLocalAnimePreferences,
+  type AnimeAudioEdition,
+  type AnimeProviderInfo,
+  type AnimeSkipMode,
   type AppSettings,
   type CacheStats,
   type PlatformCapabilities,
   type TokenStatus,
   type UpdateInfo,
 } from "@mirror/client";
-import { Select } from "@mirror/ui";
+import { MalImportSection, Select } from "@mirror/ui";
+import { api } from "../api";
 import {
   buildAltStoreInstallUrl,
   buildAltStoreSourceUrl,
   buildSideStoreInstallUrl,
   buildSideStoreSourceUrl,
 } from "../updates";
+import { DiscordMark } from "./DiscordInviteModal";
 
 interface SettingsViewProps {
   version: string;
@@ -42,6 +53,8 @@ interface SettingsViewProps {
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onClearCaches: () => Promise<void>;
   onOpenOtp: () => void;
+  discordInviteAvailable: boolean;
+  onOpenDiscord: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -61,6 +74,12 @@ const LANGUAGE_OPTIONS = [
 
 const SUBTITLE_OPTIONS = [{ value: "off", label: "Off" }, ...LANGUAGE_OPTIONS];
 
+const ANIME_SKIP_OPTIONS: { value: AnimeSkipMode; label: string }[] = [
+  { value: "manual", label: "Manual" },
+  { value: "auto", label: "Auto" },
+  { value: "off", label: "Off" },
+];
+
 export function SettingsView({
   version,
   settings,
@@ -76,17 +95,68 @@ export function SettingsView({
   onSaveSettings,
   onClearCaches,
   onOpenOtp,
+  discordInviteAvailable,
+  onOpenDiscord,
   onToast,
 }: SettingsViewProps) {
   const apiCfg = normalizeApiConfig(settings.apiConfig);
   const [baseUrl, setBaseUrl] = useState(apiCfg.baseUrl);
   const [streamReferer, setStreamReferer] = useState(apiCfg.streamReferer);
   const [savingApi, setSavingApi] = useState(false);
+  const [animePrefs, setAnimePrefs] = useState(() => resolveAnimePreferences(settings));
+  const [animeProviders, setAnimeProviders] = useState<AnimeProviderInfo[]>([]);
 
   useEffect(() => {
     setBaseUrl(apiCfg.baseUrl);
     setStreamReferer(apiCfg.streamReferer);
   }, [apiCfg.baseUrl, apiCfg.streamReferer]);
+
+  useEffect(() => {
+    setAnimePrefs(resolveAnimePreferences(settings));
+  }, [settings]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listAnimeProviders()
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) {
+          setAnimeProviders(list);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const animeProviderOptions = (
+    animeProviders.length > 0
+      ? providersToOptions(animeProviders)
+      : DEFAULT_ANIME_PROVIDER_OPTIONS
+  ).map((o) => ({
+    value: o.id,
+    label: o.label,
+    hint: o.note,
+  }));
+
+  const updateAnimePref = async (
+    patch: Partial<{
+      audioEdition: AnimeAudioEdition;
+      provider: string;
+      skipIntroMode: AnimeSkipMode;
+      skipOutroMode: AnimeSkipMode;
+    }>,
+  ) => {
+    const nextPrefs = { ...animePrefs, ...patch };
+    setAnimePrefs(nextPrefs);
+    writeLocalAnimePreferences(nextPrefs);
+    try {
+      await onSaveSettings(patchAnimePreferencesInSettings(settings, nextPrefs));
+    } catch {
+      // Local preferences are already persisted even if backend settings omit anime fields.
+    }
+  };
 
   const toggleSetting = async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     try {
@@ -229,6 +299,104 @@ export function SettingsView({
                 className="ios-select"
                 options={SUBTITLE_OPTIONS}
               />
+            </div>
+          </div>
+        </section>
+
+        {/* Anime */}
+        <section className="space-y-2">
+          <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">Anime</h2>
+          <div className="rounded-xl bg-[#111115] border border-white/[0.075] divide-y divide-white/[0.06]">
+            <div className="px-4 py-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[14px] font-medium text-[#f4f4f6]">Default audio</div>
+                <div className="text-[12px] text-[#838391]">Edition used for new anime</div>
+              </div>
+              <div
+                role="group"
+                aria-label="Default anime audio edition"
+                className="flex items-center bg-[#0b0b0e] border border-white/[0.08] rounded-xl p-1 gap-0.5 shrink-0"
+              >
+                {(
+                  [
+                    { id: "sub", label: "Sub" },
+                    { id: "dub", label: "Dub" },
+                  ] as const
+                ).map((opt) => {
+                  const active = animePrefs.audioEdition === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => void updateAnimePref({ audioEdition: opt.id })}
+                      className={`btn-press min-h-[38px] min-w-[54px] px-3 rounded-lg text-[13px] font-medium cursor-pointer ${
+                        active
+                          ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
+                          : "text-[#9b9ba8]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="px-4 py-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[14px] font-medium text-[#f4f4f6]">Stream source</div>
+                <div className="text-[12px] text-[#838391]">Auto picks fastest working</div>
+              </div>
+              <Select
+                ariaLabel="Preferred anime stream source"
+                value={animePrefs.provider}
+                onChange={(val) => void updateAnimePref({ provider: val })}
+                minWidth={152}
+                className="ios-select"
+                options={animeProviderOptions}
+              />
+            </div>
+
+            <div className="px-4 py-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[14px] font-medium text-[#f4f4f6]">Skip intro</div>
+                <div className="text-[12px] text-[#838391]">When opening timestamps exist</div>
+              </div>
+              <Select
+                ariaLabel="Anime skip intro mode"
+                value={animePrefs.skipIntroMode}
+                onChange={(val) => void updateAnimePref({ skipIntroMode: val as AnimeSkipMode })}
+                minWidth={120}
+                className="ios-select"
+                options={ANIME_SKIP_OPTIONS}
+              />
+            </div>
+
+            <div className="px-4 py-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[14px] font-medium text-[#f4f4f6]">Skip outro</div>
+                <div className="text-[12px] text-[#838391]">When ending timestamps exist</div>
+              </div>
+              <Select
+                ariaLabel="Anime skip outro mode"
+                value={animePrefs.skipOutroMode}
+                onChange={(val) => void updateAnimePref({ skipOutroMode: val as AnimeSkipMode })}
+                minWidth={120}
+                className="ios-select"
+                options={ANIME_SKIP_OPTIONS}
+              />
+            </div>
+
+            <MalImportSection
+              api={api}
+              variant="ios"
+              onWatchlistUpdated={() => useLibraryStore.getState().refreshLibrary(api)}
+              onToast={onToast}
+            />
+
+            <div className="px-4 py-2.5 text-[12px] text-[#838391] leading-relaxed">
+              Anime catalog and playback work without a NetMirror verification session.
             </div>
           </div>
         </section>
@@ -497,6 +665,36 @@ export function SettingsView({
               </button>
             </div>
           </form>
+        </section>
+
+        {/* Community */}
+        <section className="space-y-2">
+          <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">Community</h2>
+          <div className="rounded-xl bg-[#111115] border border-white/[0.075]">
+            <div className="px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="h-9 w-9 rounded-xl bg-[#5865F2]/15 border border-[#7B86FF]/35 text-[#A5AEFF] flex items-center justify-center shrink-0">
+                  <DiscordMark className="h-4.5 w-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[#f4f4f6]">Mirror Discord</div>
+                  <div className="text-[12px] text-[#838391] leading-snug">
+                    {discordInviteAvailable
+                      ? "Updates, recommendations, movie talks & bug reports"
+                      : "Invite link currently unavailable"}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenDiscord}
+                className="btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <span>{discordInviteAvailable ? "Join" : "Details"}</span>
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
         </section>
 
         {/* About & Sideload Info */}

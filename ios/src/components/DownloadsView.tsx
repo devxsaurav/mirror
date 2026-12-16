@@ -18,7 +18,7 @@ import {
   type DownloadRecord,
   type WatchProgress,
 } from "@mirror/client";
-import { MediaImage, OttBadge } from "@mirror/ui";
+import { MediaImage } from "@mirror/ui";
 
 interface DownloadsViewProps {
   downloads: DownloadRecord[];
@@ -189,9 +189,6 @@ export function DownloadsView({
                           alt={d.title}
                           fallbackLabel={d.title}
                         />
-                        <div className="absolute top-1 left-1">
-                          <OttBadge ott={d.ott} compact />
-                        </div>
                       </div>
 
                       <div className="flex-1 min-w-0">
@@ -252,9 +249,6 @@ export function DownloadsView({
                           alt={d.title}
                           fallbackLabel={d.title}
                         />
-                        <div className="absolute top-1 left-1">
-                          <OttBadge ott={d.ott} compact />
-                        </div>
                       </div>
 
                       <div className="flex-1 min-w-0">
@@ -321,9 +315,6 @@ export function DownloadsView({
                         alt={d.title}
                         fallbackLabel={d.title}
                       />
-                      <div className="absolute top-1 left-1">
-                        <OttBadge ott={d.ott} compact />
-                      </div>
                     </div>
 
                     <div className="flex-1 min-w-0">

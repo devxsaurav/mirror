@@ -4,14 +4,27 @@ use std::sync::{Arc, Mutex};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
-use mirror_core::db::{AppDb, AppSettings, TrackPref, WatchProgress};
+use mirror_core::anime::{
+    parse_episode_id, parse_season_id, AnimeService, SkipRanges as AnimeSkipRanges,
+};
+use mirror_core::db::{AppDb, AppSettings, SkipRange, TrackPref, WatchProgress};
 use mirror_core::events::EventSink;
 use mirror_core::netmirror::NetMirrorClient;
 use mirror_core::recommend::Recommender;
 use mirror_core::resume::{save_progress_and_spawn_up_next, CachedEpisodeSource};
 use mirror_core::tracks::is_completed_ms;
-use serde::{Deserialize, Serialize};
-use tauri_plugin_mirror_player::{OpenPlayerRequest, PlaybackProgressContext, PlayerEvent};
+use serde::{Deserialize, Deserializer, Serialize};
+use tauri_plugin_mirror_player::{
+    NativeSkipRanges, NativeSkipSegment, OpenPlayerRequest, PlaybackProgressContext, PlayerEvent,
+};
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// Request payload for the `play_native` Tauri command, allowing the Rust shell to resolve
 /// resume position, online/offline proxy URLs, track preferences, and launch AVPlayer.
@@ -40,6 +53,36 @@ pub struct PlayNativeRequest {
     pub preferred_audio_lang: Option<String>,
     #[serde(default)]
     pub preferred_sub_lang: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub exclude_providers: Vec<String>,
+    #[serde(default)]
+    pub skip_intro_mode: Option<String>,
+    #[serde(default)]
+    pub skip_outro_mode: Option<String>,
+    #[serde(default)]
+    pub preserve_position: bool,
+    #[serde(default)]
+    pub reuse_active_player: bool,
+}
+
+/// Extracts the canonical anime audio edition (`"sub"` or `"dub"`) for native AVPlayer controls.
+pub fn extract_anime_audio_edition(
+    ott: &str,
+    content_id: &str,
+    season_id: &str,
+) -> Option<String> {
+    if !ott.eq_ignore_ascii_case("anime") {
+        return None;
+    }
+    if let Ok((_, audio, _)) = parse_episode_id(content_id) {
+        return Some(audio.as_str().to_string());
+    }
+    if let Ok((_, audio)) = parse_season_id(season_id) {
+        return Some(audio.as_str().to_string());
+    }
+    None
 }
 
 /// Returns the local proxy master playlist URL for a no-remux offline HLS download.
@@ -74,6 +117,75 @@ pub fn format_native_subtitle(ep_label: &str, ep_title: &str) -> String {
     }
 }
 
+fn normalize_skip_mode(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "manual" | "auto" | "off" => Some(trimmed),
+        _ => None,
+    }
+}
+
+/// Resolves the intro/outro skip modes forwarded to the native AVPlayer skipper.
+pub fn resolve_native_skip_modes(
+    req: &PlayNativeRequest,
+    settings: &AppSettings,
+) -> (Option<String>, Option<String>) {
+    if req.ott.eq_ignore_ascii_case("anime") {
+        let intro_mode = normalize_skip_mode(req.skip_intro_mode.as_deref())
+            .or_else(|| normalize_skip_mode(Some(settings.anime_skip_intro.as_str())))
+            .or_else(|| Some("manual".to_string()));
+        let outro_mode = normalize_skip_mode(req.skip_outro_mode.as_deref())
+            .or_else(|| normalize_skip_mode(Some(settings.anime_skip_outro.as_str())))
+            .or_else(|| Some("manual".to_string()));
+        (intro_mode, outro_mode)
+    } else {
+        let intro_mode = Some(if settings.skip_intro { "manual" } else { "off" }.to_string());
+        let outro_mode = Some("off".to_string());
+        (intro_mode, outro_mode)
+    }
+}
+
+/// Merges a user-saved manual `SkipRange` (highest precedence for intro) with
+/// anime provider / chapter / AniSkip `SkipRanges` into normalized native AVPlayer skip ranges.
+pub fn merge_native_skip_ranges(
+    manual: Option<&SkipRange>,
+    anime: Option<&AnimeSkipRanges>,
+) -> Option<NativeSkipRanges> {
+    let manual_intro = manual.and_then(|r| {
+        if r.intro_start.is_finite()
+            && r.intro_end.is_finite()
+            && r.intro_start >= 0.0
+            && r.intro_end > r.intro_start + 1.0
+        {
+            Some(NativeSkipSegment {
+                start_ms: (r.intro_start * 1000.0).round() as i64,
+                end_ms: (r.intro_end * 1000.0).round() as i64,
+                source: Some("manual".to_string()),
+            })
+        } else {
+            None
+        }
+    });
+
+    let anime_intro = anime.and_then(|r| r.intro.as_ref()).map(|seg| NativeSkipSegment {
+        start_ms: seg.start_ms,
+        end_ms: seg.end_ms,
+        source: (!seg.source.trim().is_empty()).then(|| seg.source.clone()),
+    });
+
+    let anime_outro = anime.and_then(|r| r.outro.as_ref()).map(|seg| NativeSkipSegment {
+        start_ms: seg.start_ms,
+        end_ms: seg.end_ms,
+        source: (!seg.source.trim().is_empty()).then(|| seg.source.clone()),
+    });
+
+    NativeSkipRanges {
+        intro: manual_intro.or(anime_intro),
+        outro: anime_outro,
+    }
+    .normalized()
+}
+
 /// Builds the plugin `OpenPlayerRequest` from a `PlayNativeRequest`, resolved proxy/offline
 /// stream URL, reconciled resume start timestamp, and saved track/app preferences.
 #[allow(clippy::too_many_arguments)]
@@ -87,6 +199,37 @@ pub fn build_open_player_request(
     proxy_base_url: &str,
     track_pref: Option<&TrackPref>,
     settings: &AppSettings,
+) -> OpenPlayerRequest {
+    build_open_player_request_with_skips(
+        req,
+        stream_url,
+        resolved_content_id,
+        resolved_season_id,
+        resolved_ep_title,
+        resolved_start_ms,
+        proxy_base_url,
+        track_pref,
+        settings,
+        None,
+        None,
+    )
+}
+
+/// Builds the plugin `OpenPlayerRequest`, including resolved skip intro/outro modes and
+/// any initial manual or provider-inline skip ranges.
+#[allow(clippy::too_many_arguments)]
+pub fn build_open_player_request_with_skips(
+    req: &PlayNativeRequest,
+    stream_url: String,
+    resolved_content_id: String,
+    resolved_season_id: String,
+    resolved_ep_title: String,
+    resolved_start_ms: i64,
+    proxy_base_url: &str,
+    track_pref: Option<&TrackPref>,
+    settings: &AppSettings,
+    saved_skip_range: Option<&SkipRange>,
+    inline_skip_ranges: Option<&AnimeSkipRanges>,
 ) -> OpenPlayerRequest {
     let audio_lang = req
         .preferred_audio_lang
@@ -131,6 +274,11 @@ pub fn build_open_player_request(
         req.title_id.clone()
     };
 
+    let (skip_intro_mode, skip_outro_mode) = resolve_native_skip_modes(req, settings);
+    let skip_ranges = merge_native_skip_ranges(saved_skip_range, inline_skip_ranges);
+    let anime_audio_edition =
+        extract_anime_audio_edition(&req.ott, &resolved_content_id, &resolved_season_id);
+
     OpenPlayerRequest {
         url: stream_url,
         start_ms: resolved_start_ms.max(0),
@@ -139,6 +287,11 @@ pub fn build_open_player_request(
         artwork_url,
         preferred_audio_lang: audio_lang,
         preferred_sub_lang: sub_lang,
+        skip_intro_mode,
+        skip_outro_mode,
+        skip_ranges,
+        anime_audio_edition,
+        reuse_active_player: req.reuse_active_player,
         context: Some(PlaybackProgressContext {
             ott: req.ott.clone(),
             title_id,
@@ -155,10 +308,16 @@ pub fn build_open_player_request(
 
 /// Returns true when a native player error indicates an expired or missing NetMirror token
 /// (`code == "NO_TOKEN"` or HTTP `401` / `403`), signalling that AVPlayer should close and
-/// prompt OTP verification.
+/// prompt OTP verification. Keyless anime streams never require a NetMirror token.
 pub fn is_no_token_player_error(event: &PlayerEvent) -> bool {
     match event {
-        PlayerEvent::Error { event: ev, .. } => {
+        PlayerEvent::Error { context, event: ev } => {
+            if context
+                .as_ref()
+                .is_some_and(|ctx| ctx.ott.eq_ignore_ascii_case("anime"))
+            {
+                return false;
+            }
             ev.code
                 .as_deref()
                 .is_some_and(|c| c.eq_ignore_ascii_case("NO_TOKEN"))
@@ -236,7 +395,13 @@ pub fn watch_progress_from_player_event(
         PlayerEvent::Progress {
             context: Some(ctx),
             event: ev,
-        } => map_native_progress(ctx, ev.position_ms, ev.duration_ms, false, now_sec),
+        } => {
+            if ev.reason.eq_ignore_ascii_case("ready") {
+                None
+            } else {
+                map_native_progress(ctx, ev.position_ms, ev.duration_ms, false, now_sec)
+            }
+        }
         PlayerEvent::Closed {
             context: Some(ctx),
             event: ev,
@@ -254,6 +419,27 @@ pub fn watch_progress_from_player_event(
 pub fn persist_native_player_event(
     db: &Arc<AppDb>,
     client: &Arc<NetMirrorClient>,
+    recommender: &Arc<Recommender>,
+    up_next_inflight: &Arc<Mutex<HashSet<String>>>,
+    event_sink: &Arc<dyn EventSink>,
+    event: &PlayerEvent,
+) -> bool {
+    persist_native_player_event_with_anime(
+        db,
+        client,
+        None,
+        recommender,
+        up_next_inflight,
+        event_sink,
+        event,
+    )
+}
+
+/// Same as `persist_native_player_event`, routing `ott == "anime"` Up Next lookups through `AnimeService`.
+pub fn persist_native_player_event_with_anime(
+    db: &Arc<AppDb>,
+    client: &Arc<NetMirrorClient>,
+    anime: Option<&Arc<AnimeService>>,
     recommender: &Arc<Recommender>,
     up_next_inflight: &Arc<Mutex<HashSet<String>>>,
     event_sink: &Arc<dyn EventSink>,
@@ -279,7 +465,14 @@ pub fn persist_native_player_event(
         }
     }
 
-    let source = Arc::new(CachedEpisodeSource::new(Arc::clone(client), Arc::clone(db)));
+    let source = match anime {
+        Some(a) => Arc::new(CachedEpisodeSource::with_anime(
+            Arc::clone(client),
+            Arc::clone(db),
+            Arc::clone(a),
+        )),
+        None => Arc::new(CachedEpisodeSource::new(Arc::clone(client), Arc::clone(db))),
+    };
     match save_progress_and_spawn_up_next(
         Arc::clone(db),
         source,
@@ -303,7 +496,8 @@ mod tests {
     use super::*;
     use mirror_core::events::NoopEventSink;
     use tauri_plugin_mirror_player::{
-        PlayerClosedEvent, PlayerEndedEvent, PlayerErrorEvent, PlayerProgressEvent,
+        PlayerAudioSwitchEvent, PlayerClosedEvent, PlayerEndedEvent, PlayerErrorEvent,
+        PlayerProgressEvent,
     };
 
     fn sample_series_ctx() -> PlaybackProgressContext {
@@ -455,6 +649,12 @@ mod tests {
             offline_download_id: None,
             preferred_audio_lang: None,
             preferred_sub_lang: Some("off".into()),
+            provider: None,
+            exclude_providers: Vec::new(),
+            skip_intro_mode: None,
+            skip_outro_mode: None,
+            preserve_position: false,
+            reuse_active_player: false,
         };
         let track_pref = TrackPref {
             ott: "nf".into(),
@@ -593,5 +793,134 @@ mod tests {
         assert!(after_zero_both_close.completed);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn builds_anime_open_player_request_with_skip_modes_and_manual_precedence() {
+        let req = PlayNativeRequest {
+            ott: "anime".into(),
+            title_id: "1".into(),
+            content_id: "1:sub:1".into(),
+            season_id: "1:sub".into(),
+            title: "Cowboy Bebop".into(),
+            ep_label: "S1 E1".into(),
+            ep_title: "Asteroid Blues".into(),
+            poster: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/1.jpg".into(),
+            backdrop: String::new(),
+            start_ms: 0,
+            offline_download_id: None,
+            preferred_audio_lang: None,
+            preferred_sub_lang: None,
+            provider: None,
+            exclude_providers: Vec::new(),
+            skip_intro_mode: Some("auto".into()),
+            skip_outro_mode: None,
+            preserve_position: true,
+            reuse_active_player: true,
+        };
+        let settings = AppSettings {
+            anime_skip_intro: "manual".into(),
+            anime_skip_outro: "manual".into(),
+            ..AppSettings::default()
+        };
+        let manual = SkipRange {
+            ott: "anime".into(),
+            title_id: "1".into(),
+            intro_start: 10.0,
+            intro_end: 95.0,
+        };
+        let inline = AnimeSkipRanges {
+            intro: Some(mirror_core::anime::SkipSegment {
+                start_ms: 5_000,
+                end_ms: 90_000,
+                source: "provider".into(),
+            }),
+            outro: Some(mirror_core::anime::SkipSegment {
+                start_ms: 1_320_000,
+                end_ms: 1_410_000,
+                source: "provider".into(),
+            }),
+        };
+
+        let open_req = build_open_player_request_with_skips(
+            &req,
+            "http://127.0.0.1:41234/hls/s1/master.m3u8".into(),
+            "1:sub:1".into(),
+            "1:sub".into(),
+            "Asteroid Blues".into(),
+            0,
+            "http://127.0.0.1:41234",
+            None,
+            &settings,
+            Some(&manual),
+            Some(&inline),
+        );
+
+        assert_eq!(open_req.skip_intro_mode.as_deref(), Some("auto"));
+        assert_eq!(open_req.skip_outro_mode.as_deref(), Some("manual"));
+        assert_eq!(open_req.anime_audio_edition.as_deref(), Some("sub"));
+        assert!(open_req.reuse_active_player);
+        let ranges = open_req.skip_ranges.expect("skip ranges present");
+        let intro = ranges.intro.expect("manual intro wins");
+        assert_eq!(intro.start_ms, 10_000);
+        assert_eq!(intro.end_ms, 95_000);
+        assert_eq!(intro.source.as_deref(), Some("manual"));
+        let outro = ranges.outro.expect("inline outro preserved");
+        assert_eq!(outro.start_ms, 1_320_000);
+        assert_eq!(outro.end_ms, 1_410_000);
+
+        // Anime 401/403 must never be treated as a NetMirror NO_TOKEN error.
+        let anime_err = PlayerEvent::Error {
+            context: open_req.context.clone(),
+            event: PlayerErrorEvent {
+                message: "HTTP 403".into(),
+                code: Some("NO_TOKEN".into()),
+                status_code: Some(403),
+            },
+        };
+        assert!(!is_no_token_player_error(&anime_err));
+
+        // Ready-duration notification carries durationMs for skip enrichment without saving DB progress.
+        let ready_ev = PlayerEvent::Progress {
+            context: open_req.context,
+            event: PlayerProgressEvent {
+                position_ms: 120_000,
+                duration_ms: 1_440_000,
+                playing: true,
+                reason: "ready".into(),
+            },
+        };
+        assert!(watch_progress_from_player_event(&ready_ev, 1_700_000_000).is_none());
+
+        assert_eq!(
+            extract_anime_audio_edition("anime", "21:dub:1011", "21:sub").as_deref(),
+            Some("dub")
+        );
+        assert_eq!(
+            extract_anime_audio_edition("anime", "invalid", "21:sub").as_deref(),
+            Some("sub")
+        );
+        assert_eq!(extract_anime_audio_edition("nf", "21:dub:1011", "21:dub"), None);
+
+        let audio_switch_ev = PlayerEvent::AudioSwitch {
+            context: Some(PlaybackProgressContext {
+                ott: "anime".into(),
+                title_id: "21".into(),
+                content_id: "21:sub:1011".into(),
+                season_id: "21:sub".into(),
+                title: "One Piece".into(),
+                ep_label: "S1 E1011".into(),
+                ep_title: "It's Not Okay!".into(),
+                poster: String::new(),
+                backdrop: String::new(),
+            }),
+            event: PlayerAudioSwitchEvent {
+                audio_edition: "dub".into(),
+                position_ms: 522_000,
+                duration_ms: 1_440_000,
+            },
+        };
+        assert!(!is_no_token_player_error(&audio_switch_ev));
+        assert!(watch_progress_from_player_event(&audio_switch_ev, 1_700_000_000).is_none());
     }
 }

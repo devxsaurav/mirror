@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Play, X } from "lucide-react";
-import type { ActivePlaybackTarget } from "@mirror/client";
+import {
+  getAnimeAudioFromIds,
+  getAnimeAudioLabel,
+  isAnimeOtt,
+  type ActivePlaybackTarget,
+} from "@mirror/client";
 import { MediaImage } from "@mirror/ui";
 
 interface UpNextBannerProps {
@@ -41,6 +46,10 @@ export function UpNextBanner({
     onPlayNow(nextTarget);
   }, [autoNext, secondsLeft, nextTarget, onPlayNow]);
 
+  const animeAudio = isAnimeOtt(nextTarget.ott)
+    ? getAnimeAudioFromIds(nextTarget.contentId, nextTarget.seasonId)
+    : null;
+
   return (
     <div
       className={`fixed inset-x-0 z-40 pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] flex justify-center pointer-events-none ${
@@ -66,6 +75,7 @@ export function UpNextBanner({
         <div className="flex-1 min-w-0">
           <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#e5a93b] tabular-nums">
             {autoNext ? `Up next in ${secondsLeft}s` : "Up next"}
+            {animeAudio ? ` · ${getAnimeAudioLabel(animeAudio, true)}` : ""}
           </div>
           <div className="text-[14px] font-semibold text-[#f4f4f6] truncate">
             {nextTarget.epLabel ? `${nextTarget.epLabel} · ` : ""}
