@@ -83,9 +83,15 @@ mirror/
 └── LICENSE                # MIT License
 ```
 
+## Movie discovery
+
+On Home, choose **Trending** to browse Cinemeta’s worldwide popular movies or **Highly rated** to see popular and featured titles rated at least 7.0 on IMDb. Filter either selection by genre. Open a poster to read the synopsis and check for matches in Mirror.
+
+Movie details show an IMDb score when the provider supplies one or the title and year identify a unique movie. No API key is required. See [how discovery and rating matches work](docs/movie-discovery.md).
+
 ## Anime
 
-Choose **Anime** in the catalog switcher or press **4** on desktop. Search by title, then choose **Subtitled** or **English dub** on the title page. Anime uses AniList IDs for bookmarks and progress across source changes. No API key or NetMirror login is required.
+Choose **Anime** in the catalog switcher or press **4** on desktop. Search by title, then choose **Subtitled** or **English dub** in the player. Anime uses AniList IDs for bookmarks and progress across source changes. No API key or NetMirror login is required.
 
 Subtitle languages and opening or ending timestamps vary by episode and source. Choose manual skip buttons, automatic skipping, or off in Settings. Anime playback requires an internet connection.
 
