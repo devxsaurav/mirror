@@ -21,6 +21,15 @@
       },
       "versions": [
         {
+          "version": "0.5.1",
+          "date": "2026-12-19T14:45:35Z",
+          "localizedDescription": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.3.3...v0.5.1",
+          "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror-v0.5.1-ios-unsigned.ipa",
+          "size": 7480942,
+          "minOSVersion": "15.0",
+          "sha256": "a848e89ae29dd383faf9df7411129590519a3e3deacee60e1024d0cb25a980d4"
+        },
+        {
           "version": "0.1.1",
           "date": "2026-12-13T11:36:08Z",
           "localizedDescription": "### Downloads\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/desktop-v0.4.0...ios-v0.1.1",
