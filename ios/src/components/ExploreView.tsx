@@ -52,17 +52,17 @@ export function ExploreView({
               type="button"
               onClick={onOpenSearch}
               aria-label="Search catalog"
-              className="btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.05] text-[#d4d4dc] flex items-center justify-center cursor-pointer"
+              className="btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.05] text-[#d4d4dc] flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60"
             >
-              <Search className="h-4 w-4" />
+              <Search className="h-4 w-4" aria-hidden="true" />
             </button>
             <button
               type="button"
               onClick={() => setLocalRefreshNonce((n) => n + 1)}
               aria-label="Refresh Explore"
-              className="btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.05] text-[#d4d4dc] flex items-center justify-center cursor-pointer"
+              className="btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.05] text-[#d4d4dc] flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60"
             >
-              <RefreshCw className="h-4 w-4" />
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>

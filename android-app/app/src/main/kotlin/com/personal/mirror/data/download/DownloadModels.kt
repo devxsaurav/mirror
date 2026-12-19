@@ -1,5 +1,6 @@
 package com.personal.mirror.data.download
 
+import com.personal.mirror.data.anime.AnimeCanonicalId
 import com.personal.mirror.data.api.Ott
 import org.json.JSONArray
 import org.json.JSONObject
@@ -120,15 +121,20 @@ data class DownloadEntry(
     val subtitles: List<LocalSubtitleTrack>
         get() = LocalSubtitleTrack.decodeList(subtitlesJson)
 
-    /** 0f..1f progress fraction (allocating 95% to segment download + 5% to lossless MP4 muxing). */
+    val animeAudioEdition: String?
+        get() = if (ott == Ott.ANIME) AnimeCanonicalId.audioOf(contentId) else null
+
+    /** 0f..1f progress fraction (allocating 95% to download + 5% to lossless MP4 muxing). */
     val progressFraction: Float
         get() = when (status) {
             DownloadStatus.COMPLETED -> 1f
             DownloadStatus.MUXING -> 0.96f
-            else -> if (totalSegments > 0) {
-                (completedSegments.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.95f)
-            } else {
-                0f
+            else -> when {
+                totalSegments > 0 ->
+                    (completedSegments.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.95f)
+                estimatedBytes > 0L && downloadedBytes > 0L ->
+                    (downloadedBytes.toFloat() / estimatedBytes.toFloat()).coerceIn(0f, 0.95f)
+                else -> 0f
             }
         }
 
@@ -149,7 +155,8 @@ data class DownloadEntry(
 
     /** True when this download stopped because the playback session expired and needs OTP verification. */
     val needsOtpVerification: Boolean
-        get() = (status == DownloadStatus.PAUSED || status == DownloadStatus.FAILED) &&
+        get() = ott.requiresToken &&
+            (status == DownloadStatus.PAUSED || status == DownloadStatus.FAILED) &&
             (errorMessage.contains("OTP", ignoreCase = true) ||
                 errorMessage.contains("Session expired", ignoreCase = true) ||
                 errorMessage.contains("Stream token expired", ignoreCase = true))

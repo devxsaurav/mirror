@@ -7,19 +7,32 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
 import android.util.Log
+import com.personal.mirror.data.anime.AnimeCanonicalId
+import com.personal.mirror.data.anime.AnimeConfig
+import com.personal.mirror.data.anime.AnimeEpisodeUxLogic
 import com.personal.mirror.data.api.EpisodeItem
+import com.personal.mirror.data.api.EpisodePage
+import com.personal.mirror.data.api.ExternalSubtitleSpec
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.NetMirrorException
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SeasonInfo
+import com.personal.mirror.data.api.StreamInfo
 import com.personal.mirror.data.api.TitleDetail
+import com.personal.mirror.player.ExternalSubtitleTrack
+import com.personal.mirror.player.StreamingConfig
 import com.personal.mirror.player.SubtitleFetcher
 import com.personal.mirror.player.TrackLogic
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,8 +43,21 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+
+data class SeasonEnqueueResult(
+    val addedCount: Int,
+    val totalCount: Int,
+)
+
+class SeasonPaginationException(
+    message: String,
+    val loadedCount: Int,
+    val pagesFetched: Int,
+    cause: Throwable? = null,
+) : IOException(message, cause)
 
 data class EnqueueDownloadSpec(
     val ott: Ott,
@@ -125,56 +151,145 @@ class DownloadManager(
         PublicMediaStorage.getStorageStats(context, _downloads.value)
 
     /**
-     * Probes available HLS qualities (with estimated file sizes) and audio tracks before downloading.
+     * Probes available qualities (HLS variants with estimated sizes or direct MP4 length)
+     * and audio options before downloading. Keyless anime falls back across providers if the
+     * first resolved source returns a broken manifest or expired link.
      */
     suspend fun probeOptions(ott: Ott, contentId: String): DownloadProbeResult = withContext(Dispatchers.IO) {
-        val stream = api.resolve(ott, contentId)
-        val cfg = prefs.currentApiConfig()
-        val masterBody = downloader.fetchText(stream.url, stream.referer, cfg.userAgent)
-        val master = HlsManifestParser.parseMaster(masterBody, stream.url)
-
-        val sampleVariant = master.variants.firstOrNull()
-        var durationSec = 0.0
-        if (sampleVariant != null) {
-            val mediaBody = if (master.isDirectMediaPlaylist) {
-                masterBody
-            } else {
-                runCatching { downloader.fetchText(sampleVariant.url, stream.referer, cfg.userAgent) }.getOrNull()
-            }
-            if (!mediaBody.isNullOrBlank()) {
-                durationSec = HlsManifestParser.parseMediaPlaylist(mediaBody, sampleVariant.url).totalDurationSec
-            }
-        }
-
-        val audioTrackCount = master.audioTracks.distinctBy { it.url }.size
-        val qualities = master.variants.map { v ->
-            DownloadProbeOption(
-                height = v.height,
-                label = v.label,
-                bandwidthBps = v.bandwidth,
-                estimatedBytes = HlsManifestParser.estimateSizeBytes(
-                    videoBandwidthBps = v.bandwidth,
-                    durationSec = durationSec,
-                    audioTrackCount = audioTrackCount,
+        val userAgent = effectiveUserAgent(ott)
+        val animeAudioOptions = if (ott == Ott.ANIME) {
+            val activeAudio = AnimeCanonicalId.audioOf(contentId) ?: AnimeCanonicalId.AUDIO_SUB
+            listOf(
+                DownloadAudioOption(
+                    lang = AnimeCanonicalId.AUDIO_SUB,
+                    label = AnimeEpisodeUxLogic.audioLabel(AnimeCanonicalId.AUDIO_SUB),
+                    isDefault = activeAudio == AnimeCanonicalId.AUDIO_SUB,
+                ),
+                DownloadAudioOption(
+                    lang = AnimeCanonicalId.AUDIO_DUB,
+                    label = AnimeEpisodeUxLogic.audioLabel(AnimeCanonicalId.AUDIO_DUB),
+                    isDefault = activeAudio == AnimeCanonicalId.AUDIO_DUB,
                 ),
             )
+        } else {
+            emptyList()
         }
 
-        val audioOptions = master.audioTracks
-            .distinctBy { "${TrackLogic.normalizeLangCode(it.lang)}:${it.label.lowercase(Locale.US)}" }
-            .map { a ->
-                DownloadAudioOption(
-                    lang = TrackLogic.normalizeLangCode(a.lang).ifEmpty { a.label },
-                    label = a.label,
-                    isDefault = a.isDefault,
-                )
-            }
+        runWithAnimeProviderFallback(
+            ott = ott,
+            resolve = { failed ->
+                if (ott == Ott.ANIME && failed.isNotEmpty()) {
+                    api.recoverStream(Ott.ANIME, contentId, failed)
+                } else {
+                    api.resolve(ott, contentId)
+                }
+            },
+            attempt = { stream ->
+                val authOrigin = DownloadHeaders.originKey(stream.url)
+                val referer = effectiveReferer(ott, stream)
+                if (!StreamingConfig.isHlsStream(stream.url, stream.mimeType)) {
+                    val sizeBytes = runCatching {
+                        downloader.probeContentLength(
+                            url = stream.url,
+                            referer = referer,
+                            userAgent = userAgent,
+                            extraHeaders = stream.headers,
+                            authOrigin = authOrigin,
+                        )
+                    }.getOrElse { err ->
+                        if (err is TokenExpiredDownloadException || err is CancellationException) throw err
+                        val msg = err.message.orEmpty()
+                        if (msg.contains("non-media", ignoreCase = true) || msg.contains("HTTP 404")) throw err
+                        0L
+                    }
+                    DownloadProbeResult(
+                        qualities = listOf(
+                            DownloadProbeOption(
+                                height = 0,
+                                label = "Best (MP4)",
+                                bandwidthBps = 0L,
+                                estimatedBytes = sizeBytes,
+                            ),
+                        ),
+                        audioTracks = animeAudioOptions,
+                        subtitleCount = stream.subtitles.size,
+                        durationSec = 0.0,
+                    )
+                } else {
+                    val masterBody = downloader.fetchText(
+                        url = stream.url,
+                        referer = referer,
+                        userAgent = userAgent,
+                        extraHeaders = stream.headers,
+                        authOrigin = authOrigin,
+                    )
+                    val master = HlsManifestParser.parseMaster(masterBody, stream.url)
+                    if (master.variants.isEmpty()) {
+                        throw IllegalStateException("No playable video stream found")
+                    }
 
-        DownloadProbeResult(
-            qualities = qualities,
-            audioTracks = audioOptions,
-            subtitleCount = master.subtitleTracks.size,
-            durationSec = durationSec,
+                    val sampleVariant = master.variants.first()
+                    val mediaBody = if (master.isDirectMediaPlaylist) {
+                        masterBody
+                    } else {
+                        runCatching {
+                            downloader.fetchText(
+                                url = sampleVariant.url,
+                                referer = referer,
+                                userAgent = userAgent,
+                                extraHeaders = stream.headers,
+                                authOrigin = authOrigin,
+                            )
+                        }.getOrElse { err ->
+                            if (err is TokenExpiredDownloadException || err is CancellationException) throw err
+                            if (ott == Ott.ANIME) throw err
+                            null
+                        }
+                    }
+                    val parsedMedia = mediaBody?.takeIf { it.isNotBlank() }
+                        ?.let { HlsManifestParser.parseMediaPlaylist(it, sampleVariant.url) }
+                    if (ott == Ott.ANIME && (parsedMedia == null || parsedMedia.segments.isEmpty())) {
+                        throw IllegalStateException("Anime video playlist has no media segments")
+                    }
+                    val durationSec = parsedMedia?.totalDurationSec ?: 0.0
+
+                    val audioTrackCount = master.audioTracks.distinctBy { it.url }.size
+                    val qualities = master.variants.map { v ->
+                        DownloadProbeOption(
+                            height = v.height,
+                            label = v.label,
+                            bandwidthBps = v.bandwidth,
+                            estimatedBytes = HlsManifestParser.estimateSizeBytes(
+                                videoBandwidthBps = v.bandwidth,
+                                durationSec = durationSec,
+                                audioTrackCount = audioTrackCount,
+                            ),
+                        )
+                    }
+
+                    val audioOptions = if (ott == Ott.ANIME) {
+                        animeAudioOptions
+                    } else {
+                        master.audioTracks
+                            .distinctBy { "${TrackLogic.normalizeLangCode(it.lang)}:${it.label.lowercase(Locale.US)}" }
+                            .map { a ->
+                                DownloadAudioOption(
+                                    lang = TrackLogic.normalizeLangCode(a.lang).ifEmpty { a.label },
+                                    label = a.label,
+                                    isDefault = a.isDefault,
+                                )
+                            }
+                    }
+                    val totalSubs = ExternalSubtitleTrack.mergeUnique(stream.subtitles, master.subtitleTracks).size
+
+                    DownloadProbeResult(
+                        qualities = qualities,
+                        audioTracks = audioOptions,
+                        subtitleCount = totalSubs,
+                        durationSec = durationSec,
+                    )
+                }
+            },
         )
     }
 
@@ -186,7 +301,8 @@ class DownloadManager(
 
     /**
      * Fetches all paginated episodes of [season] and enqueues every episode not already downloaded or queued.
-     * Returns the number of newly enqueued episodes.
+     * Returns the newly enqueued count alongside the total episode count loaded.
+     * Throws [SeasonPaginationException] if pagination fails, loops, or hits its safety cap before completing.
      */
     suspend fun enqueueSeason(
         detail: TitleDetail,
@@ -194,9 +310,34 @@ class DownloadManager(
         alreadyLoadedEpisodes: List<EpisodeItem>,
         qualityHeight: Int,
         audioLang: String,
-    ): Int = withContext(Dispatchers.IO) {
-        val allEpisodes = loadFullSeasonEpisodes(detail.ott, season.id, alreadyLoadedEpisodes)
-        if (allEpisodes.isEmpty()) return@withContext 0
+    ): SeasonEnqueueResult = withContext(Dispatchers.IO) {
+        val targetAnimeAudio = if (detail.ott == Ott.ANIME) {
+            AnimeCanonicalId.audioOf(season.id)
+                ?: AnimeCanonicalId.normalizeAudio(audioLang)
+        } else {
+            null
+        }
+        val effectiveSeasonId = if (targetAnimeAudio != null) {
+            AnimeCanonicalId.withAudio(season.id, targetAnimeAudio)
+        } else {
+            season.id
+        }
+        val effectiveLoaded = if (targetAnimeAudio != null) {
+            AnimeEpisodeUxLogic.remapEpisodesToAudio(alreadyLoadedEpisodes, targetAnimeAudio)
+        } else {
+            alreadyLoadedEpisodes
+        }
+        val effectiveAudioLang = if (targetAnimeAudio != null) {
+            AnimeEpisodeUxLogic.audioLabel(targetAnimeAudio)
+        } else {
+            audioLang
+        }
+        val allEpisodes = loadFullSeasonEpisodes(
+            ott = detail.ott,
+            alreadyLoaded = effectiveLoaded,
+            fetchPage = { page -> api.season(detail.ott, effectiveSeasonId, page = page) },
+        )
+        if (allEpisodes.isEmpty()) return@withContext SeasonEnqueueResult(addedCount = 0, totalCount = 0)
 
         val existing = _downloads.value.associateBy { it.key }
         val specs = buildList {
@@ -215,14 +356,14 @@ class DownloadManager(
                         isSeries = true,
                         poster = detail.poster,
                         backdrop = detail.backdrop,
-                        seasonId = season.id,
+                        seasonId = effectiveSeasonId,
                         seasonNum = season.number,
                         episodeNum = ep.num,
                         episodeTitle = ep.title,
                         stillUrl = ep.still,
                         runtime = ep.runtime,
                         qualityHeight = qualityHeight,
-                        audioLang = audioLang,
+                        audioLang = effectiveAudioLang,
                     ),
                 )
             }
@@ -230,14 +371,15 @@ class DownloadManager(
         if (specs.isNotEmpty()) {
             enqueueInternal(specs)
         }
-        specs.size
+        SeasonEnqueueResult(addedCount = specs.size, totalCount = allEpisodes.size)
     }
 
     fun pause(ott: Ott, contentId: String, reason: String = "") {
         val key = DownloadEntry.downloadKey(ott, contentId)
         manualPauseKeys.add(key)
-        activeJobs.remove(key)?.cancel()
         scope.launch {
+            activeJobs[key]?.cancelAndJoin()
+            if (!manualPauseKeys.contains(key)) return@launch
             val current = _downloads.value.firstOrNull { it.key == key } ?: return@launch
             if (current.status == DownloadStatus.COMPLETED) return@launch
             updateEntry(
@@ -275,7 +417,7 @@ class DownloadManager(
             val targets = _downloads.value.filter { it.status.isPendingOrActive || it.status.isWaiting }
             targets.forEach { entry ->
                 manualPauseKeys.add(entry.key)
-                activeJobs.remove(entry.key)?.cancel()
+                activeJobs[entry.key]?.cancelAndJoin()
                 clearLiveMetrics(entry.key)
                 updateEntry(
                     entry.copy(
@@ -401,12 +543,20 @@ class DownloadManager(
                 PublicMediaStorage.downloadsWorkRoot(context),
                 "${spec.ott.code}_${HlsManifestParser.sanitizeFileName(spec.contentId, 48)}",
             ).apply { mkdirs() }
+            val normalizedSeasonId = if (spec.ott == Ott.ANIME) {
+                runCatching { AnimeCanonicalId.parseEpisodeId(spec.contentId).toSeasonId() }
+                    .getOrDefault(spec.seasonId)
+            } else {
+                spec.seasonId
+            }
+            val normalizedAudioLang = effectiveAudioLabel(spec.ott, spec.contentId, spec.audioLang)
             val existing = _downloads.value.firstOrNull { it.key == key }
             val entry = if (existing != null && existing.status != DownloadStatus.COMPLETED) {
                 existing.copy(
                     status = DownloadStatus.QUEUED,
+                    seasonId = normalizedSeasonId,
                     qualityHeight = spec.qualityHeight,
-                    audioLang = spec.audioLang,
+                    audioLang = normalizedAudioLang,
                     localDir = existing.localDir.ifBlank { workDir.absolutePath },
                     errorMessage = "",
                     updatedAt = baseNow + idx,
@@ -420,7 +570,7 @@ class DownloadManager(
                     isSeries = spec.isSeries,
                     poster = spec.poster,
                     backdrop = spec.backdrop,
-                    seasonId = spec.seasonId,
+                    seasonId = normalizedSeasonId,
                     seasonNum = spec.seasonNum,
                     episodeNum = spec.episodeNum,
                     episodeTitle = spec.episodeTitle,
@@ -428,7 +578,7 @@ class DownloadManager(
                     runtime = spec.runtime,
                     status = DownloadStatus.QUEUED,
                     qualityHeight = spec.qualityHeight,
-                    audioLang = spec.audioLang,
+                    audioLang = normalizedAudioLang,
                     localDir = workDir.absolutePath,
                     createdAt = baseNow + idx,
                     updatedAt = baseNow + idx,
@@ -443,7 +593,7 @@ class DownloadManager(
         val key = DownloadEntry.downloadKey(ott, contentId)
         cancelledKeys.add(key)
         manualPauseKeys.remove(key)
-        activeJobs.remove(key)?.cancel()
+        activeJobs[key]?.cancelAndJoin()
         clearLiveMetrics(key)
         val entry = _downloads.value.firstOrNull { it.key == key }
         _downloads.update { list -> list.filterNot { it.key == key } }
@@ -489,7 +639,7 @@ class DownloadManager(
     private suspend fun pauseActiveForConstraint(waitingStatus: DownloadStatus, message: String) {
         val toWait = _downloads.value.filter { it.status.isPendingOrActive }
         toWait.forEach { entry ->
-            activeJobs.remove(entry.key)?.cancel()
+            activeJobs[entry.key]?.cancelAndJoin()
             clearLiveMetrics(entry.key)
             updateEntry(
                 entry.copy(
@@ -517,14 +667,14 @@ class DownloadManager(
         }
 
         val maxConcurrent = dlPrefs.maxConcurrentDownloads.coerceIn(1, 3)
-        // Clean out completed/cancelled job refs
-        activeJobs.entries.removeIf { !it.value.isActive }
+        // Retain cancelling jobs until their file handles have been released.
 
         val slots = (maxConcurrent - activeJobs.size).coerceAtLeast(0)
         if (slots <= 0) return@withLock
 
         val nextQueued = _downloads.value
-            .filter { it.status == DownloadStatus.QUEUED && !activeJobs.containsKey(it.key) }
+            .filter { it.status == DownloadStatus.QUEUED && !activeJobs.containsKey(it.key) &&
+                it.key !in manualPauseKeys && it.key !in cancelledKeys }
             .sortedBy { it.createdAt }
             .take(slots)
 
@@ -533,16 +683,16 @@ class DownloadManager(
         DownloadForegroundService.start(context)
 
         for (entry in nextQueued) {
-            val job = scope.launch {
-                try {
-                    runDownload(entry)
-                } finally {
-                    activeJobs.remove(entry.key)
-                    clearLiveMetrics(entry.key)
-                    scope.launch { scheduleNext() }
-                }
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                if (entry.key !in manualPauseKeys && entry.key !in cancelledKeys) runDownload(entry)
             }
             activeJobs[entry.key] = job
+            job.invokeOnCompletion {
+                clearLiveMetrics(entry.key)
+                activeJobs.remove(entry.key, job)
+                scope.launch { scheduleNext() }
+            }
+            job.start()
         }
     }
 
@@ -567,391 +717,57 @@ class DownloadManager(
 
             current = current.copy(
                 status = DownloadStatus.RESOLVING,
+                audioLang = effectiveAudioLabel(current.ott, current.contentId, current.audioLang),
                 localDir = workDir.absolutePath,
                 errorMessage = "",
                 updatedAt = System.currentTimeMillis(),
             )
             updateEntry(current)
 
-            val cfg = prefs.currentApiConfig()
-            val resolved = resolveAndParsePlaylists(current, cfg.userAgent)
-
-            val resolvedHeight = resolved.variant.height.takeIf { it > 0 } ?: current.qualityHeight
-            val resolvedAudioLabel = when {
-                resolved.audioTracks.size > 1 -> "${resolved.audioTracks.size} languages"
-                resolved.audioTracks.size == 1 -> resolved.audioTracks.first().track.label
-                else -> current.audioLang
-            }
-            val totalDurationMs = (resolved.videoPlaylist.totalDurationSec * 1000.0).toLong().coerceAtLeast(0L)
-            val estBytes = HlsManifestParser.estimateSizeBytes(
-                videoBandwidthBps = resolved.variant.bandwidth,
-                durationSec = resolved.videoPlaylist.totalDurationSec,
-                audioTrackCount = resolved.audioTracks.size,
-            )
-
-            // Download thumbnail locally for crisp offline UI (non-fatal if it fails).
-            val thumbUrl = current.stillUrl.ifBlank { current.poster.ifBlank { current.backdrop } }
-            val thumbFile = File(workDir, "thumb.jpg")
-            val localThumbPath = if (thumbUrl.isNotBlank() && downloader.downloadFile(thumbUrl, thumbFile, resolved.referer, cfg.userAgent)) {
-                thumbFile.absolutePath
-            } else if (thumbFile.exists() && thumbFile.length() > 0L) {
-                thumbFile.absolutePath
-            } else {
-                current.localPosterPath
-            }
-
-            // Download all subtitle tracks (tiny VTT files) so offline playback has full subtitle switching.
-            val savedSubs = downloadSubtitles(
-                tracks = resolved.master.subtitleTracks,
-                subsDir = subsDir,
-                referer = resolved.referer,
-                userAgent = cfg.userAgent,
-            )
-            val subsJson = LocalSubtitleTrack.encodeList(savedSubs)
-
-            // Build combined video + optional audio segment task list.
-            val tasks = ArrayList<SegmentDownloadTask>()
-            val videoInitName = resolved.videoPlaylist.initMapUrl?.let { "v_init.mp4" }
-            if (resolved.videoPlaylist.initMapUrl != null) {
-                tasks.add(
-                    SegmentDownloadTask(
-                        index = tasks.size,
-                        url = resolved.videoPlaylist.initMapUrl,
-                        targetFile = File(segDir, videoInitName!!),
-                    ),
-                )
-            }
-            val videoSegNames = ArrayList<String>(resolved.videoPlaylist.segments.size)
-            for (seg in resolved.videoPlaylist.segments) {
-                val name = String.format(Locale.US, "v_%05d.ts", seg.index)
-                videoSegNames.add(name)
-                tasks.add(
-                    SegmentDownloadTask(
-                        index = tasks.size,
-                        url = seg.url,
-                        targetFile = File(segDir, name),
-                        keyMethod = seg.keyMethod,
-                        keyUri = seg.keyUri,
-                        keyIvHex = seg.keyIvHex,
-                        mediaSequence = seg.mediaSequence,
-                    ),
-                )
-            }
-
-            data class PlannedAudioFiles(
-                val track: HlsAudioTrack,
-                val playlist: HlsMediaPlaylist,
-                val initName: String?,
-                val segNames: List<String>,
-            )
-
-            val usedAudioSlugs = HashSet<String>()
-            fun makeAudioSlug(track: HlsAudioTrack): String {
-                val raw = listOf(track.lang.trim(), track.label.trim())
-                    .filter { it.isNotEmpty() }
-                    .joinToString("_")
-                    .ifEmpty { "track" }
-                val base = raw.lowercase(Locale.US)
-                    .replace(Regex("[^a-z0-9]+"), "_")
-                    .trim('_')
-                    .take(28)
-                    .ifEmpty { "track" }
-                if (usedAudioSlugs.add(base)) return base
-                var suffix = 2
-                while (!usedAudioSlugs.add("${base}_$suffix")) suffix++
-                return "${base}_$suffix"
-            }
-
-            val plannedAudio = ArrayList<PlannedAudioFiles>(resolved.audioTracks.size)
-            resolved.audioTracks.forEachIndexed { trackIdx, resolvedAudio ->
-                val audioPlaylist = resolvedAudio.playlist
-                val slug = makeAudioSlug(resolvedAudio.track)
-                val audioInitName = audioPlaylist.initMapUrl?.let { "a_${slug}_init.mp4" }
-                if (audioPlaylist.initMapUrl != null) {
-                    tasks.add(
-                        SegmentDownloadTask(
-                            index = tasks.size,
-                            url = audioPlaylist.initMapUrl,
-                            targetFile = File(segDir, audioInitName!!),
-                            audioTrackIndex = trackIdx,
-                        ),
-                    )
-                }
-                val segNames = ArrayList<String>(audioPlaylist.segments.size)
-                for (seg in audioPlaylist.segments) {
-                    val name = String.format(Locale.US, "a_%s_%05d.ts", slug, seg.index)
-                    segNames.add(name)
-                    tasks.add(
-                        SegmentDownloadTask(
-                            index = tasks.size,
-                            url = seg.url,
-                            targetFile = File(segDir, name),
-                            keyMethod = seg.keyMethod,
-                            keyUri = seg.keyUri,
-                            keyIvHex = seg.keyIvHex,
-                            mediaSequence = seg.mediaSequence,
-                            audioTrackIndex = trackIdx,
-                        ),
-                    )
-                }
-                plannedAudio.add(
-                    PlannedAudioFiles(
-                        track = resolvedAudio.track,
-                        playlist = audioPlaylist,
-                        initName = audioInitName,
-                        segNames = segNames,
-                    ),
-                )
-            }
-
-            current = current.copy(
-                status = DownloadStatus.DOWNLOADING,
-                qualityHeight = resolvedHeight,
-                audioLang = resolvedAudioLabel,
-                totalSegments = tasks.size,
-                estimatedBytes = estBytes,
-                durationMs = totalDurationMs,
-                localPosterPath = localThumbPath,
-                subtitlesJson = subsJson,
-                updatedAt = System.currentTimeMillis(),
-            )
-            updateEntry(current)
-
-            // Tune per-download worker concurrency based on network & active count.
-            val concurrency = when {
-                !_isWifi.value -> 3
-                activeJobs.size >= 2 -> 4
-                else -> 6
-            }
-
-            var lastDbFlushMs = 0L
-            val failedAudioTracks = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
-            val expectedVideoCount = resolved.videoPlaylist.segments.size
-            val expectedVideoHasInit = resolved.videoPlaylist.initMapUrl != null
-            val downloadedBytes = downloader.downloadSegments(
-                initialTasks = tasks,
-                initialReferer = resolved.referer,
-                userAgent = cfg.userAgent,
-                concurrency = concurrency,
-                checkStorageOk = { PublicMediaStorage.hasEnoughFreeSpace(context) },
-                failedAudioTracksOut = failedAudioTracks,
-                onRefreshUrls = {
-                    Log.i(TAG, "Refreshing expired stream token mid-download for ${current.key}")
-                    val fresh = resolveAndParsePlaylists(current, cfg.userAgent)
-                    if (fresh.videoPlaylist.segments.size < expectedVideoCount) {
-                        throw IllegalStateException("Refreshed video playlist has fewer segments than expected")
-                    }
-                    val usedFresh = BooleanArray(fresh.audioTracks.size)
-                    val freshUrls = buildList {
-                        if (expectedVideoHasInit) {
-                            add(fresh.videoPlaylist.initMapUrl ?: "")
-                        }
-                        fresh.videoPlaylist.segments.take(expectedVideoCount).forEach { add(it.url) }
-                        plannedAudio.forEachIndexed { trackIdx, pa ->
-                            val expCount = pa.playlist.segments.size
-                            val expHasInit = pa.initName != null
-                            val expLang = pa.track.lang.trim().lowercase(Locale.US)
-                            val expLabel = pa.track.label.trim().lowercase(Locale.US)
-                            val matchIdx = fresh.audioTracks.indices.firstOrNull { i ->
-                                !usedFresh[i] &&
-                                    fresh.audioTracks[i].playlist.segments.size >= expCount &&
-                                    (!expHasInit || fresh.audioTracks[i].playlist.initMapUrl != null) &&
-                                    fresh.audioTracks[i].track.lang.trim().lowercase(Locale.US) == expLang &&
-                                    fresh.audioTracks[i].track.label.trim().lowercase(Locale.US) == expLabel
-                            } ?: if (expLang.isNotEmpty()) {
-                                fresh.audioTracks.indices.firstOrNull { i ->
-                                    !usedFresh[i] &&
-                                        fresh.audioTracks[i].playlist.segments.size >= expCount &&
-                                        (!expHasInit || fresh.audioTracks[i].playlist.initMapUrl != null) &&
-                                        TrackLogic.matchesLanguage(
-                                            fresh.audioTracks[i].track.lang,
-                                            fresh.audioTracks[i].track.label,
-                                            expLang,
-                                        )
-                                }
-                            } else {
-                                null
-                            }
-                            if (matchIdx != null) {
-                                usedFresh[matchIdx] = true
-                                val ap = fresh.audioTracks[matchIdx].playlist
-                                if (expHasInit) add(ap.initMapUrl!!)
-                                ap.segments.take(expCount).forEach { add(it.url) }
-                            } else {
-                                Log.w(TAG, "Dropping audio track '${pa.track.label}' after token refresh mismatch")
-                                failedAudioTracks.add(trackIdx)
-                                if (expHasInit) add("")
-                                repeat(expCount) { add("") }
-                            }
-                        }
-                    }
-                    freshUrls to fresh.referer
-                },
-                onProgress = { progress ->
-                    val now = System.currentTimeMillis()
-                    _liveMetrics.update { map ->
-                        map + (
-                            key to LiveDownloadMetrics(
-                                bytesPerSecond = progress.bytesPerSecond,
-                                activeWorkers = progress.activeWorkers,
-                            )
-                            )
-                    }
+            val userAgent = effectiveUserAgent(current.ott)
+            val audioTag = effectiveAudioTag(current.ott, current.contentId)
+            val finishedEntry = runWithAnimeProviderFallback(
+                ott = current.ott,
+                resolve = { failed -> resolveRawStream(current, failed) },
+                onSwitchProvider = {
+                    if (!_isOnline.value) throw IOException("Waiting for internet connection")
+                    runCatching { segDir.deleteRecursively() }
+                    segDir.mkdirs()
                     current = current.copy(
-                        completedSegments = progress.completedCount,
-                        totalSegments = progress.totalCount,
-                        downloadedBytes = progress.downloadedBytes,
-                        updatedAt = now,
+                        status = DownloadStatus.RESOLVING,
+                        totalSegments = 0,
+                        completedSegments = 0,
+                        downloadedBytes = 0L,
+                        errorMessage = "",
+                        updatedAt = System.currentTimeMillis(),
                     )
-                    // Update in-memory StateFlow immediately for 60fps progress bars; throttle SQLite writes to 1.5s.
-                    val flushDb = (now - lastDbFlushMs >= 1_500L) || progress.completedCount == progress.totalCount
-                    if (flushDb) lastDbFlushMs = now
-                    updateEntryMemoryAndOptionalDb(current, persistToDb = flushDb)
+                    updateEntry(current)
+                },
+                attempt = { stream ->
+                    if (!StreamingConfig.isHlsStream(stream.url, stream.mimeType)) {
+                        runDirectMp4Download(
+                            stream = stream,
+                            currentEntry = current,
+                            workDir = workDir,
+                            subsDir = subsDir,
+                            userAgent = userAgent,
+                            audioTag = audioTag,
+                            onUpdate = { current = it },
+                        )
+                    } else {
+                        runHlsDownload(
+                            initialStream = stream,
+                            currentEntry = current,
+                            workDir = workDir,
+                            segDir = segDir,
+                            subsDir = subsDir,
+                            userAgent = userAgent,
+                            audioTag = audioTag,
+                            onUpdate = { current = it },
+                        )
+                    }
                 },
             )
-
-            val survivingAudio = plannedAudio
-                .filterIndexed { idx, _ -> idx !in failedAudioTracks }
-                .let { list ->
-                    if (list.isNotEmpty() && list.none { it.track.isDefault }) {
-                        list.mapIndexed { idx, pa ->
-                            if (idx == 0) pa.copy(track = pa.track.copy(isDefault = true)) else pa
-                        }
-                    } else {
-                        list
-                    }
-                }
-            if (plannedAudio.isNotEmpty() && survivingAudio.isEmpty()) {
-                throw IllegalStateException("All audio tracks failed to download")
-            }
-
-            // Write clean, self-contained local HLS manifests referencing the decrypted local segments.
-            val videoM3u8File = File(segDir, "video.m3u8")
-            videoM3u8File.writeText(
-                HlsManifestParser.rewriteLocalMediaPlaylist(
-                    playlist = resolved.videoPlaylist,
-                    localSegmentNames = videoSegNames,
-                    localInitMapName = videoInitName,
-                ),
-            )
-            val audioEntries = survivingAudio.mapIndexed { idx, pa ->
-                val audioM3u8Name = "audio_$idx.m3u8"
-                File(segDir, audioM3u8Name).writeText(
-                    HlsManifestParser.rewriteLocalMediaPlaylist(
-                        playlist = pa.playlist,
-                        localSegmentNames = pa.segNames,
-                        localInitMapName = pa.initName,
-                    ),
-                )
-                pa.track to audioM3u8Name
-            }
-            val finalAudioLabel = when {
-                survivingAudio.size > 1 -> "${survivingAudio.size} languages"
-                survivingAudio.size == 1 -> survivingAudio.first().track.label
-                else -> current.audioLang
-            }
-            current = current.copy(audioLang = finalAudioLabel)
-            val masterM3u8File = File(segDir, "master.m3u8")
-            masterM3u8File.writeText(
-                HlsManifestParser.rewriteLocalMasterPlaylist(
-                    variant = resolved.variant,
-                    videoPlaylistName = "video.m3u8",
-                    audioEntries = audioEntries,
-                ),
-            )
-
-            // Media3 Transformer only supports muxing a single audio track into MP4. When multiple
-            // audio languages were downloaded, preserve the local HLS bundle so ExoPlayer exposes
-            // every audio track for offline language switching alongside all subtitle sidecars.
-            val finishedEntry = if (audioEntries.size > 1) {
-                Log.i(TAG, "Preserving multi-audio local HLS (${audioEntries.size} audio tracks) for ${current.key}")
-                current.copy(
-                    status = DownloadStatus.COMPLETED,
-                    completedSegments = tasks.size,
-                    downloadedBytes = downloadedBytes,
-                    estimatedBytes = downloadedBytes,
-                    playableUri = Uri.fromFile(masterM3u8File).toString(),
-                    publicFilePath = "",
-                    isMp4 = false,
-                    errorMessage = "",
-                    updatedAt = System.currentTimeMillis(),
-                )
-            } else {
-                // Lossless MP4 remux so single-audio downloads are also accessible outside Mirror.
-                current = current.copy(
-                    status = DownloadStatus.MUXING,
-                    completedSegments = tasks.size,
-                    downloadedBytes = downloadedBytes,
-                    updatedAt = System.currentTimeMillis(),
-                )
-                updateEntry(current)
-
-                val tempMp4 = File(workDir, "remux_output.mp4")
-                val remux = Mp4Remuxer.remuxLocalHlsToMp4(
-                    context = context,
-                    localMasterM3u8 = masterM3u8File,
-                    outputMp4 = tempMp4,
-                    onProgressPercent = { pct ->
-                        _liveMetrics.update { map ->
-                            map + (key to LiveDownloadMetrics(muxProgressPercent = pct))
-                        }
-                    },
-                )
-
-                when (remux) {
-                    is RemuxResult.Success -> {
-                        val dlPrefs = prefs.currentDownloadPrefs()
-                        val relDir = HlsManifestParser.buildPublicRelativeDir(current.title, current.isSeries)
-                        val baseName = HlsManifestParser.buildPublicMediaBaseName(
-                            title = current.title,
-                            isSeries = current.isSeries,
-                            seasonNum = current.seasonNum,
-                            episodeNum = current.episodeNum,
-                            episodeTitle = current.episodeTitle,
-                            qualityHeight = resolvedHeight,
-                        )
-                        val companionSrt = File(subsDir, "default.srt").takeIf { it.exists() }
-                        val published = PublicMediaStorage.publishMp4(
-                            context = context,
-                            tempMp4 = remux.mp4File,
-                            relativeDir = relDir,
-                            baseFileName = baseName,
-                            exportToGallery = dlPrefs.exportToGallery,
-                            companionSrtFile = companionSrt,
-                        )
-                        // Delete temp MP4 and raw HLS segments so storage is never doubled.
-                        runCatching { remux.mp4File.delete() }
-                        runCatching { segDir.deleteRecursively() }
-
-                        current.copy(
-                            status = DownloadStatus.COMPLETED,
-                            downloadedBytes = published.sizeBytes,
-                            estimatedBytes = published.sizeBytes,
-                            durationMs = remux.durationMs.takeIf { it > 0L } ?: current.durationMs,
-                            playableUri = published.playableUri,
-                            publicFilePath = published.publicDisplayPath,
-                            isMp4 = true,
-                            errorMessage = "",
-                            updatedAt = System.currentTimeMillis(),
-                        )
-                    }
-
-                    is RemuxResult.Failed -> {
-                        // Graceful fallback: keep local HLS so playback inside Mirror still succeeds 100% offline.
-                        Log.w(TAG, "MP4 remux fallback to local HLS for ${current.key}: ${remux.reason}")
-                        current.copy(
-                            status = DownloadStatus.COMPLETED,
-                            downloadedBytes = downloadedBytes,
-                            estimatedBytes = downloadedBytes,
-                            playableUri = Uri.fromFile(masterM3u8File).toString(),
-                            publicFilePath = "",
-                            isMp4 = false,
-                            errorMessage = "",
-                            updatedAt = System.currentTimeMillis(),
-                        )
-                    }
-                }
-            }
 
             updateEntry(finishedEntry)
             DownloadForegroundService.notifyCompleted(context, finishedEntry)
@@ -970,22 +786,42 @@ class DownloadManager(
             }
             throw ce
         } catch (noTok: NetMirrorException.NoToken) {
-            updateEntry(
-                current.copy(
-                    status = DownloadStatus.PAUSED,
-                    errorMessage = DownloadEntry.SESSION_EXPIRED_ERROR,
-                    updatedAt = System.currentTimeMillis(),
-                ),
-            )
+            if (current.ott.requiresToken) {
+                updateEntry(
+                    current.copy(
+                        status = DownloadStatus.PAUSED,
+                        errorMessage = DownloadEntry.SESSION_EXPIRED_ERROR,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            } else {
+                updateEntry(
+                    current.copy(
+                        status = DownloadStatus.FAILED,
+                        errorMessage = "Source unavailable · Tap to retry",
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
         } catch (tokExp: TokenExpiredDownloadException) {
             Log.w(TAG, "Unrecoverable stream token expiry for ${current.key}: ${tokExp.message}")
-            updateEntry(
-                current.copy(
-                    status = DownloadStatus.PAUSED,
-                    errorMessage = DownloadEntry.SESSION_EXPIRED_ERROR,
-                    updatedAt = System.currentTimeMillis(),
-                ),
-            )
+            if (current.ott.requiresToken) {
+                updateEntry(
+                    current.copy(
+                        status = DownloadStatus.PAUSED,
+                        errorMessage = DownloadEntry.SESSION_EXPIRED_ERROR,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            } else {
+                updateEntry(
+                    current.copy(
+                        status = DownloadStatus.FAILED,
+                        errorMessage = "Source link expired or unavailable · Tap to retry",
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
         } catch (low: LowStorageException) {
             updateEntry(
                 current.copy(
@@ -1017,42 +853,610 @@ class DownloadManager(
         }
     }
 
+    private suspend fun runDirectMp4Download(
+        stream: StreamInfo,
+        currentEntry: DownloadEntry,
+        workDir: File,
+        subsDir: File,
+        userAgent: String,
+        audioTag: String,
+        onUpdate: (DownloadEntry) -> Unit,
+    ): DownloadEntry {
+        val key = currentEntry.key
+        var current = currentEntry
+        val referer = effectiveReferer(current.ott, stream)
+        val authOrigin = DownloadHeaders.originKey(stream.url)
+        val probedBytes = runCatching {
+            downloader.probeContentLength(
+                url = stream.url,
+                referer = referer,
+                userAgent = userAgent,
+                extraHeaders = stream.headers,
+                authOrigin = authOrigin,
+            )
+        }.getOrElse { err ->
+            if (err is TokenExpiredDownloadException || err is CancellationException) throw err
+            0L
+        }
+
+        val thumbUrl = current.stillUrl.ifBlank { current.poster.ifBlank { current.backdrop } }
+        val thumbFile = File(workDir, "thumb.jpg")
+        val thumbReferer = if (current.ott == Ott.ANIME) "" else referer
+        val localThumbPath = if (thumbUrl.isNotBlank() && downloader.downloadFile(thumbUrl, thumbFile, thumbReferer, userAgent)) {
+            thumbFile.absolutePath
+        } else if (thumbFile.exists() && thumbFile.length() > 0L) {
+            thumbFile.absolutePath
+        } else {
+            current.localPosterPath
+        }
+
+        val savedSubs = downloadSubtitles(
+            tracks = ExternalSubtitleTrack.mergeUnique(stream.subtitles, emptyList()),
+            subsDir = subsDir,
+            referer = referer,
+            userAgent = userAgent,
+            extraHeaders = stream.headers,
+            authOrigin = authOrigin,
+        )
+        val subsJson = LocalSubtitleTrack.encodeList(savedSubs)
+        val resolvedAudioLabel = effectiveAudioLabel(current.ott, current.contentId, current.audioLang)
+
+        current = current.copy(
+            status = DownloadStatus.DOWNLOADING,
+            qualityHeight = 0,
+            audioLang = resolvedAudioLabel,
+            totalSegments = 0,
+            completedSegments = 0,
+            estimatedBytes = probedBytes,
+            durationMs = 0L,
+            localPosterPath = localThumbPath,
+            subtitlesJson = subsJson,
+            updatedAt = System.currentTimeMillis(),
+        )
+        onUpdate(current)
+        updateEntry(current)
+
+        val tempMp4 = File(workDir, "direct.mp4")
+        val sourceKey = directSourceKey(stream.provider, stream.url)
+        var lastDbFlushMs = 0L
+        val dlResult = downloader.downloadDirectMedia(
+            url = stream.url,
+            target = tempMp4,
+            sourceKey = sourceKey,
+            referer = referer,
+            userAgent = userAgent,
+            extraHeaders = stream.headers,
+            authOrigin = authOrigin,
+            checkStorageOk = { PublicMediaStorage.hasEnoughFreeSpace(context) },
+            onProgress = { progress ->
+                val now = System.currentTimeMillis()
+                _liveMetrics.update { map ->
+                    map + (key to LiveDownloadMetrics(bytesPerSecond = progress.bytesPerSecond, activeWorkers = 1))
+                }
+                current = current.copy(
+                    downloadedBytes = progress.downloadedBytes,
+                    estimatedBytes = if (progress.estimatedBytes > 0L) progress.estimatedBytes else current.estimatedBytes,
+                    updatedAt = now,
+                )
+                onUpdate(current)
+                val flushDb = now - lastDbFlushMs >= 1_500L
+                if (flushDb) lastDbFlushMs = now
+                updateEntryMemoryAndOptionalDb(current, persistToDb = flushDb)
+            },
+        )
+
+        val dlPrefs = prefs.currentDownloadPrefs()
+        val relDir = HlsManifestParser.buildPublicRelativeDir(current.title, current.isSeries)
+        val baseName = HlsManifestParser.buildPublicMediaBaseName(
+            title = current.title,
+            isSeries = current.isSeries,
+            seasonNum = current.seasonNum,
+            episodeNum = current.episodeNum,
+            episodeTitle = current.episodeTitle,
+            qualityHeight = 0,
+            audioTag = audioTag,
+        )
+        val companionSrt = File(subsDir, "default.srt").takeIf { it.exists() }
+        val published = PublicMediaStorage.publishMp4(
+            context = context,
+            tempMp4 = dlResult.file,
+            relativeDir = relDir,
+            baseFileName = baseName,
+            exportToGallery = dlPrefs.exportToGallery,
+            companionSrtFile = companionSrt,
+        )
+        runCatching { dlResult.file.delete() }
+        runCatching { File(workDir, "direct.mp4.part.meta").delete() }
+
+        return current.copy(
+            status = DownloadStatus.COMPLETED,
+            downloadedBytes = published.sizeBytes,
+            estimatedBytes = published.sizeBytes,
+            playableUri = published.playableUri,
+            publicFilePath = published.publicDisplayPath,
+            isMp4 = true,
+            errorMessage = "",
+            updatedAt = System.currentTimeMillis(),
+        ).also(onUpdate)
+    }
+
+    private suspend fun runHlsDownload(
+        initialStream: StreamInfo,
+        currentEntry: DownloadEntry,
+        workDir: File,
+        segDir: File,
+        subsDir: File,
+        userAgent: String,
+        audioTag: String,
+        onUpdate: (DownloadEntry) -> Unit,
+    ): DownloadEntry {
+        val key = currentEntry.key
+        var current = currentEntry
+        val resolved = parseHlsPlaylists(current, initialStream, userAgent)
+
+        val resolvedHeight = resolved.variant.height.takeIf { it > 0 } ?: current.qualityHeight
+        val resolvedAudioLabel = if (current.ott == Ott.ANIME) {
+            effectiveAudioLabel(current.ott, current.contentId, current.audioLang)
+        } else {
+            when {
+                resolved.audioTracks.size > 1 -> "${resolved.audioTracks.size} languages"
+                resolved.audioTracks.size == 1 -> resolved.audioTracks.first().track.label
+                else -> current.audioLang
+            }
+        }
+        val totalDurationMs = (resolved.videoPlaylist.totalDurationSec * 1000.0).toLong().coerceAtLeast(0L)
+        val estBytes = HlsManifestParser.estimateSizeBytes(
+            videoBandwidthBps = resolved.variant.bandwidth,
+            durationSec = resolved.videoPlaylist.totalDurationSec,
+            audioTrackCount = resolved.audioTracks.size,
+        )
+
+        // Download thumbnail locally for crisp offline UI (never send stream credentials or anime referers).
+        val thumbUrl = current.stillUrl.ifBlank { current.poster.ifBlank { current.backdrop } }
+        val thumbFile = File(workDir, "thumb.jpg")
+        val thumbReferer = if (current.ott == Ott.ANIME) "" else resolved.referer
+        val localThumbPath = if (thumbUrl.isNotBlank() && downloader.downloadFile(thumbUrl, thumbFile, thumbReferer, userAgent)) {
+            thumbFile.absolutePath
+        } else if (thumbFile.exists() && thumbFile.length() > 0L) {
+            thumbFile.absolutePath
+        } else {
+            current.localPosterPath
+        }
+
+        // Merge provider direct subtitles (VTT/SRT/ASS) with HLS master subtitles so offline playback has full switching.
+        val mergedSubTracks = ExternalSubtitleTrack.mergeUnique(
+            resolved.streamSubtitles,
+            resolved.master.subtitleTracks,
+        )
+        val savedSubs = downloadSubtitles(
+            tracks = mergedSubTracks,
+            subsDir = subsDir,
+            referer = resolved.referer,
+            userAgent = userAgent,
+            extraHeaders = resolved.headers,
+            authOrigin = resolved.authOrigin,
+        )
+        val subsJson = LocalSubtitleTrack.encodeList(savedSubs)
+
+        // Build combined video + optional audio segment task list.
+        val tasks = ArrayList<SegmentDownloadTask>()
+        val videoInitName = resolved.videoPlaylist.initMapUrl?.let { "v_init.mp4" }
+        if (resolved.videoPlaylist.initMapUrl != null) {
+            tasks.add(
+                SegmentDownloadTask(
+                    index = tasks.size,
+                    url = resolved.videoPlaylist.initMapUrl,
+                    targetFile = File(segDir, videoInitName!!),
+                ),
+            )
+        }
+        val videoSegNames = ArrayList<String>(resolved.videoPlaylist.segments.size)
+        for (seg in resolved.videoPlaylist.segments) {
+            val name = String.format(Locale.US, "v_%05d.ts", seg.index)
+            videoSegNames.add(name)
+            tasks.add(
+                SegmentDownloadTask(
+                    index = tasks.size,
+                    url = seg.url,
+                    targetFile = File(segDir, name),
+                    keyMethod = seg.keyMethod,
+                    keyUri = seg.keyUri,
+                    keyIvHex = seg.keyIvHex,
+                    mediaSequence = seg.mediaSequence,
+                ),
+            )
+        }
+
+        data class PlannedAudioFiles(
+            val track: HlsAudioTrack,
+            val playlist: HlsMediaPlaylist,
+            val initName: String?,
+            val segNames: List<String>,
+        )
+
+        val usedAudioSlugs = HashSet<String>()
+        fun makeAudioSlug(track: HlsAudioTrack): String {
+            val raw = listOf(track.lang.trim(), track.label.trim())
+                .filter { it.isNotEmpty() }
+                .joinToString("_")
+                .ifEmpty { "track" }
+            val base = raw.lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9]+"), "_")
+                .trim('_')
+                .take(28)
+                .ifEmpty { "track" }
+            if (usedAudioSlugs.add(base)) return base
+            var suffix = 2
+            while (!usedAudioSlugs.add("${base}_$suffix")) suffix++
+            return "${base}_$suffix"
+        }
+
+        val plannedAudio = ArrayList<PlannedAudioFiles>(resolved.audioTracks.size)
+        resolved.audioTracks.forEachIndexed { trackIdx, resolvedAudio ->
+            val audioPlaylist = resolvedAudio.playlist
+            val slug = makeAudioSlug(resolvedAudio.track)
+            val audioInitName = audioPlaylist.initMapUrl?.let { "a_${slug}_init.mp4" }
+            if (audioPlaylist.initMapUrl != null) {
+                tasks.add(
+                    SegmentDownloadTask(
+                        index = tasks.size,
+                        url = audioPlaylist.initMapUrl,
+                        targetFile = File(segDir, audioInitName!!),
+                        audioTrackIndex = trackIdx,
+                    ),
+                )
+            }
+            val segNames = ArrayList<String>(audioPlaylist.segments.size)
+            for (seg in audioPlaylist.segments) {
+                val name = String.format(Locale.US, "a_%s_%05d.ts", slug, seg.index)
+                segNames.add(name)
+                tasks.add(
+                    SegmentDownloadTask(
+                        index = tasks.size,
+                        url = seg.url,
+                        targetFile = File(segDir, name),
+                        keyMethod = seg.keyMethod,
+                        keyUri = seg.keyUri,
+                        keyIvHex = seg.keyIvHex,
+                        mediaSequence = seg.mediaSequence,
+                        audioTrackIndex = trackIdx,
+                    ),
+                )
+            }
+            plannedAudio.add(
+                PlannedAudioFiles(
+                    track = resolvedAudio.track,
+                    playlist = audioPlaylist,
+                    initName = audioInitName,
+                    segNames = segNames,
+                ),
+            )
+        }
+
+        val isAnime = current.ott == Ott.ANIME
+        val expectedVideoFingerprint = if (isAnime) {
+            computeHlsVideoFingerprint(
+                provider = resolved.provider,
+                masterUrl = resolved.masterUrl,
+                variant = resolved.variant,
+                videoPlaylist = resolved.videoPlaylist,
+            )
+        } else {
+            ""
+        }
+        val expectedAudioFingerprints = if (isAnime) {
+            resolved.audioTracks.map { computeHlsAudioFingerprint(it.track, it.playlist) }
+        } else {
+            emptyList()
+        }
+        val staleReset = if (isAnime) {
+            val stagingFingerprint = computeHlsStagingFingerprint(
+                provider = resolved.provider,
+                masterUrl = resolved.masterUrl,
+                variant = resolved.variant,
+                videoPlaylist = resolved.videoPlaylist,
+                audioTracks = resolved.audioTracks.map { it.track to it.playlist },
+            )
+            prepareHlsStagingDir(segDir, stagingFingerprint)
+        } else {
+            false
+        }
+
+        current = current.copy(
+            status = DownloadStatus.DOWNLOADING,
+            qualityHeight = resolvedHeight,
+            audioLang = resolvedAudioLabel,
+            totalSegments = tasks.size,
+            completedSegments = if (staleReset) 0 else current.completedSegments,
+            downloadedBytes = if (staleReset) 0L else current.downloadedBytes,
+            estimatedBytes = estBytes,
+            durationMs = totalDurationMs,
+            localPosterPath = localThumbPath,
+            subtitlesJson = subsJson,
+            updatedAt = System.currentTimeMillis(),
+        )
+        onUpdate(current)
+        updateEntry(current)
+
+        val concurrency = when {
+            !_isWifi.value -> 3
+            activeJobs.size >= 2 -> 4
+            else -> 6
+        }
+
+        var lastDbFlushMs = 0L
+        val failedAudioTracks = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+        val expectedVideoCount = resolved.videoPlaylist.segments.size
+        val expectedVideoHasInit = resolved.videoPlaylist.initMapUrl != null
+        val downloadedBytes = downloader.downloadSegments(
+            initialTasks = tasks,
+            initialReferer = resolved.referer,
+            userAgent = userAgent,
+            concurrency = concurrency,
+            extraHeaders = resolved.headers,
+            authOrigin = resolved.authOrigin,
+            checkStorageOk = { PublicMediaStorage.hasEnoughFreeSpace(context) },
+            failedAudioTracksOut = failedAudioTracks,
+            onRefreshStream = {
+                Log.i(TAG, "Refreshing expired stream token mid-download for ${current.key}")
+                val freshRaw = resolveRawStream(current, emptyList())
+                if (isAnime &&
+                    (freshRaw.provider != resolved.provider || !StreamingConfig.isHlsStream(freshRaw.url, freshRaw.mimeType))
+                ) {
+                    throw AnimeProviderChangedException(resolved.provider)
+                }
+                val fresh = parseHlsPlaylists(current, freshRaw, userAgent)
+                val freshUrls = buildRefreshedHlsUrls(
+                    ott = current.ott,
+                    expectedProvider = resolved.provider,
+                    expectedVideoFingerprint = expectedVideoFingerprint,
+                    expectedVideoCount = expectedVideoCount,
+                    expectedVideoHasInit = expectedVideoHasInit,
+                    expectedAudio = plannedAudio.mapIndexed { idx, pa ->
+                        ExpectedHlsAudioRef(
+                            track = pa.track,
+                            segmentCount = pa.playlist.segments.size,
+                            hasInitMap = pa.initName != null,
+                            fingerprint = expectedAudioFingerprints.getOrElse(idx) { "" },
+                        )
+                    },
+                    freshProvider = fresh.provider,
+                    freshMasterUrl = fresh.masterUrl,
+                    freshVariant = fresh.variant,
+                    freshVideoPlaylist = fresh.videoPlaylist,
+                    freshAudio = fresh.audioTracks.map { it.track to it.playlist },
+                    onDropAudioTrack = { trackIdx, label ->
+                        Log.w(TAG, "Dropping audio track '$label' after token refresh mismatch")
+                        failedAudioTracks.add(trackIdx)
+                    },
+                )
+                RefreshedHlsBatch(
+                    urls = freshUrls,
+                    referer = fresh.referer,
+                    headers = fresh.headers,
+                    authOrigin = fresh.authOrigin,
+                )
+            },
+            onProgress = { progress ->
+                val now = System.currentTimeMillis()
+                _liveMetrics.update { map ->
+                    map + (
+                        key to LiveDownloadMetrics(
+                            bytesPerSecond = progress.bytesPerSecond,
+                            activeWorkers = progress.activeWorkers,
+                        )
+                        )
+                }
+                current = current.copy(
+                    completedSegments = progress.completedCount,
+                    totalSegments = progress.totalCount,
+                    downloadedBytes = progress.downloadedBytes,
+                    updatedAt = now,
+                )
+                onUpdate(current)
+                val flushDb = (now - lastDbFlushMs >= 1_500L) || progress.completedCount == progress.totalCount
+                if (flushDb) lastDbFlushMs = now
+                updateEntryMemoryAndOptionalDb(current, persistToDb = flushDb)
+            },
+        )
+
+        val survivingAudio = plannedAudio
+            .filterIndexed { idx, _ -> idx !in failedAudioTracks }
+            .let { list ->
+                if (list.isNotEmpty() && list.none { it.track.isDefault }) {
+                    list.mapIndexed { idx, pa ->
+                        if (idx == 0) pa.copy(track = pa.track.copy(isDefault = true)) else pa
+                    }
+                } else {
+                    list
+                }
+            }
+        if (plannedAudio.isNotEmpty() && survivingAudio.isEmpty()) {
+            throw IllegalStateException("All audio tracks failed to download")
+        }
+
+        val videoM3u8File = File(segDir, "video.m3u8")
+        videoM3u8File.writeText(
+            HlsManifestParser.rewriteLocalMediaPlaylist(
+                playlist = resolved.videoPlaylist,
+                localSegmentNames = videoSegNames,
+                localInitMapName = videoInitName,
+            ),
+        )
+        val audioEntries = survivingAudio.mapIndexed { idx, pa ->
+            val audioM3u8Name = "audio_$idx.m3u8"
+            File(segDir, audioM3u8Name).writeText(
+                HlsManifestParser.rewriteLocalMediaPlaylist(
+                    playlist = pa.playlist,
+                    localSegmentNames = pa.segNames,
+                    localInitMapName = pa.initName,
+                ),
+            )
+            pa.track to audioM3u8Name
+        }
+        val finalAudioLabel = if (current.ott == Ott.ANIME) {
+            effectiveAudioLabel(current.ott, current.contentId, current.audioLang)
+        } else {
+            when {
+                survivingAudio.size > 1 -> "${survivingAudio.size} languages"
+                survivingAudio.size == 1 -> survivingAudio.first().track.label
+                else -> current.audioLang
+            }
+        }
+        current = current.copy(audioLang = finalAudioLabel)
+        onUpdate(current)
+        val masterM3u8File = File(segDir, "master.m3u8")
+        masterM3u8File.writeText(
+            HlsManifestParser.rewriteLocalMasterPlaylist(
+                variant = resolved.variant,
+                videoPlaylistName = "video.m3u8",
+                audioEntries = audioEntries,
+            ),
+        )
+
+        return if (audioEntries.size > 1) {
+            Log.i(TAG, "Preserving multi-audio local HLS (${audioEntries.size} audio tracks) for ${current.key}")
+            current.copy(
+                status = DownloadStatus.COMPLETED,
+                completedSegments = tasks.size,
+                downloadedBytes = downloadedBytes,
+                estimatedBytes = downloadedBytes,
+                playableUri = Uri.fromFile(masterM3u8File).toString(),
+                publicFilePath = "",
+                isMp4 = false,
+                errorMessage = "",
+                updatedAt = System.currentTimeMillis(),
+            ).also(onUpdate)
+        } else {
+            current = current.copy(
+                status = DownloadStatus.MUXING,
+                completedSegments = tasks.size,
+                downloadedBytes = downloadedBytes,
+                updatedAt = System.currentTimeMillis(),
+            )
+            onUpdate(current)
+            updateEntry(current)
+
+            val tempMp4 = File(workDir, "remux_output.mp4")
+            val remux = Mp4Remuxer.remuxLocalHlsToMp4(
+                context = context,
+                localMasterM3u8 = masterM3u8File,
+                outputMp4 = tempMp4,
+                onProgressPercent = { pct ->
+                    _liveMetrics.update { map ->
+                        map + (key to LiveDownloadMetrics(muxProgressPercent = pct))
+                    }
+                },
+            )
+
+            when (remux) {
+                is RemuxResult.Success -> {
+                    val dlPrefs = prefs.currentDownloadPrefs()
+                    val relDir = HlsManifestParser.buildPublicRelativeDir(current.title, current.isSeries)
+                    val baseName = HlsManifestParser.buildPublicMediaBaseName(
+                        title = current.title,
+                        isSeries = current.isSeries,
+                        seasonNum = current.seasonNum,
+                        episodeNum = current.episodeNum,
+                        episodeTitle = current.episodeTitle,
+                        qualityHeight = resolvedHeight,
+                        audioTag = audioTag,
+                    )
+                    val companionSrt = File(subsDir, "default.srt").takeIf { it.exists() }
+                    val published = PublicMediaStorage.publishMp4(
+                        context = context,
+                        tempMp4 = remux.mp4File,
+                        relativeDir = relDir,
+                        baseFileName = baseName,
+                        exportToGallery = dlPrefs.exportToGallery,
+                        companionSrtFile = companionSrt,
+                    )
+                    runCatching { remux.mp4File.delete() }
+                    runCatching { segDir.deleteRecursively() }
+
+                    current.copy(
+                        status = DownloadStatus.COMPLETED,
+                        downloadedBytes = published.sizeBytes,
+                        estimatedBytes = published.sizeBytes,
+                        durationMs = remux.durationMs.takeIf { it > 0L } ?: current.durationMs,
+                        playableUri = published.playableUri,
+                        publicFilePath = published.publicDisplayPath,
+                        isMp4 = true,
+                        errorMessage = "",
+                        updatedAt = System.currentTimeMillis(),
+                    ).also(onUpdate)
+                }
+
+                is RemuxResult.Failed -> {
+                    Log.w(TAG, "MP4 remux fallback to local HLS for ${current.key}: ${remux.reason}")
+                    current.copy(
+                        status = DownloadStatus.COMPLETED,
+                        downloadedBytes = downloadedBytes,
+                        estimatedBytes = downloadedBytes,
+                        playableUri = Uri.fromFile(masterM3u8File).toString(),
+                        publicFilePath = "",
+                        isMp4 = false,
+                        errorMessage = "",
+                        updatedAt = System.currentTimeMillis(),
+                    ).also(onUpdate)
+                }
+            }
+        }
+    }
+
     private data class ResolvedAudioTrack(
         val track: HlsAudioTrack,
         val playlist: HlsMediaPlaylist,
     )
 
     private data class ResolvedPlaylists(
+        val provider: String,
+        val masterUrl: String,
         val referer: String,
+        val headers: Map<String, String>,
+        val authOrigin: String?,
+        val streamSubtitles: List<ExternalSubtitleSpec>,
         val master: HlsMasterInfo,
         val variant: HlsVideoVariant,
         val videoPlaylist: HlsMediaPlaylist,
         val audioTracks: List<ResolvedAudioTrack>,
     )
 
-    private suspend fun resolveAndParsePlaylists(
+    private suspend fun resolveRawStream(
         entry: DownloadEntry,
-        userAgent: String,
-    ): ResolvedPlaylists {
+        failedAnimeProviders: List<String>,
+    ): StreamInfo {
         var attempt = 0
         while (true) {
             try {
-                return resolveAndParsePlaylistsOnce(entry, userAgent)
+                return if (entry.ott == Ott.ANIME && failedAnimeProviders.isNotEmpty()) {
+                    api.recoverStream(Ott.ANIME, entry.contentId, failedAnimeProviders)
+                } else {
+                    api.resolve(entry.ott, entry.contentId)
+                }
             } catch (te: TokenExpiredDownloadException) {
-                if (attempt >= 1) throw te
+                if (attempt >= 1 || entry.ott == Ott.ANIME) throw te
                 attempt++
-                Log.i(TAG, "Retrying playlist resolve once after HTTP ${te.statusCode} for ${entry.key}")
+                Log.i(TAG, "Retrying stream resolve once after HTTP ${te.statusCode} for ${entry.key}")
                 kotlinx.coroutines.delay(350L)
             }
         }
     }
 
-    private suspend fun resolveAndParsePlaylistsOnce(
+    private suspend fun parseHlsPlaylists(
         entry: DownloadEntry,
+        stream: StreamInfo,
         userAgent: String,
     ): ResolvedPlaylists {
-        val stream = api.resolve(entry.ott, entry.contentId)
-        val masterBody = downloader.fetchText(stream.url, stream.referer, userAgent)
+        val referer = effectiveReferer(entry.ott, stream)
+        val authOrigin = DownloadHeaders.originKey(stream.url)
+        val masterBody = downloader.fetchText(
+            url = stream.url,
+            referer = referer,
+            userAgent = userAgent,
+            extraHeaders = stream.headers,
+            authOrigin = authOrigin,
+        )
         val master = HlsManifestParser.parseMaster(masterBody, stream.url)
         val variant = HlsManifestParser.selectVariant(master.variants, entry.qualityHeight)
             ?: throw IllegalStateException("No playable video stream found")
@@ -1060,20 +1464,36 @@ class DownloadManager(
         val videoBody = if (master.isDirectMediaPlaylist) {
             masterBody
         } else {
-            downloader.fetchText(variant.url, stream.referer, userAgent)
+            downloader.fetchText(
+                url = variant.url,
+                referer = referer,
+                userAgent = userAgent,
+                extraHeaders = stream.headers,
+                authOrigin = authOrigin,
+            )
         }
         val videoPlaylist = HlsManifestParser.parseMediaPlaylist(videoBody, variant.url)
         if (videoPlaylist.segments.isEmpty()) {
             throw IllegalStateException("Video playlist has no media segments")
         }
 
-        val preferredAudio = entry.audioLang.ifBlank { prefs.currentTrackPrefs().preferredAudio }
+        val preferredAudio = if (entry.ott == Ott.ANIME) {
+            null
+        } else {
+            entry.audioLang.ifBlank { prefs.currentTrackPrefs().preferredAudio }
+        }
         val declaredAudio = HlsManifestParser.selectAllAudio(master.audioTracks, variant.audioGroupId, preferredAudio)
         val resolvedAudio = mutableListOf<ResolvedAudioTrack>()
         var lastAudioFailure: Throwable? = null
         for (audioTrack in declaredAudio) {
             try {
-                val audioBody = downloader.fetchText(audioTrack.url, stream.referer, userAgent)
+                val audioBody = downloader.fetchText(
+                    url = audioTrack.url,
+                    referer = referer,
+                    userAgent = userAgent,
+                    extraHeaders = stream.headers,
+                    authOrigin = authOrigin,
+                )
                 val parsed = HlsManifestParser.parseMediaPlaylist(audioBody, audioTrack.url)
                 if (parsed.segments.isNotEmpty()) {
                     resolvedAudio.add(ResolvedAudioTrack(track = audioTrack, playlist = parsed))
@@ -1094,7 +1514,12 @@ class DownloadManager(
         }
 
         return ResolvedPlaylists(
-            referer = stream.referer,
+            provider = stream.provider,
+            masterUrl = stream.url,
+            referer = referer,
+            headers = stream.headers,
+            authOrigin = authOrigin,
+            streamSubtitles = stream.subtitles,
             master = master,
             variant = variant,
             videoPlaylist = videoPlaylist,
@@ -1102,11 +1527,35 @@ class DownloadManager(
         )
     }
 
+    private fun effectiveUserAgent(ott: Ott): String =
+        if (ott == Ott.ANIME) AnimeConfig.BROWSER_USER_AGENT else prefs.currentApiConfig().userAgent
+
+    private fun effectiveReferer(ott: Ott, stream: StreamInfo): String =
+        stream.referer.ifBlank { if (ott == Ott.ANIME) "" else prefs.currentApiConfig().streamReferer }
+
+    private fun effectiveAudioLabel(ott: Ott, contentId: String, fallback: String): String =
+        if (ott == Ott.ANIME) {
+            val edition = AnimeCanonicalId.audioOf(contentId) ?: AnimeCanonicalId.AUDIO_SUB
+            AnimeEpisodeUxLogic.audioLabel(edition)
+        } else {
+            fallback
+        }
+
+    private fun effectiveAudioTag(ott: Ott, contentId: String): String =
+        if (ott == Ott.ANIME) {
+            val edition = AnimeCanonicalId.audioOf(contentId) ?: AnimeCanonicalId.AUDIO_SUB
+            AnimeEpisodeUxLogic.audioShortBadge(edition)
+        } else {
+            ""
+        }
+
     private suspend fun downloadSubtitles(
-        tracks: List<com.personal.mirror.player.ExternalSubtitleTrack>,
+        tracks: List<ExternalSubtitleTrack>,
         subsDir: File,
         referer: String,
         userAgent: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+        authOrigin: String? = null,
     ): List<LocalSubtitleTrack> {
         if (tracks.isEmpty()) return emptyList()
         val preferredSub = prefs.currentTrackPrefs().preferredSubtitle
@@ -1115,7 +1564,21 @@ class DownloadManager(
 
         tracks.forEachIndexed { idx, track ->
             val outVtt = File(subsDir, "sub_$idx.vtt")
-            val cues = runCatching { subtitleFetcher.fetchCues(track, referer, userAgent) }.getOrDefault(emptyList())
+            val safeSubHeaders = DownloadHeaders.sanitize(
+                targetUrl = track.playlistUrl,
+                referer = referer,
+                userAgent = userAgent,
+                extraHeaders = extraHeaders,
+                allowedAuthOrigin = authOrigin,
+            )
+            val cues = runCatching {
+                subtitleFetcher.fetchCues(
+                    track = track,
+                    referer = "",
+                    userAgent = userAgent,
+                    headers = safeSubHeaders,
+                )
+            }.getOrDefault(emptyList())
             if (cues.isEmpty()) return@forEachIndexed
 
             val vttBody = buildString(cues.size * 64 + 16) {
@@ -1153,27 +1616,8 @@ class DownloadManager(
         return saved
     }
 
-    private suspend fun loadFullSeasonEpisodes(
-        ott: Ott,
-        seasonId: String,
-        alreadyLoaded: List<EpisodeItem>,
-    ): List<EpisodeItem> {
-        val loaded = linkedMapOf<String, EpisodeItem>()
-        alreadyLoaded.forEach { loaded[it.id] = it }
-
-        var pageNum: Int? = 1
-        var guard = 0
-        while (pageNum != null && guard < 20) {
-            val page = runCatching { api.season(ott, seasonId, page = pageNum) }.getOrNull() ?: break
-            if (page.items.isEmpty()) break
-            page.items.forEach { loaded[it.id] = it }
-            pageNum = page.nextPage
-            guard++
-        }
-        return loaded.values.sortedBy { it.num }
-    }
-
     private suspend fun updateEntry(entry: DownloadEntry) {
+        currentCoroutineContext().ensureActive()
         updateEntryMemoryAndOptionalDb(entry, persistToDb = true)
     }
 
@@ -1188,7 +1632,7 @@ class DownloadManager(
         }
         if (persistToDb) {
             scope.launch(dbDispatcher) {
-                db.upsertDownload(entry)
+                if (entry.key !in cancelledKeys) db.upsertDownload(entry)
             }
         }
     }
@@ -1244,5 +1688,360 @@ class DownloadManager(
 
     companion object {
         private const val TAG = "MirrorDownloadMgr"
+        internal const val MAX_ANIME_PROVIDER_ATTEMPTS = 5
+        internal const val MAX_SEASON_PAGES_DEFAULT = 20
+        internal const val MAX_SEASON_PAGES_ANIME = 201 // matches AnimeService.MAX_EPISODE_PAGE (10,000 eps / 50 per page)
+        internal const val HLS_STAGING_MARKER_FILE = ".hls_staging_key"
+
+        internal data class ExpectedHlsAudioRef(
+            val track: HlsAudioTrack,
+            val segmentCount: Int,
+            val hasInitMap: Boolean,
+            val fingerprint: String,
+        )
+
+        internal class AnimeProviderChangedException(val failedProvider: String) :
+            IOException("Anime source changed away from $failedProvider")
+
+        internal suspend fun loadFullSeasonEpisodes(
+            ott: Ott,
+            alreadyLoaded: List<EpisodeItem>,
+            maxPages: Int = if (ott == Ott.ANIME) MAX_SEASON_PAGES_ANIME else MAX_SEASON_PAGES_DEFAULT,
+            fetchPage: suspend (page: Int) -> EpisodePage,
+        ): List<EpisodeItem> {
+            val loaded = linkedMapOf<String, EpisodeItem>()
+            alreadyLoaded.forEach { loaded[it.id] = it }
+
+            val effectiveMaxPages = maxPages.coerceAtLeast(1)
+            val visitedPages = HashSet<Int>()
+            var pageNum: Int? = 1
+            var pagesFetched = 0
+
+            while (pageNum != null && pagesFetched < effectiveMaxPages) {
+                val currentPage = pageNum
+                if (currentPage < 1) {
+                    throw SeasonPaginationException(
+                        message = "Invalid episode page $currentPage (${loaded.size} loaded). Try again.",
+                        loadedCount = loaded.size,
+                        pagesFetched = pagesFetched,
+                    )
+                }
+                if (!visitedPages.add(currentPage)) {
+                    throw SeasonPaginationException(
+                        message = "Episode list looped at page $currentPage (${loaded.size} loaded). Try again later.",
+                        loadedCount = loaded.size,
+                        pagesFetched = pagesFetched,
+                    )
+                }
+                val page = try {
+                    fetchPage(currentPage)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    throw SeasonPaginationException(
+                        message = "Couldn't load page $currentPage (${loaded.size} loaded). Check connection and retry.",
+                        loadedCount = loaded.size,
+                        pagesFetched = pagesFetched,
+                        cause = t,
+                    )
+                }
+                pagesFetched++
+                if (page.items.isEmpty()) {
+                    if (page.nextPage != null) {
+                        throw SeasonPaginationException(
+                            message = "Page $currentPage returned no episodes (${loaded.size} loaded). Try again.",
+                            loadedCount = loaded.size,
+                            pagesFetched = pagesFetched,
+                        )
+                    }
+                    break
+                }
+                page.items.forEach { loaded[it.id] = it }
+                val next = page.nextPage
+                if (next != null) {
+                    if (next < 1) {
+                        throw SeasonPaginationException(
+                            message = "Invalid episode page $next (${loaded.size} loaded). Try again.",
+                            loadedCount = loaded.size,
+                            pagesFetched = pagesFetched,
+                        )
+                    }
+                    if (next in visitedPages) {
+                        throw SeasonPaginationException(
+                            message = "Episode list looped at page $next (${loaded.size} loaded). Try again later.",
+                            loadedCount = loaded.size,
+                            pagesFetched = pagesFetched,
+                        )
+                    }
+                }
+                pageNum = next
+            }
+
+            if (pageNum != null) {
+                throw SeasonPaginationException(
+                    message = "Season exceeded $effectiveMaxPages pages (${loaded.size} loaded). Download individual episodes instead.",
+                    loadedCount = loaded.size,
+                    pagesFetched = pagesFetched,
+                )
+            }
+            return loaded.values.sortedBy { it.num }
+        }
+
+        internal fun directSourceKey(provider: String, url: String): String =
+            sha256LengthPrefixed("direct-v1", provider.trim(), DownloadHeaders.sourceIdentity(url))
+
+        internal fun computeHlsVideoFingerprint(
+            provider: String,
+            masterUrl: String,
+            variant: HlsVideoVariant,
+            videoPlaylist: HlsMediaPlaylist,
+        ): String {
+            val parts = ArrayList<String>(10 + videoPlaylist.segments.size * 7)
+            parts.add("hls-video-v1")
+            parts.add(provider.trim())
+            parts.add(DownloadHeaders.sourceIdentity(masterUrl))
+            parts.add(DownloadHeaders.sourceIdentity(variant.url))
+            parts.add(variant.width.toString())
+            parts.add(variant.height.toString())
+            parts.add(variant.bandwidth.toString())
+            parts.add(variant.audioGroupId)
+            appendPlaylistFingerprintParts(parts, videoPlaylist)
+            return sha256LengthPrefixed(parts)
+        }
+
+        internal fun computeHlsAudioFingerprint(
+            track: HlsAudioTrack,
+            playlist: HlsMediaPlaylist,
+        ): String {
+            val parts = ArrayList<String>(5 + playlist.segments.size * 7)
+            parts.add("hls-audio-v1")
+            parts.add(track.lang.trim().lowercase(Locale.US))
+            parts.add(track.label.trim().lowercase(Locale.US))
+            appendPlaylistFingerprintParts(parts, playlist)
+            return sha256LengthPrefixed(parts)
+        }
+
+        internal fun computeHlsStagingFingerprint(
+            provider: String,
+            masterUrl: String,
+            variant: HlsVideoVariant,
+            videoPlaylist: HlsMediaPlaylist,
+            audioTracks: List<Pair<HlsAudioTrack, HlsMediaPlaylist>>,
+        ): String {
+            val parts = ArrayList<String>(3 + audioTracks.size)
+            parts.add("hls-staging-v1")
+            parts.add(computeHlsVideoFingerprint(provider, masterUrl, variant, videoPlaylist))
+            parts.add(audioTracks.size.toString())
+            for ((track, playlist) in audioTracks) {
+                parts.add(computeHlsAudioFingerprint(track, playlist))
+            }
+            return sha256LengthPrefixed(parts)
+        }
+
+        /**
+         * Validates [segDir] against [expectedFingerprint] so staged HLS segment files are never
+         * reused across different anime sources or variants. Returns true if stale files were wiped.
+         */
+        internal fun prepareHlsStagingDir(segDir: File, expectedFingerprint: String): Boolean {
+            val markerFile = File(segDir, HLS_STAGING_MARKER_FILE)
+            val existingFiles = segDir.listFiles().orEmpty()
+            val savedFingerprint = if (markerFile.isFile) {
+                runCatching { markerFile.readText().trim() }.getOrNull()
+            } else {
+                null
+            }
+            if (expectedFingerprint.isNotBlank() && savedFingerprint == expectedFingerprint) {
+                return false
+            }
+            val hadStaleFiles = existingFiles.any { it.name != HLS_STAGING_MARKER_FILE }
+            if (segDir.exists()) {
+                if (!segDir.deleteRecursively() && segDir.exists() && segDir.listFiles().orEmpty().isNotEmpty()) {
+                    throw IOException("Failed to clear stale HLS staging directory")
+                }
+            }
+            if (!segDir.mkdirs() && !segDir.isDirectory) {
+                throw IOException("Failed to create HLS staging directory")
+            }
+            markerFile.writeText(expectedFingerprint)
+            return hadStaleFiles
+        }
+
+        internal fun buildRefreshedHlsUrls(
+            ott: Ott,
+            expectedProvider: String,
+            expectedVideoFingerprint: String,
+            expectedVideoCount: Int,
+            expectedVideoHasInit: Boolean,
+            expectedAudio: List<ExpectedHlsAudioRef>,
+            freshProvider: String,
+            freshMasterUrl: String,
+            freshVariant: HlsVideoVariant,
+            freshVideoPlaylist: HlsMediaPlaylist,
+            freshAudio: List<Pair<HlsAudioTrack, HlsMediaPlaylist>>,
+            onDropAudioTrack: (trackIndex: Int, label: String) -> Unit = { _, _ -> },
+        ): List<String> {
+            val isAnime = ott == Ott.ANIME
+            if (isAnime) {
+                if (freshProvider != expectedProvider) {
+                    throw AnimeProviderChangedException(expectedProvider)
+                }
+                val freshVideoFp = computeHlsVideoFingerprint(
+                    provider = freshProvider,
+                    masterUrl = freshMasterUrl,
+                    variant = freshVariant,
+                    videoPlaylist = freshVideoPlaylist,
+                )
+                if (expectedVideoFingerprint.isBlank() || freshVideoFp != expectedVideoFingerprint) {
+                    throw AnimeProviderChangedException(expectedProvider)
+                }
+            } else if (freshVideoPlaylist.segments.size < expectedVideoCount) {
+                throw IllegalStateException("Refreshed video playlist has fewer segments than expected")
+            }
+
+            val freshAudioFps = if (isAnime) {
+                freshAudio.map { computeHlsAudioFingerprint(it.first, it.second) }
+            } else {
+                emptyList()
+            }
+            val usedFresh = BooleanArray(freshAudio.size)
+            return buildList {
+                if (expectedVideoHasInit) {
+                    val initUrl = freshVideoPlaylist.initMapUrl
+                    if (isAnime && initUrl.isNullOrBlank()) {
+                        throw AnimeProviderChangedException(expectedProvider)
+                    }
+                    add(initUrl ?: "")
+                }
+                freshVideoPlaylist.segments.take(expectedVideoCount).forEach { add(it.url) }
+                expectedAudio.forEachIndexed { trackIdx, exp ->
+                    val expLang = exp.track.lang.trim().lowercase(Locale.US)
+                    val expLabel = exp.track.label.trim().lowercase(Locale.US)
+                    val matchIdx = if (isAnime) {
+                        freshAudio.indices.firstOrNull { i ->
+                            !usedFresh[i] &&
+                                exp.fingerprint.isNotBlank() &&
+                                freshAudioFps[i] == exp.fingerprint
+                        } ?: throw AnimeProviderChangedException(expectedProvider)
+                    } else {
+                        freshAudio.indices.firstOrNull { i ->
+                            !usedFresh[i] &&
+                                freshAudio[i].second.segments.size >= exp.segmentCount &&
+                                (!exp.hasInitMap || freshAudio[i].second.initMapUrl != null) &&
+                                freshAudio[i].first.lang.trim().lowercase(Locale.US) == expLang &&
+                                freshAudio[i].first.label.trim().lowercase(Locale.US) == expLabel
+                        } ?: if (expLang.isNotEmpty()) {
+                            freshAudio.indices.firstOrNull { i ->
+                                !usedFresh[i] &&
+                                    freshAudio[i].second.segments.size >= exp.segmentCount &&
+                                    (!exp.hasInitMap || freshAudio[i].second.initMapUrl != null) &&
+                                    TrackLogic.matchesLanguage(
+                                        freshAudio[i].first.lang,
+                                        freshAudio[i].first.label,
+                                        expLang,
+                                    )
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                    if (matchIdx != null) {
+                        usedFresh[matchIdx] = true
+                        val ap = freshAudio[matchIdx].second
+                        if (exp.hasInitMap) add(ap.initMapUrl!!)
+                        ap.segments.take(exp.segmentCount).forEach { add(it.url) }
+                    } else {
+                        onDropAudioTrack(trackIdx, exp.track.label)
+                        if (exp.hasInitMap) add("")
+                        repeat(exp.segmentCount) { add("") }
+                    }
+                }
+            }
+        }
+
+        private fun appendPlaylistFingerprintParts(parts: MutableList<String>, playlist: HlsMediaPlaylist) {
+            parts.add(playlist.initMapUrl?.let { DownloadHeaders.sourceIdentity(it) }.orEmpty())
+            parts.add(playlist.segments.size.toString())
+            for (seg in playlist.segments) {
+                parts.add(seg.mediaSequence.toString())
+                parts.add(seg.durationSec.toBits().toString())
+                parts.add(seg.discontinuityBefore.toString())
+                parts.add(seg.keyMethod)
+                parts.add(seg.keyIvHex)
+                parts.add(seg.keyUri.takeIf { it.isNotBlank() }?.let { DownloadHeaders.sourceIdentity(it) }.orEmpty())
+                parts.add(DownloadHeaders.sourceIdentity(seg.url))
+            }
+        }
+
+        private fun sha256LengthPrefixed(vararg parts: String): String =
+            sha256LengthPrefixed(parts.asList())
+
+        private fun sha256LengthPrefixed(parts: List<String>): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            for (part in parts) {
+                val bytes = part.toByteArray(Charsets.UTF_8)
+                digest.update(bytes.size.toString().toByteArray(Charsets.UTF_8))
+                digest.update(':'.code.toByte())
+                digest.update(bytes)
+                digest.update('\n'.code.toByte())
+            }
+            val raw = digest.digest()
+            val hex = CharArray(raw.size * 2)
+            val alphabet = "0123456789abcdef"
+            for (i in raw.indices) {
+                val v = raw[i].toInt() and 0xFF
+                hex[i * 2] = alphabet[v ushr 4]
+                hex[i * 2 + 1] = alphabet[v and 0x0F]
+            }
+            return "sha256:${String(hex)}"
+        }
+
+        internal suspend fun <T> runWithAnimeProviderFallback(
+            ott: Ott,
+            maxAttempts: Int = MAX_ANIME_PROVIDER_ATTEMPTS,
+            resolve: suspend (failedProviders: List<String>) -> StreamInfo,
+            onSwitchProvider: suspend () -> Unit = {},
+            attempt: suspend (StreamInfo) -> T,
+        ): T {
+            if (ott != Ott.ANIME) {
+                return attempt(resolve(emptyList()))
+            }
+            val failed = LinkedHashSet<String>()
+            var lastError: Throwable? = null
+            val limit = maxAttempts.coerceAtLeast(1)
+            for (i in 0 until limit) {
+                val stream = resolve(failed.toList())
+                stream.failedProviders.forEach { fp ->
+                    if (fp.isNotBlank()) failed.add(fp)
+                }
+                if (stream.provider.isNotBlank() && stream.provider in failed) {
+                    break
+                }
+                try {
+                    return attempt(stream)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (low: LowStorageException) {
+                    throw low
+                } catch (changed: AnimeProviderChangedException) {
+                    val bad = changed.failedProvider.ifBlank { stream.provider }
+                    if (bad.isNotBlank()) failed.add(bad)
+                    lastError = changed
+                    if (i + 1 >= limit) break
+                    onSwitchProvider()
+                } catch (err: Throwable) {
+                    val retryable = err is TokenExpiredDownloadException ||
+                        err is IOException ||
+                        err is IllegalStateException ||
+                        err is NetMirrorException.SourceUnavailable ||
+                        err is NetMirrorException.Upstream
+                    if (!retryable) throw err
+                    lastError = err
+                    if (stream.provider.isNotBlank()) failed.add(stream.provider)
+                    if (i + 1 >= limit) break
+                    onSwitchProvider()
+                }
+            }
+            throw lastError ?: NetMirrorException.SourceUnavailable("No working anime source available")
+        }
     }
 }

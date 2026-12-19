@@ -211,7 +211,7 @@ fun DiscordInviteBottomSheet(
             }
 
             Text(
-                text = "One place for app releases, watch recommendations, movie talks, and quick bug reports.",
+                text = "Join us for releases, recommendations, movie chat, and bug reports. If the app or GitHub repository goes down, you can still find backup downloads and updates here.",
                 style = MaterialTheme.typography.bodyMedium.copy(color = MirrorColors.TextSecondary),
             )
 

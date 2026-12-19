@@ -93,7 +93,11 @@ Movie and series details show the IMDb score beside the year when the provider s
 
 Choose **Anime** in the catalog switcher or press **4** on desktop. Search by title, then choose **Subtitled** or **English dub** in the player. Anime uses AniList IDs for bookmarks and progress across source changes. No API key or NetMirror login is required.
 
-Subtitle languages and opening or ending timestamps vary by episode and source. Choose manual skip buttons, automatic skipping, or off in Settings. Anime playback requires an internet connection.
+On Android phones, enter an episode number to jump across the series or type a title to filter the current range. Switch between Grid and List for numbered tiles or episode details.
+
+Android mobile and iOS can save supported anime episodes for offline playback. Choose an edition before downloading, then open **Downloads** to play it offline. Subtitled and dubbed editions are saved separately. Desktop and Android TV require a connection for anime playback.
+
+Subtitle languages and opening or ending timestamps vary by episode and source. Choose manual skip buttons, automatic skipping, or off in Settings.
 
 See the [provider guide](docs/anime-backend.md) and [desktop and iOS integration contract](docs/anime-contract.md).
 
@@ -112,7 +116,7 @@ See the [provider guide](docs/anime-backend.md) and [desktop and iOS integration
 | External native player engine | Optional `mpv` IPC (Unix socket on Linux/macOS / Named Pipe on Windows) | — | — | Native `AVPlayer` |
 | Picture-in-Picture / Mini-Player | Native PiP on macOS + Always-on-top Mini-Player (`P`) | System Picture-in-Picture | — | System PiP + AirPlay + Background Audio |
 | Home screen widgets | — | Continue Watching, Quick Bar & Up Next/Watchlist widgets | — | Continue Watching, Quick Bar & Up Next/Watchlist widgets (WidgetKit + `mirror://` deep links) |
-| Offline downloads | Background queue via `ffmpeg` remux (MP4) | Parallel segment downloader + lossless Media3 MP4 export to `Movies/Mirror` | Intentionally omitted (keeps TV APK & storage lean) | Local HLS segment folders (no `ffmpeg`, played via local proxy) |
+| Offline downloads | Background queue via `ffmpeg` remux (MP4) | Parallel HLS downloads and direct anime MP4s saved to `Movies/Mirror` | Intentionally omitted (keeps TV APK & storage lean) | Local HLS folders and direct anime MP4s played via the local proxy |
 | Up Next auto-play countdown | Yes | Yes (10s countdown) | Yes | Yes (8s countdown) |
 | OS media controls | Linux MPRIS + Windows SMTC + macOS Now Playing | Android Media3 / system controls | Android TV D-pad & media keys | iOS Control Center / Lock Screen Now Playing |
 | GitHub Releases auto-updater (toggleable) | Yes (background in-place update / OS installer, SHA-256 verified) | Yes (checks, downloads & installs APK) | Yes (checks, downloads & installs TV APK) | Yes (in-app checker + one-tap SideStore / AltStore handoff & `altstore-source.json` feed) |

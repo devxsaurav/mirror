@@ -614,7 +614,13 @@ class PlayerActivity : ComponentActivity() {
 
         // If playing offline or offline episodes exist, populate queue locally first so auto-next works in airplane mode.
         val offlineEps = app.downloads.completedEpisodesForTitle(ott, titleId)
-            .filter { seasonNum <= 0 || it.seasonNum == seasonNum || it.seasonId == seasonId }
+            .filter { dl ->
+                if (ott == Ott.ANIME && seasonId.isNotBlank()) {
+                    dl.seasonId == seasonId
+                } else {
+                    seasonNum <= 0 || dl.seasonNum == seasonNum || dl.seasonId == seasonId
+                }
+            }
             .map { dl ->
                 EpisodeItem(
                     id = dl.contentId,
@@ -662,6 +668,8 @@ class PlayerActivity : ComponentActivity() {
             }
         }
     }
+
+    private var prefetchedAnimeId: String? = null
 
     private fun nextEpisode(): EpisodeItem? {
         if (!isSeries || queue.isEmpty()) return null
@@ -1177,6 +1185,20 @@ class PlayerActivity : ComponentActivity() {
 
                     // Auto-next episode countdown in final 10 seconds
                     val hasNext = nextEpisode() != null
+                    if (player.isPlaying && dur > 60000 && dur - rawPos in 5000L..60000L &&
+                        ott == Ott.ANIME && app.downloads.isOnline.value
+                    ) {
+                        val nextId = nextEpisode()?.id
+                        if (nextId != null && prefetchedAnimeId != nextId) {
+                            prefetchedAnimeId = nextId
+                            val currentId = currentContentId
+                            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                if (app.downloads.findCompleted(Ott.ANIME, currentId) == null &&
+                                    app.downloads.findCompleted(Ott.ANIME, nextId) == null
+                                ) runCatching { app.api.resolve(Ott.ANIME, nextId) }
+                            }
+                        }
+                    }
                     if (hasNext && app.prefs.currentTrackPrefs().autoNext && dur > 30_000L && !countdownCancelled) {
                         val remSec = ((dur - rawPos) / 1000L).toInt()
                         if (remSec in 1..10 && player.isPlaying) {
@@ -1608,12 +1630,21 @@ class PlayerActivity : ComponentActivity() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            if (ott == Ott.ANIME) {
+            if (ott == Ott.ANIME && !isPlayingOffline) {
                 if (tryRecoverAnimeStream()) return
                 animeAudioSwitchTracker.onPlaybackFailed(currentContentId)
                 isBuffering = false
                 isSessionExpiredError = false
                 errorMessage = error.message ?: "Anime playback error (${error.errorCodeName})"
+                return
+            }
+            if (isPlayingOffline) {
+                if (ott == Ott.ANIME) {
+                    animeAudioSwitchTracker.onPlaybackFailed(currentContentId)
+                }
+                isBuffering = false
+                isSessionExpiredError = false
+                errorMessage = error.message ?: "Offline playback error (${error.errorCodeName})"
                 return
             }
             var httpCode = 0

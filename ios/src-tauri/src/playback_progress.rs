@@ -8,7 +8,7 @@ use mirror_core::anime::{
     parse_episode_id, parse_season_id, AnimeService, ExternalSubtitleTrack,
     SkipRanges as AnimeSkipRanges,
 };
-use mirror_core::db::{AppDb, AppSettings, SkipRange, TrackPref, WatchProgress};
+use mirror_core::db::{AppDb, AppSettings, DownloadRecord, SkipRange, TrackPref, WatchProgress};
 use mirror_core::events::EventSink;
 use mirror_core::netmirror::NetMirrorClient;
 use mirror_core::recommend::Recommender;
@@ -145,6 +145,36 @@ pub fn direct_mp4_native_subtitles(
 pub fn build_offline_hls_url(proxy_base_url: &str, download_id: &str) -> String {
     let base = proxy_base_url.trim_end_matches('/');
     format!("{base}/offline/{download_id}/master.m3u8")
+}
+
+/// Resolves the local proxy stream URL and any sidecar WebVTT subtitles for a completed
+/// offline download (HLS folder or direct progressive MP4).
+pub fn resolve_offline_playback_source(
+    proxy_base_url: &str,
+    rec: &DownloadRecord,
+) -> (String, Vec<NativeSubtitleTrack>) {
+    let base = proxy_base_url.trim_end_matches('/');
+    if rec.file_path.to_ascii_lowercase().ends_with(".m3u8") {
+        return (build_offline_hls_url(base, &rec.id), Vec::new());
+    }
+    let url = format!("{base}/offline/{}", rec.id);
+    let subs = rec
+        .subtitle_tracks
+        .iter()
+        .filter(|s| !s.id.trim().is_empty())
+        .map(|s| NativeSubtitleTrack {
+            url: format!("{base}/offline/{}/sub/{}.vtt", rec.id, s.id),
+            label: if s.name.trim().is_empty() {
+                s.lang.clone()
+            } else {
+                s.name.clone()
+            },
+            language: s.lang.clone(),
+            mime_type: Some("text/vtt".to_string()),
+            default: s.is_default,
+        })
+        .collect();
+    (url, subs)
 }
 
 /// Builds a proxied `/img?u=<b64>` artwork URL for Lock Screen / Now Playing metadata.
@@ -1048,5 +1078,62 @@ mod tests {
             &tracks,
         )
         .is_empty());
+    }
+
+    #[test]
+    fn resolves_offline_hls_and_mp4_playback_sources() {
+        let base_rec = |file_path: &str, subs: Vec<mirror_core::db::DownloadedSubtitleTrack>| {
+            DownloadRecord {
+                id: "dl-anime".into(),
+                ott: "anime".into(),
+                title_id: "21".into(),
+                content_id: "21:sub:1".into(),
+                title: "One Piece".into(),
+                ep_label: "S1 E1".into(),
+                poster: String::new(),
+                quality: "best".into(),
+                audio_lang: "sub".into(),
+                status: "completed".into(),
+                progress: 100.0,
+                bytes_written: 1024,
+                file_path: file_path.into(),
+                file_exists: true,
+                error: String::new(),
+                created_at: 1,
+                updated_at: 1,
+                audio_tracks: Vec::new(),
+                subtitle_tracks: subs,
+            }
+        };
+
+        let sub = mirror_core::db::DownloadedSubtitleTrack {
+            id: "sub_en".into(),
+            lang: "en".into(),
+            name: "English".into(),
+            is_default: true,
+            forced: false,
+            file_path: "sub_en.vtt".into(),
+        };
+
+        let (hls_url, hls_subs) = resolve_offline_playback_source(
+            "http://127.0.0.1:41234/",
+            &base_rec("/Documents/Downloads/One Piece/master.m3u8", vec![sub.clone()]),
+        );
+        assert_eq!(hls_url, "http://127.0.0.1:41234/offline/dl-anime/master.m3u8");
+        assert!(hls_subs.is_empty());
+
+        let (mp4_url, mp4_subs) = resolve_offline_playback_source(
+            "http://127.0.0.1:41234/",
+            &base_rec("/Documents/Downloads/One Piece.mp4", vec![sub]),
+        );
+        assert_eq!(mp4_url, "http://127.0.0.1:41234/offline/dl-anime");
+        assert_eq!(mp4_subs.len(), 1);
+        assert_eq!(
+            mp4_subs[0].url,
+            "http://127.0.0.1:41234/offline/dl-anime/sub/sub_en.vtt"
+        );
+        assert_eq!(mp4_subs[0].label, "English");
+        assert_eq!(mp4_subs[0].mime_type.as_deref(), Some("text/vtt"));
+        assert!(mp4_subs[0].default);
     }
 }

@@ -209,6 +209,8 @@ export interface EnqueueDownloadRequest {
   quality: string;
   audioLang: string;
   durationHintSec: number;
+  provider?: string;
+  excludeProviders?: string[];
 }
 
 export interface TitleRecommendRequest {

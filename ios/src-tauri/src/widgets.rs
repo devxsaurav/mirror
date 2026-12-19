@@ -24,6 +24,20 @@ pub const WIDGET_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_WATCHLIST_WIDGET_ITEMS: usize = 8;
 pub const EVENT_WIDGET_ACTION: &str = "widget-action";
 const EVENT_DOWNLOAD_UPDATED: &str = "download-updated";
+const WIDGET_SYNC_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Bounds a fallible async operation so native IPC stalls cannot hold `publish_lock` forever.
+async fn await_with_timeout<T, E: std::fmt::Display>(
+    timeout: Duration,
+    label: &str,
+    fut: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, String> {
+    match tokio::time::timeout(timeout, fut).await {
+        Ok(Ok(val)) => Ok(val),
+        Ok(Err(err)) => Err(err.to_string()),
+        Err(_) => Err(format!("{label} timed out after {}ms", timeout.as_millis())),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1043,16 +1057,18 @@ async fn run_widget_sync(
     let snapshot_json = serde_json::to_string(&snapshot).map_err(|e| e.to_string())?;
 
     // Publish the snapshot immediately using artwork already on disk without ever holding
-    // `publish_lock` across network artwork fetches.
-    app.mirror_widgets()
-        .sync_snapshot_async(SyncWidgetsRequest {
+    // `publish_lock` across network artwork fetches or unbounded native IPC calls.
+    await_with_timeout(
+        WIDGET_SYNC_TIMEOUT,
+        "widget snapshot sync",
+        app.mirror_widgets().sync_snapshot_async(SyncWidgetsRequest {
             snapshot_json,
             artwork: ready,
             active_artwork_files,
             reload_timelines: effective_reload,
-        })
-        .await
-        .map_err(|e| e.to_string())?;
+        }),
+    )
+    .await?;
 
     if let Ok(mut prev) = tracking.lock() {
         prev.last_rendered_sig = rendered_sig;
@@ -1649,5 +1665,32 @@ mod tests {
         assert_eq!(val["action"]["kind"], "resumeItem");
         assert_eq!(val["action"]["ott"], "nf");
         assert_eq!(val["action"]["titleId"], "80100172");
+    }
+
+    #[tokio::test]
+    async fn await_with_timeout_releases_lock_when_publish_stalls() {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let guard = lock.lock().await;
+        let err = await_with_timeout(
+            Duration::from_millis(25),
+            "widget snapshot sync",
+            async {
+                std::future::pending::<Result<(), &'static str>>().await
+            },
+        )
+        .await
+        .expect_err("stalled publish must time out");
+        assert!(err.contains("timed out"));
+        drop(guard);
+
+        let ok = await_with_timeout(
+            Duration::from_millis(250),
+            "widget snapshot sync",
+            async { Ok::<_, &'static str>(7usize) },
+        )
+        .await
+        .expect("fast publish must succeed");
+        assert_eq!(ok, 7);
+        assert!(lock.try_lock().is_ok());
     }
 }

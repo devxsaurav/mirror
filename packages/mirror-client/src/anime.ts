@@ -38,6 +38,9 @@ export interface AnimeProviderOption {
 
 const KNOWN_PROVIDER_LABELS: Record<string, string> = {
   auto: "Auto (Best available)",
+  miruro: "Miruro",
+  animepahe: "AnimePahe",
+  allmanga: "AllManga",
   animegg: "AnimeGG",
   anineko: "AniNeko",
   anikoto: "AniKoto",
@@ -55,6 +58,9 @@ const KNOWN_PROVIDER_LABELS: Record<string, string> = {
 
 export const DEFAULT_ANIME_PROVIDER_OPTIONS: AnimeProviderOption[] = [
   { id: "auto", label: "Auto (Best available)", note: "Automatic fallback across sources" },
+  { id: "miruro", label: "Miruro" },
+  { id: "animepahe", label: "AnimePahe" },
+  { id: "allmanga", label: "AllManga" },
   { id: "animegg", label: "AnimeGG" },
   { id: "anineko", label: "AniNeko" },
   { id: "anikoto", label: "AniKoto" },

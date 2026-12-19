@@ -641,6 +641,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private var backgroundObserver: NSObjectProtocol?
   private var artworkTask: URLSessionDataTask?
   private var subtitleTask: URLSessionDataTask?
+  private var resourceSessionStorage: URLSession?
   private var remoteCommandTargets: [(MPRemoteCommand, Any)] = []
 
   private var currentTitle: String = ""
@@ -694,6 +695,22 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   deinit {
     removeObserversAndTasks()
     removeRemoteCommands()
+    resourceSessionStorage?.finishTasksAndInvalidate()
+    resourceSessionStorage = nil
+  }
+
+  private func getResourceSession() -> URLSession {
+    if let existing = resourceSessionStorage {
+      return existing
+    }
+    let cfg = URLSessionConfiguration.default
+    cfg.timeoutIntervalForRequest = 10
+    cfg.timeoutIntervalForResource = 15
+    cfg.waitsForConnectivity = false
+    cfg.httpMaximumConnectionsPerHost = 4
+    let session = URLSession(configuration: cfg)
+    resourceSessionStorage = session
+    return session
   }
 
   @objc public func open(_ invoke: Invoke) throws {
@@ -847,7 +864,11 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private func presentPlayer(args: OpenPlayerArgs, url: URL, invoke: Invoke, generation: UInt64) {
     // Clean up any prior playback session first without emitting a stale closed event.
     if hasActiveSession || playerVC != nil || player != nil {
-      closeActivePlayer(emitEvents: false, animated: false) { [weak self] in
+      closeActivePlayer(
+        emitEvents: false,
+        animated: false,
+        deactivateAudioSession: false
+      ) { [weak self] in
         guard let self = self else {
           invoke.reject("Player plugin unavailable")
           return
@@ -993,8 +1014,17 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     updateNowPlayingInfo()
     loadArtworkIfNeeded(urlString: args.artworkUrl)
 
-    presenter.present(vc, animated: true) {
+    var didResolve = false
+    let finishResolve = {
+      guard !didResolve else { return }
+      didResolve = true
       invoke.resolve()
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+      finishResolve()
+    }
+    presenter.present(vc, animated: true) {
+      finishResolve()
     }
   }
 
@@ -1876,7 +1906,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     subtitleLoadGeneration &+= 1
     let generation = subtitleLoadGeneration
     subtitleTask?.cancel()
-    subtitleTask = URLSession.shared.dataTask(with: track.url) { [weak self] data, response, _ in
+    subtitleTask = getResourceSession().dataTask(with: track.url) { [weak self] data, response, _ in
       guard let data = data,
             let rawText = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
         return
@@ -2065,6 +2095,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private func closeActivePlayer(
     emitEvents: Bool,
     animated: Bool,
+    deactivateAudioSession: Bool = true,
     completion: @escaping () -> Void
   ) {
     guard hasActiveSession || player != nil || playerVC != nil else {
@@ -2076,16 +2107,16 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       emitFinalCloseIfNeeded()
     }
     let vc = playerVC
-    teardownPlayerResources()
+    teardownPlayerResources(deactivateAudioSession: deactivateAudioSession)
     if let vc = vc, vc.presentingViewController != nil {
+      var didComplete = false
+      let finish = {
+        guard !didComplete else { return }
+        didComplete = true
+        completion()
+      }
       if vc.isBeingDismissed {
         if let coordinator = vc.transitionCoordinator {
-          var didComplete = false
-          let finish = {
-            guard !didComplete else { return }
-            didComplete = true
-            completion()
-          }
           _ = coordinator.animate(alongsideTransition: nil) { _ in
             finish()
           }
@@ -2093,11 +2124,15 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
             finish()
           }
         } else {
-          completion()
+          finish()
         }
       } else {
+        let fallbackDelay: TimeInterval = animated ? 0.65 : 0.3
+        DispatchQueue.main.asyncAfter(deadline: .now() + fallbackDelay) {
+          finish()
+        }
         vc.dismiss(animated: animated) {
-          completion()
+          finish()
         }
       }
     } else {
@@ -2157,7 +2192,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     if let obs = backgroundObserver { nc.removeObserver(obs); backgroundObserver = nil }
   }
 
-  private func teardownPlayerResources() {
+  private func teardownPlayerResources(deactivateAudioSession: Bool = true) {
     hasActiveSession = false
     didStartInitialSeek = false
     didFinishInitialSeek = false
@@ -2193,7 +2228,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
     removeRemoteCommands()
     MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-    try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    if deactivateAudioSession {
+      try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    }
   }
 
   private func updateNowPlayingInfo() {
@@ -2223,7 +2260,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     guard let urlString = urlString, let url = URL(string: urlString) else { return }
     let expectedItem = playerItem
     artworkTask?.cancel()
-    artworkTask = URLSession.shared.dataTask(with: url) { [weak self, weak expectedItem] data, _, _ in
+    artworkTask = getResourceSession().dataTask(with: url) { [weak self, weak expectedItem] data, _, _ in
       guard let data = data, let image = UIImage(data: data) else { return }
       let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
       DispatchQueue.main.async {
@@ -2379,7 +2416,11 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       completionHandler(true)
       return
     }
-    guard let presenter = resolvePresentingViewController() else {
+    guard let presenter = resolvePresentingViewController(),
+          presenter !== playerViewController,
+          presenter.presentedViewController == nil,
+          !presenter.isBeingPresented,
+          !presenter.isBeingDismissed else {
       completionHandler(false)
       return
     }

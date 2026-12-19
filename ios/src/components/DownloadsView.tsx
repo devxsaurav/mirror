@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Download,
+  HardDrive,
   KeyRound,
   Pause,
   Play,
@@ -12,13 +13,20 @@ import {
 import {
   buildOfflinePlaybackTarget,
   computeDownloadsSummary,
-  downloadNeedsOtp,
   formatBytes,
+  formatTime,
+  isWatchProgressCompleted,
+  resolveWatchProgressMs,
   type ActivePlaybackTarget,
   type DownloadRecord,
   type WatchProgress,
 } from "@mirror/client";
 import { MediaImage } from "@mirror/ui";
+import {
+  formatDownloadAccessibleName,
+  formatDownloadMetaLabel,
+  getDownloadRowPresentation,
+} from "../downloadState";
 
 interface DownloadsViewProps {
   downloads: DownloadRecord[];
@@ -30,7 +38,11 @@ interface DownloadsViewProps {
   onCancel: (id: string) => void;
   onDelete: (id: string) => void;
   onOpenOtp: () => void;
+  onBrowse?: () => void;
 }
+
+const FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60";
 
 export function DownloadsView({
   downloads,
@@ -42,6 +54,7 @@ export function DownloadsView({
   onCancel,
   onDelete,
   onOpenOtp,
+  onBrowse,
 }: DownloadsViewProps) {
   const { otpPausedCount, activeQueue, completedOrEnded, playableDownloads, totalBytes } =
     computeDownloadsSummary(downloads);
@@ -49,6 +62,15 @@ export function DownloadsView({
     (d) => !(d.status === "completed" && d.fileExists),
   );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+
+  const progressByKey = useMemo(() => {
+    const map = new Map<string, WatchProgress>();
+    for (const p of continueWatching) {
+      map.set(`${p.ott}:${p.contentId}`, p);
+    }
+    return map;
+  }, [continueWatching]);
 
   useEffect(() => {
     if (!confirmDeleteId) return;
@@ -60,125 +82,185 @@ export function DownloadsView({
     return () => clearTimeout(timer);
   }, [confirmDeleteId, downloads]);
 
-  const renderDeleteControl = (d: DownloadRecord) => {
-    if (confirmDeleteId === d.id) {
-      return (
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setConfirmDeleteId(null);
-              onDelete(d.id);
-            }}
-            aria-label={`Confirm delete ${d.title}`}
-            className="btn-press min-h-[44px] px-3 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[12.5px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>Delete</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setConfirmDeleteId(null)}
-            aria-label="Cancel delete"
-            className="btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.06] text-[#9b9ba8] flex items-center justify-center cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      );
+  useEffect(() => {
+    if (!confirmCancelId) return;
+    if (!activeQueue.some((d) => d.id === confirmCancelId)) {
+      setConfirmCancelId(null);
+      return;
     }
+    const timer = setTimeout(() => setConfirmCancelId(null), 4000);
+    return () => clearTimeout(timer);
+  }, [confirmCancelId, activeQueue]);
+
+  const renderDeleteButton = (d: DownloadRecord) => {
+    const accessibleName = formatDownloadAccessibleName(d);
+    const removeLabel = d.fileExists ? "Delete" : "Remove";
     return (
       <button
         type="button"
-        onClick={() => setConfirmDeleteId(d.id)}
-        aria-label={`Delete ${d.title}`}
-        className="btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.04] sm:bg-transparent text-rose-300/80 flex items-center justify-center cursor-pointer"
+        onClick={() => {
+          setConfirmCancelId(null);
+          setConfirmDeleteId(d.id);
+        }}
+        aria-label={`${removeLabel} ${accessibleName}`}
+        className={`btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.04] sm:bg-transparent text-rose-300/85 flex items-center justify-center shrink-0 cursor-pointer ${FOCUS_RING}`}
       >
-        <Trash2 className="h-4 w-4" />
+        <Trash2 className="h-4 w-4" aria-hidden="true" />
       </button>
+    );
+  };
+
+  const renderConfirmDeleteControls = (d: DownloadRecord) => {
+    const accessibleName = formatDownloadAccessibleName(d);
+    const removeLabel = d.fileExists ? "Delete" : "Remove";
+    return (
+      <div className="flex items-center gap-1.5 w-full sm:w-auto justify-end shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setConfirmDeleteId(null);
+            onDelete(d.id);
+          }}
+          aria-label={`Confirm ${removeLabel.toLowerCase()} ${accessibleName}`}
+          className={`btn-press flex-1 sm:flex-initial min-h-[44px] px-3.5 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
+        >
+          <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{removeLabel}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setConfirmDeleteId(null)}
+          aria-label="Cancel delete"
+          className={`btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.06] text-[#c8c8d2] flex items-center justify-center shrink-0 cursor-pointer ${FOCUS_RING}`}
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
     );
   };
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      <header className="ios-header-bar shrink-0 border-b border-white/[0.065] px-4 pb-3">
+      <header className="ios-header-bar shrink-0 border-b border-white/[0.065] pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] pb-3">
         <div className="pt-2 flex items-baseline justify-between gap-3">
           <h1 className="font-display text-[20px] font-semibold text-[#f4f4f6]">Downloads</h1>
-          <span className="font-mono-num text-[12.5px] text-[#838391]">
+          <span className="font-mono-num tabular-nums text-[12.5px] text-[#838391] shrink-0">
             {playableDownloads.length} ready
             {totalBytes > 0 ? ` · ${formatBytes(totalBytes)}` : ""}
           </span>
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto scroll-touch px-4 py-4 space-y-6 pb-10">
+      <div className="flex-1 overflow-y-auto scroll-touch pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] py-4 space-y-6 pb-10">
         {otpPausedCount > 0 && (
-          <div className="rounded-xl bg-[#e5a93b]/12 border border-[#e5a93b]/30 p-3.5 flex items-center justify-between gap-3">
+          <div
+            role="status"
+            className="rounded-xl bg-[#e5a93b]/12 border border-[#e5a93b]/30 p-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3"
+          >
             <div className="min-w-0">
               <div className="text-[13.5px] font-semibold text-[#f4f4f6]">
-                Session expired (<span className="tabular-nums">{otpPausedCount}</span> paused)
+                Session expired (
+                <span className="tabular-nums">{otpPausedCount}</span>{" "}
+                {otpPausedCount === 1 ? "needs" : "need"} verification)
               </div>
-              <div className="text-[12px] text-[#c8c8d2]">
-                Verify playback code to resume downloads.
+              <div className="text-[12px] text-[#c8c8d2] leading-snug">
+                Verify your playback code to resume downloads automatically.
               </div>
             </div>
             <button
               type="button"
               onClick={onOpenOtp}
-              className="btn-press min-h-[44px] px-3.5 rounded-xl bg-[#e5a93b] text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              className={`btn-press w-full sm:w-auto min-h-[44px] px-3.5 rounded-xl bg-[#e5a93b] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer ${FOCUS_RING}`}
             >
-              <KeyRound className="h-4 w-4" />
+              <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>Verify</span>
             </button>
           </div>
         )}
 
         {activeQueue.length > 0 && (
-          <section className="space-y-2.5">
+          <section className="space-y-2.5" aria-label="Active queue">
             <h2 className="text-[13px] font-medium text-[#9b9ba8]">Active queue</h2>
             <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.075] overflow-hidden">
               {activeQueue.map((d) => {
-                const needsOtp = downloadNeedsOtp(d);
-                const actionButtons = (
+                const meta = formatDownloadMetaLabel(d);
+                const accessibleName = formatDownloadAccessibleName(d);
+                const pres = getDownloadRowPresentation(d);
+                const pct = Math.min(100, Math.max(0, d.progress));
+                const confirmingCancel = confirmCancelId === d.id;
+
+                const actionButtons = confirmingCancel ? (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmCancelId(null);
+                        onCancel(d.id);
+                      }}
+                      aria-label={`Confirm cancel ${accessibleName}`}
+                      className={`btn-press min-h-[44px] px-3 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[12.5px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer ${FOCUS_RING}`}
+                    >
+                      <XCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Cancel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCancelId(null)}
+                      aria-label="Keep download"
+                      className={`btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.06] text-[#c8c8d2] flex items-center justify-center cursor-pointer ${FOCUS_RING}`}
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : (
                   <>
-                    {needsOtp ? (
+                    {pres.needsOtp ? (
                       <button
                         type="button"
                         onClick={onOpenOtp}
-                        aria-label="Verify session"
-                        className="btn-press min-h-[44px] min-w-[44px] rounded-lg bg-[#e5a93b]/20 text-[#e5a93b] flex items-center justify-center cursor-pointer"
+                        aria-label={`Verify session to resume ${accessibleName}`}
+                        className={`btn-press min-h-[44px] px-3 rounded-xl bg-[#e5a93b] text-[#08080a] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
                       >
-                        <KeyRound className="h-4 w-4" />
+                        <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span className="hidden sm:inline">Verify</span>
                       </button>
                     ) : d.status === "paused" ? (
                       <button
                         type="button"
                         onClick={() => onResume(d.id)}
-                        aria-label="Resume download"
-                        className="btn-press min-h-[44px] min-w-[44px] rounded-lg bg-white/[0.06] text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+                        aria-label={`Resume ${accessibleName}`}
+                        className={`btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.08] text-[#f4f4f6] flex items-center justify-center cursor-pointer ${FOCUS_RING}`}
                       >
-                        <RotateCw className="h-4 w-4" />
+                        <Play className="h-4 w-4 fill-current translate-x-[0.5px]" aria-hidden="true" />
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => onPause(d.id)}
-                        aria-label="Pause download"
-                        className="btn-press min-h-[44px] min-w-[44px] rounded-lg bg-white/[0.06] text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+                        aria-label={`Pause ${accessibleName}`}
+                        className={`btn-press min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.06] text-[#f4f4f6] flex items-center justify-center cursor-pointer ${FOCUS_RING}`}
                       >
-                        <Pause className="h-4 w-4" />
+                        <Pause className="h-4 w-4" aria-hidden="true" />
                       </button>
                     )}
                     <button
                       type="button"
-                      onClick={() => onCancel(d.id)}
-                      aria-label="Cancel download"
-                      className="btn-press min-h-[44px] min-w-[44px] rounded-lg text-[#838391] flex items-center justify-center cursor-pointer"
+                      onClick={() => {
+                        if (pres.shouldConfirmCancel) {
+                          setConfirmDeleteId(null);
+                          setConfirmCancelId(d.id);
+                        } else {
+                          onCancel(d.id);
+                        }
+                      }}
+                      aria-label={`Cancel ${accessibleName}`}
+                      className={`btn-press min-h-[44px] min-w-[44px] rounded-xl text-[#9b9ba8] flex items-center justify-center cursor-pointer ${FOCUS_RING}`}
                     >
-                      <XCircle className="h-4.5 w-4.5" />
+                      <XCircle className="h-4.5 w-4.5" aria-hidden="true" />
                     </button>
                   </>
                 );
+
                 return (
                   <div key={d.id} className="p-3 sm:p-3.5 space-y-2.5">
                     <div className="flex items-center gap-3">
@@ -186,7 +268,7 @@ export function DownloadsView({
                         <MediaImage
                           proxyBaseUrl={proxyBaseUrl}
                           src={d.poster}
-                          alt={d.title}
+                          alt=""
                           fallbackLabel={d.title}
                         />
                       </div>
@@ -195,28 +277,41 @@ export function DownloadsView({
                         <div className="text-[14px] font-medium text-[#f4f4f6] line-clamp-2 sm:truncate">
                           {d.title}
                         </div>
-                        <div className="text-[12px] font-mono-num text-[#9b9ba8] truncate">
-                          {d.epLabel ? `${d.epLabel} · ` : ""}
-                          {d.status} · {Math.round(d.progress)}%
+                        <div
+                          className={`text-[12px] font-mono-num tabular-nums break-words ${
+                            pres.tone === "warning" ? "text-amber-300" : "text-[#9b9ba8]"
+                          }`}
+                        >
+                          {meta ? `${meta} · ` : ""}
+                          {pres.statusLabel}
                           {d.bytesWritten > 0 ? ` · ${formatBytes(d.bytesWritten)}` : ""}
                         </div>
-                        {d.error && (
-                          <div className="text-[11.5px] text-amber-300 truncate mt-0.5">
-                            {d.error}
+                        {pres.detailMessage && (
+                          <div className="text-[11.5px] text-amber-300 leading-snug line-clamp-2 break-words mt-0.5">
+                            {pres.detailMessage}
                           </div>
                         )}
                       </div>
 
-                      <div className="hidden sm:flex items-center gap-1 shrink-0">
+                      <div className="hidden sm:flex items-center gap-1.5 shrink-0">
                         {actionButtons}
                       </div>
                     </div>
 
                     <div className="flex items-center gap-2.5">
-                      <div className="flex-1 h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                      <div
+                        role="progressbar"
+                        aria-label={`${accessibleName} download progress`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(pct)}
+                        className="flex-1 h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
+                      >
                         <div
-                          className="h-full bg-[#e5a93b] transition-[width] duration-200"
-                          style={{ width: `${Math.min(100, Math.max(0, d.progress))}%` }}
+                          className={`h-full transition-[width] duration-200 motion-reduce:transition-none ${
+                            pres.tone === "active" ? "bg-[#e5a93b]" : "bg-[#858593]"
+                          }`}
+                          style={{ width: `${pct}%` }}
                         />
                       </div>
                       <div className="flex sm:hidden items-center gap-1 shrink-0">
@@ -231,11 +326,15 @@ export function DownloadsView({
         )}
 
         {failedOrIncomplete.length > 0 && (
-          <section className="space-y-2.5">
+          <section className="space-y-2.5" aria-label="Needs attention">
             <h2 className="text-[13px] font-medium text-[#9b9ba8]">Needs attention</h2>
             <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.075] overflow-hidden">
               {failedOrIncomplete.map((d) => {
-                const needsOtp = downloadNeedsOtp(d);
+                const meta = formatDownloadMetaLabel(d);
+                const accessibleName = formatDownloadAccessibleName(d);
+                const pres = getDownloadRowPresentation(d);
+                const isConfirming = confirmDeleteId === d.id;
+
                 return (
                   <div
                     key={d.id}
@@ -246,7 +345,7 @@ export function DownloadsView({
                         <MediaImage
                           proxyBaseUrl={proxyBaseUrl}
                           src={d.poster}
-                          alt={d.title}
+                          alt=""
                           fallbackLabel={d.title}
                         />
                       </div>
@@ -255,42 +354,58 @@ export function DownloadsView({
                         <div className="text-[14px] font-medium text-[#f4f4f6] line-clamp-2 sm:truncate">
                           {d.title}
                         </div>
-                        <div className="text-[12px] font-mono-num text-[#9b9ba8] truncate">
-                          {d.epLabel ? `${d.epLabel} · ` : ""}
-                          {d.status}
+                        <div
+                          className={`text-[12px] font-mono-num tabular-nums break-words ${
+                            pres.tone === "error"
+                              ? "text-rose-300"
+                              : pres.tone === "warning"
+                                ? "text-amber-300"
+                                : "text-[#9b9ba8]"
+                          }`}
+                        >
+                          {meta ? `${meta} · ` : ""}
+                          {pres.statusLabel}
                         </div>
-                        {d.error && (
-                          <div className="text-[11.5px] text-amber-300 line-clamp-2 sm:truncate mt-0.5">
-                            {d.error}
+                        {pres.detailMessage && (
+                          <div
+                            className={`text-[11.5px] leading-snug line-clamp-3 break-words mt-0.5 ${
+                              pres.tone === "error" ? "text-[#c8c8d2]" : "text-amber-300"
+                            }`}
+                          >
+                            {pres.detailMessage}
                           </div>
                         )}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 sm:gap-1.5 shrink-0">
-                      {needsOtp ? (
-                        <button
-                          type="button"
-                          onClick={onOpenOtp}
-                          aria-label={`Verify session to resume ${d.title}`}
-                          className="btn-press flex-1 sm:flex-initial min-h-[44px] px-3.5 rounded-xl bg-[#e5a93b] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <KeyRound className="h-4 w-4" />
-                          <span>Verify</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onResume(d.id)}
-                          aria-label={`Retry downloading ${d.title}`}
-                          className="btn-press flex-1 sm:flex-initial min-h-[44px] min-w-[44px] px-3 rounded-xl bg-white/[0.06] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <RotateCw className="h-4 w-4" />
-                          <span>Retry</span>
-                        </button>
-                      )}
-                      {renderDeleteControl(d)}
-                    </div>
+                    {isConfirming ? (
+                      renderConfirmDeleteControls(d)
+                    ) : (
+                      <div className="flex items-center gap-2 sm:gap-1.5 shrink-0">
+                        {pres.needsOtp ? (
+                          <button
+                            type="button"
+                            onClick={onOpenOtp}
+                            aria-label={`Verify session to resume ${accessibleName}`}
+                            className={`btn-press flex-1 sm:flex-initial min-h-[44px] px-3.5 rounded-xl bg-[#e5a93b] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
+                          >
+                            <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            <span>{pres.primaryActionLabel}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onResume(d.id)}
+                            aria-label={`${pres.primaryActionLabel} ${accessibleName}`}
+                            className={`btn-press flex-1 sm:flex-initial min-h-[44px] min-w-[44px] px-3 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
+                          >
+                            <RotateCw className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            <span>{pres.primaryActionLabel}</span>
+                          </button>
+                        )}
+                        {renderDeleteButton(d)}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -299,64 +414,113 @@ export function DownloadsView({
         )}
 
         {playableDownloads.length > 0 ? (
-          <section className="space-y-2.5">
+          <section className="space-y-2.5" aria-label="Saved on device">
             <h2 className="text-[13px] font-medium text-[#9b9ba8]">Saved on device</h2>
             <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.075] overflow-hidden">
-              {playableDownloads.map((d) => (
-                <div
-                  key={d.id}
-                  className="p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3"
-                >
-                  <div className="flex items-center gap-3 flex-1 min-w-0">
-                    <div className="relative w-24 sm:w-28 aspect-video rounded-lg overflow-hidden shrink-0 bg-[#17171d] border border-white/[0.08]">
-                      <MediaImage
-                        proxyBaseUrl={proxyBaseUrl}
-                        src={d.poster}
-                        alt={d.title}
-                        fallbackLabel={d.title}
-                      />
+              {playableDownloads.map((d) => {
+                const meta = formatDownloadMetaLabel(d);
+                const accessibleName = formatDownloadAccessibleName(d);
+                const isConfirming = confirmDeleteId === d.id;
+                const prog = progressByKey.get(`${d.ott}:${d.contentId}`);
+                const progCompleted = prog ? isWatchProgressCompleted(prog) : false;
+                const { positionMs, durationMs } = prog
+                  ? resolveWatchProgressMs(prog)
+                  : { positionMs: 0, durationMs: 0 };
+                const watchPct =
+                  !progCompleted && durationMs > 0
+                    ? Math.min(100, (positionMs / durationMs) * 100)
+                    : 0;
+                const resumeSec = !progCompleted ? positionMs / 1000 : 0;
+                const playLabel =
+                  resumeSec > 5 ? `Resume ${formatTime(resumeSec)}` : "Play";
+
+                return (
+                  <div
+                    key={d.id}
+                    className="p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3"
+                  >
+                    <div className="flex items-center gap-3 flex-1 min-w-0">
+                      <div className="relative w-24 sm:w-28 aspect-video rounded-lg overflow-hidden shrink-0 bg-[#17171d] border border-white/[0.08]">
+                        <MediaImage
+                          proxyBaseUrl={proxyBaseUrl}
+                          src={d.poster}
+                          alt=""
+                          fallbackLabel={d.title}
+                        />
+                        {watchPct > 0 && (
+                          <div
+                            aria-hidden="true"
+                            className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20"
+                          >
+                            <div
+                              className="h-full bg-[#e5a93b]"
+                              style={{ width: `${watchPct}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[14px] font-medium text-[#f4f4f6] line-clamp-2 sm:truncate">
+                          {d.title}
+                        </div>
+                        <div className="text-[12px] font-mono-num tabular-nums text-[#9b9ba8] inline-flex flex-wrap items-center gap-1.5">
+                          <HardDrive className="h-3 w-3 text-emerald-300 shrink-0" aria-hidden="true" />
+                          <span>
+                            {meta ? `${meta} · ` : ""}
+                            {formatBytes(d.bytesWritten)}
+                          </span>
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[14px] font-medium text-[#f4f4f6] line-clamp-2 sm:truncate">
-                        {d.title}
+                    {isConfirming ? (
+                      renderConfirmDeleteControls(d)
+                    ) : (
+                      <div className="flex items-center gap-2 sm:gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPlayOffline(
+                              buildOfflinePlaybackTarget(d, playableDownloads, continueWatching),
+                            )
+                          }
+                          aria-label={
+                            resumeSec > 5
+                              ? `Resume ${accessibleName} offline at ${formatTime(resumeSec)}`
+                              : `Play ${accessibleName} offline`
+                          }
+                          className={`btn-press flex-1 sm:flex-initial min-h-[44px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 font-mono-num tabular-nums cursor-pointer ${FOCUS_RING}`}
+                        >
+                          <Play className="h-3.5 w-3.5 fill-current shrink-0" aria-hidden="true" />
+                          <span>{playLabel}</span>
+                        </button>
+                        {renderDeleteButton(d)}
                       </div>
-                      <div className="text-[12px] font-mono-num text-[#9b9ba8] truncate">
-                        {d.epLabel ? `${d.epLabel} · ` : ""}
-                        {formatBytes(d.bytesWritten)}
-                      </div>
-                    </div>
+                    )}
                   </div>
-
-                  <div className="flex items-center gap-2 sm:gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onPlayOffline(
-                          buildOfflinePlaybackTarget(d, playableDownloads, continueWatching),
-                        )
-                      }
-                      aria-label={`Play ${d.title} offline`}
-                      className="btn-press flex-1 sm:flex-initial min-h-[44px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Play className="h-3.5 w-3.5 fill-current" />
-                      <span>Play</span>
-                    </button>
-                    {renderDeleteControl(d)}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         ) : activeQueue.length === 0 && failedOrIncomplete.length === 0 ? (
           <div className="py-16 flex flex-col items-center text-center gap-3 text-[#838391]">
             <div className="h-12 w-12 rounded-2xl bg-[#111115] border border-white/[0.08] flex items-center justify-center">
-              <Download className="h-5 w-5 text-[#9b9ba8]" />
+              <Download className="h-5 w-5 text-[#9b9ba8]" aria-hidden="true" />
             </div>
-            <p className="text-[14px] text-[#c8c8d2]">No offline downloads yet</p>
-            <p className="text-[12.5px] max-w-[30ch]">
-              Download any movie or episode from its detail page to watch offline anytime.
+            <p className="text-[14px] font-medium text-[#f4f4f6]">No offline downloads yet</p>
+            <p className="text-[12.5px] text-[#9b9ba8] max-w-[30ch] leading-relaxed">
+              Save any movie or episode from its detail page to watch offline anytime.
             </p>
+            {onBrowse && (
+              <button
+                type="button"
+                onClick={onBrowse}
+                className={`btn-press mt-1 min-h-[44px] px-5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13.5px] font-semibold cursor-pointer ${FOCUS_RING}`}
+              >
+                Browse Home
+              </button>
+            )}
           </div>
         ) : null}
       </div>

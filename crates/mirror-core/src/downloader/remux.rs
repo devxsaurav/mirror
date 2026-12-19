@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use crate::db::{DownloadedAudioTrack, DownloadedSubtitleTrack};
 use crate::hls::{
-    build_local_master_playlist_multi, build_local_media_playlist, build_local_subtitle_playlist,
-    LocalAudioPlaylistEntry, LocalSubtitlePlaylistEntry,
+    build_local_master_playlist_multi, build_local_media_playlist_with_options,
+    build_local_subtitle_playlist, LocalAudioPlaylistEntry, LocalSubtitlePlaylistEntry,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -36,6 +36,18 @@ pub struct RemuxSubtitleTrack {
     pub forced: bool,
     /// Relative `.vtt` filename inside `stage_dir`, e.g. `"sub_0.vtt"`.
     pub filename: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LocalMediaPlaylistMeta {
+    pub init_map_name: Option<String>,
+    pub media_sequence: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RemuxMediaMeta {
+    pub video: LocalMediaPlaylistMeta,
+    pub audio: Vec<LocalMediaPlaylistMeta>,
 }
 
 pub struct RemuxRequest<'a> {
@@ -89,11 +101,26 @@ pub trait Remuxer: Send + Sync + 'static {
         false
     }
 
+    /// When true, unencrypted `#EXT-X-MAP:` fMP4 HLS playlists (without byte-range slicing)
+    /// can be saved directly into the local HLS folder instead of triggering ffmpeg fallback.
+    fn supports_local_fmp4(&self) -> bool {
+        false
+    }
+
     fn remux<'a>(
         &'a self,
         req: RemuxRequest<'a>,
         ctrl_rx: &'a mut tokio::sync::watch::Receiver<ControlSignal>,
     ) -> BoxFuture<'a, RemuxOutcome>;
+
+    fn remux_with_meta<'a>(
+        &'a self,
+        req: RemuxRequest<'a>,
+        _meta: &'a RemuxMediaMeta,
+        ctrl_rx: &'a mut tokio::sync::watch::Receiver<ControlSignal>,
+    ) -> BoxFuture<'a, RemuxOutcome> {
+        self.remux(req, ctrl_rx)
+    }
 
     /// Optional fallback for encrypted (`#EXT-X-KEY`) or fMP4 (`#EXT-X-MAP`) playlists.
     fn fallback_proxy_download<'a>(
@@ -106,10 +133,26 @@ pub trait Remuxer: Send + Sync + 'static {
     ) -> BoxFuture<'a, RemuxOutcome> {
         Box::pin(async {
             RemuxOutcome::Failed(
-                "Encrypted or fMP4 HLS fallback is not supported without a native remuxer"
+                "This video uses encrypted or byte-range HLS streaming and can't be saved offline on this device."
                     .to_string(),
             )
         })
+    }
+}
+
+async fn cleanup_stage_part_files(stage_dir: &Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(stage_dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("part"))
+        {
+            let _ = tokio::fs::remove_file(&path).await;
+        }
     }
 }
 
@@ -132,9 +175,23 @@ impl Remuxer for NoRemuxHlsRemuxer {
         true
     }
 
+    fn supports_local_fmp4(&self) -> bool {
+        true
+    }
+
     fn remux<'a>(
         &'a self,
         req: RemuxRequest<'a>,
+        ctrl_rx: &'a mut tokio::sync::watch::Receiver<ControlSignal>,
+    ) -> BoxFuture<'a, RemuxOutcome> {
+        let empty = RemuxMediaMeta::default();
+        Box::pin(async move { self.remux_with_meta(req, &empty, ctrl_rx).await })
+    }
+
+    fn remux_with_meta<'a>(
+        &'a self,
+        req: RemuxRequest<'a>,
+        meta: &'a RemuxMediaMeta,
         ctrl_rx: &'a mut tokio::sync::watch::Receiver<ControlSignal>,
     ) -> BoxFuture<'a, RemuxOutcome> {
         let stage_dir = req.stage_dir.to_path_buf();
@@ -154,6 +211,8 @@ impl Remuxer for NoRemuxHlsRemuxer {
         let video_segments = req.video_segments.to_vec();
         let audio_tracks = req.audio_tracks.to_vec();
         let subtitle_tracks = req.subtitle_tracks.to_vec();
+        let video_meta = meta.video.clone();
+        let audio_metas = meta.audio.clone();
 
         Box::pin(async move {
             match *ctrl_rx.borrow() {
@@ -162,7 +221,11 @@ impl Remuxer for NoRemuxHlsRemuxer {
                 ControlSignal::Run => {}
             }
 
-            let video_m3u8 = build_local_media_playlist(&video_segments);
+            let video_m3u8 = build_local_media_playlist_with_options(
+                &video_segments,
+                video_meta.init_map_name.as_deref(),
+                video_meta.media_sequence,
+            );
             let total_video_dur: f64 = video_segments
                 .iter()
                 .map(|(d, _)| if d.is_finite() && *d > 0.0 { *d } else { 6.0 })
@@ -173,13 +236,25 @@ impl Remuxer for NoRemuxHlsRemuxer {
                 Vec::with_capacity(audio_tracks.len());
             let mut persisted_audio: Vec<DownloadedAudioTrack> =
                 Vec::with_capacity(audio_tracks.len());
+            let mut init_map_files: Vec<String> = Vec::new();
+            if let Some(ref v_init) = video_meta.init_map_name {
+                init_map_files.push(v_init.clone());
+            }
 
             for (idx, track) in audio_tracks.iter().enumerate() {
                 if track.segments.is_empty() {
                     continue;
                 }
+                let a_meta = audio_metas.get(idx).cloned().unwrap_or_default();
+                if let Some(ref a_init) = a_meta.init_map_name {
+                    init_map_files.push(a_init.clone());
+                }
                 let playlist_name = format!("audio_{idx}.m3u8");
-                let playlist_body = build_local_media_playlist(&track.segments);
+                let playlist_body = build_local_media_playlist_with_options(
+                    &track.segments,
+                    a_meta.init_map_name.as_deref(),
+                    a_meta.media_sequence,
+                );
                 audio_playlists.push((playlist_name.clone(), playlist_body));
                 master_audio_entries.push(LocalAudioPlaylistEntry {
                     lang: track.lang.clone(),
@@ -258,6 +333,10 @@ impl Remuxer for NoRemuxHlsRemuxer {
                 ControlSignal::Run => {}
             }
 
+            // Remove leftover `.part` temp files before finalizing so they aren't moved into
+            // the completed HLS directory or counted toward `bytes_written`.
+            cleanup_stage_part_files(&stage_dir).await;
+
             let master_path = output_dir.join("master.m3u8");
             if !output_dir.exists() {
                 if let Some(parent) = output_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -283,10 +362,8 @@ impl Remuxer for NoRemuxHlsRemuxer {
                 return RemuxOutcome::Failed(format!("failed creating HLS output folder: {e}"));
             }
 
-            let mut files_to_move: Vec<String> = video_segments
-                .iter()
-                .map(|(_, n)| n.clone())
-                .collect();
+            let mut files_to_move: Vec<String> = init_map_files;
+            files_to_move.extend(video_segments.iter().map(|(_, n)| n.clone()));
             for track in &audio_tracks {
                 files_to_move.extend(track.segments.iter().map(|(_, n)| n.clone()));
             }

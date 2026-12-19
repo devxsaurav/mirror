@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
@@ -213,14 +213,66 @@ fn re_end_number() -> &'static Regex {
 // ---------------------------------------------------------------------------
 
 pub struct ReAnimeProvider {
+    mappings: Mutex<HashMap<i32, (Instant, Arc<serde_json::Value>)>>,
+    name: &'static str,
+    label: &'static str,
     base: String,
     http: Client,
 }
 
 impl ReAnimeProvider {
+    pub fn direct(base: &str, name: &'static str, label: &'static str, http: Client) -> Self {
+        Self { name, label, ..Self::new(base, http) }
+    }
+
+    async fn paths(&self, id: i32, episode: i32, audio: &str) -> Result<Vec<String>, AnimeError> {
+        if self.name == "reanime" {
+            return Ok(vec![format!("/anime/{id}/{episode}/{audio}")]);
+        }
+        if self.name != "miruro" {
+            let name = self.name;
+            return Ok(vec![format!("/watch/{name}/{id}/{audio}/{name}-{episode}")]);
+        }
+        let cached = self.mappings.lock().unwrap().get(&id).cloned();
+        let data = match cached {
+            Some((at, value)) if at.elapsed() < Duration::from_secs(300) => value,
+            _ => {
+                let target = endpoint(&self.base, &format!("/episodes/{id}"));
+                let value: serde_json::Value = get_json(&self.http, &target).await?;
+                if value["mappings"]["anilistId"] != id || !value["providers"].is_object() {
+                    return Err(AnimeError::Unavailable("Miruro mapping mismatch".into()));
+                }
+                let data = Arc::new(value);
+                let mut cache = self.mappings.lock().unwrap();
+                if cache.len() >= 32 { cache.clear(); }
+                cache.insert(id, (Instant::now(), data.clone()));
+                data
+            }
+        };
+        let mut paths = Vec::new();
+        let safe = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        for (key, provider) in data["providers"].as_object().unwrap() {
+            if !safe(key) { continue; }
+            let prefix = format!("watch/{key}/{id}/{audio}/");
+            let Some(entries) = provider["episodes"][audio].as_array() else { continue };
+            for item in entries {
+                let Some(path) = item["id"].as_str() else { continue };
+                if item["number"].as_f64() == Some(episode as f64) && path.strip_prefix(&prefix).is_some_and(safe) {
+                    paths.push(format!("/{path}"));
+                    break;
+                }
+            }
+            if paths.len() == 4 { break; }
+        }
+        Ok(paths)
+    }
+
     pub fn new(base: impl Into<String>, http: Client) -> Self {
         Self {
             base: base.into(),
+            mappings: Mutex::default(),
+            name: "reanime",
+            label: "ReAnime",
             http,
         }
     }
@@ -228,11 +280,11 @@ impl ReAnimeProvider {
 
 impl AnimeProvider for ReAnimeProvider {
     fn name(&self) -> &str {
-        "reanime"
+        self.name
     }
 
     fn label(&self) -> &str {
-        "ReAnime"
+        self.label
     }
 
     fn is_configured(&self) -> bool {
@@ -253,6 +305,8 @@ impl AnimeProvider for ReAnimeProvider {
             }
             #[derive(Deserialize)]
             struct StreamItem {
+                #[serde(default)]
+                quality: serde_json::Value,
                 #[serde(flatten)]
                 skips: SkipFields,
                 #[serde(default)]
@@ -266,6 +320,9 @@ impl AnimeProvider for ReAnimeProvider {
             }
             #[derive(Deserialize)]
             struct Resp {
+                #[serde(rename = "anilistId")]
+                id: Option<i32>,
+                episode: Option<f64>,
                 #[serde(flatten)]
                 skips: SkipFields,
                 #[serde(default)]
@@ -276,39 +333,49 @@ impl AnimeProvider for ReAnimeProvider {
                 subtitles: Vec<ApiSubtitle>,
             }
 
-            let target = endpoint(
-                &self.base,
-                &format!("/anime/{}/{episode}/{}", media.id, audio.as_str()),
-            );
-            let out: Resp = get_json(&self.http, &target).await?;
-            if !out.audio.is_empty() && out.audio != audio.as_str() {
-                return Err(AnimeError::Unavailable("ReAnime returned wrong audio".into()));
-            }
-            let outer_skips = out.skips.to_ranges();
-            let subs = convert_api_subtitles(out.subtitles);
-            for item in out.streams {
-                let mime = stream_mime(&item.kind, &item.url);
-                if mime.is_empty() || !valid_url(&item.url) {
+            for path in self.paths(media.id, episode, audio.as_str()).await? {
+                let target = endpoint(&self.base, &path);
+                let mut out: Resp = match get_json(&self.http, &target).await {
+                    Ok(data) => data,
+                    Err(e) if self.name == "reanime" => return Err(e),
+                    Err(_) => continue,
+                };
+                if (!out.audio.is_empty() && out.audio != audio.as_str())
+                    || out.id.is_some_and(|id| id != media.id)
+                    || out.episode.is_some_and(|n| n != episode as f64) {
                     continue;
                 }
-                let referer = if item.referer.is_empty() {
-                    "https://flixcloud.cc/".to_string()
-                } else {
-                    item.referer
-                };
-                return Ok(AnimeStream {
-                    url: item.url,
-                    referer,
-                    headers: item.headers,
-                    mime_type: mime.to_string(),
-                    subtitles: subs,
-                    skip_ranges: item.skips.to_ranges().fill(outer_skips),
-                    chapter_url: None,
-                    provider: self.name().to_string(),
-                    failed_providers: Vec::new(),
-                });
+                out.streams.sort_by_key(|s| std::cmp::Reverse(s.quality.as_str()
+                    .and_then(|q| q.trim_end_matches('p').parse::<u32>().ok()).unwrap_or_default()));
+                let outer_skips = out.skips.to_ranges();
+                let subs = convert_api_subtitles(out.subtitles);
+                for mut item in out.streams {
+                    if self.name != "reanime" {
+                        item.headers.retain(|k,_| k.eq_ignore_ascii_case("origin") || k.eq_ignore_ascii_case("user-agent"));
+                    }
+                    let mime = stream_mime(&item.kind, &item.url);
+                    if mime.is_empty() || !valid_url(&item.url) {
+                        continue;
+                    }
+                    let referer = if item.referer.is_empty() && self.name == "reanime" {
+                        "https://flixcloud.cc/".to_string()
+                    } else {
+                        item.referer
+                    };
+                    return Ok(AnimeStream {
+                        url: item.url,
+                        referer,
+                        headers: item.headers,
+                        mime_type: mime.to_string(),
+                        subtitles: subs,
+                        skip_ranges: item.skips.to_ranges().fill(outer_skips),
+                        chapter_url: None,
+                        provider: self.name().to_string(),
+                        failed_providers: Vec::new(),
+                    });
+                }
             }
-            Err(AnimeError::Unavailable("ReAnime: no playable source".into()))
+            Err(AnimeError::Unavailable(format!("{}: no playable source", self.label)))
         })
     }
 }

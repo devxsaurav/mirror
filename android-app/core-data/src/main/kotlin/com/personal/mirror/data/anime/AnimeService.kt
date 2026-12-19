@@ -16,6 +16,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -36,7 +37,10 @@ class AnimeService(
     private val concurrentTimeoutMs: Long = DEFAULT_CONCURRENT_TIMEOUT_MS,
     private val concurrent: Boolean = true,
 ) {
+    private val race = AnimeRace(http)
+
     fun clearCache() {
+        race.clear()
         metadata.clearCache()
         prefixSearch?.clearCache()
         episodeMetadata?.clearCache()
@@ -87,7 +91,33 @@ class AnimeService(
             )
         }
         val defaultSeasonId = AnimeCanonicalId.formatSeasonId(media.id, AnimeCanonicalId.AUDIO_SUB)
-        val firstPage = buildEnrichedEpisodePage(media, AnimeCanonicalId.AUDIO_SUB, page = 1)
+        val mappings = episodeMetadata?.getMappings(media.id)
+        val artwork = mappings?.artwork ?: AniZipArtwork()
+        val firstPage = buildEnrichedEpisodePage(
+            media = media,
+            audio = AnimeCanonicalId.AUDIO_SUB,
+            page = 1,
+            preloadedEpisodes = mappings?.episodes,
+        )
+
+        val backdrop = AnimeParsing.firstValidHttpUrl(
+            media.bannerImage,
+            artwork.fanart,
+            artwork.banner,
+            media.coverImageExtraLarge,
+            media.coverImageLarge,
+            media.coverImageMedium,
+            artwork.poster,
+        )
+        val poster = AnimeParsing.firstValidHttpUrl(
+            media.coverImageExtraLarge,
+            media.coverImageLarge,
+            media.coverImageMedium,
+            artwork.poster,
+            media.bannerImage,
+            artwork.fanart,
+            artwork.banner,
+        )
 
         return TitleDetail(
             id = parsed.toTitleId(),
@@ -99,14 +129,17 @@ class AnimeService(
             runtime = media.duration.takeIf { it > 0 }?.let { "$it min" }.orEmpty(),
             quality = "",
             desc = AnimeParsing.plain(media.description),
-            backdrop = media.heroImage(),
-            poster = media.coverImageLarge.ifBlank { media.bannerImage },
+            backdrop = backdrop,
+            poster = poster,
             langs = emptyList(),
             seasons = seasons,
             selectedSeasonId = defaultSeasonId,
             episodes = firstPage,
             suggest = emptyList(),
             epPosterTemplate = "",
+            genres = media.genres,
+            status = media.status,
+            format = media.format,
         )
     }
 
@@ -201,23 +234,22 @@ class AnimeService(
                 addAll(excludedProviders)
                 if (afterProvider.isNotEmpty()) add(afterProvider)
             }
-            resolveConcurrent(media, parsed.episode, parsed.audio, excluded)
+            val stream = if (excluded.isEmpty()) race.cached(rawEpisodeId) else null
+            val winner = stream ?: resolveConcurrent(media, parsed.episode, parsed.audio, excluded)
+            if (stream == null) race.save(rawEpisodeId, winner)
+            winner
         } else {
             resolveSequential(media, parsed.episode, parsed.audio, afterProvider, excludedProviders.toSet())
         }
     }
 
-    /**
-     * Races all eligible keyless providers concurrently under a shared deadline; cancels every
-     * losing provider coroutine as soon as one returns a valid playable HLS or MP4 stream.
-     */
     private suspend fun resolveConcurrent(
         media: AnimeMedia,
         episode: Int,
         audio: String,
         excluded: Set<String>,
     ): StreamInfo {
-        val eligible = providers.filter { it.name !in excluded }
+        val eligible = providers.filter { it.name !in excluded }.sortedBy(race::cost)
         if (eligible.isEmpty()) {
             throw NetMirrorException.SourceUnavailable("No remaining $audio anime providers for episode $episode")
         }
@@ -226,6 +258,7 @@ class AnimeService(
             val providerName: String,
             val stream: StreamInfo?,
             val error: Throwable?,
+            val height: Int = 0,
         )
 
         val failedSnapshot = excluded.toList()
@@ -233,12 +266,14 @@ class AnimeService(
             withTimeout(concurrentTimeoutMs) {
                 coroutineScope {
                     val channel = Channel<Outcome>(capacity = eligible.size)
-                    val jobs = eligible.map { provider ->
+                    val jobs = eligible.mapIndexed { index, provider ->
                         launch {
+                            delay((index / 4) * 250L)
+                            val start = System.nanoTime()
                             val outcome = try {
-                                val resolved = provider.resolve(media, episode, audio)
+                                val resolved = withTimeout(providerTimeoutMs) { provider.resolve(media, episode, audio) }
                                 if (isPlayableStream(resolved)) {
-                                    Outcome(provider.name, resolved, null)
+                                    Outcome(provider.name, resolved, null, race.height(resolved))
                                 } else {
                                     Outcome(provider.name, null, NetMirrorException.SourceUnavailable("No playable HLS or MP4 stream"))
                                 }
@@ -251,24 +286,30 @@ class AnimeService(
                             } catch (t: Throwable) {
                                 Outcome(provider.name, null, t)
                             }
+                            race.record(provider.name, (System.nanoTime() - start) / 1000000, outcome.stream != null)
                             channel.trySend(outcome)
                         }
                     }
 
                     var sawTimeout = false
                     var winner: StreamInfo? = null
+                    var best = -1
+                    var deadline = 0L
                     for (attempt in eligible.indices) {
-                        val outcome = channel.receive()
+                        val outcome = if (winner == null) channel.receive() else {
+                            val remaining = (deadline - System.nanoTime()) / 1000000
+                            withTimeoutOrNull(remaining) { channel.receive() } ?: break
+                        }
                         val stream = outcome.stream
-                        if (stream != null) {
+                        if (stream != null && outcome.height > best) {
+                            if (winner == null) deadline = System.nanoTime() + 450_000_000L
+                            best = outcome.height
                             winner = finalizeStream(stream, outcome.providerName, audio, failedSnapshot)
-                            jobs.forEach { it.cancel() }
-                            break
+                            if (best >= 1080) break
                         }
-                        if (outcome.error is TimeoutCancellationException) {
-                            sawTimeout = true
-                        }
+                        if (outcome.error is TimeoutCancellationException) sawTimeout = true
                     }
+                    jobs.forEach { it.cancel() }
                     channel.close()
 
                     winner ?: if (sawTimeout) {
@@ -358,10 +399,15 @@ class AnimeService(
         )
     }
 
-    private suspend fun buildEnrichedEpisodePage(media: AnimeMedia, audio: String, page: Int): EpisodePage {
+    private suspend fun buildEnrichedEpisodePage(
+        media: AnimeMedia,
+        audio: String,
+        page: Int,
+        preloadedEpisodes: Map<String, AniZipEpisodeInfo>? = null,
+    ): EpisodePage {
         val base = buildBaseEpisodePage(media, audio, page)
-        if (base.items.isEmpty() || episodeMetadata == null) return base
-        val infoMap = episodeMetadata.get(media.id)
+        if (base.items.isEmpty()) return base
+        val infoMap = preloadedEpisodes ?: episodeMetadata?.get(media.id) ?: return base
         if (infoMap.isEmpty()) return base
 
         val enriched = base.items.map { ep ->
@@ -422,7 +468,7 @@ class AnimeService(
                             title = "Episode $ep",
                             desc = "",
                             runtime = runtime,
-                            still = media.coverImageLarge,
+                            still = media.heroImage(),
                         ),
                     )
                     ep++
@@ -437,7 +483,7 @@ class AnimeService(
             config: AnimeConfig = AnimeConfig(),
         ): AnimeService {
             val animeHttp = AnimeHttpClient(http)
-            val providers = listOf(
+            val providers = directAnimeProviders(animeHttp) + listOf(
                 AnimeScraperProvider(AnimeScraperProvider.KIND_ANIMEGG, config.animeGgUrl, animeHttp),
                 AnimeScraperProvider(AnimeScraperProvider.KIND_ANINEKO, config.aniNekoUrl, animeHttp),
                 AnimeReferenceProvider(AnimeReferenceProvider.KIND_ANIKOTO, config.aniKotoUrl, animeHttp),

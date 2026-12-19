@@ -42,6 +42,15 @@ class AnimeServiceTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.requestUrl?.encodedPath.orEmpty()
                 return when {
+                    path == "/episodes/1" -> MockResponse().setBody(
+                        """{"mappings":{"anilistId":1},"providers":{"bee":{"episodes":{"sub":[{"id":"watch/bee/1/sub/anikoto-1","number":1}]}}}}""",
+                    )
+                    path == "/watch/bee/1/sub/anikoto-1" -> MockResponse().setBody(
+                        """{"audio":"sub","streams":[{"url":"${server.url("/hd.m3u8")}","type":"hls"}]}""",
+                    )
+                    path == "/hd.m3u8" -> MockResponse().setBodyDelay(80, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        .setBody("#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080\nhigh.m3u8")
+                    path == "/sd.m3u8" -> MockResponse().setBody("#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=854x480\nlow.m3u8")
                     path == "/anilist" -> {
                         val body = request.body.readUtf8()
                         val fixture = when {
@@ -85,6 +94,23 @@ class AnimeServiceTest {
         http = animeHttp,
         concurrent = concurrent,
     )
+
+    @Test
+    fun prefersHdMasterAndCachesWinner() = runBlocking {
+        val sd = object : AnimeProvider {
+            override val name = "sd"
+            override suspend fun resolve(media: AnimeMedia, episode: Int, audio: String) =
+                StreamInfo(server.url("/sd.m3u8").toString(), "")
+        }
+        val svc = service(listOf(sd, DirectAnimeProvider("miruro", server.url("/").toString().trimEnd('/'), animeHttp)))
+        val winner = svc.resolve("1:sub:1")
+        assertEquals("miruro", winner.provider)
+        assertEquals(server.url("/hd.m3u8").toString(), winner.url)
+        val count = server.requestCount
+        assertEquals(winner, svc.resolve("1:sub:1"))
+        assertEquals(count, server.requestCount)
+        svc.clearCache()
+    }
 
     @Test
     fun canonicalIdsParseValidateAndToggleAudio() {
@@ -319,5 +345,120 @@ class AnimeServiceTest {
         assertNotNull(subCta)
         assertEquals("1:sub:1", subCta!!.contentId)
         assertFalse(subCta.label.startsWith("Resume"))
+    }
+
+    @Test
+    fun homeAndSearchPreferExtraLargeCoverAndFallbackToBanner() = runBlocking {
+        val svc = service()
+        val home = svc.home()
+
+        assertTrue(AniListMetadataClient.MEDIA_FIELDS.contains("extraLarge"))
+        assertTrue(AniListMetadataClient.MEDIA_FIELDS.contains("medium"))
+
+        val trendingRow = home.rows.first()
+        assertEquals(
+            "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/1.jpg",
+            trendingRow.items[0].poster,
+        )
+        assertEquals(
+            "https://s4.anilist.co/file/anilistcdn/media/anime/banner/1.jpg",
+            home.slider[0].img,
+        )
+
+        val searchResults = svc.search("cowboy")
+        assertEquals(
+            "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/1.jpg",
+            searchResults[0].poster,
+        )
+    }
+
+    @Test
+    fun detailArtworkUsesAniZipFanartAndPosterFallbacksAndEpisodeHeroStill() = runBlocking {
+        val artServer = MockWebServer()
+        artServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.requestUrl?.encodedPath) {
+                    "/anilist" -> MockResponse().setBody(
+                        """
+                        {
+                          "data": {
+                            "Media": {
+                              "id": 77,
+                              "format": "TV",
+                              "status": "FINISHED",
+                              "episodes": 2,
+                              "duration": 24,
+                              "title": { "english": "No Banner Show" },
+                              "coverImage": {
+                                "extraLarge": null,
+                                "large": "https://s4.anilist.co/cover-large.jpg",
+                                "medium": "https://s4.anilist.co/cover-med.jpg"
+                              },
+                              "bannerImage": null
+                            }
+                          }
+                        }
+                        """.trimIndent(),
+                    )
+                    "/anizip" -> MockResponse().setBody(
+                        """
+                        {
+                          "mappings": { "anilist_id": 77 },
+                          "images": [
+                            { "coverType": "Banner", "url": "https://artworks.thetvdb.com/banner-77.jpg" },
+                            { "coverType": "Fanart", "url": "https://artworks.thetvdb.com/fanart-77.jpg" },
+                            { "coverType": "Poster", "url": "https://artworks.thetvdb.com/poster-77.jpg" }
+                          ],
+                          "episodes": {
+                            "1": { "episodeNumber": 1, "title": { "en": "Ep One" }, "image": "not-a-url" }
+                          }
+                        }
+                        """.trimIndent(),
+                    )
+                    "/kitsu" -> MockResponse().setBody(
+                        """
+                        {
+                          "data": [
+                            {
+                              "id": "10",
+                              "type": "anime",
+                              "attributes": {
+                                "canonicalTitle": "Kitsu Fallback Art",
+                                "nsfw": false,
+                                "posterImage": { "large": null, "medium": "javascript:bad" },
+                                "coverImage": { "large": "https://media.kitsu.app/cover/10/large.jpg" }
+                              },
+                              "relationships": { "mappings": { "data": [ { "id": "m10", "type": "mappings" } ] } }
+                            }
+                          ],
+                          "included": [
+                            { "id": "m10", "type": "mappings", "attributes": { "externalSite": "anilist/anime", "externalId": "77" } }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        artServer.start()
+        try {
+            val svc = AnimeService(
+                metadata = AniListMetadataClient(endpointUrl = artServer.url("/anilist").toString(), http = animeHttp),
+                prefixSearch = KitsuPrefixSearch(baseUrl = artServer.url("/kitsu").toString(), http = animeHttp),
+                episodeMetadata = AniZipEpisodeMetadata(baseUrl = artServer.url("/anizip").toString(), http = animeHttp),
+                http = animeHttp,
+            )
+            val detail = svc.title("77")
+            assertEquals("https://artworks.thetvdb.com/fanart-77.jpg", detail.backdrop)
+            assertEquals("https://s4.anilist.co/cover-large.jpg", detail.poster)
+            assertEquals("https://s4.anilist.co/cover-large.jpg", detail.episodes?.items?.first()?.still)
+
+            val kitsu = svc.prefixSearch!!.search("kitsu")
+            assertEquals(1, kitsu.size)
+            assertEquals("https://media.kitsu.app/cover/10/large.jpg", kitsu[0].poster)
+        } finally {
+            artServer.shutdown()
+        }
     }
 }

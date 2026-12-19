@@ -88,6 +88,8 @@ import com.personal.mirror.cast.CastPairingPayload
 import com.personal.mirror.cast.CastPairingUri
 import com.personal.mirror.cast.TvTokenSyncState
 import com.personal.mirror.data.CommunityConfig
+import com.personal.mirror.data.anime.AnimeCanonicalId
+import com.personal.mirror.data.anime.AnimeEpisodeUxLogic
 import com.personal.mirror.data.api.EpisodeItem
 import com.personal.mirror.data.api.HomeFeed
 import com.personal.mirror.data.api.Ott
@@ -96,6 +98,7 @@ import com.personal.mirror.data.api.TitleDetail
 import com.personal.mirror.data.discovery.DiscoveryMovie
 import com.personal.mirror.data.discovery.ExploreDiscoveryLogic
 import com.personal.mirror.data.discovery.MovieDiscovery
+import com.personal.mirror.data.download.DownloadAudioOption
 import com.personal.mirror.data.download.DownloadEntry
 import com.personal.mirror.data.download.DownloadForegroundService
 import com.personal.mirror.data.download.DownloadStatus
@@ -132,6 +135,7 @@ import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorTheme
 import com.personal.mirror.widget.WidgetAction
 import com.personal.mirror.widget.WidgetDataFormatter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -1319,19 +1323,55 @@ private fun MirrorRoot(
             }
         }
 
+        val isAnime = probeOtt == Ott.ANIME
+        val initialAnimeAudio = if (isAnime) {
+            when (req) {
+                is PendingDownloadRequest.Episode ->
+                    AnimeCanonicalId.audioOf(req.episode.id) ?: AnimeCanonicalId.audioOf(req.season.id)
+                is PendingDownloadRequest.Season ->
+                    AnimeCanonicalId.audioOf(req.season.id) ?: AnimeCanonicalId.audioOf(probeContentId)
+                is PendingDownloadRequest.Movie -> null
+            } ?: AnimeCanonicalId.AUDIO_SUB
+        } else {
+            ""
+        }
+        val animeAudioChoices = if (isAnime) {
+            listOf(
+                DownloadAudioOption(
+                    lang = AnimeCanonicalId.AUDIO_SUB,
+                    label = AnimeEpisodeUxLogic.audioLabel(AnimeCanonicalId.AUDIO_SUB),
+                    isDefault = initialAnimeAudio == AnimeCanonicalId.AUDIO_SUB,
+                ),
+                DownloadAudioOption(
+                    lang = AnimeCanonicalId.AUDIO_DUB,
+                    label = AnimeEpisodeUxLogic.audioLabel(AnimeCanonicalId.AUDIO_DUB),
+                    isDefault = initialAnimeAudio == AnimeCanonicalId.AUDIO_DUB,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+
         DownloadOptionsBottomSheet(
             title = sheetTitle,
             subtitle = sheetSubtitle,
             episodeCount = epCount,
             defaultQualityHeight = downloadPrefs.defaultQualityHeight,
-            preferredAudio = trackPrefs.preferredAudio,
+            preferredAudio = if (isAnime) initialAnimeAudio else trackPrefs.preferredAudio,
             freeStorageBytes = storageStats.freeDeviceBytes,
             exportToGallery = downloadPrefs.exportToGallery,
-            probe = {
-                if (probeContentId.isBlank()) {
+            audioChoicesOverride = animeAudioChoices,
+            reprobeOnAudioChange = isAnime,
+            probe = { chosenAudio ->
+                val targetProbeId = if (isAnime && probeContentId.isNotBlank()) {
+                    AnimeCanonicalId.withAudio(probeContentId, chosenAudio.ifBlank { initialAnimeAudio })
+                } else {
+                    probeContentId
+                }
+                if (targetProbeId.isBlank()) {
                     Result.failure(IllegalStateException("No episode to probe"))
                 } else {
-                    runCatching { app.downloads.probeOptions(probeOtt, probeContentId) }
+                    runCatching { app.downloads.probeOptions(probeOtt, targetProbeId) }
                 }
             },
             onConfirm = { chosenHeight, chosenAudio, rememberDefault ->
@@ -1358,47 +1398,103 @@ private fun MirrorRoot(
                         Toast.makeText(context, "Added \"${req.detail.title}\" to Downloads", Toast.LENGTH_SHORT).show()
                     }
                     is PendingDownloadRequest.Episode -> {
+                        val targetAnimeAudio = if (isAnime) {
+                            AnimeCanonicalId.normalizeAudio(chosenAudio.ifBlank { initialAnimeAudio })
+                        } else {
+                            null
+                        }
+                        val targetContentId = if (targetAnimeAudio != null) {
+                            AnimeCanonicalId.withAudio(req.episode.id, targetAnimeAudio)
+                        } else {
+                            req.episode.id
+                        }
+                        val targetSeasonId = if (targetAnimeAudio != null) {
+                            AnimeCanonicalId.withAudio(req.season.id.ifBlank { targetContentId }, targetAnimeAudio)
+                        } else {
+                            req.season.id
+                        }
+                        val targetAudioLang = if (targetAnimeAudio != null) {
+                            AnimeEpisodeUxLogic.audioLabel(targetAnimeAudio)
+                        } else {
+                            chosenAudio
+                        }
                         app.downloads.enqueue(
                             EnqueueDownloadSpec(
                                 ott = req.detail.ott,
-                                contentId = req.episode.id,
+                                contentId = targetContentId,
                                 titleId = req.detail.id,
                                 title = req.detail.title,
                                 isSeries = true,
                                 poster = req.detail.poster,
                                 backdrop = req.detail.backdrop,
-                                seasonId = req.season.id,
+                                seasonId = targetSeasonId,
                                 seasonNum = req.season.number,
                                 episodeNum = req.episode.num,
                                 episodeTitle = req.episode.title,
                                 stillUrl = req.episode.still,
                                 runtime = req.episode.runtime,
                                 qualityHeight = chosenHeight,
-                                audioLang = chosenAudio,
+                                audioLang = targetAudioLang,
                             ),
                         )
+                        val editionSuffix = if (targetAnimeAudio != null) " (${AnimeEpisodeUxLogic.audioShortBadge(targetAnimeAudio)})" else ""
                         Toast.makeText(
                             context,
-                            "Downloading S${req.season.number} · E${req.episode.num}",
+                            "Downloading S${req.season.number} · E${req.episode.num}$editionSuffix",
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
                     is PendingDownloadRequest.Season -> {
-                        Toast.makeText(context, "Queueing ${req.season.label}…", Toast.LENGTH_SHORT).show()
+                        val targetAnimeAudio = if (isAnime) {
+                            AnimeCanonicalId.normalizeAudio(chosenAudio.ifBlank { initialAnimeAudio })
+                        } else {
+                            null
+                        }
+                        val targetSeason = if (targetAnimeAudio != null) {
+                            req.season.copy(id = AnimeCanonicalId.withAudio(req.season.id, targetAnimeAudio))
+                        } else {
+                            req.season
+                        }
+                        val targetLoaded = if (targetAnimeAudio != null) {
+                            AnimeEpisodeUxLogic.remapEpisodesToAudio(req.loadedEpisodes, targetAnimeAudio)
+                        } else {
+                            req.loadedEpisodes
+                        }
+                        val targetAudioLang = if (targetAnimeAudio != null) {
+                            AnimeEpisodeUxLogic.audioLabel(targetAnimeAudio)
+                        } else {
+                            chosenAudio
+                        }
+                        Toast.makeText(context, "Queueing ${targetSeason.label}…", Toast.LENGTH_SHORT).show()
                         scope.launch {
-                            val added = app.downloads.enqueueSeason(
-                                detail = req.detail,
-                                season = req.season,
-                                alreadyLoadedEpisodes = req.loadedEpisodes,
-                                qualityHeight = chosenHeight,
-                                audioLang = chosenAudio,
-                            )
-                            val msg = if (added > 0) {
-                                "Queued $added episode${if (added == 1) "" else "s"} from ${req.season.label}"
-                            } else {
-                                "All episodes in ${req.season.label} are already downloaded or queued"
+                            try {
+                                val result = app.downloads.enqueueSeason(
+                                    detail = req.detail,
+                                    season = targetSeason,
+                                    alreadyLoadedEpisodes = targetLoaded,
+                                    qualityHeight = chosenHeight,
+                                    audioLang = targetAudioLang,
+                                )
+                                val msg = when {
+                                    result.addedCount > 0 ->
+                                        "Queued ${result.addedCount} episode${if (result.addedCount == 1) "" else "s"} from ${targetSeason.label}"
+                                    result.totalCount == 0 ->
+                                        "No episodes available in ${targetSeason.label}"
+                                    else ->
+                                        "All ${result.totalCount} episode${if (result.totalCount == 1) "" else "s"} in ${targetSeason.label} are already downloaded or queued"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                val reason = t.message?.takeIf { it.isNotBlank() }
+                                    ?: "Check your connection and try again."
+                                Toast.makeText(
+                                    context,
+                                    "Couldn't queue ${targetSeason.label}: $reason",
+                                    Toast.LENGTH_LONG,
+                                ).show()
                             }
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -1417,7 +1513,9 @@ private fun MirrorRoot(
             entry = latestTarget,
             onPlayOffline = {
                 val epQueue = if (latestTarget.isSeries) {
-                    app.downloads.completedEpisodesForTitle(latestTarget.ott, latestTarget.titleId).map { d ->
+                    app.downloads.completedEpisodesForTitle(latestTarget.ott, latestTarget.titleId)
+                        .filter { latestTarget.ott != Ott.ANIME || it.seasonId == latestTarget.seasonId }
+                        .map { d ->
                         EpisodeItem(
                             id = d.contentId,
                             num = d.episodeNum,

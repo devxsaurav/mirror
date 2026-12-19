@@ -37,7 +37,7 @@ import {
   type TokenStatus,
 } from "@mirror/client";
 import { MirrorLogo, SplashScreen, type ExploreViewState } from "@mirror/ui";
-import { api, syncWidgets, takePendingWidgetAction } from "./api";
+import { api, registerListenersSafely, syncWidgets, takePendingWidgetAction } from "./api";
 import {
   getValidDiscordInviteUrl,
   markDiscordInviteSeen,
@@ -54,6 +54,7 @@ import { SettingsView } from "./components/SettingsView";
 import { TitleDetailView } from "./components/TitleDetailView";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { UpNextBanner } from "./components/UpNextBanner";
+import { buildOfflineByContentKey } from "./downloadState";
 import {
   buildAnimeAudioSwitchTarget,
   buildPlayNativeRequest,
@@ -95,16 +96,6 @@ interface AnimePlaybackRecovery {
   triedProviders: string[];
   otherAudio: "sub" | "dub" | null;
   providers: AnimeProviderInfo[];
-}
-
-function buildOfflineByContentKey(downloads: DownloadRecord[]): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const d of downloads) {
-    if (d.status === "completed" && d.fileExists) {
-      map.set(`${d.ott}:${d.contentId}`, d.id);
-    }
-  }
-  return map;
 }
 
 export function App() {
@@ -158,6 +149,7 @@ export function App() {
   const lastPlaybackTargetRef = useRef<ActivePlaybackTarget | null>(null);
   const pendingUpNextSourceRef = useRef<ActivePlaybackTarget | null>(null);
   const lastPositionMsRef = useRef<number>(0);
+  const launchSeqRef = useRef<number>(0);
   const handlingNoTokenRef = useRef<boolean>(false);
   const pendingAudioRef = useRef<AnimeAudioEdition | null>(null);
   const switchingNativeAudioRef = useRef<boolean>(false);
@@ -194,7 +186,7 @@ export function App() {
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
-        void syncWidgets().catch(() => {});
+        void syncWidgets(false).catch(() => {});
       }
     };
     window.addEventListener("resize", onResize);
@@ -367,12 +359,16 @@ export function App() {
 
   const handleNativeAudioSwitch = useCallback(
     async (ev: NativePlayerAudioSwitchEvent) => {
+      if (switchingNativeAudioRef.current) return;
       const targetAudio: AnimeAudioEdition | null =
         ev.audioEdition === "dub" ? "dub" : ev.audioEdition === "sub" ? "sub" : null;
-      if (!targetAudio || switchingNativeAudioRef.current) return;
-
       const currentTarget = activePlaybackRef.current;
-      if (!currentTarget || !isAnimeOtt(currentTarget.ott)) return;
+      if (!targetAudio || !currentTarget || !isAnimeOtt(currentTarget.ott)) {
+        void api
+          .setNativeAudioSwitchFeedback({ audioEdition: null, errorMessage: null })
+          .catch(() => {});
+        return;
+      }
 
       const currentAudio = getAnimeAudioFromIds(currentTarget.contentId, currentTarget.seasonId);
       if (currentAudio === targetAudio) {
@@ -409,7 +405,10 @@ export function App() {
         }
 
         const currentSettings = useSettingsStore.getState().settings ?? DEFAULT_SETTINGS;
-        const req = buildPlayNativeRequest(switchedTarget, currentSettings, undefined, {
+        switchedTarget.offlineDownloadId = buildOfflineByContentKey(
+          useDownloadsStore.getState().downloads,
+        ).get(`${switchedTarget.ott}:${switchedTarget.contentId}`);
+        const req = buildPlayNativeRequest(switchedTarget, currentSettings, switchedTarget.offlineDownloadId, {
           preservePosition: true,
           reuseActivePlayer: true,
           providers: cachedAnimeProvidersRef.current,
@@ -448,6 +447,7 @@ export function App() {
 
   const launchNativePlayback = useCallback(
     async (rawTarget: ActivePlaybackTarget) => {
+      const seq = ++launchSeqRef.current;
       const currentSettings = useSettingsStore.getState().settings ?? DEFAULT_SETTINGS;
       setUpNextTarget(null);
       setAnimeRecovery(null);
@@ -456,7 +456,7 @@ export function App() {
 
       const isAnime = isAnimeOtt(rawTarget.ott);
 
-      if (!isAnime && !rawTarget.offlineDownloadId && !downloadsLoadedRef.current) {
+      if (!rawTarget.offlineDownloadId && !downloadsLoadedRef.current) {
         await ensureDownloadsLoaded();
       }
       if (isAnime && cachedAnimeProvidersRef.current.length === 0) {
@@ -465,14 +465,12 @@ export function App() {
           cachedAnimeProvidersRef.current = list;
         }
       }
+      if (launchSeqRef.current !== seq) return;
 
-      const offlineMap = isAnime
-        ? new Map<string, string>()
-        : buildOfflineByContentKey(useDownloadsStore.getState().downloads);
-      const effectiveOfflineId = isAnime
-        ? undefined
-        : rawTarget.offlineDownloadId ??
-          offlineMap.get(`${rawTarget.ott}:${rawTarget.contentId}`);
+      const offlineMap = buildOfflineByContentKey(useDownloadsStore.getState().downloads);
+      const effectiveOfflineId =
+        rawTarget.offlineDownloadId ??
+        offlineMap.get(`${rawTarget.ott}:${rawTarget.contentId}`);
       const target: ActivePlaybackTarget = effectiveOfflineId
         ? { ...rawTarget, offlineDownloadId: effectiveOfflineId }
         : rawTarget;
@@ -493,17 +491,29 @@ export function App() {
       try {
         await api.playNative(req);
       } catch (err) {
+        if (launchSeqRef.current !== seq) return;
         activePlaybackRef.current = null;
         const msg = String(err);
         if (!isAnime && msg.includes("NO_TOKEN")) {
-          useAuthStore.getState().openOtp(() => {
-            void launchNativePlayback(effectiveTarget);
-          });
+          if (!handlingNoTokenRef.current) {
+            handlingNoTokenRef.current = true;
+            useAuthStore.getState().openOtp(() => {
+              handlingNoTokenRef.current = false;
+              void launchNativePlayback(effectiveTarget);
+            });
+          }
           return;
         }
         lastPlaybackTargetRef.current = null;
+        if (effectiveOfflineId && /offline|missing on device|does not match/i.test(msg)) {
+          void useDownloadsStore.getState().loadDownloads(api).catch(() => {});
+        }
         if (isAnime) {
-          openAnimeRecovery(effectiveTarget, msg, effectiveTarget.startSec);
+          openAnimeRecovery(
+            effectiveOfflineId ? { ...effectiveTarget, offlineDownloadId: undefined } : effectiveTarget,
+            msg,
+            effectiveTarget.startSec,
+          );
           return;
         }
         showToast(`Playback failed: ${msg}`);
@@ -580,7 +590,7 @@ export function App() {
             poster: detail.poster,
             backdrop: cta.stillUrl || detail.backdrop || detail.poster,
             startSec: cta.startPositionMs / 1000,
-            offlineDownloadId: isAnime ? undefined : offlineMap.get(`${targetOtt}:${cta.contentId}`),
+            offlineDownloadId: offlineMap.get(`${targetOtt}:${cta.contentId}`),
             trackPref: bundle.trackPref,
             skipRange: bundle.skipRange,
             animeProvider: isAnime && animePrefs ? animePrefs.provider : undefined,
@@ -697,11 +707,16 @@ export function App() {
     let unlisten: (() => void) | null = null;
 
     const setup = async () => {
-      const unsub = await api.listen<unknown>(WIDGET_ACTION_EVENT, (payload) => {
-        if (!disposed) {
-          handleWidgetEnvelopeRef.current(payload);
-        }
-      });
+      let unsub: (() => void) | null = null;
+      try {
+        unsub = await api.listen<unknown>(WIDGET_ACTION_EVENT, (payload) => {
+          if (!disposed) {
+            handleWidgetEnvelopeRef.current(payload);
+          }
+        });
+      } catch {
+        return;
+      }
       if (disposed) {
         unsub();
         return;
@@ -747,98 +762,97 @@ export function App() {
     };
 
     const register = async () => {
-      const subs = await Promise.all([
-        api.listen<DownloadRecord>(MIRROR_EVENTS.DOWNLOAD_UPDATED, (rec) => {
-          useDownloadsStore.getState().upsertDownload(rec);
-        }),
-        api.listen<unknown>(MIRROR_EVENTS.PROGRESS_UPDATED, async () => {
-          useLibraryStore.getState().bumpProgressSync();
-          await useLibraryStore.getState().refreshLibrary(api);
-          const pending = pendingUpNextSourceRef.current;
-          if (pending) {
-            const cw = useLibraryStore.getState().continueWatching;
-            const offlineMap = buildOfflineByContentKey(useDownloadsStore.getState().downloads);
-            const next = resolveNextEpisodeAfterEnd(pending, cw, offlineMap);
-            if (next) {
-              pendingUpNextSourceRef.current = null;
-              setUpNextTarget(next);
+      const activeSubs = await registerListenersSafely(
+        [
+          api.listen<DownloadRecord>(MIRROR_EVENTS.DOWNLOAD_UPDATED, (rec) => {
+            useDownloadsStore.getState().upsertDownload(rec);
+          }),
+          api.listen<unknown>(MIRROR_EVENTS.PROGRESS_UPDATED, async () => {
+            useLibraryStore.getState().bumpProgressSync();
+            await useLibraryStore.getState().refreshLibrary(api);
+            const pending = pendingUpNextSourceRef.current;
+            if (pending) {
+              const cw = useLibraryStore.getState().continueWatching;
+              const offlineMap = buildOfflineByContentKey(useDownloadsStore.getState().downloads);
+              const next = resolveNextEpisodeAfterEnd(pending, cw, offlineMap);
+              if (next) {
+                pendingUpNextSourceRef.current = null;
+                setUpNextTarget(next);
+              }
             }
-          }
-        }),
-        api.listen<unknown>(MIRROR_EVENTS.PROXY_NO_TOKEN, () => {
-          const activeTarget = activePlaybackRef.current ?? lastPlaybackTargetRef.current;
-          if (activeTarget && isAnimeOtt(activeTarget.ott)) {
-            return;
-          }
-          triggerNoTokenRecovery();
-        }),
-        api.listen<NativePlayerProgressEvent>(MIRROR_EVENTS.NATIVE_PLAYER_PROGRESS, (ev) => {
-          const audio = pendingAudioRef.current;
-          if (audio && (ev.playing || ev.reason === "ready") && activePlaybackRef.current) {
-            pendingAudioRef.current = null;
-            rememberAnimeAudioPreference(audio);
-          }
-          if (ev.positionMs > 0) {
-            lastPositionMsRef.current = ev.positionMs;
-          }
-        }),
-        api.listen<NativePlayerErrorEvent>(MIRROR_EVENTS.NATIVE_PLAYER_ERROR, (ev) => {
-          pendingAudioRef.current = null;
-          const activeTarget = activePlaybackRef.current ?? lastPlaybackTargetRef.current;
-          if (activeTarget && isAnimeOtt(activeTarget.ott)) {
-            const resumeSec = Math.max(0, lastPositionMsRef.current / 1000);
-            activePlaybackRef.current = null;
-            void api.closeNativePlayer().catch(() => {});
-            openAnimeRecovery(
-              activeTarget,
-              ev.message || `Stream error${ev.statusCode ? ` (HTTP ${ev.statusCode})` : ""}`,
-              resumeSec,
-            );
-            return;
-          }
-          if (ev.code === "NO_TOKEN" || ev.statusCode === 401 || ev.statusCode === 403) {
+          }),
+          api.listen<unknown>(MIRROR_EVENTS.PROXY_NO_TOKEN, () => {
+            const activeTarget = activePlaybackRef.current ?? lastPlaybackTargetRef.current;
+            if (activeTarget && isAnimeOtt(activeTarget.ott)) {
+              return;
+            }
             triggerNoTokenRecovery();
-          } else if (ev.message) {
-            showToast(`Playback error: ${ev.message}`);
-          }
-        }),
-        api.listen<unknown>(MIRROR_EVENTS.NATIVE_PLAYER_ENDED, async () => {
-          const finished = activePlaybackRef.current ?? lastPlaybackTargetRef.current;
-          lastPlaybackTargetRef.current = null;
-          await api.closeNativePlayer().catch(() => {});
-          await useLibraryStore.getState().refreshLibrary(api);
-          useLibraryStore.getState().bumpProgressSync();
-          if (finished) {
-            const cw = useLibraryStore.getState().continueWatching;
-            const offlineMap = buildOfflineByContentKey(useDownloadsStore.getState().downloads);
-            const next = resolveNextEpisodeAfterEnd(finished, cw, offlineMap);
-            if (next) {
-              pendingUpNextSourceRef.current = null;
-              setUpNextTarget(next);
-            } else {
-              // Rust resolves Up Next asynchronously and emits `progress-updated` when ready.
-              pendingUpNextSourceRef.current = finished;
+          }),
+          api.listen<NativePlayerProgressEvent>(MIRROR_EVENTS.NATIVE_PLAYER_PROGRESS, (ev) => {
+            const audio = pendingAudioRef.current;
+            if (audio && (ev.playing || ev.reason === "ready") && activePlaybackRef.current) {
+              pendingAudioRef.current = null;
+              rememberAnimeAudioPreference(audio);
             }
-          }
-        }),
-        api.listen<NativePlayerClosedEvent>(MIRROR_EVENTS.NATIVE_PLAYER_CLOSED, (ev) => {
-          if (ev && ev.positionMs > 0) {
-            lastPositionMsRef.current = ev.positionMs;
-          }
-          activePlaybackRef.current = null;
-          void useLibraryStore.getState().refreshLibrary(api);
-          useLibraryStore.getState().bumpProgressSync();
-        }),
-        api.listen<NativePlayerAudioSwitchEvent>(MIRROR_EVENTS.NATIVE_PLAYER_AUDIO_SWITCH, (ev) => {
-          void handleNativeAudioSwitch(ev);
-        }),
-      ]);
-
-      if (disposed) {
-        subs.forEach((u) => u());
-      } else {
-        unlisteners.push(...subs);
-      }
+            if (ev.positionMs > 0) {
+              lastPositionMsRef.current = ev.positionMs;
+            }
+          }),
+          api.listen<NativePlayerErrorEvent>(MIRROR_EVENTS.NATIVE_PLAYER_ERROR, (ev) => {
+            pendingAudioRef.current = null;
+            const activeTarget = activePlaybackRef.current ?? lastPlaybackTargetRef.current;
+            if (activeTarget && isAnimeOtt(activeTarget.ott)) {
+              const resumeSec = Math.max(0, lastPositionMsRef.current / 1000);
+              activePlaybackRef.current = null;
+              void api.closeNativePlayer().catch(() => {});
+              openAnimeRecovery(
+                activeTarget,
+                ev.message || `Stream error${ev.statusCode ? ` (HTTP ${ev.statusCode})` : ""}`,
+                resumeSec,
+              );
+              return;
+            }
+            if (ev.code === "NO_TOKEN" || ev.statusCode === 401 || ev.statusCode === 403) {
+              triggerNoTokenRecovery();
+            } else if (ev.message) {
+              showToast(`Playback error: ${ev.message}`);
+            }
+          }),
+          api.listen<unknown>(MIRROR_EVENTS.NATIVE_PLAYER_ENDED, async () => {
+            const finished = activePlaybackRef.current ?? lastPlaybackTargetRef.current;
+            activePlaybackRef.current = null;
+            lastPlaybackTargetRef.current = null;
+            void api.closeNativePlayer().catch(() => {});
+            await useLibraryStore.getState().refreshLibrary(api);
+            useLibraryStore.getState().bumpProgressSync();
+            if (finished) {
+              const cw = useLibraryStore.getState().continueWatching;
+              const offlineMap = buildOfflineByContentKey(useDownloadsStore.getState().downloads);
+              const next = resolveNextEpisodeAfterEnd(finished, cw, offlineMap);
+              if (next) {
+                pendingUpNextSourceRef.current = null;
+                setUpNextTarget(next);
+              } else {
+                // Rust resolves Up Next asynchronously and emits `progress-updated` when ready.
+                pendingUpNextSourceRef.current = finished;
+              }
+            }
+          }),
+          api.listen<NativePlayerClosedEvent>(MIRROR_EVENTS.NATIVE_PLAYER_CLOSED, (ev) => {
+            if (ev && ev.positionMs > 0) {
+              lastPositionMsRef.current = ev.positionMs;
+            }
+            activePlaybackRef.current = null;
+            void useLibraryStore.getState().refreshLibrary(api);
+            useLibraryStore.getState().bumpProgressSync();
+          }),
+          api.listen<NativePlayerAudioSwitchEvent>(MIRROR_EVENTS.NATIVE_PLAYER_AUDIO_SWITCH, (ev) => {
+            void handleNativeAudioSwitch(ev);
+          }),
+        ],
+        () => disposed,
+      );
+      unlisteners.push(...activeSubs);
     };
 
     void register();
@@ -860,10 +874,14 @@ export function App() {
     async (req: EnqueueDownloadRequest) => {
       try {
         await useDownloadsStore.getState().enqueueDownload(req, api);
-        showToast(`Queued ${req.epLabel ? `${req.title} ${req.epLabel}` : req.title}`);
+        const animeAudio = isAnimeOtt(req.ott) ? getAnimeAudioFromIds(req.contentId) : null;
+        const suffix = [req.epLabel, animeAudio ? getAnimeAudioLabel(animeAudio, true) : ""]
+          .filter(Boolean)
+          .join(" · ");
+        showToast(`Queued ${suffix ? `${req.title} ${suffix}` : req.title}`);
       } catch (err) {
         const msg = String(err);
-        if (msg.includes("NO_TOKEN")) {
+        if (!isAnimeOtt(req.ott) && msg.includes("NO_TOKEN")) {
           useAuthStore.getState().openOtp(() => {
             void handleEnqueueDownload(req);
           });
@@ -891,7 +909,8 @@ export function App() {
       try {
         await useDownloadsStore.getState().resumeDownload(id, api);
       } catch (err) {
-        if (String(err).includes("NO_TOKEN")) {
+        const dl = useDownloadsStore.getState().downloads.find((d) => d.id === id);
+        if (!isAnimeOtt(dl?.ott) && String(err).includes("NO_TOKEN")) {
           useAuthStore.getState().openOtp(() => {
             void useDownloadsStore
               .getState()
@@ -993,6 +1012,7 @@ export function App() {
       onEnqueueDownload={handleEnqueueDownload}
       onPauseDownload={handlePauseDownload}
       onResumeDownload={handleResumeDownload}
+      onOpenOtp={() => useAuthStore.getState().openOtp(null)}
       onWatchlistChanged={() => void useLibraryStore.getState().refreshLibrary(api)}
       onProgressChanged={() => {
         useLibraryStore.getState().bumpProgressSync();
@@ -1079,6 +1099,10 @@ export function App() {
             onCancel={(id) => void handleCancelDownload(id)}
             onDelete={(id) => void handleDeleteDownload(id)}
             onOpenOtp={() => useAuthStore.getState().openOtp(null)}
+            onBrowse={() => {
+              setActiveTab("home");
+              if (!isSplitDetail) closeDetail();
+            }}
           />
         );
       case "settings":
@@ -1123,6 +1147,15 @@ export function App() {
         activeTab={activeTab}
         onSelectTab={(tab) => {
           setActiveTab(tab);
+          if (tab === "downloads") {
+            void useDownloadsStore
+              .getState()
+              .loadDownloads(api)
+              .then(() => {
+                downloadsLoadedRef.current = true;
+              })
+              .catch(() => {});
+          }
           if (!isSplitDetail) closeDetail();
         }}
         isRegular={isRegular}

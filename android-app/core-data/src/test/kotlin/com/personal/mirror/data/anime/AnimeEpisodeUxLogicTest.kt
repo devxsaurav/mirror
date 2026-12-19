@@ -1,10 +1,13 @@
 package com.personal.mirror.data.anime
 
 import com.personal.mirror.data.api.ApiConfig
+import com.personal.mirror.data.api.CatalogRow
 import com.personal.mirror.data.api.EditionOption
 import com.personal.mirror.data.api.EpisodeItem
+import com.personal.mirror.data.api.HomeFeed
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
+import com.personal.mirror.data.api.PosterItem
 import com.personal.mirror.data.api.SeasonInfo
 import com.personal.mirror.data.local.EpisodeProgressEntry
 import com.personal.mirror.data.local.NextEpisodeResolution
@@ -336,5 +339,152 @@ class AnimeEpisodeUxLogicTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun episodeSearchOrJumpClassifiesNumbersPrefixesInvalidAndTextQueries() {
+        assertEquals(EpisodeQueryIntent.Empty, AnimeEpisodeUxLogic.parseEpisodeSearchOrJump("   ", 1122))
+
+        listOf("1011", "#1011", "ep 1011", "EP.1011", "episode 1011").forEach { raw ->
+            val intent = AnimeEpisodeUxLogic.parseEpisodeSearchOrJump(raw, 1122)
+            assertEquals(
+                "Failed for '$raw'",
+                EpisodeQueryIntent.Jump(EpisodeJumpValidation.Valid(episodeNum = 1011, page = 21)),
+                intent,
+            )
+        }
+
+        val negative = AnimeEpisodeUxLogic.parseEpisodeSearchOrJump("-3", 1122)
+        assertTrue(negative is EpisodeQueryIntent.Jump && negative.validation is EpisodeJumpValidation.Invalid)
+
+        val zero = AnimeEpisodeUxLogic.parseEpisodeSearchOrJump("ep 0", 1122)
+        assertTrue(zero is EpisodeQueryIntent.Jump && zero.validation is EpisodeJumpValidation.Invalid)
+
+        val unreleased = AnimeEpisodeUxLogic.parseEpisodeSearchOrJump("#1123", 1122)
+        assertTrue(unreleased is EpisodeQueryIntent.Jump && unreleased.validation is EpisodeJumpValidation.Invalid)
+
+        val text = AnimeEpisodeUxLogic.parseEpisodeSearchOrJump("honky tonk", 26)
+        assertEquals(EpisodeQueryIntent.Search("honky tonk"), text)
+
+        // Prefix without number stays Search so typing "ep" doesn't flash validation error
+        val typingEp = AnimeEpisodeUxLogic.parseEpisodeSearchOrJump("ep", 26)
+        assertEquals(EpisodeQueryIntent.Search("ep"), typingEp)
+
+        val loaded = listOf(
+            EpisodeItem("1:sub:1", 1, "Asteroid Blues", "Spike chases Asimov.", "25 min", ""),
+            EpisodeItem("1:sub:3", 3, "Honky Tonk Women", "Faye enters the crew.", "25 min", ""),
+            EpisodeItem("1:sub:12", 12, "Jupiter Jazz", "Part 1", "25 min", ""),
+        )
+        assertEquals(listOf(3), AnimeEpisodeUxLogic.filterLoadedEpisodes(loaded, "honky").map { it.num })
+        assertEquals(listOf(1), AnimeEpisodeUxLogic.filterLoadedEpisodes(loaded, "asimov").map { it.num })
+        assertEquals(listOf(12), AnimeEpisodeUxLogic.filterLoadedEpisodes(loaded, "12").map { it.num })
+        assertEquals(3, AnimeEpisodeUxLogic.filterLoadedEpisodes(loaded, " ").size)
+        assertTrue(AnimeEpisodeUxLogic.filterLoadedEpisodes(loaded, "missing").isEmpty())
+    }
+
+    @Test
+    fun buildEpisodeRangesIsolatesEditionProgressAndMarksCurrentRange() {
+        val progress = mapOf(
+            "21:sub:1" to EpisodeProgressEntry(Ott.ANIME, "21", "21:sub:1", "21:sub", 1, 1, "Ep 1", "", 1_400_000L, 1_440_000L, 1L),
+            "21:sub:2" to EpisodeProgressEntry(Ott.ANIME, "21", "21:sub:2", "21:sub", 1, 2, "Ep 2", "", 1_400_000L, 1_440_000L, 2L),
+            // Dub progress must NOT leak into sub ranges
+            "21:dub:3" to EpisodeProgressEntry(Ott.ANIME, "21", "21:dub:3", "21:dub", 1, 3, "Ep 3", "", 1_400_000L, 1_440_000L, 3L),
+            // In-progress episode in range 21 (1001..1050)
+            "21:sub:1011" to EpisodeProgressEntry(Ott.ANIME, "21", "21:sub:1011", "21:sub", 1, 1011, "Ep 1011", "", 600_000L, 1_440_000L, 4L),
+        )
+        val ranges = AnimeEpisodeUxLogic.buildEpisodeRanges(
+            releasedEpisodeCount = 1122,
+            activePage = 21,
+            activeSeasonId = "21:sub",
+            episodeProgress = progress,
+            currentEpisodeNum = 1011,
+        )
+        assertEquals(23, ranges.size)
+        assertEquals("1–50", ranges.first().label)
+        assertEquals(2, ranges.first().watchedCount)
+        assertFalse(ranges.first().containsCurrent)
+        assertFalse(ranges.first().isActive)
+
+        val page21 = ranges[20]
+        assertEquals(21, page21.page)
+        assertEquals("1001–1050", page21.label)
+        assertTrue(page21.isActive)
+        assertTrue(page21.containsCurrent)
+        assertTrue(page21.hasInProgress)
+        assertEquals(0, page21.watchedCount)
+
+        val last = ranges.last()
+        assertEquals(23, last.page)
+        assertEquals("1101–1122", last.label)
+
+        // Sub vs dub isolation
+        val dubRanges = AnimeEpisodeUxLogic.buildEpisodeRanges(
+            releasedEpisodeCount = 1122,
+            activePage = 1,
+            activeSeasonId = "21:dub",
+            episodeProgress = progress,
+            currentEpisodeNum = null,
+        )
+        assertEquals(1, dubRanges.first().watchedCount)
+        assertFalse(dubRanges[20].hasInProgress)
+        assertTrue(AnimeEpisodeUxLogic.buildEpisodeRanges(0, 1, "21:sub", progress).isEmpty())
+    }
+
+    @Test
+    fun gridColumnsLazyIndexVisualStatesAndHomeFiltersWorkDeterministically() {
+        // Small compact with large font scale and 4-digit episode numbers shrinks safely without clipping
+        val smallLargeFont = AnimeEpisodeUxLogic.computeAnimeEpisodeGridColumns(288f, 1.5f, 1122)
+        assertTrue("Expected 3..4 cols, got $smallLargeFont", smallLargeFont in 3..4)
+        val standardCols = AnimeEpisodeUxLogic.computeAnimeEpisodeGridColumns(380f, 1.0f, 1122)
+        assertTrue("Expected 5 cols, got $standardCols", standardCols == 5)
+        val tabletCols = AnimeEpisodeUxLogic.computeAnimeEpisodeGridColumns(800f, 1.0f, 24)
+        assertEquals(8, tabletCols)
+
+        val eps = (1001..1050).map { EpisodeItem("21:sub:$it", it, "Episode $it", "", "24 min", "") }
+        // Episode 1011 is index 10 -> row 2 in 5-col grid -> headerItems (4) + 2 = 6
+        assertEquals(6, AnimeEpisodeUxLogic.episodeLazyListIndex(4, eps, "21:sub:1011", isGrid = true, gridColumns = 5))
+        assertEquals(14, AnimeEpisodeUxLogic.episodeLazyListIndex(4, eps, "21:sub:1011", isGrid = false, gridColumns = 5))
+        assertNull(AnimeEpisodeUxLogic.episodeLazyListIndex(4, eps, "21:sub:9999", isGrid = true, gridColumns = 5))
+
+        val watchedEp = EpisodeProgressEntry(Ott.ANIME, "21", "21:sub:1001", "21:sub", 1, 1001, "Ep 1001", "", 1_420_000L, 1_440_000L, 1L)
+        val watchedState = AnimeEpisodeUxLogic.resolveEpisodeVisualState(
+            episode = eps[0],
+            progress = watchedEp,
+            currentContentId = "21:sub:1011",
+            targetedEpisodeId = "21:sub:1001",
+        )
+        assertTrue(watchedState.watched)
+        assertFalse(watchedState.inProgress)
+        assertFalse(watchedState.isCurrent)
+        assertTrue(watchedState.isTargeted)
+
+        val homeFeed = HomeFeed(
+            ott = Ott.ANIME,
+            slider = emptyList(),
+            rows = listOf(
+                CatalogRow(
+                    title = "Trending anime",
+                    isPortrait = true,
+                    items = listOf(
+                        PosterItem("1", Ott.ANIME, "u1", "Cowboy Bebop", "8.6 / 10", "TV", 26, "FINISHED", listOf("Action", "Sci-Fi")),
+                        PosterItem("21", Ott.ANIME, "u2", "One Piece", "8.7 / 10", "TV", 1122, "RELEASING", listOf("Action", "Adventure")),
+                        PosterItem("3", Ott.ANIME, "u3", "Upcoming", status = "NOT_YET_RELEASED"),
+                    ),
+                ),
+                CatalogRow(
+                    title = "Airing now",
+                    isPortrait = true,
+                    items = listOf(
+                        PosterItem("21", Ott.ANIME, "u2", "One Piece", "8.7 / 10", "TV", 1122, "RELEASING", listOf("Action", "Adventure")),
+                    ),
+                ),
+            ),
+        )
+        val chips = AnimeEpisodeUxLogic.animeHomeFilterChips(homeFeed)
+        assertEquals(listOf("Airing", "Completed", "Action", "Sci-Fi", "Adventure"), chips)
+        assertEquals(listOf("21"), AnimeEpisodeUxLogic.filterAnimeHomeItems(homeFeed, "Airing").map { it.id })
+        assertEquals(listOf("1"), AnimeEpisodeUxLogic.filterAnimeHomeItems(homeFeed, "Completed").map { it.id })
+        assertEquals(listOf("1", "21"), AnimeEpisodeUxLogic.filterAnimeHomeItems(homeFeed, "Action").map { it.id })
+        assertEquals(listOf("1", "21", "3"), AnimeEpisodeUxLogic.filterAnimeHomeItems(homeFeed, null).map { it.id })
     }
 }

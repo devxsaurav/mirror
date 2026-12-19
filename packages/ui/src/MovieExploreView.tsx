@@ -812,7 +812,7 @@ export const MovieExploreView = memo(function MovieExploreView({
         data-tauri-drag-region={headerDragRegion ? true : undefined}
         className={`shrink-0 z-20 border-b transition-colors duration-150 ${
           isIos
-            ? "ios-header-bar border-white/[0.065] px-4 pb-2.5 space-y-2.5"
+            ? "ios-header-bar border-white/[0.065] pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] pb-2.5 space-y-2.5"
             : `${
                 scrolled ? "surface-bar border-white/[0.065]" : "bg-[#08080a]/94 border-white/[0.055]"
               } px-5 sm:px-8 pt-4 pb-3 space-y-3`
@@ -900,7 +900,7 @@ export const MovieExploreView = memo(function MovieExploreView({
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchCancel}
-        className={`flex-1 min-h-0 overflow-y-auto ${isIos ? "scroll-touch" : ""}`}
+        className={`flex-1 min-h-0 overflow-y-auto ${isIos ? "scroll-touch pl-safe pr-safe" : ""}`}
       >
         {isIos && (pullOffset > 6 || pullRefreshing) && (
           <div

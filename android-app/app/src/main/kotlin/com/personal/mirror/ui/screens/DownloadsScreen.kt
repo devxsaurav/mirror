@@ -305,7 +305,9 @@ fun DownloadsScreen(
                             expanded = isExpanded,
                             onToggleExpand = { expandedSeries[groupKey] = !isExpanded },
                             onPlayEpisode = { ep ->
-                                val epQueue = group.episodes.map { d ->
+                                val epQueue = group.episodes
+                                    .filter { ep.ott != Ott.ANIME || it.seasonId == ep.seasonId }
+                                    .map { d ->
                                     EpisodeItem(
                                         id = d.contentId,
                                         num = d.episodeNum,
@@ -858,6 +860,7 @@ private fun CompletedSeriesCard(
                             )
                             val epMeta = buildString {
                                 append(ep.qualityLabel)
+                                if (ep.ott == Ott.ANIME && ep.audioLang.isNotBlank()) append(" · ${ep.audioLang}")
                                 if (ep.downloadedBytes > 0L) append(" · ${DownloadFormatters.formatBytes(ep.downloadedBytes)}")
                                 if (ep.isMp4) append(" · MP4")
                             }

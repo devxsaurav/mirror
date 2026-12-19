@@ -288,6 +288,8 @@ export function buildAnimeAudioSwitchTarget(
 
   return {
     ...activeTarget,
+    // Downloads are keyed by edition. Never reuse the previous edition's media.
+    offlineDownloadId: undefined,
     contentId: nextContentId,
     seasonId: nextSeasonId,
     startSec: Math.max(0, positionMs / 1000),

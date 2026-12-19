@@ -601,6 +601,14 @@ internal object AnimeParsing {
         return if (isHlsUrl(decoded)) decoded else ""
     }
 
+    fun firstValidHttpUrl(vararg candidates: String?): String {
+        for (candidate in candidates) {
+            val trimmed = candidate?.trim().orEmpty()
+            if (validHttpUrl(trimmed)) return trimmed
+        }
+        return ""
+    }
+
     fun looseString(obj: JSONObject, key: String): String {
         if (!obj.has(key) || obj.isNull(key)) return ""
         val v = obj.opt(key) ?: return ""

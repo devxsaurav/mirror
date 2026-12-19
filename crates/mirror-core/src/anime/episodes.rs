@@ -134,7 +134,7 @@ pub fn build_episode_page(media: &Media, audio: AudioEdition, page: i32) -> Epis
     } else {
         String::new()
     };
-    let still = media.poster();
+    let still = media.image();
     let mut items = Vec::new();
 
     if total > 0 && start <= total {

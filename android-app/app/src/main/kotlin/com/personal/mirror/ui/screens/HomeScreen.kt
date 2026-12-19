@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -65,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.personal.mirror.data.anime.AnimeEpisodeUxLogic
 import com.personal.mirror.data.api.CatalogRow
 import com.personal.mirror.data.api.HeroSlide
 import com.personal.mirror.data.api.HomeFeed
@@ -75,6 +79,11 @@ import com.personal.mirror.data.local.BookmarkEntry
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.isContinueWatchingVisible
 import com.personal.mirror.player.TrackLogic
+import com.personal.mirror.ui.components.AnimeCompactRankRow
+import com.personal.mirror.ui.components.AnimeFilteredHeader
+import com.personal.mirror.ui.components.AnimeHomeFilterStrip
+import com.personal.mirror.ui.components.AnimeArtwork
+import com.personal.mirror.ui.components.AnimePosterCard
 import com.personal.mirror.ui.components.ContinueWatchingCard
 import com.personal.mirror.ui.components.PosterCard
 import com.personal.mirror.ui.components.ShimmerBox
@@ -111,6 +120,8 @@ fun HomeScreen(
     var refreshing by remember { mutableStateOf(false) }
     var error by remember(selectedOtt) { mutableStateOf<String?>(null) }
     var actionTarget by remember { mutableStateOf<WatchHistoryEntry?>(null) }
+    var animeFilter by remember(selectedOtt) { mutableStateOf<String?>(null) }
+    var showAllFavourites by remember(selectedOtt) { mutableStateOf(false) }
     val resolvedKeys = remember { mutableSetOf<String>() }
     val scope = rememberCoroutineScope()
 
@@ -148,6 +159,11 @@ fun HomeScreen(
         }
     }
 
+    val animePosters = remember(feed) {
+        feed?.rows.orEmpty().flatMap { it.items }
+            .filter { it.ott == Ott.ANIME && it.poster.isNotBlank() }
+            .associate { it.id to it.poster }
+    }
     val activeContinue = remember(continueWatching) {
         continueWatching.filter { isContinueWatchingVisible(it) }
     }
@@ -248,6 +264,7 @@ fun HomeScreen(
                                     val offlineReady = DownloadEntry.downloadKey(entry.ott, targetContentId) in downloadedContentKeys
                                     ContinueWatchingCard(
                                         entry = entry,
+                                        catalogPoster = animePosters[entry.titleId],
                                         onResume = { onResumeHistory(entry) },
                                         onOpenDetails = { onOpenTitle(entry.ott, entry.titleId) },
                                         onLongPress = { actionTarget = entry },
@@ -284,16 +301,177 @@ fun HomeScreen(
                     }
                 }
 
-                // Catalog rows
-                val rows = feed?.rows.orEmpty()
-                items(
-                    items = rows,
-                    key = { "${selectedOtt.code}_${it.title}_${it.items.firstOrNull()?.id}" },
-                ) { row ->
-                    CatalogRowSection(
-                        row = row,
-                        onOpenTitle = { item -> onOpenTitle(item.ott, item.id) },
-                    )
+                // Catalog rows (HiAnime-inspired layout for Anime; standard shelves for NF/PV/HS)
+                val currentFeed = feed
+                val rows = currentFeed?.rows.orEmpty()
+                if (selectedOtt == Ott.ANIME && currentFeed != null && rows.isNotEmpty()) {
+                    val animeFilterChips = AnimeEpisodeUxLogic.animeHomeFilterChips(currentFeed)
+                    if (animeFilterChips.isNotEmpty()) {
+                        item(key = "anime_filter_strip") {
+                            AnimeHomeFilterStrip(
+                                filters = animeFilterChips,
+                                selectedFilter = animeFilter,
+                                onSelectFilter = { animeFilter = it },
+                                modifier = Modifier.padding(top = 18.dp),
+                            )
+                        }
+                    }
+
+                    val activeFilter = animeFilter
+                    if (activeFilter != null) {
+                        val filteredItems = AnimeEpisodeUxLogic.filterAnimeHomeItems(currentFeed, activeFilter)
+                        item(key = "anime_filtered_header") {
+                            AnimeFilteredHeader(
+                                filterLabel = activeFilter,
+                                count = filteredItems.size,
+                                onClear = { animeFilter = null },
+                                modifier = Modifier.padding(top = 18.dp, bottom = 10.dp),
+                            )
+                        }
+                        if (filteredItems.isEmpty()) {
+                            item(key = "anime_filtered_empty") {
+                                StateMessageBlock(
+                                    title = "No matches in $activeFilter",
+                                    subtitle = "Clear this filter or search the full anime catalog.",
+                                    actionLabel = "Clear filter",
+                                    onAction = { animeFilter = null },
+                                )
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = filteredItems,
+                                key = { _, item -> "anime_flt_${item.id}" },
+                            ) { idx, item ->
+                                AnimeCompactRankRow(
+                                    item = item,
+                                    rank = idx + 1,
+                                    onClick = { onOpenTitle(item.ott, item.id) },
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+                            item(key = "anime_search_more") {
+                                OutlinedButton(
+                                    onClick = onOpenSearch,
+                                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = MirrorDimens.ScreenHorizontal, vertical = 10.dp)
+                                        .height(44.dp),
+                                ) {
+                                    Text(
+                                        text = "Search all anime",
+                                        style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.TextPrimary),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        rows.forEachIndexed { rowIdx, row ->
+                            val isFavouritesRow = row.title.contains("favourite", ignoreCase = true) ||
+                                row.title.contains("favorite", ignoreCase = true) ||
+                                rowIdx == 2
+                            val isTrendingRow = row.title.contains("trending", ignoreCase = true) || rowIdx == 0
+                            val isAiringRow = row.title.contains("airing", ignoreCase = true)
+
+                            if (isFavouritesRow && row.items.isNotEmpty()) {
+                                val displayedFavs = if (showAllFavourites) row.items else row.items.take(10)
+                                item(key = "anime_fav_header_${row.title}") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = MirrorDimens.ScreenHorizontal)
+                                            .padding(top = MirrorDimens.SectionGap, bottom = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = row.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "Top ${displayedFavs.size}",
+                                            style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
+                                                color = MirrorColors.TextTertiary,
+                                            ),
+                                        )
+                                    }
+                                }
+                                itemsIndexed(
+                                    items = displayedFavs,
+                                    key = { _, item -> "anime_fav_${item.id}" },
+                                ) { idx, item ->
+                                    AnimeCompactRankRow(
+                                        item = item,
+                                        rank = idx + 1,
+                                        onClick = { onOpenTitle(item.ott, item.id) },
+                                        modifier = Modifier.padding(bottom = 8.dp),
+                                    )
+                                }
+                                if (row.items.size > 10) {
+                                    item(key = "anime_fav_toggle") {
+                                        OutlinedButton(
+                                            onClick = { showAllFavourites = !showAllFavourites },
+                                            shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = MirrorDimens.ScreenHorizontal, vertical = 6.dp)
+                                                .height(44.dp),
+                                        ) {
+                                            Text(
+                                                text = if (showAllFavourites) "Show top 10" else "Show all ${row.items.size}",
+                                                style = MaterialTheme.typography.labelLarge.merge(TabularNumberStyle).copy(
+                                                    color = MirrorColors.TextPrimary,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                item(key = "anime_row_${row.title}_${row.items.firstOrNull()?.id}") {
+                                    Column(
+                                        modifier = Modifier.padding(top = MirrorDimens.SectionGap),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = row.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = MirrorDimens.ScreenHorizontal),
+                                        )
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = MirrorDimens.ScreenHorizontal),
+                                            horizontalArrangement = Arrangement.spacedBy(MirrorDimens.CardGap),
+                                        ) {
+                                            itemsIndexed(
+                                                items = row.items,
+                                                key = { _, item -> "${row.title}_${item.id}" },
+                                            ) { idx, item ->
+                                                AnimePosterCard(
+                                                    item = item,
+                                                    rank = if (isTrendingRow) idx + 1 else null,
+                                                    showAiringBadge = isAiringRow,
+                                                    onClick = { onOpenTitle(item.ott, item.id) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    items(
+                        items = rows,
+                        key = { "${selectedOtt.code}_${it.title}_${it.items.firstOrNull()?.id}" },
+                    ) { row ->
+                        CatalogRowSection(
+                            row = row,
+                            onOpenTitle = { item -> onOpenTitle(item.ott, item.id) },
+                        )
+                    }
                 }
             }
         }
@@ -464,12 +642,16 @@ private fun HeroCarousel(
                     .fillMaxSize()
                     .clickable { onOpenTitle(slide) },
             ) {
-                AsyncImage(
-                    model = slide.img,
-                    contentDescription = "Featured title",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                if (slide.ott == Ott.ANIME) {
+                    AnimeArtwork(slide.img, "", "Featured anime", Modifier.fillMaxSize())
+                } else {
+                    AsyncImage(
+                        model = slide.img,
+                        contentDescription = "Featured title",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 // Multi-stop bottom & top scrim so artwork bleeds naturally into Canvas.
                 Box(
                     modifier = Modifier
@@ -493,6 +675,53 @@ private fun HeroCarousel(
                         .padding(bottom = 26.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    if (slide.ott == Ott.ANIME) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "#${page + 1} Spotlight",
+                                style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
+                                    color = MirrorColors.Accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(Color(0xB80B0B0D))
+                                    .border(0.5.dp, MirrorColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                            val fmt = AnimeEpisodeUxLogic.formatAnimeFormatLabel(slide.format)
+                            val status = AnimeEpisodeUxLogic.formatAnimeStatusLabel(slide.status)
+                            if (fmt.isNotEmpty()) {
+                                Text(
+                                    text = fmt,
+                                    style = MaterialTheme.typography.labelSmall.copy(color = MirrorColors.TextPrimary),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Color(0x991C1C22))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            if (status.isNotEmpty() || slide.episodeCount > 0) {
+                                val epBadge = listOfNotNull(
+                                    status.takeIf { it.isNotEmpty() },
+                                    slide.episodeCount.takeIf { it > 0 }?.let { "Ep $it" },
+                                ).joinToString(" · ")
+                                Text(
+                                    text = epBadge,
+                                    style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
+                                        color = MirrorColors.TextSecondary,
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Color(0x991C1C22))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
                     if (slide.logo.isNotEmpty()) {
                         AsyncImage(
                             model = slide.logo,
@@ -512,14 +741,29 @@ private fun HeroCarousel(
                         )
                     }
                     if (slide.rating.isNotEmpty()) {
-                        Text(
-                            text = slide.rating,
-                            style = MaterialTheme.typography.labelSmall.copy(color = MirrorColors.TextPrimary),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(Color(0x991C1C22))
                                 .padding(horizontal = 7.dp, vertical = 2.dp),
-                        )
+                        ) {
+                            if (slide.ott == Ott.ANIME) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Star,
+                                    contentDescription = null,
+                                    tint = MirrorColors.Accent,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                            Text(
+                                text = slide.rating,
+                                style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
+                                    color = MirrorColors.TextPrimary,
+                                ),
+                            )
+                        }
                     }
                     if (slide.desc.isNotEmpty()) {
                         Text(
@@ -528,6 +772,16 @@ private fun HeroCarousel(
                                 color = MirrorColors.TextPrimary.copy(alpha = 0.85f),
                             ),
                             maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (slide.ott == Ott.ANIME && slide.genres.isNotEmpty()) {
+                        Text(
+                            text = slide.genres.take(3).joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = MirrorColors.TextSecondary,
+                            ),
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

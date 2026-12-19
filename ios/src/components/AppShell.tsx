@@ -30,6 +30,9 @@ const NAV_ITEMS: { id: MobileTab; label: string; icon: typeof Home }[] = PRIMARY
   }),
 );
 
+const FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60";
+
 export function AppShell({
   activeTab,
   onSelectTab,
@@ -54,25 +57,30 @@ export function AppShell({
           <nav aria-label="Primary" className="flex-1 overflow-y-auto px-2.5 py-3 space-y-1">
             {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
               const active = activeTab === id;
+              const badgeCount = id === "downloads" && activeDownloadsCount > 0 ? activeDownloadsCount : 0;
               return (
                 <button
                   key={id}
                   type="button"
                   onClick={() => onSelectTab(id)}
                   aria-current={active ? "page" : undefined}
-                  className={`btn-press w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between text-[14px] font-medium cursor-pointer ${
+                  aria-label={badgeCount > 0 ? `${label}, ${badgeCount} active` : undefined}
+                  className={`btn-press w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between text-[14px] font-medium cursor-pointer ${FOCUS_RING} ${
                     active
                       ? "bg-white/[0.1] text-[#f4f4f6]"
                       : "text-[#9b9ba8] hover:text-[#f4f4f6] hover:bg-white/[0.04]"
                   }`}
                 >
                   <span className="flex items-center gap-3">
-                    <Icon className="h-4.5 w-4.5" />
+                    <Icon className="h-4.5 w-4.5" aria-hidden="true" />
                     <span>{label}</span>
                   </span>
-                  {id === "downloads" && activeDownloadsCount > 0 && (
-                    <span className="font-mono-num text-[11px] px-1.5 py-0.5 rounded-full bg-[#e5a93b]/20 text-[#e5a93b]">
-                      {activeDownloadsCount}
+                  {badgeCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="font-mono-num text-[11px] px-1.5 py-0.5 rounded-full bg-[#e5a93b]/20 text-[#e5a93b]"
+                    >
+                      {badgeCount}
                     </span>
                   )}
                 </button>
@@ -84,9 +92,12 @@ export function AppShell({
             <button
               type="button"
               onClick={onOpenOtp}
-              className="btn-press w-full min-h-[44px] px-3 rounded-xl bg-[#111115] border border-white/[0.08] flex items-center gap-2.5 text-[12.5px] text-[#d4d4dc] cursor-pointer"
+              className={`btn-press w-full min-h-[44px] px-3 rounded-xl bg-[#111115] border border-white/[0.08] flex items-center gap-2.5 text-[12.5px] text-[#d4d4dc] cursor-pointer ${FOCUS_RING}`}
             >
-              <KeyRound className={`h-4 w-4 ${hasToken ? "text-emerald-400" : "text-[#e5a93b]"}`} />
+              <KeyRound
+                className={`h-4 w-4 shrink-0 ${hasToken ? "text-emerald-400" : "text-[#e5a93b]"}`}
+                aria-hidden="true"
+              />
               <span className="truncate">{hasToken ? "Session verified" : "Verify playback"}</span>
             </button>
           </div>
@@ -112,25 +123,27 @@ export function AppShell({
 
       <nav
         aria-label="Primary"
-        className="ios-tab-bar shrink-0 border-t border-white/[0.08] grid grid-cols-5 px-1.5 pt-1.5"
+        className="ios-tab-bar shrink-0 border-t border-white/[0.08] grid grid-cols-5 pl-[calc(6px+env(safe-area-inset-left,0px))] pr-[calc(6px+env(safe-area-inset-right,0px))] pt-1.5"
       >
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = activeTab === id;
+          const badgeCount = id === "downloads" && activeDownloadsCount > 0 ? activeDownloadsCount : 0;
           return (
             <button
               key={id}
               type="button"
               onClick={() => onSelectTab(id)}
               aria-current={active ? "page" : undefined}
-              className={`btn-press min-h-[48px] min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 rounded-lg cursor-pointer relative ${
+              aria-label={badgeCount > 0 ? `${label}, ${badgeCount} active` : undefined}
+              className={`btn-press min-h-[48px] min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 rounded-lg cursor-pointer relative ${FOCUS_RING} ${
                 active ? "text-[#f4f4f6]" : "text-[#838391]"
               }`}
             >
-              <span className="relative">
+              <span className="relative" aria-hidden="true">
                 <Icon className="h-5 w-5" strokeWidth={active ? 2.2 : 1.8} />
-                {id === "downloads" && activeDownloadsCount > 0 && (
+                {badgeCount > 0 && (
                   <span className="absolute -top-1 -right-2.5 font-mono-num text-[9.5px] font-semibold px-1 rounded-full bg-[#e5a93b] text-[#08080a] leading-[14px]">
-                    {activeDownloadsCount}
+                    {badgeCount}
                   </span>
                 )}
               </span>

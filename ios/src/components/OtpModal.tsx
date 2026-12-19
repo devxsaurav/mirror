@@ -52,6 +52,7 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const loadSeqRef = useRef(0);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const viewportLayout = useOtpViewportLayout(open);
 
   const loadImage = useCallback(async () => {
@@ -92,6 +93,27 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || !dialogRef.current.contains(active) || active === first) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || !dialogRef.current.contains(active) || active === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -119,6 +141,7 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
   return (
     <div className="animate-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm">
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="ios-otp-modal-title"

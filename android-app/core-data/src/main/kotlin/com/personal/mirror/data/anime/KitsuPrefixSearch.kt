@@ -89,8 +89,18 @@ class KitsuPrefixSearch(
                 val name = titlesObj?.optString("en").orEmpty()
                     .ifBlank { attrs.optString("canonicalTitle") }
                 val posterObj = attrs.optJSONObject("posterImage")
-                val poster = posterObj?.optString("large").orEmpty()
-                    .ifBlank { posterObj?.optString("medium").orEmpty() }
+                val coverObj = attrs.optJSONObject("coverImage")
+                val poster = AnimeParsing.firstValidHttpUrl(
+                    posterObj?.let { AnimeParsing.looseString(it, "large") },
+                    posterObj?.let { AnimeParsing.looseString(it, "medium") },
+                    posterObj?.let { AnimeParsing.looseString(it, "original") },
+                    posterObj?.let { AnimeParsing.looseString(it, "small") },
+                    posterObj?.let { AnimeParsing.looseString(it, "tiny") },
+                    coverObj?.let { AnimeParsing.looseString(it, "large") },
+                    coverObj?.let { AnimeParsing.looseString(it, "original") },
+                    coverObj?.let { AnimeParsing.looseString(it, "small") },
+                    coverObj?.let { AnimeParsing.looseString(it, "tiny") },
+                )
                 items.add(
                     SearchItem(
                         id = anilistId,

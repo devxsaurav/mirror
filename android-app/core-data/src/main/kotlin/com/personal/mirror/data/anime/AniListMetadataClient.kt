@@ -71,7 +71,7 @@ class AniListMetadataClient(
                 id = v.id.toString(),
                 ott = Ott.ANIME,
                 title = v.displayName(),
-                poster = v.coverImageLarge,
+                poster = v.posterImage().ifBlank { v.validBannerImage() },
                 isPortrait = true,
             )
         }
@@ -113,14 +113,23 @@ class AniListMetadataClient(
                             desc = AnimeParsing.plain(media.description),
                             rating = formatScore(media.averageScore),
                             title = media.displayName(),
+                            format = media.format,
+                            status = media.status,
+                            episodeCount = media.airedEpisodes(),
+                            genres = media.genres,
                         ),
                     )
                 }
                 PosterItem(
                     id = media.id.toString(),
                     ott = Ott.ANIME,
-                    poster = media.coverImageLarge,
+                    poster = media.posterImage().ifBlank { media.validBannerImage() },
                     title = media.displayName(),
+                    rating = formatScore(media.averageScore),
+                    format = media.format,
+                    episodeCount = media.airedEpisodes(),
+                    status = media.status,
+                    genres = media.genres,
                 )
             }
             rows.add(CatalogRow(title = rowTitle, isPortrait = true, items = posters))
@@ -201,7 +210,7 @@ class AniListMetadataClient(
 
         const val MEDIA_FIELDS =
             "id idMal title { english romaji native } synonyms description(asHtml:false) " +
-                "coverImage { large } bannerImage format status episodes duration averageScore " +
+                "coverImage { extraLarge large medium } bannerImage format status episodes duration averageScore genres " +
                 "startDate { year month day } " +
                 "relations { edges { relationType node { id type format } } } " +
                 "nextAiringEpisode { episode }"
@@ -256,6 +265,15 @@ class AniListMetadataClient(
                     }
                 }
             }
+            val genresArr = obj.optJSONArray("genres")
+            val genres = buildList {
+                if (genresArr != null) {
+                    for (i in 0 until genresArr.length()) {
+                        val g = genresArr.optString(i).trim()
+                        if (g.isNotEmpty()) add(g)
+                    }
+                }
+            }
             return AnimeMedia(
                 id = obj.optInt("id", 0),
                 idMal = obj.optInt("idMal", 0),
@@ -266,13 +284,16 @@ class AniListMetadataClient(
                 ),
                 synonyms = synonyms,
                 description = AnimeParsing.looseString(obj, "description"),
-                coverImageLarge = AnimeParsing.looseString(coverObj ?: JSONObject(), "large"),
-                bannerImage = AnimeParsing.looseString(obj, "bannerImage"),
+                coverImageLarge = AnimeParsing.firstValidHttpUrl(AnimeParsing.looseString(coverObj ?: JSONObject(), "large")),
+                coverImageExtraLarge = AnimeParsing.firstValidHttpUrl(AnimeParsing.looseString(coverObj ?: JSONObject(), "extraLarge")),
+                coverImageMedium = AnimeParsing.firstValidHttpUrl(AnimeParsing.looseString(coverObj ?: JSONObject(), "medium")),
+                bannerImage = AnimeParsing.firstValidHttpUrl(AnimeParsing.looseString(obj, "bannerImage")),
                 format = AnimeParsing.looseString(obj, "format"),
                 status = AnimeParsing.looseString(obj, "status"),
                 episodes = obj.optInt("episodes", 0),
                 duration = obj.optInt("duration", 0),
                 averageScore = obj.optInt("averageScore", 0),
+                genres = genres,
                 startDate = AnimeStartDate(
                     year = startObj?.optInt("year", 0) ?: 0,
                     month = startObj?.optInt("month", 0) ?: 0,

@@ -269,6 +269,7 @@ fn test_default_providers_registered_in_order() {
     assert_eq!(
         names,
         vec![
+            "miruro", "animepahe", "allmanga",
             "reanime",
             "animegg",
             "anineko",
@@ -318,6 +319,7 @@ async fn test_fallback_order_identity_and_recovery() {
         http: build_http_client(),
         timeout: Some(Duration::from_secs(2)),
         concurrent: false,
+        race: Default::default(),
     };
 
     let (_, stream) = svc.resolve("1:dub:3").await.unwrap();
@@ -379,6 +381,7 @@ async fn test_concurrent_resolution_cancels_stuck_loser_and_promotes_english_sub
         http: build_http_client(),
         timeout: Some(Duration::from_secs(2)),
         concurrent: true,
+        race: Default::default(),
     };
 
     let started = tokio::time::Instant::now();
@@ -401,6 +404,7 @@ async fn test_provider_timeout_is_not_masked_as_missing_source() {
         http: build_http_client(),
         timeout: Some(Duration::from_secs(2)),
         concurrent: true,
+        race: Default::default(),
     };
     let err = svc.resolve("1:sub:1").await.unwrap_err();
     assert!(err.is_timeout());
@@ -435,6 +439,7 @@ async fn test_anilist_metadata_normalization_and_graphql_errors() {
         http: build_http_client(),
         timeout: None,
         concurrent: true,
+        race: Default::default(),
     };
 
     let detail = svc.title("1").await.unwrap();
@@ -474,6 +479,7 @@ async fn test_related_seasons_exclude_spinoffs_and_preserve_selected_release() {
         http: build_http_client(),
         timeout: None,
         concurrent: true,
+        race: Default::default(),
     };
 
     let detail = svc.title("2").await.unwrap();
@@ -525,6 +531,7 @@ async fn test_kitsu_prefix_search_fallback_and_outage_error() {
         http: http.clone(),
         timeout: None,
         concurrent: true,
+        race: Default::default(),
     };
 
     for q in ["kagu", "kaguy", "kagu"] {
@@ -548,6 +555,7 @@ async fn test_kitsu_prefix_search_fallback_and_outage_error() {
         http,
         timeout: None,
         concurrent: true,
+        race: Default::default(),
     };
     assert!(down_svc.search("kagu").await.is_err());
 }
@@ -585,6 +593,7 @@ async fn test_episode_metadata_release_local_and_graceful_failure() {
         http: http.clone(),
         timeout: None,
         concurrent: true,
+        race: Default::default(),
     };
 
     for audio in ["sub", "dub"] {
@@ -611,6 +620,7 @@ async fn test_episode_metadata_release_local_and_graceful_failure() {
         http,
         timeout: None,
         concurrent: true,
+        race: Default::default(),
     };
     let fallback_page = broken_svc.season("1:dub", 1).await.unwrap();
     assert_eq!(fallback_page.items.len(), 26);
@@ -724,6 +734,16 @@ async fn test_reference_and_api_providers_end_to_end() {
     let ao_cookie = STANDARD.encode(raw_tok);
 
     let app = Router::new()
+        .route(
+            "/miruro/episodes/1",
+            get(|| async { r#"{"mappings":{"anilistId":1},"providers":{"bee":{"episodes":{"dub":[{"number":3,"id":"watch/bee/1/dub/anikoto-3"}]}}}}"# }),
+        )
+        .route(
+            "/miruro/watch/bee/1/dub/anikoto-3",
+            get(|| async {
+                r#"{"audio":"dub","streams":[{"url":"https://cdn.example/master.m3u8","type":"hls"}]}"#
+            }),
+        )
         // ReAnime
         .route(
             "/anime/1/3/dub",
@@ -914,6 +934,12 @@ async fn test_reference_and_api_providers_end_to_end() {
     let http = build_http_client();
     let media = test_media();
 
+    let miruro = ReAnimeProvider::direct(&format!("{base}/miruro"), "miruro", "Miruro", http.clone());
+    let stream = miruro.resolve(&media, 3, AudioEdition::Dub).await.unwrap();
+    assert_eq!(stream.provider, "miruro");
+    assert!(stream.referer.is_empty());
+    assert_eq!(stream.url, "https://cdn.example/master.m3u8");
+
     let reanime = ReAnimeProvider::new(&base, http.clone());
     let s = reanime.resolve(&media, 3, AudioEdition::Dub).await.unwrap();
     assert_eq!(s.url, "https://cdn.example/reanime.m3u8");
@@ -1017,6 +1043,7 @@ async fn test_skip_fields_chapters_and_aniskip_waterfall() {
         http,
         timeout: None,
         concurrent: true,
+        race: Default::default(),
     };
     let inline = SkipRanges {
         intro: Some(SkipSegment {
@@ -1072,4 +1099,227 @@ async fn live_anime_resolution() {
         prefix.extend_from_slice(&chunk);
     }
     assert!(prefix.starts_with(b"#EXTM3U") || prefix.get(4..8) == Some(b"ftyp"));
+}
+
+#[tokio::test]
+async fn slower_hd_master_beats_sd_and_recovery_bypasses_cache() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route("/sd.m3u8", get(|| async {
+            "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=854x480\nsd.ts"
+        }))
+        .route("/hd.m3u8", get(|| async {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080\nhd.ts"
+        }));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut svc = AnimeService::default();
+    svc.metadata = test_metadata();
+    svc.providers = ["sd", "hd"].into_iter().map(|name| {
+        FakeProvider::new(name, move |_, _, _| async move {
+            Ok(AnimeStream {
+                url: format!("http://{addr}/{name}.m3u8"),
+                ..playable_stream()
+            })
+        })
+    }).collect();
+    assert_eq!(svc.resolve("1:sub:1").await.unwrap().1.provider, "hd");
+    assert_eq!(svc.race.cached("1:sub:1").unwrap().provider, "hd");
+    let (_, recovered) = svc.resolve_with_options("1:sub:1", None, &["hd".into()]).await.unwrap();
+    assert_eq!(recovered.provider, "sd");
+}
+
+#[test]
+fn artwork_selection_prefers_high_res_posters_and_landscape_banners() {
+    let mut media = test_media();
+    media.cover_image.extra_large = Some("  https://cdn.example/xl.jpg  ".into());
+    media.cover_image.large = Some("https://cdn.example/large.jpg".into());
+    media.cover_image.medium = Some("https://cdn.example/medium.jpg".into());
+    media.banner_image = Some("https://cdn.example/banner.jpg".into());
+
+    assert_eq!(media.poster(), "https://cdn.example/xl.jpg");
+    assert_eq!(media.banner_url().as_deref(), Some("https://cdn.example/banner.jpg"));
+    assert_eq!(media.image(), "https://cdn.example/banner.jpg");
+
+    // Episode stills default to landscape banner art when present.
+    let ep_page = build_episode_page(&media, AudioEdition::Sub, 1);
+    assert_eq!(ep_page.items[0].still, "https://cdn.example/banner.jpg");
+
+    // Invalid/empty extraLarge and banner fall back cleanly.
+    media.cover_image.extra_large = Some("javascript:alert(1)".into());
+    media.banner_image = Some("   ".into());
+    assert_eq!(media.poster(), "https://cdn.example/large.jpg");
+    assert_eq!(media.banner_url(), None);
+    assert_eq!(media.image(), "https://cdn.example/large.jpg");
+
+    // Medium fallback when extraLarge and large are missing/invalid.
+    media.cover_image.large = Some("not-a-url".into());
+    assert_eq!(media.poster(), "https://cdn.example/medium.jpg");
+    assert_eq!(media.image(), "https://cdn.example/medium.jpg");
+}
+
+#[tokio::test]
+async fn home_requests_extra_large_and_applies_artwork_fallbacks() {
+    let seen_query = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen_query_srv = Arc::clone(&seen_query);
+    let app = Router::new().route(
+        "/graphql",
+        post(move |body: String| {
+            let seen_query_srv = Arc::clone(&seen_query_srv);
+            async move {
+                *seen_query_srv.lock().unwrap() = body;
+                axum::Json(serde_json::json!({
+                    "data": {
+                        "trending": {
+                            "media": [
+                                {
+                                    "id": 10,
+                                    "title": { "english": "With Banner" },
+                                    "coverImage": {
+                                        "extraLarge": "https://cdn.example/10-xl.jpg",
+                                        "large": "https://cdn.example/10-lg.jpg",
+                                        "medium": "https://cdn.example/10-md.jpg"
+                                    },
+                                    "bannerImage": "https://cdn.example/10-banner.jpg",
+                                    "averageScore": 88
+                                },
+                                {
+                                    "id": 11,
+                                    "title": { "english": "Banner Only" },
+                                    "coverImage": {},
+                                    "bannerImage": "https://cdn.example/11-banner.jpg",
+                                    "averageScore": 76
+                                },
+                                {
+                                    "id": 12,
+                                    "title": { "english": "Poster Only" },
+                                    "coverImage": {
+                                        "extraLarge": "",
+                                        "large": "https://cdn.example/12-lg.jpg",
+                                        "medium": "https://cdn.example/12-md.jpg"
+                                    },
+                                    "bannerImage": "javascript:bad",
+                                    "averageScore": 72
+                                }
+                            ]
+                        },
+                        "popular": { "media": [] },
+                        "airing": { "media": [] }
+                    }
+                }))
+            }
+        }),
+    );
+
+    let url = spawn_mock_server(app).await;
+    let client = AniListClient::new(format!("{url}/graphql"), build_http_client());
+    let home = client.home().await.unwrap();
+
+    let query = seen_query.lock().unwrap().clone();
+    assert!(query.contains("extraLarge"), "AniList query must request extraLarge");
+    assert!(query.contains("medium"), "AniList query must request medium");
+
+    assert_eq!(home.slider[0].img, "https://cdn.example/10-banner.jpg");
+    assert_eq!(home.slider[1].img, "https://cdn.example/11-banner.jpg");
+    assert_eq!(home.slider[2].img, "https://cdn.example/12-lg.jpg");
+
+    let items = &home.rows[0].items;
+    assert_eq!(items[0].poster, "https://cdn.example/10-xl.jpg");
+    assert_eq!(items[1].poster, "https://cdn.example/11-banner.jpg");
+    assert_eq!(items[2].poster, "https://cdn.example/12-lg.jpg");
+}
+
+#[tokio::test]
+async fn detail_falls_back_to_episode_still_when_banner_missing() {
+    let app = Router::new().route(
+        "/mappings",
+        get(|| async {
+            axum::Json(serde_json::json!({
+                "mappings": { "anilist_id": 1 },
+                "episodes": {
+                    "1": {
+                        "episodeNumber": 1,
+                        "title": { "en": "Asteroid Blues" },
+                        "image": "https://cdn.example/ep1-still.jpg"
+                    }
+                }
+            }))
+        }),
+    );
+    let url = spawn_mock_server(app).await;
+
+    let mut media = test_media();
+    media.cover_image.extra_large = Some("https://cdn.example/detail-xl.jpg".into());
+    media.cover_image.large = Some("https://cdn.example/detail-lg.jpg".into());
+    media.banner_image = None;
+
+    let metadata = test_metadata();
+    metadata.remember(std::slice::from_ref(&media));
+
+    let mut svc = AnimeService::default();
+    svc.metadata = metadata;
+    svc.episode_metadata = Some(Arc::new(EpisodeMetadataClient::new(
+        format!("{url}/mappings"),
+        build_http_client(),
+    )));
+
+    let detail = svc.title("1").await.unwrap();
+    assert_eq!(detail.poster, "https://cdn.example/detail-xl.jpg");
+    assert_eq!(detail.backdrop, "https://cdn.example/ep1-still.jpg");
+}
+
+#[tokio::test]
+async fn kitsu_search_prefers_original_poster_then_large_then_medium() {
+    let app = Router::new().route(
+        "/anime",
+        get(|| async {
+            axum::Json(serde_json::json!({
+                "data": [
+                    {
+                        "attributes": {
+                            "canonicalTitle": "Alpha",
+                            "posterImage": {
+                                "original": "https://media.kitsu.app/alpha-orig.jpg",
+                                "large": "https://media.kitsu.app/alpha-lg.jpg",
+                                "medium": "https://media.kitsu.app/alpha-md.jpg"
+                            }
+                        },
+                        "relationships": { "mappings": { "data": [{ "id": "m1" }] } }
+                    },
+                    {
+                        "attributes": {
+                            "canonicalTitle": "Beta",
+                            "posterImage": {
+                                "original": "javascript:bad",
+                                "large": "",
+                                "medium": "https://media.kitsu.app/beta-md.jpg"
+                            }
+                        },
+                        "relationships": { "mappings": { "data": [{ "id": "m2" }] } }
+                    }
+                ],
+                "included": [
+                    {
+                        "id": "m1",
+                        "type": "mappings",
+                        "attributes": { "externalSite": "anilist/anime", "externalId": "101" }
+                    },
+                    {
+                        "id": "m2",
+                        "type": "mappings",
+                        "attributes": { "externalSite": "anilist/anime", "externalId": "102" }
+                    }
+                ]
+            }))
+        }),
+    );
+
+    let url = spawn_mock_server(app).await;
+    let kitsu = KitsuPrefixSearch::new(format!("{url}/anime"), build_http_client());
+    let results = kitsu.search("alpha").await.unwrap();
+
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].poster, "https://media.kitsu.app/alpha-orig.jpg");
+    assert_eq!(results[1].poster, "https://media.kitsu.app/beta-md.jpg");
 }

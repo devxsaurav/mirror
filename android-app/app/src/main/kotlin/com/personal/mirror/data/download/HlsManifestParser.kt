@@ -462,7 +462,7 @@ object HlsManifestParser {
         return cleaned.take(maxLen).trim().ifEmpty { "Mirror_Video" }
     }
 
-    /** Builds a clean public filename like `S01E01 - Pilot.mp4` or `Inception (720p).mp4`. */
+    /** Builds a clean public filename like `S01E01 - Pilot.mp4`, `S01E01 - Pilot [DUB] (720p).mp4`, or `Inception (720p).mp4`. */
     fun buildPublicMediaBaseName(
         title: String,
         isSeries: Boolean,
@@ -470,7 +470,12 @@ object HlsManifestParser {
         episodeNum: Int,
         episodeTitle: String,
         qualityHeight: Int,
+        audioTag: String = "",
     ): String {
+        val aTag = sanitizeFileName(audioTag, maxLen = 12)
+            .takeIf { audioTag.isNotBlank() && it != "Mirror_Video" }
+            ?.let { " [$it]" }
+            .orEmpty()
         val qTag = if (qualityHeight > 0) " (${if (qualityHeight >= 2160) "4K" else "${qualityHeight}p"})" else ""
         return if (isSeries) {
             val s = seasonNum.coerceAtLeast(1)
@@ -478,12 +483,12 @@ object HlsManifestParser {
             val code = String.format(Locale.US, "S%02dE%02d", s, e)
             val epPart = sanitizeFileName(episodeTitle, maxLen = 50)
             if (epPart.isNotEmpty() && epPart != "Mirror_Video" && !epPart.equals("Episode $e", ignoreCase = true)) {
-                sanitizeFileName("$code - $epPart$qTag", maxLen = 90)
+                sanitizeFileName("$code - $epPart$aTag$qTag", maxLen = 96)
             } else {
-                sanitizeFileName("${sanitizeFileName(title, 45)} $code$qTag", maxLen = 90)
+                sanitizeFileName("${sanitizeFileName(title, 45)} $code$aTag$qTag", maxLen = 96)
             }
         } else {
-            sanitizeFileName("${sanitizeFileName(title, 70)}$qTag", maxLen = 90)
+            sanitizeFileName("${sanitizeFileName(title, 70)}$aTag$qTag", maxLen = 96)
         }
     }
 

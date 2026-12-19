@@ -11,9 +11,9 @@ use crate::netmirror::{Home, Poster, Row, SearchItem, Slide};
 
 use super::http::{get_json, request_bytes};
 use super::matching::plain;
-use super::types::{format_score, AnimeError, Media};
+use super::types::{format_score, select_best_artwork, AnimeError, Media};
 
-const MEDIA_FIELDS: &str = "id idMal title { english romaji native } synonyms description(asHtml:false) coverImage { large } bannerImage format status episodes duration averageScore genres startDate { year month day } relations { edges { relationType node { id type format } } } nextAiringEpisode { episode }";
+const MEDIA_FIELDS: &str = "id idMal title { english romaji native } synonyms description(asHtml:false) coverImage { extraLarge large medium } bannerImage format status episodes duration averageScore genres startDate { year month day } relations { edges { relationType node { id type format } } } nextAiringEpisode { episode }";
 
 struct CachedMedia {
     media: Media,
@@ -182,12 +182,20 @@ impl AniListClient {
             for (item_idx, m) in media_list.into_iter().enumerate() {
                 let id_str = m.id.to_string();
                 let name = m.name();
-                let poster = m.poster();
+                let image = m.image();
+                let poster = {
+                    let p = m.poster();
+                    if !p.is_empty() {
+                        p
+                    } else {
+                        image.clone()
+                    }
+                };
                 if shelf_idx == 0 && item_idx < 5 {
                     slider.push(Slide {
                         id: id_str.clone(),
                         ott: "anime".to_string(),
-                        img: m.image(),
+                        img: image,
                         logo: String::new(),
                         desc: plain(m.description.as_deref().unwrap_or("")),
                         rating: format_score(m.average_score_val()),
@@ -318,6 +326,8 @@ impl KitsuPrefixSearch {
         #[derive(Deserialize)]
         struct PosterImage {
             #[serde(default)]
+            original: String,
+            #[serde(default)]
             large: String,
             #[serde(default)]
             medium: String,
@@ -433,7 +443,13 @@ impl KitsuPrefixSearch {
                 .unwrap_or(attrs.canonical_title);
             let poster = attrs
                 .poster_image
-                .map(|p| if !p.large.is_empty() { p.large } else { p.medium })
+                .map(|p| {
+                    select_best_artwork(&[
+                        Some(p.original.as_str()),
+                        Some(p.large.as_str()),
+                        Some(p.medium.as_str()),
+                    ])
+                })
                 .unwrap_or_default();
             items.push(SearchItem {
                 id,

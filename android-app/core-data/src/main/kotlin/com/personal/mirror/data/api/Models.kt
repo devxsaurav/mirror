@@ -49,6 +49,10 @@ data class HeroSlide(
     val desc: String,
     val rating: String,
     val title: String = "",
+    val format: String = "",
+    val status: String = "",
+    val episodeCount: Int = 0,
+    val genres: List<String> = emptyList(),
 )
 
 data class CatalogRow(
@@ -62,7 +66,14 @@ data class PosterItem(
     val ott: Ott,
     val poster: String,
     val title: String = "",
-)
+    val rating: String = "",
+    val format: String = "",
+    val episodeCount: Int = 0,
+    val status: String = "",
+    val genres: List<String> = emptyList(),
+) {
+    val isAiring: Boolean get() = status == "RELEASING"
+}
 
 data class SearchItem(
     val id: String,
@@ -98,6 +109,9 @@ data class TitleDetail(
     val suggest: List<PosterItem>,
     val epPosterTemplate: String,
     val imdbRating: String = "",
+    val genres: List<String> = emptyList(),
+    val status: String = "",
+    val format: String = "",
 )
 
 data class LangOption(

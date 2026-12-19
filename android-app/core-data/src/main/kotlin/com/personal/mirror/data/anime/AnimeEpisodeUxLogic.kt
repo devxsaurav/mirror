@@ -1,11 +1,14 @@
 package com.personal.mirror.data.anime
 
 import com.personal.mirror.data.api.EpisodeItem
+import com.personal.mirror.data.api.HomeFeed
 import com.personal.mirror.data.api.Ott
+import com.personal.mirror.data.api.PosterItem
 import com.personal.mirror.data.api.SeasonInfo
 import com.personal.mirror.data.local.EpisodeProgressEntry
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.player.TrackLogic
+import java.util.Locale
 
 /**
  * Pure, deterministic anime episode UX logic shared by Android phone and Android TV:
@@ -243,6 +246,241 @@ object AnimeEpisodeUxLogic {
             page = pageForEpisode(parsed, pageSize),
         )
     }
+
+    private val jumpPrefixRegex = Regex("""^(?:episode|ep\.?|#)\s*(.+)$""", RegexOption.IGNORE_CASE)
+    private val signedDigitsRegex = Regex("""^-?\d+$""")
+
+    /**
+     * Classifies an anime episode query input into:
+     * - [EpisodeQueryIntent.Empty] when blank.
+     * - [EpisodeQueryIntent.Jump] when formatted as an episode number (`"1011"`, `"#42"`, `"ep 12"`, `"-3"`, `"0"`).
+     * - [EpisodeQueryIntent.Search] otherwise, for honest filtering within the currently loaded range.
+     */
+    fun parseEpisodeSearchOrJump(
+        rawInput: String,
+        releasedEpisodeCount: Int,
+        pageSize: Int = AnimeService.PAGE_SIZE,
+    ): EpisodeQueryIntent {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return EpisodeQueryIntent.Empty
+        val candidate = jumpPrefixRegex.matchEntire(trimmed)?.groupValues?.get(1)?.trim() ?: trimmed
+        if (signedDigitsRegex.matches(candidate)) {
+            return EpisodeQueryIntent.Jump(
+                validateEpisodeJump(candidate, releasedEpisodeCount, pageSize),
+            )
+        }
+        return EpisodeQueryIntent.Search(trimmed)
+    }
+
+    fun filterLoadedEpisodes(episodes: List<EpisodeItem>, query: String): List<EpisodeItem> {
+        val needle = query.trim().lowercase(Locale.US)
+        if (needle.isEmpty()) return episodes
+        return episodes.filter { ep ->
+            ep.num.toString().contains(needle) ||
+                ep.title.lowercase(Locale.US).contains(needle) ||
+                ep.desc.lowercase(Locale.US).contains(needle)
+        }
+    }
+
+    fun totalPagesForEpisodes(
+        releasedEpisodeCount: Int,
+        pageSize: Int = AnimeService.PAGE_SIZE,
+    ): Int {
+        val safeMax = releasedEpisodeCount.coerceAtMost(MAX_SUPPORTED_EPISODES)
+        if (safeMax <= 0) return 0
+        val safeSize = pageSize.coerceAtLeast(1)
+        return ((safeMax - 1) / safeSize) + 1
+    }
+
+    /**
+     * Builds HiAnime-style 50-episode range descriptors (e.g. `1–50`, `1001–1050`, `1101–1122`)
+     * enriched strictly from local [episodeProgress] matching [activeSeasonId] so sub/dub state
+     * remains isolated.
+     */
+    fun buildEpisodeRanges(
+        releasedEpisodeCount: Int,
+        activePage: Int,
+        activeSeasonId: String,
+        episodeProgress: Map<String, EpisodeProgressEntry>,
+        currentEpisodeNum: Int? = null,
+        pageSize: Int = AnimeService.PAGE_SIZE,
+    ): List<EpisodeRangePage> {
+        val safeMax = releasedEpisodeCount.coerceAtMost(MAX_SUPPORTED_EPISODES)
+        if (safeMax <= 0) return emptyList()
+        val safeSize = pageSize.coerceAtLeast(1)
+        val totalPages = totalPagesForEpisodes(safeMax, safeSize)
+
+        val scopedProgress = if (activeSeasonId.isNotBlank()) {
+            episodeProgress.values.filter { it.seasonId == activeSeasonId }
+        } else {
+            episodeProgress.values.toList()
+        }
+        val watchedByPage = HashMap<Int, Int>()
+        val inProgressPages = HashSet<Int>()
+        for (entry in scopedProgress) {
+            if (entry.episodeNum !in 1..safeMax) continue
+            val page = pageForEpisode(entry.episodeNum, safeSize)
+            if (TrackLogic.isCompleted(entry.positionMs, entry.durationMs)) {
+                watchedByPage[page] = (watchedByPage[page] ?: 0) + 1
+            } else if (entry.positionMs > 5_000L) {
+                inProgressPages.add(page)
+            }
+        }
+
+        val currentPage = currentEpisodeNum
+            ?.takeIf { it in 1..safeMax }
+            ?.let { pageForEpisode(it, safeSize) }
+
+        return (1..totalPages).map { page ->
+            val range = episodeRangeForPage(page, safeMax, safeSize)
+            EpisodeRangePage(
+                page = page,
+                startEpisode = range.first,
+                endEpisode = range.last,
+                label = "${range.first}–${range.last}",
+                watchedCount = watchedByPage[page] ?: 0,
+                hasInProgress = page in inProgressPages,
+                containsCurrent = page == currentPage,
+                isActive = page == activePage,
+            )
+        }
+    }
+
+    fun resolveEpisodeVisualState(
+        episode: EpisodeItem,
+        progress: EpisodeProgressEntry?,
+        currentContentId: String?,
+        targetedEpisodeId: String?,
+    ): EpisodeVisualState {
+        val watched = progress != null && TrackLogic.isCompleted(progress.positionMs, progress.durationMs)
+        val positionMs = progress?.positionMs ?: 0L
+        val fraction = if (progress != null) TrackLogic.progressFraction(progress.positionMs, progress.durationMs) else 0f
+        val inProgress = !watched && progress != null && positionMs > 5_000L
+        return EpisodeVisualState(
+            watched = watched,
+            inProgress = inProgress,
+            progressFraction = fraction,
+            isCurrent = !currentContentId.isNullOrBlank() && episode.id == currentContentId,
+            isTargeted = !targetedEpisodeId.isNullOrBlank() && episode.id == targetedEpisodeId,
+            positionMs = positionMs,
+        )
+    }
+
+    /**
+     * Responsive tile column count for the compact numbered episode grid.
+     * Guarantees 4-digit numbers fit without wrapping/clipping at large font scales
+     * and preserves >= 48dp touch targets on small compact widths (320-374dp).
+     */
+    fun computeAnimeEpisodeGridColumns(
+        availableWidthDp: Float,
+        fontScale: Float,
+        maxEpisodeNumber: Int,
+    ): Int {
+        val minTileWidth = when {
+            maxEpisodeNumber >= 1000 -> 64f
+            maxEpisodeNumber >= 100 -> 58f
+            else -> 52f
+        }
+        val scaledMinWidth = minTileWidth * fontScale.coerceIn(1f, 1.8f).let { scale ->
+            if (scale <= 1f) 1f else 1f + (scale - 1f) * 0.65f
+        }
+        val gap = 8f
+        val raw = ((availableWidthDp + gap) / (scaledMinWidth + gap)).toInt()
+        return raw.coerceIn(3, 8)
+    }
+
+    fun formatAnimeFormatLabel(raw: String): String = when (raw.trim().uppercase(Locale.US)) {
+        "TV" -> "TV"
+        "TV_SHORT" -> "TV Short"
+        "OVA" -> "OVA"
+        "ONA" -> "ONA"
+        "MOVIE" -> "Movie"
+        "SPECIAL" -> "Special"
+        "MUSIC" -> "Music"
+        else -> ""
+    }
+
+    fun formatAnimeStatusLabel(raw: String): String = when (raw.trim().uppercase(Locale.US)) {
+        "RELEASING" -> "Airing"
+        "FINISHED" -> "Completed"
+        "NOT_YET_RELEASED" -> "Upcoming"
+        "CANCELLED" -> "Cancelled"
+        "HIATUS" -> "Hiatus"
+        else -> ""
+    }
+
+    const val ANIME_FILTER_AIRING = "Airing"
+    const val ANIME_FILTER_COMPLETED = "Completed"
+
+    fun animeHomeFilterChips(feed: HomeFeed, maxGenres: Int = 8): List<String> {
+        val seenIds = HashSet<String>()
+        val genreCounts = LinkedHashMap<String, Int>()
+        var hasAiring = false
+        var hasCompleted = false
+        for (row in feed.rows) {
+            for (item in row.items) {
+                if (!seenIds.add(item.id)) continue
+                if (item.isAiring) hasAiring = true else if (item.status == "FINISHED") hasCompleted = true
+                for (genre in item.genres) {
+                    val clean = genre.trim()
+                    if (clean.isNotEmpty()) {
+                        genreCounts[clean] = (genreCounts[clean] ?: 0) + 1
+                    }
+                }
+            }
+        }
+        val topGenres = genreCounts.entries
+            .sortedByDescending { it.value }
+            .take(maxGenres)
+            .map { it.key }
+        return buildList {
+            if (hasAiring) add(ANIME_FILTER_AIRING)
+            if (hasCompleted) add(ANIME_FILTER_COMPLETED)
+            addAll(topGenres)
+        }
+    }
+
+    fun filterAnimeHomeItems(feed: HomeFeed, activeFilter: String?): List<PosterItem> {
+        val seenIds = HashSet<String>()
+        val deduped = buildList {
+            for (row in feed.rows) {
+                for (item in row.items) {
+                    if (seenIds.add(item.id)) add(item)
+                }
+            }
+        }
+        val filter = activeFilter?.trim().orEmpty()
+        if (filter.isEmpty()) return deduped
+        return when {
+            filter.equals(ANIME_FILTER_AIRING, ignoreCase = true) ->
+                deduped.filter { it.isAiring }
+            filter.equals(ANIME_FILTER_COMPLETED, ignoreCase = true) ->
+                deduped.filter { it.status == "FINISHED" }
+            else ->
+                deduped.filter { item -> item.genres.any { it.equals(filter, ignoreCase = true) } }
+        }
+    }
+
+    /**
+     * Exact LazyColumn item index for scrolling to [targetEpisodeId] inside either
+     * Grid (chunked rows) or List episode rendering.
+     */
+    fun episodeLazyListIndex(
+        headerItemCount: Int,
+        episodes: List<EpisodeItem>,
+        targetEpisodeId: String,
+        isGrid: Boolean,
+        gridColumns: Int,
+    ): Int? {
+        val idx = episodes.indexOfFirst { it.id == targetEpisodeId }
+        if (idx < 0) return null
+        return if (isGrid) {
+            val cols = gridColumns.coerceAtLeast(1)
+            headerItemCount + (idx / cols)
+        } else {
+            headerItemCount + idx
+        }
+    }
 }
 
 sealed class EpisodeJumpValidation {
@@ -255,6 +493,32 @@ sealed class EpisodeJumpValidation {
         val message: String,
     ) : EpisodeJumpValidation()
 }
+
+sealed class EpisodeQueryIntent {
+    data object Empty : EpisodeQueryIntent()
+    data class Jump(val validation: EpisodeJumpValidation) : EpisodeQueryIntent()
+    data class Search(val query: String) : EpisodeQueryIntent()
+}
+
+data class EpisodeRangePage(
+    val page: Int,
+    val startEpisode: Int,
+    val endEpisode: Int,
+    val label: String,
+    val watchedCount: Int = 0,
+    val hasInProgress: Boolean = false,
+    val containsCurrent: Boolean = false,
+    val isActive: Boolean = false,
+)
+
+data class EpisodeVisualState(
+    val watched: Boolean,
+    val inProgress: Boolean,
+    val progressFraction: Float,
+    val isCurrent: Boolean,
+    val isTargeted: Boolean,
+    val positionMs: Long,
+)
 
 /**
  * Tracks explicit user-initiated anime audio switches inside the player so that:

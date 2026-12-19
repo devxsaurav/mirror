@@ -218,6 +218,8 @@ class TvPlayerActivity : ComponentActivity() {
     private var activeSubCues by mutableStateOf<List<VttCue>>(emptyList())
     private var activeSubLines by mutableStateOf<List<String>>(emptyList())
 
+    private var prefetchedAnimeId: String? = null
+
     private var nextEpisode by mutableStateOf<NextEpisodeRef?>(null)
     private var nextQueue by mutableStateOf<List<EpisodeItem>>(emptyList())
     private var upNextCountdown by mutableIntStateOf(-1)
@@ -943,6 +945,17 @@ class TvPlayerActivity : ComponentActivity() {
 
                             if (state != Player.STATE_IDLE) {
                                 val rawPos = player.currentPosition.coerceAtLeast(0L)
+                                if (player.isPlaying && dur > 60000 && dur - rawPos in 5000L..60000L &&
+                                    currentRequest?.ott == Ott.ANIME
+                                ) {
+                                    val nextId = nextEpisode?.contentId
+                                    if (nextId != null && prefetchedAnimeId != nextId) {
+                                        prefetchedAnimeId = nextId
+                                        lifecycleScope.launch {
+                                            runCatching { app.api.resolve(Ott.ANIME, nextId) }
+                                        }
+                                    }
+                                }
                                 if (awaitingInitialSeek && pendingSeekMs > 5_000L) {
                                     val shortVideo = dur in 1L..5_000L
                                     val seekSettled = rawPos >= 2_000L || shortVideo

@@ -28,12 +28,15 @@ data class AnimeMedia(
     val synonyms: List<String> = emptyList(),
     val description: String = "",
     val coverImageLarge: String = "",
+    val coverImageExtraLarge: String = "",
+    val coverImageMedium: String = "",
     val bannerImage: String = "",
     val format: String = "",
     val status: String = "",
     val episodes: Int = 0,
     val duration: Int = 0,
     val averageScore: Int = 0,
+    val genres: List<String> = emptyList(),
     val startDate: AnimeStartDate = AnimeStartDate(),
     val relations: List<AnimeRelationEdge> = emptyList(),
     val nextAiringEpisode: Int? = null,
@@ -49,7 +52,20 @@ data class AnimeMedia(
         }
     }
 
-    fun heroImage(): String = bannerImage.ifBlank { coverImageLarge }
+    fun validBannerImage(): String = AnimeParsing.firstValidHttpUrl(bannerImage)
+
+    fun posterImage(): String = AnimeParsing.firstValidHttpUrl(
+        coverImageExtraLarge,
+        coverImageLarge,
+        coverImageMedium,
+    )
+
+    fun heroImage(): String = AnimeParsing.firstValidHttpUrl(
+        bannerImage,
+        coverImageExtraLarge,
+        coverImageLarge,
+        coverImageMedium,
+    )
 
     /**
      * Returns the count of released episodes using AniList release metadata.

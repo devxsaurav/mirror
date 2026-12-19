@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  preferredAnimeLevel,
   classifyNativeErrorProbe,
   classifyStallTimeout,
   EXTERNAL_SUBTITLE_TRACK_LABEL,
@@ -597,4 +598,12 @@ describe("usePlaybackEngine pure helpers", () => {
       });
     });
   });
+});
+
+it("restores anime quality by height and falls back to Auto for unavailable levels", () => {
+  const levels = [{ height: 480 }, { height: 1080 }, { height: 720 }];
+  expect(preferredAnimeLevel(levels, 1080)).toBe(1);
+  expect(preferredAnimeLevel(levels, 720)).toBe(2);
+  expect(preferredAnimeLevel(levels, 0)).toBe(-1);
+  expect(preferredAnimeLevel(levels, 2160)).toBe(-1);
 });

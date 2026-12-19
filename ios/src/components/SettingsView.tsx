@@ -80,6 +80,9 @@ const ANIME_SKIP_OPTIONS: { value: AnimeSkipMode; label: string }[] = [
   { value: "off", label: "Off" },
 ];
 
+const FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60";
+
 export function SettingsView({
   version,
   settings,
@@ -211,19 +214,19 @@ export function SettingsView({
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      <header className="ios-header-bar shrink-0 border-b border-white/[0.065] px-4 pb-3">
+      <header className="ios-header-bar shrink-0 border-b border-white/[0.065] pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] pb-3">
         <div className="pt-2 flex items-baseline justify-between">
           <h1 className="font-display text-[20px] font-semibold text-[#f4f4f6]">Settings</h1>
           <span className="font-mono-num text-[12px] text-[#838391]">v{version}</span>
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto scroll-touch px-4 py-5 space-y-6 pb-12 max-w-[680px]">
+      <div className="flex-1 overflow-y-auto scroll-touch pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] py-5 space-y-6 pb-12 max-w-[680px]">
         {/* Session */}
         <section className="space-y-2">
           <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">Playback Session</h2>
           <div className="rounded-xl bg-[#111115] border border-white/[0.075] divide-y divide-white/[0.06]">
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-[14px] font-medium text-[#f4f4f6]">
                   {tokenStatus.hasToken ? "Verified" : "Verification required"}
@@ -237,9 +240,9 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={onOpenOtp}
-                className="btn-press min-h-[44px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                className={`btn-press min-h-[44px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${FOCUS_RING}`}
               >
-                <KeyRound className="h-4 w-4" />
+                <KeyRound className="h-4 w-4" aria-hidden="true" />
                 <span>{tokenStatus.hasToken ? "Refresh" : "Verify"}</span>
               </button>
             </div>
@@ -261,9 +264,10 @@ export function SettingsView({
                 aria-label="Auto-play next episode"
                 aria-checked={settings.autoNext}
                 onClick={() => void toggleSetting("autoNext", !settings.autoNext)}
-                className="min-h-[44px] min-w-[48px] flex items-center justify-end shrink-0 cursor-pointer"
+                className={`min-h-[44px] min-w-[48px] flex items-center justify-end shrink-0 cursor-pointer rounded-lg ${FOCUS_RING}`}
               >
                 <span
+                  aria-hidden="true"
                   className={`relative w-12 h-7 rounded-full transition-colors ${
                     settings.autoNext ? "bg-[#e5a93b]" : "bg-white/[0.14]"
                   }`}
@@ -277,7 +281,7 @@ export function SettingsView({
               </button>
             </div>
 
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <span className="text-[14px] font-medium text-[#f4f4f6]">Preferred audio</span>
               <Select
                 ariaLabel="Preferred audio language"
@@ -289,7 +293,7 @@ export function SettingsView({
               />
             </div>
 
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <span className="text-[14px] font-medium text-[#f4f4f6]">Preferred subtitles</span>
               <Select
                 ariaLabel="Preferred subtitle language"
@@ -307,7 +311,7 @@ export function SettingsView({
         <section className="space-y-2">
           <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">Anime</h2>
           <div className="rounded-xl bg-[#111115] border border-white/[0.075] divide-y divide-white/[0.06]">
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-[14px] font-medium text-[#f4f4f6]">Default audio</div>
                 <div className="text-[12px] text-[#838391]">Edition used for new anime</div>
@@ -330,7 +334,7 @@ export function SettingsView({
                       type="button"
                       aria-pressed={active}
                       onClick={() => void updateAnimePref({ audioEdition: opt.id })}
-                      className={`btn-press min-h-[38px] min-w-[54px] px-3 rounded-lg text-[13px] font-medium cursor-pointer ${
+                      className={`btn-press min-h-[44px] min-w-[54px] px-3 rounded-lg text-[13px] font-medium cursor-pointer ${FOCUS_RING} ${
                         active
                           ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
                           : "text-[#9b9ba8]"
@@ -343,7 +347,7 @@ export function SettingsView({
               </div>
             </div>
 
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-[14px] font-medium text-[#f4f4f6]">Stream source</div>
                 <div className="text-[12px] text-[#838391]">Auto picks fastest working</div>
@@ -358,7 +362,7 @@ export function SettingsView({
               />
             </div>
 
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-[14px] font-medium text-[#f4f4f6]">Skip intro</div>
                 <div className="text-[12px] text-[#838391]">When opening timestamps exist</div>
@@ -373,7 +377,7 @@ export function SettingsView({
               />
             </div>
 
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-[14px] font-medium text-[#f4f4f6]">Skip outro</div>
                 <div className="text-[12px] text-[#838391]">When ending timestamps exist</div>
@@ -419,9 +423,9 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => void handleClearCaches()}
-                className="btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                className={`btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
               >
-                <Trash2 className="h-4 w-4" />
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
                 <span>Clear</span>
               </button>
             </div>
@@ -443,9 +447,10 @@ export function SettingsView({
                 aria-label="Auto-check for updates"
                 aria-checked={settings.autoUpdate}
                 onClick={() => void toggleSetting("autoUpdate", !settings.autoUpdate)}
-                className="min-h-[44px] min-w-[48px] flex items-center justify-end shrink-0 cursor-pointer"
+                className={`min-h-[44px] min-w-[48px] flex items-center justify-end shrink-0 cursor-pointer rounded-lg ${FOCUS_RING}`}
               >
                 <span
+                  aria-hidden="true"
                   className={`relative w-12 h-7 rounded-full transition-colors ${
                     settings.autoUpdate ? "bg-[#e5a93b]" : "bg-white/[0.14]"
                   }`}
@@ -460,7 +465,7 @@ export function SettingsView({
             </div>
 
             <div className="px-4 py-3 space-y-3">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-[14px] font-medium text-[#f4f4f6]">
                     {updateInfo?.updateAvailable
@@ -468,7 +473,10 @@ export function SettingsView({
                       : `Installed v${version}`}
                   </div>
                   {updateError ? (
-                    <div className="text-[12px] text-rose-300 break-words leading-snug mt-0.5">
+                    <div
+                      role="alert"
+                      className="text-[12px] text-rose-300 break-words leading-snug mt-0.5"
+                    >
                       {updateError}
                     </div>
                   ) : (
@@ -487,12 +495,12 @@ export function SettingsView({
                   type="button"
                   disabled={checkingUpdate}
                   onClick={onCheckUpdates}
-                  className="btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                  className={`btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
                 >
                   {checkingUpdate ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   ) : (
-                    <RefreshCw className="h-4 w-4" />
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
                   )}
                   <span>{checkingUpdate ? "Checking…" : "Check now"}</span>
                 </button>
@@ -509,9 +517,9 @@ export function SettingsView({
                           "SideStore isn't installed — tap Download IPA or AltStore instead",
                         )
                       }
-                      className="btn-press min-h-[44px] px-2.5 rounded-xl bg-[#e5a93b] text-[#08080a] text-[12.5px] leading-tight font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-[#e5a93b] text-[#08080a] text-[12.5px] leading-tight text-center font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
                     >
-                      <Download className="h-4 w-4 shrink-0" />
+                      <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>Update in SideStore</span>
                     </button>
                     <button
@@ -522,9 +530,9 @@ export function SettingsView({
                           "AltStore isn't installed — tap Download IPA or SideStore instead",
                         )
                       }
-                      className="btn-press min-h-[44px] px-2.5 rounded-xl bg-white/[0.1] text-[#f4f4f6] text-[12.5px] leading-tight font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.1] text-[#f4f4f6] text-[12.5px] leading-tight text-center font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
                     >
-                      <Download className="h-4 w-4 shrink-0" />
+                      <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>Update in AltStore</span>
                     </button>
                     <button
@@ -535,9 +543,9 @@ export function SettingsView({
                           "Could not open IPA download link in Safari",
                         )
                       }
-                      className="btn-press min-h-[44px] px-2.5 rounded-xl bg-white/[0.06] text-[#f4f4f6] text-[12.5px] leading-tight font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.06] text-[#f4f4f6] text-[12.5px] leading-tight text-center font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
                     >
-                      <Download className="h-4 w-4 shrink-0" />
+                      <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>Download IPA</span>
                     </button>
                     <button
@@ -548,9 +556,9 @@ export function SettingsView({
                           "Could not open release notes in Safari",
                         )
                       }
-                      className="btn-press min-h-[44px] px-2.5 rounded-xl bg-white/[0.06] text-[#d4d4dc] text-[12.5px] leading-tight font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.06] text-[#d4d4dc] text-[12.5px] leading-tight text-center font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
                     >
-                      <ExternalLink className="h-4 w-4 shrink-0" />
+                      <ExternalLink className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>Release Notes</span>
                     </button>
                   </div>
@@ -564,9 +572,9 @@ export function SettingsView({
                           "Could not open release notes in Safari",
                         )
                       }
-                      className="btn-press w-full min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className={`btn-press w-full min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
                     >
-                      <ExternalLink className="h-4 w-4" />
+                      <ExternalLink className="h-4 w-4" aria-hidden="true" />
                       <span>Release Notes</span>
                     </button>
                   </div>
@@ -591,9 +599,9 @@ export function SettingsView({
                       "SideStore isn't installed on this device",
                     )
                   }
-                  className="btn-press min-h-[44px] px-2.5 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[12.5px] leading-tight text-center font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
                 >
-                  <Plus className="h-4 w-4 shrink-0 text-[#e5a93b]" />
+                  <Plus className="h-4 w-4 shrink-0 text-[#e5a93b]" aria-hidden="true" />
                   <span>Add to SideStore</span>
                 </button>
                 <button
@@ -604,9 +612,9 @@ export function SettingsView({
                       "AltStore isn't installed on this device",
                     )
                   }
-                  className="btn-press min-h-[44px] px-2.5 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[12.5px] leading-tight text-center font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
                 >
-                  <Plus className="h-4 w-4 shrink-0 text-[#e5a93b]" />
+                  <Plus className="h-4 w-4 shrink-0 text-[#e5a93b]" aria-hidden="true" />
                   <span>Add to AltStore</span>
                 </button>
               </div>
@@ -650,18 +658,20 @@ export function SettingsView({
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
+                disabled={savingApi}
                 onClick={() => void handleResetApi()}
-                className="btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] text-[#d4d4dc] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                className={`btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] text-[#d4d4dc] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Reset</span>
               </button>
               <button
                 type="submit"
                 disabled={savingApi}
-                className="btn-press min-h-[44px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold cursor-pointer disabled:opacity-50"
+                className={`btn-press min-h-[44px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
               >
-                Save
+                {savingApi && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                <span>{savingApi ? "Saving…" : "Save"}</span>
               </button>
             </div>
           </form>
@@ -688,7 +698,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={onOpenDiscord}
-                className="btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                className={`btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${FOCUS_RING}`}
               >
                 <span>{discordInviteAvailable ? "Join" : "Details"}</span>
                 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />

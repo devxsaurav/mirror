@@ -9,6 +9,7 @@ pub mod mal;
 pub mod matching;
 pub mod metadata;
 pub mod providers;
+pub mod race;
 pub mod service;
 pub mod skip;
 pub mod types;

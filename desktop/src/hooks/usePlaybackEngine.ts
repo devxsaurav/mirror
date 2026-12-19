@@ -17,6 +17,13 @@ import type {
   PlaybackSession,
 } from "../types";
 
+const animeHeightKey = "mirror.anime.height";
+
+export function preferredAnimeLevel(levels: readonly { height: number }[], height: number) {
+  if (!height) return -1;
+  return levels.findIndex((level) => level.height === height);
+}
+
 export interface TrackOption {
   id: number;
   name: string;
@@ -886,7 +893,17 @@ export function usePlaybackEngine({
             bitrate: l.bitrate,
           })),
         );
-        setActiveLevel(-1);
+        let preferred = -1;
+        if (isAnime) {
+          try {
+            preferred = preferredAnimeLevel(data.levels, Number(localStorage.getItem(animeHeightKey)));
+          } catch {
+            // Storage may be unavailable in a restricted webview.
+          }
+        }
+        if (preferred >= 0) hls.startLevel = preferred;
+        if (preferred >= 0) hls.loadLevel = preferred;
+        setActiveLevel(preferred);
         startAutoplay();
       });
 
@@ -1596,9 +1613,20 @@ export function usePlaybackEngine({
   );
 
   const selectQuality = useCallback((id: number) => {
-    if (hlsRef.current) hlsRef.current.currentLevel = id;
+    const hls = hlsRef.current;
+    if (hls) {
+      hls.currentLevel = id;
+      if (isAnimeOtt(target.ott)) {
+        try {
+          if (id === -1) localStorage.removeItem(animeHeightKey);
+          else if (hls.levels[id]?.height) localStorage.setItem(animeHeightKey, String(hls.levels[id].height));
+        } catch {
+          // Playback still works without persistent preferences.
+        }
+      }
+    }
     setActiveLevel(id);
-  }, []);
+  }, [target.ott]);
 
   const disableEmbeddedSubtitles = useCallback(() => {
     if (hlsRef.current) {

@@ -12,14 +12,14 @@ use serde::{Deserialize, Serialize};
 
 use super::http::{read_bounded_body, USER_AGENT_STR};
 use super::metadata::AniListClient;
-use super::types::{AnimeError, MediaCoverImage, MediaStartDate, MediaTitle};
+use super::types::{select_best_artwork, AnimeError, MediaCoverImage, MediaStartDate, MediaTitle};
 
 /// Maximum number of unique MAL IDs accepted in a single AniList `idMal_in` batch request.
 pub const MAX_MAL_BATCH_SIZE: usize = 50;
 
 const MAL_BATCH_TIMEOUT: Duration = Duration::from_secs(15);
 
-const MAL_BATCH_QUERY: &str = "query($ids:[Int!]){Page(page:1,perPage:50){media(idMal_in:$ids,type:ANIME,isAdult:false){id idMal title{english romaji native} coverImage{large} bannerImage format episodes startDate{year}}}}";
+const MAL_BATCH_QUERY: &str = "query($ids:[Int!]){Page(page:1,perPage:50){media(idMal_in:$ids,type:ANIME,isAdult:false){id idMal title{english romaji native} coverImage{extraLarge large medium} bannerImage format episodes startDate{year}}}}";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,14 +81,16 @@ impl MalAniListMedia {
     }
 
     fn poster(&self) -> String {
-        self.cover_image.large.clone().unwrap_or_default()
+        self.cover_image.best()
     }
 
     fn backdrop(&self) -> String {
-        if let Some(banner) = self.banner_image.as_deref().filter(|s| !s.is_empty()) {
-            return banner.to_string();
-        }
-        self.poster()
+        select_best_artwork(&[
+            self.banner_image.as_deref(),
+            self.cover_image.extra_large.as_deref(),
+            self.cover_image.large.as_deref(),
+            self.cover_image.medium.as_deref(),
+        ])
     }
 }
 

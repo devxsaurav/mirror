@@ -162,6 +162,56 @@ describe("download helpers", () => {
     expect(buildOfflinePlaybackTarget(hls, [hls], []).offlineIsHls).toBe(true);
   });
 
+  it("never flags anime downloads for OTP verification and chains siblings per sub/dub edition", () => {
+    const anime403 = makeDownload({
+      id: "a-403",
+      ott: "anime",
+      titleId: "21",
+      contentId: "21:sub:1",
+      status: "failed",
+      fileExists: false,
+      error: "Source rejected download (HTTP 403)",
+    });
+    expect(downloadNeedsOtp(anime403)).toBe(false);
+    expect(computeDownloadsSummary([anime403]).otpPausedCount).toBe(0);
+
+    const sub1 = makeDownload({
+      id: "a-sub-1",
+      ott: "anime",
+      titleId: "21",
+      contentId: "21:sub:1",
+      epLabel: "S1 E1",
+      audioLang: "sub",
+    });
+    const dub1 = makeDownload({
+      id: "a-dub-1",
+      ott: "anime",
+      titleId: "21",
+      contentId: "21:dub:1",
+      epLabel: "S1 E1",
+      audioLang: "dub",
+    });
+    const sub2 = makeDownload({
+      id: "a-sub-2",
+      ott: "anime",
+      titleId: "21",
+      contentId: "21:sub:2",
+      epLabel: "S1 E2",
+      audioLang: "sub",
+    });
+
+    const target = buildOfflinePlaybackTarget(sub1, [sub1, dub1, sub2], []);
+    expect(target.seasonId).toBe("21:sub");
+    expect(target.offlineDownloadId).toBe("a-sub-1");
+    expect(target.nextEpisode).toEqual({
+      contentId: "21:sub:2",
+      seasonId: "21:sub",
+      epLabel: "S1 E2",
+      epTitle: "",
+    });
+    expect(buildOfflinePlaybackTarget(dub1, [sub1, dub1, sub2], []).nextEpisode).toBeUndefined();
+  });
+
   it("picks initial season using Up Next season when last episode completed", () => {
     const seasons: Season[] = [
       { id: "s1", number: 1, label: "Season 1", episodes: 8 },

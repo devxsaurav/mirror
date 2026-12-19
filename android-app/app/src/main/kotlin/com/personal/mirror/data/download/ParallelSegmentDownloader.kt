@@ -3,11 +3,14 @@ package com.personal.mirror.data.download
 import com.personal.mirror.player.PreferIpv4Dns
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -17,6 +20,7 @@ import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -53,25 +57,109 @@ data class SegmentBatchProgress(
     val activeWorkers: Int,
 )
 
+data class RefreshedHlsBatch(
+    val urls: List<String>,
+    val referer: String,
+    val headers: Map<String, String> = emptyMap(),
+    val authOrigin: String? = null,
+)
+
+data class DirectMediaProgress(
+    val downloadedBytes: Long,
+    val estimatedBytes: Long,
+    val bytesPerSecond: Long,
+)
+
+data class DirectMediaResult(
+    val file: File,
+    val totalBytes: Long,
+)
+
 /**
- * High-throughput parallel HLS segment fetcher with:
+ * High-throughput parallel HLS segment fetcher & resumable direct MP4 downloader with:
  * - Bounded worker concurrency (saturates Wi-Fi while avoiding CDN throttling)
  * - Atomic `.part` -> final file writes for crash-safe, zero-loss pause/resume
  * - AES-128 HLS decryption when upstream uses `#EXT-X-KEY:METHOD=AES-128`
  * - Deduplicated mid-download HTTP 403/410 token refresh across parallel workers
+ * - Sanitized headers and cross-origin credential stripping (including redirects)
  * - Smooth EMA throughput calculation and throttled progress callbacks
  */
 class ParallelSegmentDownloader(
     private val http: OkHttpClient = createDownloadHttpClient(),
 ) {
-    suspend fun fetchText(url: String, referer: String, userAgent: String): String = withContext(Dispatchers.IO) {
-        val safeUrl = url.replace("[", "%5B").replace("]", "%5D").replace(" ", "%20")
-        val req = Request.Builder()
+    private fun buildRequest(
+        url: String,
+        referer: String,
+        userAgent: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+        authOrigin: String? = null,
+        method: String = "GET",
+        rangeHeader: String? = null,
+    ): Request {
+        val safeUrl = DownloadHeaders.safeUrlString(url)
+        if (!DownloadHeaders.isSafeHttpUrl(safeUrl)) {
+            throw IOException("Invalid download URL")
+        }
+        val headers = DownloadHeaders.sanitize(
+            targetUrl = safeUrl,
+            referer = referer,
+            userAgent = userAgent,
+            extraHeaders = extraHeaders,
+            allowedAuthOrigin = authOrigin,
+        )
+        val builder = Request.Builder()
             .url(safeUrl)
-            .header("Referer", referer)
-            .header("User-Agent", userAgent)
-            .build()
-        http.newCall(req).execute().use { resp ->
+            .tag(AuthOrigin::class.java, AuthOrigin(authOrigin.orEmpty()))
+        for ((k, v) in headers) {
+            builder.header(k, v)
+        }
+        if (!rangeHeader.isNullOrBlank()) {
+            builder.header("Range", rangeHeader)
+        }
+        return when (method) {
+            "HEAD" -> builder.head().build()
+            else -> builder.get().build()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+    private suspend inline fun <T> executeCancellable(req: Request, block: (Response) -> T): T {
+        val ctx = currentCoroutineContext()
+        val call = http.newCall(req)
+        val handle = ctx[Job]?.invokeOnCompletion(onCancelling = true, invokeImmediately = true) { cause ->
+            if (cause != null) call.cancel()
+        }
+        try {
+            ctx.ensureActive()
+            return call.execute().use { resp ->
+                ctx.ensureActive()
+                block(resp)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            ctx.ensureActive()
+            throw t
+        } finally {
+            handle?.dispose()
+        }
+    }
+
+    suspend fun fetchText(
+        url: String,
+        referer: String,
+        userAgent: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+        authOrigin: String? = DownloadHeaders.originKey(url),
+    ): String = withContext(Dispatchers.IO) {
+        val req = buildRequest(
+            url = url,
+            referer = referer,
+            userAgent = userAgent,
+            extraHeaders = extraHeaders,
+            authOrigin = authOrigin,
+        )
+        executeCancellable(req) { resp ->
             if (resp.code == 403 || resp.code == 410) {
                 throw TokenExpiredDownloadException(resp.code)
             }
@@ -82,42 +170,308 @@ class ParallelSegmentDownloader(
         }
     }
 
-    suspend fun downloadFile(url: String, target: File, referer: String, userAgent: String): Boolean =
-        withContext(Dispatchers.IO) {
-            if (target.exists() && target.length() > 0L) return@withContext true
-            val safeUrl = url.replace("[", "%5B").replace("]", "%5D").replace(" ", "%20")
-            val req = Request.Builder()
-                .url(safeUrl)
-                .header("Referer", referer)
-                .header("User-Agent", userAgent)
-                .build()
-            runCatching {
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use false
-                    val body = resp.body ?: return@use false
-                    val part = File(target.parentFile, "${target.name}.part")
-                    target.parentFile?.mkdirs()
-                    BufferedOutputStream(FileOutputStream(part), IO_BUFFER_BYTES).use { out ->
+    /**
+     * Probes total byte length of a direct media URL via HEAD (falling back to a 1-byte Range GET
+     * on 405/501) without downloading the media body.
+     */
+    suspend fun probeContentLength(
+        url: String,
+        referer: String,
+        userAgent: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+        authOrigin: String? = DownloadHeaders.originKey(url),
+    ): Long = withContext(Dispatchers.IO) {
+        val headReq = buildRequest(
+            url = url,
+            referer = referer,
+            userAgent = userAgent,
+            extraHeaders = extraHeaders,
+            authOrigin = authOrigin,
+            method = "HEAD",
+        )
+        val tryRangeFallback = executeCancellable(headReq) { resp ->
+            if (resp.code == 403 || resp.code == 410) {
+                throw TokenExpiredDownloadException(resp.code)
+            }
+            if (resp.code == 405 || resp.code == 501) {
+                return@executeCancellable true
+            }
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code} probing media")
+            }
+            rejectNonMediaContentType(resp.header("Content-Type"))
+            val len = resp.header("Content-Length")?.trim()?.toLongOrNull() ?: 0L
+            return@withContext len.coerceAtLeast(0L)
+        }
+        if (!tryRangeFallback) return@withContext 0L
+
+        val rangeReq = buildRequest(
+            url = url,
+            referer = referer,
+            userAgent = userAgent,
+            extraHeaders = extraHeaders,
+            authOrigin = authOrigin,
+            rangeHeader = "bytes=0-0",
+        )
+        executeCancellable(rangeReq) { resp ->
+            if (resp.code == 403 || resp.code == 410) {
+                throw TokenExpiredDownloadException(resp.code)
+            }
+            if (!resp.isSuccessful && resp.code != 206) {
+                throw IOException("HTTP ${resp.code} probing media")
+            }
+            rejectNonMediaContentType(resp.header("Content-Type"))
+            val fromRange = parseContentRangeTotal(resp.header("Content-Range"))
+            if (fromRange != null && fromRange > 0L) return@withContext fromRange
+            if (resp.code == 200) {
+                val len = resp.header("Content-Length")?.trim()?.toLongOrNull() ?: 0L
+                return@withContext len.coerceAtLeast(0L)
+            }
+            0L
+        }
+    }
+
+    /**
+     * Downloads a direct MP4 stream to [target] with atomic `.part` writes, safe headers,
+     * source-identity-checked HTTP Range resume, and non-media response rejection.
+     */
+    suspend fun downloadDirectMedia(
+        url: String,
+        target: File,
+        sourceKey: String,
+        referer: String,
+        userAgent: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+        authOrigin: String? = DownloadHeaders.originKey(url),
+        checkStorageOk: () -> Boolean = { true },
+        onProgress: (DirectMediaProgress) -> Unit,
+    ): DirectMediaResult = withContext(Dispatchers.IO) {
+        val ctx = currentCoroutineContext()
+        ctx.ensureActive()
+        target.parentFile?.mkdirs()
+        val partFile = File(target.parentFile, "${target.name}.part")
+        val metaFile = File(target.parentFile, "${target.name}.part.meta")
+
+        val savedMeta = runCatching { if (metaFile.exists()) metaFile.readText() else "" }.getOrDefault("")
+        if (sourceKey.isNotEmpty() && target.exists() && target.length() > 0L && savedMeta == sourceKey) {
+            val len = target.length()
+            ctx.ensureActive()
+            onProgress(DirectMediaProgress(downloadedBytes = len, estimatedBytes = len, bytesPerSecond = 0L))
+            return@withContext DirectMediaResult(file = target, totalBytes = len)
+        }
+        if (sourceKey.isEmpty() || savedMeta != sourceKey) {
+            if (target.exists()) target.delete()
+            if (partFile.exists()) partFile.delete()
+            if (sourceKey.isNotEmpty()) {
+                metaFile.writeText(sourceKey)
+            } else if (metaFile.exists()) {
+                metaFile.delete()
+            }
+        }
+
+        var resumeOffset = if (partFile.exists() && partFile.length() > 0L) partFile.length() else 0L
+        var attempt = 0
+        while (attempt < 2) {
+            ctx.ensureActive()
+            if (!checkStorageOk()) throw LowStorageException()
+            val req = buildRequest(
+                url = url,
+                referer = referer,
+                userAgent = userAgent,
+                extraHeaders = extraHeaders,
+                authOrigin = authOrigin,
+                rangeHeader = if (resumeOffset > 0L) "bytes=$resumeOffset-" else null,
+            )
+            var shouldRetryFromStart = false
+            val result = executeCancellable(req) { resp ->
+                if (resp.code == 403 || resp.code == 410) {
+                    throw TokenExpiredDownloadException(resp.code)
+                }
+                if (resp.code == 416 && resumeOffset > 0L) {
+                    partFile.delete()
+                    resumeOffset = 0L
+                    shouldRetryFromStart = true
+                    return@executeCancellable null
+                }
+                if (resp.code == 429 || resp.code == 503) {
+                    throw IOException("CDN rate-limited (HTTP ${resp.code})")
+                }
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code} downloading media")
+                }
+                rejectNonMediaContentType(resp.header("Content-Type"))
+                val body = resp.body ?: throw IOException("Empty media response body")
+
+                if (resp.code == 206 && resumeOffset == 0L) {
+                    throw IOException("Unexpected partial response (HTTP 206) for full media request")
+                }
+
+                val append: Boolean
+                val baseOffset: Long
+                val estimatedTotal: Long
+                if (resp.code == 206 && resumeOffset > 0L) {
+                    val rangeStart = parseContentRangeStart(resp.header("Content-Range"))
+                    if (rangeStart != resumeOffset) {
+                        partFile.delete()
+                        resumeOffset = 0L
+                        shouldRetryFromStart = true
+                        return@executeCancellable null
+                    }
+                    append = true
+                    baseOffset = resumeOffset
+                    val totalFromRange = parseContentRangeTotal(resp.header("Content-Range"))
+                    estimatedTotal = totalFromRange
+                        ?: body.contentLength().takeIf { it > 0L }?.let { baseOffset + it }
+                        ?: 0L
+                } else {
+                    append = false
+                    baseOffset = 0L
+                    estimatedTotal = body.contentLength().takeIf { it > 0L } ?: 0L
+                }
+
+                var written = baseOffset
+                var newlyFetched = 0L
+                var lastEmitMs = 0L
+                var lastSpeedMs = System.currentTimeMillis()
+                var lastSpeedBytes = 0L
+                var smoothBps = 0L
+                var lastStorageCheckBytes = 0L
+
+                ctx.ensureActive()
+                onProgress(
+                    DirectMediaProgress(
+                        downloadedBytes = written,
+                        estimatedBytes = estimatedTotal,
+                        bytesPerSecond = 0L,
+                    ),
+                )
+
+                try {
+                    BufferedOutputStream(FileOutputStream(partFile, append), IO_BUFFER_BYTES).use { out ->
                         body.byteStream().use { input ->
                             val buf = ByteArray(IO_BUFFER_BYTES)
                             while (true) {
+                                ctx.ensureActive()
                                 val read = input.read(buf)
+                                ctx.ensureActive()
                                 if (read < 0) break
                                 out.write(buf, 0, read)
+                                written += read
+                                newlyFetched += read
+                                if (newlyFetched - lastStorageCheckBytes >= 8L * 1024L * 1024L) {
+                                    lastStorageCheckBytes = newlyFetched
+                                    if (!checkStorageOk()) throw LowStorageException()
+                                }
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
+                                    lastEmitMs = now
+                                    val dtMs = now - lastSpeedMs
+                                    if (dtMs >= 500L) {
+                                        val delta = (newlyFetched - lastSpeedBytes).coerceAtLeast(0L)
+                                        val instantBps = (delta * 1000L) / dtMs
+                                        smoothBps = if (smoothBps == 0L) instantBps else ((smoothBps * 6 + instantBps * 4) / 10)
+                                        lastSpeedMs = now
+                                        lastSpeedBytes = newlyFetched
+                                    }
+                                    ctx.ensureActive()
+                                    onProgress(
+                                        DirectMediaProgress(
+                                            downloadedBytes = written,
+                                            estimatedBytes = estimatedTotal,
+                                            bytesPerSecond = smoothBps,
+                                        ),
+                                    )
+                                }
                             }
                         }
                         out.flush()
                     }
-                    if (part.length() <= 0L) {
-                        part.delete()
-                        false
-                    } else {
-                        if (target.exists()) target.delete()
-                        part.renameTo(target)
-                    }
+                } catch (ce: CancellationException) {
+                    // Keep .part and .part.meta intact so pause/resume continues from the exact byte offset.
+                    throw ce
+                } catch (low: LowStorageException) {
+                    throw low
+                } catch (e: Throwable) {
+                    ctx.ensureActive()
+                    if (written <= 0L) partFile.delete()
+                    throw e
                 }
-            }.getOrDefault(false)
+
+                ctx.ensureActive()
+                if (written <= 0L) {
+                    partFile.delete()
+                    throw IOException("Zero-byte media download")
+                }
+                if (estimatedTotal > 0L && written < estimatedTotal) {
+                    throw IOException("Incomplete media download ($written of $estimatedTotal bytes)")
+                }
+                ctx.ensureActive()
+                onProgress(
+                    DirectMediaProgress(
+                        downloadedBytes = written,
+                        estimatedBytes = maxOf(estimatedTotal, written),
+                        bytesPerSecond = smoothBps,
+                    ),
+                )
+                ctx.ensureActive()
+                if (target.exists()) target.delete()
+                if (!partFile.renameTo(target)) {
+                    partFile.copyTo(target, overwrite = true)
+                    partFile.delete()
+                }
+                runCatching { metaFile.delete() }
+                DirectMediaResult(file = target, totalBytes = written)
+            }
+            if (result != null) return@withContext result
+            if (!shouldRetryFromStart) break
+            attempt++
         }
+        throw IOException("Failed to download media")
+    }
+
+    suspend fun downloadFile(
+        url: String,
+        target: File,
+        referer: String,
+        userAgent: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+        authOrigin: String? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (target.exists() && target.length() > 0L) return@withContext true
+        runCatching {
+            val req = buildRequest(
+                url = url,
+                referer = referer,
+                userAgent = userAgent,
+                extraHeaders = extraHeaders,
+                authOrigin = authOrigin,
+            )
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val body = resp.body ?: return@use false
+                val part = File(target.parentFile, "${target.name}.part")
+                target.parentFile?.mkdirs()
+                BufferedOutputStream(FileOutputStream(part), IO_BUFFER_BYTES).use { out ->
+                    body.byteStream().use { input ->
+                        val buf = ByteArray(IO_BUFFER_BYTES)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            out.write(buf, 0, read)
+                        }
+                    }
+                    out.flush()
+                }
+                if (part.length() <= 0L) {
+                    part.delete()
+                    false
+                } else {
+                    if (target.exists()) target.delete()
+                    part.renameTo(target)
+                }
+            }
+        }.getOrDefault(false)
+    }
 
     /**
      * Downloads all [initialTasks] concurrently into their target files.
@@ -131,8 +485,11 @@ class ParallelSegmentDownloader(
         initialReferer: String,
         userAgent: String,
         concurrency: Int,
+        extraHeaders: Map<String, String> = emptyMap(),
+        authOrigin: String? = null,
         checkStorageOk: () -> Boolean = { true },
         onRefreshUrls: (suspend () -> Pair<List<String>, String>)? = null,
+        onRefreshStream: (suspend () -> RefreshedHlsBatch)? = null,
         failedAudioTracksOut: MutableSet<Int>? = null,
         onProgress: (SegmentBatchProgress) -> Unit,
     ): Long = withContext(Dispatchers.IO) {
@@ -161,6 +518,8 @@ class ParallelSegmentDownloader(
         }
 
         // Emit immediate baseline progress (great UX on resume so bar jumps right to 42%).
+        val batchCtx = currentCoroutineContext()
+        batchCtx.ensureActive()
         onProgress(
             SegmentBatchProgress(
                 completedCount = completedCount.get(),
@@ -173,16 +532,20 @@ class ParallelSegmentDownloader(
 
         if (pendingTasks.isEmpty()) return@withContext totalBytes.get()
 
-        // Shared refresh state guarded by mutex so parallel workers don't stampede player.php.
+        // Shared refresh state guarded by mutex so parallel workers don't stampede upstream.
         val refreshMutex = Mutex()
         val currentUrls = AtomicReference(initialTasks.map { it.url })
         val currentReferer = AtomicReference(initialReferer)
+        val currentHeaders = AtomicReference(extraHeaders)
+        val currentAuthOrigin = AtomicReference(authOrigin)
         val refreshEpoch = AtomicInteger(0)
         val totalRefreshes = AtomicInteger(0)
         val consecutiveRefreshFailures = AtomicInteger(0)
         val keyCache = ConcurrentHashMap<String, ByteArray>()
+        val hasRefresher = onRefreshStream != null || onRefreshUrls != null
 
         fun emitProgressIfDue(force: Boolean = false) {
+            if (!batchCtx.isActive) return
             val now = System.currentTimeMillis()
             val prevEmit = lastProgressEmitMs.get()
             if (!force && now - prevEmit < PROGRESS_EMIT_INTERVAL_MS) return
@@ -201,6 +564,7 @@ class ParallelSegmentDownloader(
                 smoothedBps.set(nextSmooth)
             }
 
+            if (!batchCtx.isActive) return
             onProgress(
                 SegmentBatchProgress(
                     completedCount = completedCount.get(),
@@ -248,12 +612,16 @@ class ParallelSegmentDownloader(
                                     throw IOException("Missing refreshed URL for segment ${task.index}")
                                 }
                                 val referer = currentReferer.get()
+                                val headers = currentHeaders.get()
+                                val allowedOrigin = currentAuthOrigin.get()
                                 try {
                                     val written = fetchAndWriteSegment(
                                         url = segUrl,
                                         task = task,
                                         referer = referer,
                                         userAgent = userAgent,
+                                        extraHeaders = headers,
+                                        authOrigin = allowedOrigin,
                                         keyCache = keyCache,
                                         onBytesRead = { delta ->
                                             totalBytes.addAndGet(delta)
@@ -270,7 +638,7 @@ class ParallelSegmentDownloader(
                                     throw ce
                                 } catch (te: TokenExpiredDownloadException) {
                                     lastError = te
-                                    if (onRefreshUrls != null) {
+                                    if (hasRefresher) {
                                         var refreshed = false
                                         refreshMutex.withLock {
                                             if (refreshEpoch.get() != epochBefore) {
@@ -283,12 +651,22 @@ class ParallelSegmentDownloader(
                                                 totalRefreshes.incrementAndGet()
                                                 consecutiveRefreshFailures.incrementAndGet()
                                                 keyCache.clear()
-                                                val (freshUrls, freshReferer) = onRefreshUrls()
-                                                if (freshUrls.isNotEmpty()) {
-                                                    currentUrls.set(freshUrls)
-                                                }
-                                                if (freshReferer.isNotBlank()) {
-                                                    currentReferer.set(freshReferer)
+                                                if (onRefreshStream != null) {
+                                                    val batch = onRefreshStream()
+                                                    if (batch.urls.isNotEmpty()) {
+                                                        currentUrls.set(batch.urls)
+                                                    }
+                                                    currentReferer.set(batch.referer)
+                                                    currentHeaders.set(batch.headers)
+                                                    currentAuthOrigin.set(batch.authOrigin)
+                                                } else if (onRefreshUrls != null) {
+                                                    val (freshUrls, freshReferer) = onRefreshUrls()
+                                                    if (freshUrls.isNotEmpty()) {
+                                                        currentUrls.set(freshUrls)
+                                                    }
+                                                    if (freshReferer.isNotBlank()) {
+                                                        currentReferer.set(freshReferer)
+                                                    }
                                                 }
                                                 refreshEpoch.incrementAndGet()
                                                 refreshed = true
@@ -326,28 +704,35 @@ class ParallelSegmentDownloader(
             }.awaitAll()
         }
 
+        batchCtx.ensureActive()
         emitProgressIfDue(force = true)
         totalBytes.get()
     }
 
-    private fun fetchAndWriteSegment(
+    private suspend fun fetchAndWriteSegment(
         url: String,
         task: SegmentDownloadTask,
         referer: String,
         userAgent: String,
+        extraHeaders: Map<String, String>,
+        authOrigin: String?,
         keyCache: ConcurrentHashMap<String, ByteArray>,
         onBytesRead: (Long) -> Unit,
     ): Long {
-        val safeUrl = url.replace("[", "%5B").replace("]", "%5D").replace(" ", "%20")
-        val req = Request.Builder()
-            .url(safeUrl)
-            .header("Referer", referer)
-            .header("User-Agent", userAgent)
-            .build()
+        val ctx = currentCoroutineContext()
+        val req = buildRequest(
+            url = url,
+            referer = referer,
+            userAgent = userAgent,
+            extraHeaders = extraHeaders,
+            authOrigin = authOrigin,
+        )
 
         val needsAes = task.keyMethod == "AES-128" && task.keyUri.isNotBlank()
         val aesKey = if (needsAes) {
-            keyCache.getOrPut(task.keyUri) { fetchKeyBytes(task.keyUri, referer, userAgent) }
+            keyCache[task.keyUri] ?: fetchKeyBytes(task.keyUri, referer, userAgent, extraHeaders, authOrigin).also {
+                keyCache.putIfAbsent(task.keyUri, it)
+            }
         } else {
             null
         }
@@ -355,7 +740,7 @@ class ParallelSegmentDownloader(
         val partFile = File(task.targetFile.parentFile, "${task.targetFile.name}.part")
         task.targetFile.parentFile?.mkdirs()
 
-        return http.newCall(req).execute().use { resp ->
+        return executeCancellable(req) { resp ->
             if (resp.code == 403 || resp.code == 410) {
                 throw TokenExpiredDownloadException(resp.code)
             }
@@ -370,11 +755,13 @@ class ParallelSegmentDownloader(
             val written: Long = try {
                 if (aesKey != null) {
                     val encrypted = body.bytes()
+                    ctx.ensureActive()
                     onBytesRead(encrypted.size.toLong())
                     val iv = parseAesIv(task.keyIvHex, task.mediaSequence)
                     val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
                     cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(iv))
                     val decrypted = cipher.doFinal(encrypted)
+                    ctx.ensureActive()
                     BufferedOutputStream(FileOutputStream(partFile), IO_BUFFER_BYTES).use { out ->
                         out.write(decrypted)
                         out.flush()
@@ -386,7 +773,9 @@ class ParallelSegmentDownloader(
                         body.byteStream().use { input ->
                             val buf = ByteArray(IO_BUFFER_BYTES)
                             while (true) {
+                                ctx.ensureActive()
                                 val read = input.read(buf)
+                                ctx.ensureActive()
                                 if (read < 0) break
                                 out.write(buf, 0, read)
                                 sum += read
@@ -399,12 +788,19 @@ class ParallelSegmentDownloader(
                 }
             } catch (e: Throwable) {
                 partFile.delete()
+                ctx.ensureActive()
                 throw e
             }
 
             if (written <= 0L) {
                 partFile.delete()
                 throw IOException("Zero-byte segment ${task.index}")
+            }
+            try {
+                ctx.ensureActive()
+            } catch (ce: CancellationException) {
+                partFile.delete()
+                throw ce
             }
             if (task.targetFile.exists()) {
                 task.targetFile.delete()
@@ -417,20 +813,28 @@ class ParallelSegmentDownloader(
         }
     }
 
-    private fun fetchKeyBytes(keyUrl: String, referer: String, userAgent: String): ByteArray {
-        val req = Request.Builder()
-            .url(keyUrl)
-            .header("Referer", referer)
-            .header("User-Agent", userAgent)
-            .build()
-        http.newCall(req).execute().use { resp ->
+    private suspend fun fetchKeyBytes(
+        keyUrl: String,
+        referer: String,
+        userAgent: String,
+        extraHeaders: Map<String, String>,
+        authOrigin: String?,
+    ): ByteArray {
+        val req = buildRequest(
+            url = keyUrl,
+            referer = referer,
+            userAgent = userAgent,
+            extraHeaders = extraHeaders,
+            authOrigin = authOrigin,
+        )
+        return executeCancellable(req) { resp ->
             if (resp.code == 403 || resp.code == 410) {
                 throw TokenExpiredDownloadException(resp.code)
             }
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} fetching AES key")
             val bytes = resp.body?.bytes() ?: throw IOException("Empty AES key")
             if (bytes.size != 16) throw IOException("Unexpected AES key length: ${bytes.size}")
-            return bytes
+            bytes
         }
     }
 
@@ -440,6 +844,7 @@ class ParallelSegmentDownloader(
         private const val MAX_TOKEN_REFRESHES = 6
         private const val MAX_CONSECUTIVE_REFRESH_FAILURES = 2
         private const val PROGRESS_EMIT_INTERVAL_MS = 250L
+        private val contentRangeRe = Regex("""^bytes\s+(\d+)-(\d+|\*)/(\d+|\*)$""", RegexOption.IGNORE_CASE)
 
         fun createDownloadHttpClient(): OkHttpClient {
             val dispatcher = Dispatcher().apply {
@@ -450,12 +855,26 @@ class ParallelSegmentDownloader(
                 .dispatcher(dispatcher)
                 .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
                 .dns(PreferIpv4Dns)
+                .addNetworkInterceptor(DownloadHeaders.sensitiveCredentialRedirectInterceptor())
                 .connectTimeout(12, TimeUnit.SECONDS)
                 .readTimeout(25, TimeUnit.SECONDS)
                 .writeTimeout(12, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .build()
         }
+
+        internal fun rejectNonMediaContentType(raw: String?) {
+            val clean = raw?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            if (clean == "text/html" || clean == "application/json" || clean == "application/xhtml+xml") {
+                throw IOException("Upstream returned non-media content ($clean)")
+            }
+        }
+
+        internal fun parseContentRangeStart(raw: String?): Long? =
+            raw?.trim()?.let { contentRangeRe.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull() }
+
+        internal fun parseContentRangeTotal(raw: String?): Long? =
+            raw?.trim()?.let { contentRangeRe.matchEntire(it)?.groupValues?.get(3)?.toLongOrNull() }
 
         internal fun parseAesIv(ivHex: String, mediaSequence: Long): ByteArray {
             val clean = ivHex.trim().removePrefix("0x").removePrefix("0X")

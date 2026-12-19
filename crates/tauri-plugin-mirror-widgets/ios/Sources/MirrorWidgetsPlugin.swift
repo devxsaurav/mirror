@@ -41,13 +41,31 @@ private enum MirrorWidgetsPluginError: LocalizedError {
   }
 }
 
+/// Thread-safe one-shot gate ensuring background task teardown and invoke completion run once.
+private final class OnceGate {
+  private let lock = NSLock()
+  private var didRun = false
+
+  func run(_ action: () -> Void) {
+    lock.lock()
+    guard !didRun else {
+      lock.unlock()
+      return
+    }
+    didRun = true
+    lock.unlock()
+    action()
+  }
+}
+
 /// Main-thread-confined holder for a `UIBackgroundTaskIdentifier`; `end()` is idempotent.
 private final class BackgroundTaskBox {
   var id: UIBackgroundTaskIdentifier = .invalid
 
-  func begin(name: String) {
+  func begin(name: String, onExpire: (() -> Void)? = nil) {
     end()
     id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+      onExpire?()
       self?.end()
     }
   }
@@ -65,10 +83,16 @@ final class MirrorWidgetsPlugin: Plugin {
   private static let maxArtworkPixelWidth: CGFloat = 640
   private static let artworkJpegQuality: CGFloat = 0.82
   private static let xpcFlushTimeoutSeconds: TimeInterval = 1.5
+  private static let fileCoordinationTimeoutSeconds: TimeInterval = 2.5
   private static let lifecycleTaskTimeoutSeconds: TimeInterval = 6.0
 
   private let workQueue = DispatchQueue(
     label: "com.netmirror.ios.widgets.sync",
+    qos: .utility
+  )
+  // Separate queue for timeout watchdogs so a blocked `workQueue` cannot delay cancellation.
+  private let timeoutQueue = DispatchQueue(
+    label: "com.netmirror.ios.widgets.timeout",
     qos: .utility
   )
 
@@ -153,17 +177,14 @@ final class MirrorWidgetsPlugin: Plugin {
     lifecycleBackgroundTask.end()
   }
 
-  private func beginBackgroundTaskSync(name: String) -> BackgroundTaskBox {
-    let box = BackgroundTaskBox()
-    let start = {
-      box.begin(name: name)
-    }
+  private func endBackgroundTaskSafely(_ box: BackgroundTaskBox) {
     if Thread.isMainThread {
-      start()
+      box.end()
     } else {
-      DispatchQueue.main.sync(execute: start)
+      DispatchQueue.main.async {
+        box.end()
+      }
     }
-    return box
   }
 
   @objc public func syncSnapshot(_ invoke: Invoke) throws {
@@ -174,50 +195,127 @@ final class MirrorWidgetsPlugin: Plugin {
     }
     let shouldReload = args.reloadTimelines ?? true
 
-    // Keep the process alive long enough to coordinate-write snapshot.json and flush the
-    // WidgetCenter XPC reload even if the user leaves Mirror right after closing the player.
-    let backgroundTask = beginBackgroundTaskSync(name: "mirror.widgets.sync")
-
-    workQueue.async { [weak self] in
-      guard let self = self else {
-        DispatchQueue.main.async { backgroundTask.end() }
-        invoke.resolve()
-        return
+    let finishGate = OnceGate()
+    let coordinatorLock = NSLock()
+    var didCancel = false
+    var activeCoordinator: NSFileCoordinator?
+    let cancelCoordinator = {
+      coordinatorLock.lock()
+      didCancel = true
+      let coord = activeCoordinator
+      activeCoordinator = nil
+      coordinatorLock.unlock()
+      coord?.cancel()
+    }
+    let registerCoordinator: (NSFileCoordinator) -> Bool = { coord in
+      coordinatorLock.lock()
+      if didCancel {
+        coordinatorLock.unlock()
+        return false
       }
-      do {
-        let groupId = try self.persistSnapshot(
-          snapshotData: snapshotData,
-          artwork: args.artwork ?? [],
-          activeArtworkFiles: args.activeArtworkFiles ?? []
-        )
-        if shouldReload {
-          self.reloadWidgetTimelinesAndFlush {
-            Self.logger.debug("Widget timeline reload flushed for \(groupId, privacy: .public)")
-            DispatchQueue.main.async { backgroundTask.end() }
-            invoke.resolve()
-          }
+      activeCoordinator = coord
+      coordinatorLock.unlock()
+      return true
+    }
+    let clearCoordinator = {
+      coordinatorLock.lock()
+      activeCoordinator = nil
+      coordinatorLock.unlock()
+    }
+
+    let backgroundTask = BackgroundTaskBox()
+    let finish: (String?) -> Void = { [weak self] errorMessage in
+      finishGate.run {
+        cancelCoordinator()
+        if let self = self {
+          self.endBackgroundTaskSafely(backgroundTask)
+        } else if Thread.isMainThread {
+          backgroundTask.end()
         } else {
-          DispatchQueue.main.async { backgroundTask.end() }
+          DispatchQueue.main.async {
+            backgroundTask.end()
+          }
+        }
+        if let errorMessage = errorMessage {
+          invoke.reject(errorMessage)
+        } else {
           invoke.resolve()
         }
-      } catch {
-        DispatchQueue.main.async { backgroundTask.end() }
-        invoke.reject("Failed to persist widget snapshot: \(error.localizedDescription)")
+      }
+    }
+
+    // Begin UIBackgroundTask asynchronously on main instead of `DispatchQueue.main.sync` so
+    // Tauri's single shared serial `ipcDispatchQueue` is never blocked waiting on main.
+    DispatchQueue.main.async { [weak self] in
+      backgroundTask.begin(name: "mirror.widgets.sync") {
+        finish("Widget snapshot sync expired in background")
+      }
+      guard let self = self else {
+        finish(nil)
+        return
+      }
+      self.workQueue.async { [weak self] in
+        guard let self = self else {
+          finish(nil)
+          return
+        }
+        do {
+          let groupId = try self.persistSnapshot(
+            snapshotData: snapshotData,
+            artwork: args.artwork ?? [],
+            activeArtworkFiles: args.activeArtworkFiles ?? [],
+            registerCoordinator: registerCoordinator,
+            clearCoordinator: clearCoordinator
+          )
+          if shouldReload {
+            self.reloadWidgetTimelinesAndFlush {
+              Self.logger.debug("Widget timeline reload flushed for \(groupId, privacy: .public)")
+              finish(nil)
+            }
+          } else {
+            finish(nil)
+          }
+        } catch {
+          finish("Failed to persist widget snapshot: \(error.localizedDescription)")
+        }
       }
     }
   }
 
   @objc public func reloadAll(_ invoke: Invoke) throws {
-    let backgroundTask = beginBackgroundTaskSync(name: "mirror.widgets.reload")
-    workQueue.async { [weak self] in
-      guard let self = self else {
-        DispatchQueue.main.async { backgroundTask.end() }
+    let finishGate = OnceGate()
+    let backgroundTask = BackgroundTaskBox()
+    let finish: () -> Void = { [weak self] in
+      finishGate.run {
+        if let self = self {
+          self.endBackgroundTaskSafely(backgroundTask)
+        } else if Thread.isMainThread {
+          backgroundTask.end()
+        } else {
+          DispatchQueue.main.async {
+            backgroundTask.end()
+          }
+        }
         invoke.resolve()
+      }
+    }
+
+    DispatchQueue.main.async { [weak self] in
+      backgroundTask.begin(name: "mirror.widgets.reload") {
+        finish()
+      }
+      guard let self = self else {
+        finish()
         return
       }
-      self.reloadWidgetTimelinesAndFlush {
-        DispatchQueue.main.async { backgroundTask.end() }
-        invoke.resolve()
+      self.workQueue.async { [weak self] in
+        guard let self = self else {
+          finish()
+          return
+        }
+        self.reloadWidgetTimelinesAndFlush {
+          finish()
+        }
       }
     }
   }
@@ -314,7 +412,9 @@ final class MirrorWidgetsPlugin: Plugin {
   private func persistSnapshot(
     snapshotData: Data,
     artwork: [WidgetArtworkTransferArgs],
-    activeArtworkFiles: [String]
+    activeArtworkFiles: [String],
+    registerCoordinator: (NSFileCoordinator) -> Bool,
+    clearCoordinator: () -> Void
   ) throws -> String {
     let resolution = resolveAppGroupContainer()
     guard let resolved = resolution.resolved else {
@@ -374,6 +474,20 @@ final class MirrorWidgetsPlugin: Plugin {
     var coordinationError: NSError?
     var writeError: Error?
     let coordinator = NSFileCoordinator(filePresenter: nil)
+    guard registerCoordinator(coordinator) else {
+      throw NSError(
+        domain: NSCocoaErrorDomain,
+        code: NSUserCancelledError,
+        userInfo: [NSLocalizedDescriptionKey: "Widget snapshot sync cancelled"]
+      )
+    }
+    let cancelWork = DispatchWorkItem { [weak coordinator] in
+      coordinator?.cancel()
+    }
+    timeoutQueue.asyncAfter(
+      deadline: .now() + Self.fileCoordinationTimeoutSeconds,
+      execute: cancelWork
+    )
     coordinator.coordinate(
       writingItemAt: snapshotURL,
       options: .forReplacing,
@@ -388,6 +502,8 @@ final class MirrorWidgetsPlugin: Plugin {
         writeError = error
       }
     }
+    cancelWork.cancel()
+    clearCoordinator()
     if let writeError = writeError {
       Self.logger.error("Failed to write snapshot.json: \(writeError.localizedDescription, privacy: .public)")
       NSLog("[MirrorWidgetsPlugin] Failed to write snapshot.json: %@", writeError.localizedDescription)
@@ -484,16 +600,16 @@ final class MirrorWidgetsPlugin: Plugin {
     if #available(iOS 14.0, *) {
       WidgetCenter.shared.reloadAllTimelines()
 
-      let queue = self.workQueue
-      var didFinish = false
+      let gate = OnceGate()
+      let lock = NSLock()
       var timeoutItem: DispatchWorkItem?
-
       let finishOnce = {
-        queue.async {
-          guard !didFinish else { return }
-          didFinish = true
-          timeoutItem?.cancel()
+        gate.run {
+          lock.lock()
+          let item = timeoutItem
           timeoutItem = nil
+          lock.unlock()
+          item?.cancel()
           completion()
         }
       }
@@ -501,8 +617,10 @@ final class MirrorWidgetsPlugin: Plugin {
       let timeout = DispatchWorkItem {
         finishOnce()
       }
+      lock.lock()
       timeoutItem = timeout
-      queue.asyncAfter(deadline: .now() + Self.xpcFlushTimeoutSeconds, execute: timeout)
+      lock.unlock()
+      timeoutQueue.asyncAfter(deadline: .now() + Self.xpcFlushTimeoutSeconds, execute: timeout)
 
       WidgetCenter.shared.getCurrentConfigurations { _ in
         finishOnce()

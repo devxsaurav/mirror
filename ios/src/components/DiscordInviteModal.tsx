@@ -37,6 +37,9 @@ const HIGHLIGHTS = [
   { icon: Bug, title: "Bug Reports", subtitle: "Share issues directly" },
 ] as const;
 
+const FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60";
+
 export function DiscordInviteModal({
   open,
   inviteUrl,
@@ -54,15 +57,42 @@ export function DiscordInviteModal({
       setOpenFailed(false);
       return;
     }
+    const previousFocus = document.activeElement as HTMLElement | null;
     dialogRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         onDismiss();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || !dialogRef.current.contains(active) || active === first || active === dialogRef.current) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || !dialogRef.current.contains(active) || active === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (previousFocus && document.contains(previousFocus)) {
+        previousFocus.focus();
+      }
+    };
   }, [open, onDismiss]);
 
   if (!open) return null;
@@ -131,9 +161,9 @@ export function DiscordInviteModal({
             type="button"
             onClick={onDismiss}
             aria-label="Dismiss Discord invitation"
-            className="btn-press min-h-[44px] min-w-[44px] -mr-2 -mt-2 rounded-xl text-[#9b9ba8] active:bg-white/[0.08] flex items-center justify-center shrink-0 cursor-pointer"
+            className={`btn-press min-h-[44px] min-w-[44px] -mr-2 -mt-2 rounded-xl text-[#9b9ba8] active:bg-white/[0.08] flex items-center justify-center shrink-0 cursor-pointer ${FOCUS_RING}`}
           >
-            <X className="h-4.5 w-4.5" />
+            <X className="h-4.5 w-4.5" aria-hidden="true" />
           </button>
         </div>
 
@@ -141,17 +171,17 @@ export function DiscordInviteModal({
           id="ios-discord-invite-desc"
           className="text-[13.5px] leading-[1.5] text-[#9b9ba8]"
         >
-          One place for app releases, watch recommendations, movie talks, and quick bug reports.
+          Join us for releases, recommendations, movie chat, and bug reports. If the app or GitHub repository goes down, you can still find backup downloads and updates here.
         </p>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2">
           {HIGHLIGHTS.map(({ icon: Icon, title, subtitle }) => (
             <div
               key={title}
-              className="rounded-xl bg-[#17171d] border border-white/[0.08] p-3 space-y-1"
+              className="rounded-xl bg-[#17171d] border border-white/[0.08] p-3 space-y-1 min-w-0"
             >
               <Icon className="h-4 w-4 text-[#e5a93b]" aria-hidden="true" />
-              <div className="text-[13px] font-semibold text-[#f4f4f6] leading-snug">
+              <div className="text-[13px] font-semibold text-[#f4f4f6] leading-snug break-words">
                 {title}
               </div>
               <div className="text-[11.5px] text-[#9b9ba8] leading-snug">{subtitle}</div>
@@ -177,12 +207,15 @@ export function DiscordInviteModal({
             <p className="text-[12.5px] text-rose-200 leading-relaxed">
               Couldn’t open Discord or Safari right now. Copy the invite link to open it manually.
             </p>
+            <div className="rounded-lg bg-[#0a0a0f] border border-white/[0.08] px-2.5 py-2 font-mono-num text-[11.5px] text-[#d4d4dc] break-all select-all">
+              {inviteUrl}
+            </div>
             <button
               type="button"
               onClick={() => void handleCopy()}
-              className="btn-press w-full min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] border border-white/[0.1] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className={`btn-press w-full min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] border border-white/[0.1] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
             >
-              <Copy className="h-4 w-4" />
+              <Copy className="h-4 w-4" aria-hidden="true" />
               <span>Copy Invite Link</span>
             </button>
           </div>
@@ -193,7 +226,7 @@ export function DiscordInviteModal({
             type="button"
             disabled={!inviteUrl || opening}
             onClick={() => void handleJoin()}
-            className="btn-press w-full min-h-[48px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            className={`btn-press w-full min-h-[48px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${FOCUS_RING}`}
           >
             <span>
               {!inviteUrl
@@ -208,7 +241,7 @@ export function DiscordInviteModal({
           <button
             type="button"
             onClick={onDismiss}
-            className="btn-press w-full min-h-[44px] px-4 rounded-xl text-[#9b9ba8] text-[13.5px] font-medium cursor-pointer"
+            className={`btn-press w-full min-h-[44px] px-4 rounded-xl text-[#9b9ba8] text-[13.5px] font-medium cursor-pointer ${FOCUS_RING}`}
           >
             Not now
           </button>

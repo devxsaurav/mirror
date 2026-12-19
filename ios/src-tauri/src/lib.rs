@@ -28,7 +28,7 @@ use mirror_core::db::{
 use mirror_core::device::DeviceNameProvider;
 use mirror_core::discovery::{DiscoveryMode, DiscoveryMovie, DiscoveryService, ImdbTitleKind};
 use mirror_core::downloader::{
-    DownloadManager, EnqueueDownloadRequest, NoRemuxHlsRemuxer, Remuxer,
+    DownloadManager, EnqueueDownloadRequest, NoRemuxHlsRemuxer, Remuxer, SESSION_EXPIRED_ERROR,
 };
 use mirror_core::events::EventSink;
 use mirror_core::metadata::{fetch_tmdb_metadata, EnrichedMetadata};
@@ -51,16 +51,14 @@ use mirror_core::resume::{
 use tauri_plugin_mirror_player::{
     AudioSwitchFeedbackRequest, MirrorPlayerExt, PlayerEvent, SetSkipRangesRequest,
 };
-use tauri_plugin_mirror_widgets::{
-    MirrorWidgetsExt, OpenExternalUrlRequest, WidgetLifecycleEvent,
-};
+use tauri_plugin_mirror_widgets::{MirrorWidgetsExt, OpenExternalUrlRequest, WidgetLifecycleEvent};
 
 use crate::device_name::IosDeviceNameProvider;
 use crate::events_tauri::TauriEventSink;
 use crate::playback_progress::{
-    build_offline_hls_url, build_open_player_request_with_skips, direct_mp4_native_subtitles,
-    is_no_token_player_error, merge_native_skip_ranges, persist_native_player_event_with_anime,
-    PlayNativeRequest,
+    build_open_player_request_with_skips, direct_mp4_native_subtitles, is_no_token_player_error,
+    merge_native_skip_ranges, persist_native_player_event_with_anime,
+    resolve_offline_playback_source, PlayNativeRequest,
 };
 use crate::widgets::{
     WidgetActionEnvelope, WidgetActionQueue, WidgetSyncCoordinator, WidgetSyncEventSink,
@@ -76,6 +74,14 @@ pub struct ActiveNativeSkipSession {
     pub has_intro: bool,
     pub has_outro: bool,
     pub enriched: bool,
+}
+
+fn recover_foreground_proxy(proxy: ProxyState) {
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = proxy.recover_listener().await {
+            tracing::warn!("{error}");
+        }
+    });
 }
 
 pub struct AppState {
@@ -253,7 +259,67 @@ async fn resolve_and_register_anime(
     })
 }
 
-fn interleave_search_results(primary: Vec<SearchItem>, secondary: Vec<SearchItem>) -> Vec<SearchItem> {
+fn interleave_netmirror_results(
+    nf: Vec<SearchItem>,
+    pv: Vec<SearchItem>,
+    hs: Vec<SearchItem>,
+) -> Vec<SearchItem> {
+    let mut out = Vec::with_capacity(nf.len() + pv.len() + hs.len());
+    let mut lists = [nf.into_iter(), pv.into_iter(), hs.into_iter()];
+    loop {
+        let mut pushed = false;
+        for list in &mut lists {
+            if let Some(item) = list.next() {
+                out.push(item);
+                pushed = true;
+            }
+        }
+        if !pushed {
+            break;
+        }
+    }
+    out
+}
+
+fn combine_all_search_results(
+    nf: Result<Vec<SearchItem>, String>,
+    pv: Result<Vec<SearchItem>, String>,
+    hs: Result<Vec<SearchItem>, String>,
+    anime: Result<Vec<SearchItem>, String>,
+) -> Result<Vec<SearchItem>, String> {
+    let mut any_ok = false;
+    let mut errors = Vec::new();
+    let mut take = |label: &str, res: Result<Vec<SearchItem>, String>| match res {
+        Ok(items) => {
+            any_ok = true;
+            items
+        }
+        Err(err) => {
+            errors.push(format!("{label}: {err}"));
+            Vec::new()
+        }
+    };
+
+    let nf_items = take("Netflix", nf);
+    let pv_items = take("Prime Video", pv);
+    let hs_items = take("Hotstar", hs);
+    let anime_items = take("Anime", anime);
+
+    if !any_ok {
+        return Err(format!(
+            "All search services failed ({})",
+            errors.join("; ")
+        ));
+    }
+
+    let netmirror_items = interleave_netmirror_results(nf_items, pv_items, hs_items);
+    Ok(interleave_search_results(netmirror_items, anime_items))
+}
+
+fn interleave_search_results(
+    primary: Vec<SearchItem>,
+    secondary: Vec<SearchItem>,
+) -> Vec<SearchItem> {
     let mut out = Vec::with_capacity(primary.len() + secondary.len());
     let mut a = primary.into_iter();
     let mut b = secondary.into_iter();
@@ -372,12 +438,18 @@ async fn search_catalog(
         return Ok(Vec::new());
     }
     if ott == "all" {
-        let (netmirror_items, anime_items) =
-            tokio::join!(state.client.search_all(q), state.anime.search(q));
-        return Ok(interleave_search_results(
-            netmirror_items,
-            anime_items.unwrap_or_default(),
-        ));
+        let (nf, pv, hs, anime) = tokio::join!(
+            state.client.search(Ott::Nf, q),
+            state.client.search(Ott::Pv, q),
+            state.client.search(Ott::Hs, q),
+            state.anime.search(q),
+        );
+        return combine_all_search_results(
+            nf.map_err(|e| e.to_string()),
+            pv.map_err(|e| e.to_string()),
+            hs.map_err(|e| e.to_string()),
+            anime.map_err(|e| e.to_string()),
+        );
     }
     let parsed = Ott::from_str_opt(&ott).ok_or_else(|| format!("invalid OTT: {ott}"))?;
     if parsed.is_anime() {
@@ -590,7 +662,8 @@ async fn resolve_playback(
 ) -> Result<PlaybackSession, String> {
     let parsed = Ott::from_str_opt(&ott).ok_or_else(|| format!("invalid OTT: {ott}"))?;
     if parsed.is_anime() {
-        return resolve_and_register_anime(&state.anime, &state.proxy, &content_id, None, &[]).await;
+        return resolve_and_register_anime(&state.anime, &state.proxy, &content_id, None, &[])
+            .await;
     }
     let token = state
         .db
@@ -783,15 +856,17 @@ async fn play_native(
                 .get_download(&dl_id)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("Offline download not found: {dl_id}"))?;
+            if !rec.ott.eq_ignore_ascii_case(&req.ott) || rec.content_id != content_id {
+                return Err("Saved media does not match the selected episode or edition".into());
+            }
+            if rec.status != "completed" {
+                return Err("Offline download is not finished yet".to_string());
+            }
             if !rec.file_exists {
                 return Err("Offline download files are missing on device".to_string());
             }
-            (
-                build_offline_hls_url(&proxy_base, &dl_id),
-                None,
-                None,
-                Vec::new(),
-            )
+            let (offline_url, offline_subs) = resolve_offline_playback_source(&proxy_base, &rec);
+            (offline_url, None, None, offline_subs)
         } else if parsed.is_anime() {
             let session = resolve_and_register_anime(
                 &state.anime,
@@ -871,7 +946,7 @@ async fn play_native(
         .ok()
         .and_then(|g| g.clone());
     if let Ok(mut guard) = state.native_skip_session.lock() {
-        if parsed.is_anime() {
+        if parsed.is_anime() && anime_session_id.is_some() {
             *guard = Some(ActiveNativeSkipSession {
                 content_id: content_id.clone(),
                 session_id: anime_session_id.unwrap_or_default(),
@@ -897,10 +972,7 @@ async fn play_native(
 
     if let Err(err) = app.mirror_player().open_async(open_req).await {
         if let Ok(mut guard) = state.native_skip_session.lock() {
-            if guard
-                .as_ref()
-                .is_some_and(|s| s.content_id == content_id)
-            {
+            if guard.as_ref().is_some_and(|s| s.content_id == content_id) {
                 *guard = if req.reuse_active_player {
                     prev_skip_session
                 } else {
@@ -944,6 +1016,7 @@ async fn submit_otp(state: State<'_, AppState>, code: String) -> Result<TokenSta
         .await
         .map_err(|e| e.to_string())?;
     state.db.set_token(&tok).map_err(|e| e.to_string())?;
+    state.proxy.clear_no_token_cooldown().await;
     state.downloader.resume_session_paused().await;
     Ok(build_token_status(&state.db))
 }
@@ -1011,10 +1084,7 @@ async fn get_watchlist(state: State<'_, AppState>) -> Result<Vec<WatchlistItem>,
 
 #[tauri::command]
 async fn add_watchlist(state: State<'_, AppState>, item: WatchlistItem) -> Result<bool, String> {
-    let added = state
-        .db
-        .add_watchlist(&item)
-        .map_err(|e| e.to_string())?;
+    let added = state.db.add_watchlist(&item).map_err(|e| e.to_string())?;
     state.widgets.trigger(false);
     Ok(added)
 }
@@ -1240,8 +1310,8 @@ async fn take_pending_widget_action(
 }
 
 #[tauri::command]
-async fn sync_widgets(state: State<'_, AppState>) -> Result<(), String> {
-    state.widgets.sync_now(true).await
+async fn sync_widgets(state: State<'_, AppState>, force: Option<bool>) -> Result<(), String> {
+    state.widgets.sync_now(force.unwrap_or(true)).await
 }
 
 #[tauri::command]
@@ -1307,14 +1377,17 @@ pub fn rebase_ios_container_path(stored: &str, current_download_dir: &Path) -> O
         return None;
     }
     let current_str = current_download_dir.to_string_lossy();
-    if trimmed == current_str.as_ref() || trimmed.starts_with(&format!("{current_str}/")) {
+    let current_base = current_str.trim_end_matches('/');
+    if current_base.is_empty()
+        || trimmed == current_base
+        || trimmed.starts_with(&format!("{current_base}/"))
+    {
         return None;
     }
     const MARKER: &str = "/Documents/Downloads";
     let idx = trimmed.find(MARKER)?;
     let suffix = &trimmed[idx + MARKER.len()..];
     let rel = suffix.trim_start_matches('/');
-    let current_base = current_str.trim_end_matches('/');
     let rebased = if rel.is_empty() {
         current_base.to_string()
     } else {
@@ -1339,6 +1412,24 @@ fn reconcile_ios_storage_paths(db: &AppDb, current_download_dir: &Path) {
             if let Some(rebased) = rebase_ios_container_path(&rec.file_path, current_download_dir) {
                 rec.file_path = rebased;
                 let _ = db.upsert_download(&rec);
+            }
+        }
+    }
+}
+
+/// Marks non-anime downloads that were interrupted by app termination when no NetMirror session
+/// token is available on launch so DownloadsView surfaces OTP recovery and `submit_otp` resumes them.
+pub fn mark_interrupted_downloads_needing_otp(db: &AppDb, interrupted_ids: &[String]) {
+    let now = Utc::now().timestamp();
+    for id in interrupted_ids {
+        if let Ok(Some(mut rec)) = db.get_download(id) {
+            if !rec.ott.eq_ignore_ascii_case("anime")
+                && rec.status == "paused"
+                && rec.error.trim().is_empty()
+            {
+                rec.error = SESSION_EXPIRED_ERROR.to_string();
+                rec.updated_at = now;
+                let _ = db.update_download_if_exists(&rec);
             }
         }
     }
@@ -1388,8 +1479,13 @@ pub fn run() {
                     .with_default_download_dir(default_download_dir.to_string_lossy().to_string()),
             );
             reconcile_ios_storage_paths(&db, &default_download_dir);
-            let interrupted_download_ids =
-                collect_interrupted_download_ids(&db.list_downloads().unwrap_or_default());
+            let interrupted_downloads: Vec<DownloadRecord> = db
+                .list_downloads()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|d| d.status == "downloading" || d.status == "queued")
+                .collect();
+            let interrupted_download_ids = collect_interrupted_download_ids(&interrupted_downloads);
             let initial_api_cfg = db.get_settings().map(|s| s.api_config).unwrap_or_default();
             let client = Arc::new(NetMirrorClient::with_api_config(initial_api_cfg));
             let anime = Arc::new(AnimeService::default());
@@ -1447,24 +1543,40 @@ pub fn run() {
             });
 
             let remuxer: Arc<dyn Remuxer> = Arc::new(NoRemuxHlsRemuxer);
-            let downloader = Arc::new(DownloadManager::new(
-                Arc::clone(&db),
-                Arc::clone(&client),
-                proxy.clone(),
-                remuxer,
-                Arc::clone(&event_sink),
-            ));
+            let downloader = Arc::new(
+                DownloadManager::new(
+                    Arc::clone(&db),
+                    Arc::clone(&client),
+                    proxy.clone(),
+                    remuxer,
+                    Arc::clone(&event_sink),
+                )
+                .with_anime(Arc::clone(&anime)),
+            );
 
             let up_next_inflight = Arc::new(Mutex::new(HashSet::new()));
             let native_skip_session: Arc<Mutex<Option<ActiveNativeSkipSession>>> =
                 Arc::new(Mutex::new(None));
 
             // Auto-resume downloads that were interrupted by app termination (never manually paused ones)
-            if !interrupted_download_ids.is_empty() && db.get_token().ok().flatten().is_some() {
+            let has_token = db.get_token().ok().flatten().is_some();
+            let startup_resume_ids: Vec<String> = interrupted_downloads
+                .iter()
+                .filter(|d| has_token || d.ott.eq_ignore_ascii_case("anime"))
+                .map(|d| d.id.clone())
+                .collect();
+            if !has_token && !interrupted_download_ids.is_empty() {
+                mark_interrupted_downloads_needing_otp(&db, &interrupted_download_ids);
+            }
+            if !startup_resume_ids.is_empty() && !interrupted_download_ids.is_empty() {
                 let dl_resume = Arc::clone(&downloader);
                 tauri::async_runtime::spawn(async move {
-                    for id in interrupted_download_ids {
-                        let _ = dl_resume.resume(&id).await;
+                    for id in startup_resume_ids {
+                        if let Err(err) = dl_resume.resume(&id).await {
+                            tracing::warn!(
+                                "failed to auto-resume interrupted download {id}: {err}"
+                            );
+                        }
                     }
                 });
             }
@@ -1614,14 +1726,17 @@ pub fn run() {
             }));
 
             // Flush WidgetKit snapshots on native iOS resign-active / background / foreground
-            // transitions while MirrorWidgetsPlugin holds a UIBackgroundTask.
+            // transitions using signature dedup (`force = false`) so unchanged transitions avoid
+            // redundant NSFileCoordinator writes and WidgetCenter XPC reloads.
             let widgets_lifecycle = Arc::clone(&widgets);
+            let foreground_proxy = proxy.clone();
             app.mirror_widgets()
                 .set_lifecycle_handler(Arc::new(move |ev| match ev {
                     WidgetLifecycleEvent::WillResignActive
-                    | WidgetLifecycleEvent::DidEnterBackground
-                    | WidgetLifecycleEvent::DidBecomeActive => {
-                        widgets_lifecycle.trigger(true);
+                    | WidgetLifecycleEvent::DidEnterBackground => widgets_lifecycle.trigger(false),
+                    WidgetLifecycleEvent::DidBecomeActive => {
+                        recover_foreground_proxy(foreground_proxy.clone());
+                        widgets_lifecycle.trigger(false);
                     }
                 }));
 
@@ -1722,19 +1837,19 @@ pub fn run() {
         .expect("error while building Mirror iOS application");
 
     app.run(|app_handle, event| {
-        // Re-publish the widget snapshot on both window focus loss (leaving app -> Home Screen)
-        // and focus gain (returning to app) as belt-and-suspenders alongside native UIApplication
-        // lifecycle notifications. (Focus is used because `RunEvent::Resumed` is only a tao poll tick on iOS.)
+        // Check the listener and widget snapshot on focus gain as a fallback for native
+        // lifecycle notifications. RunEvent::Resumed fires on every tao poll on iOS.
         #[cfg(any(target_os = "ios", target_os = "android"))]
         if matches!(
             event,
             tauri::RunEvent::WindowEvent {
-                event: tauri::WindowEvent::Focused(_),
+                event: tauri::WindowEvent::Focused(true),
                 ..
             }
         ) {
             if let Some(state) = app_handle.try_state::<AppState>() {
-                state.widgets.trigger(true);
+                recover_foreground_proxy(state.proxy.clone());
+                state.widgets.trigger(false);
             }
         }
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
@@ -1810,6 +1925,77 @@ mod tests {
             ),
             None
         );
+        let trailing =
+            Path::new("/var/mobile/Containers/Data/Application/NEW-UUID/Documents/Downloads/");
+        assert_eq!(
+            rebase_ios_container_path(
+                "/var/mobile/Containers/Data/Application/NEW-UUID/Documents/Downloads/Dark [abc123]/master.m3u8",
+                trailing
+            ),
+            None
+        );
+        assert_eq!(
+            rebase_ios_container_path(stale_file, trailing).as_deref(),
+            Some(
+                "/var/mobile/Containers/Data/Application/NEW-UUID/Documents/Downloads/Dark [abc123]/master.m3u8"
+            )
+        );
+    }
+
+    #[test]
+    fn marks_only_interrupted_non_anime_downloads_for_otp_when_token_missing() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mirror-ios-interrupted-otp-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = AppDb::open(&tmp.join("netmirror.db")).unwrap();
+        let make = |id: &str, ott: &str, status: &str, error: &str| DownloadRecord {
+            id: id.into(),
+            ott: ott.into(),
+            title_id: "t1".into(),
+            content_id: id.into(),
+            title: "Dark".into(),
+            ep_label: String::new(),
+            poster: String::new(),
+            quality: "best".into(),
+            audio_lang: "en".into(),
+            status: status.into(),
+            progress: 25.0,
+            bytes_written: 1024,
+            file_path: String::new(),
+            file_exists: false,
+            error: error.into(),
+            created_at: 1,
+            updated_at: 1,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
+        };
+        db.upsert_download(&make("d-interrupted", "nf", "downloading", ""))
+            .unwrap();
+        db.upsert_download(&make("d-manual", "nf", "paused", ""))
+            .unwrap();
+        db.upsert_download(&make("d-anime", "anime", "downloading", ""))
+            .unwrap();
+        db.upsert_download(&make("d-err", "nf", "paused", "Custom error"))
+            .unwrap();
+
+        let interrupted = collect_interrupted_download_ids(&db.list_downloads().unwrap());
+        assert_eq!(interrupted.len(), 2);
+        db.mark_interrupted_downloads_paused().unwrap();
+        mark_interrupted_downloads_needing_otp(&db, &interrupted);
+
+        assert_eq!(
+            db.get_download("d-interrupted").unwrap().unwrap().error,
+            SESSION_EXPIRED_ERROR
+        );
+        assert_eq!(db.get_download("d-manual").unwrap().unwrap().error, "");
+        assert_eq!(db.get_download("d-anime").unwrap().unwrap().error, "");
+        assert_eq!(
+            db.get_download("d-err").unwrap().unwrap().error,
+            "Custom error"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1877,5 +2063,71 @@ mod tests {
             "altstore://source?url=http%3A%2F%2Fexample.com%2Fa.json"
         )
         .is_err());
+    }
+
+    #[test]
+    fn combine_all_search_results_distinguishes_total_failure_partial_success_and_empty() {
+        let item = |ott: &str, id: &str, title: &str| SearchItem {
+            id: id.into(),
+            ott: ott.into(),
+            title: title.into(),
+            poster: String::new(),
+        };
+
+        // Total failure surfaces an error instead of returning an empty list.
+        let total_err = combine_all_search_results(
+            Err("nf down".into()),
+            Err("pv down".into()),
+            Err("hs down".into()),
+            Err("anime down".into()),
+        )
+        .unwrap_err();
+        assert!(total_err.contains("All search services failed"));
+        assert!(total_err.contains("Netflix: nf down"));
+        assert!(total_err.contains("Prime Video: pv down"));
+        assert!(total_err.contains("Hotstar: hs down"));
+        assert!(total_err.contains("Anime: anime down"));
+
+        // True empty when all services succeed with zero results.
+        let empty = combine_all_search_results(
+            Ok(Vec::new()),
+            Ok(Vec::new()),
+            Ok(Vec::new()),
+            Ok(Vec::new()),
+        )
+        .unwrap();
+        assert!(empty.is_empty());
+
+        // Partial success with empty successful service still returns Ok([]) rather than total failure.
+        let partial_empty = combine_all_search_results(
+            Ok(Vec::new()),
+            Err("pv down".into()),
+            Err("hs down".into()),
+            Err("anime down".into()),
+        )
+        .unwrap();
+        assert!(partial_empty.is_empty());
+
+        // Partial success preserves items and interleaving order (NF, PV, HS round-robin, then 3:1 with Anime).
+        let partial = combine_all_search_results(
+            Ok(vec![item("nf", "n1", "N1"), item("nf", "n2", "N2")]),
+            Err("pv down".into()),
+            Ok(vec![item("hs", "h1", "H1"), item("hs", "h2", "H2")]),
+            Ok(vec![item("anime", "a1", "A1")]),
+        )
+        .unwrap();
+        let ids: Vec<&str> = partial.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["n1", "h1", "n2", "a1", "h2"]);
+
+        // Single-source anime success when all NetMirror OTTs fail is preserved.
+        let anime_only = combine_all_search_results(
+            Err("nf down".into()),
+            Err("pv down".into()),
+            Err("hs down".into()),
+            Ok(vec![item("anime", "a1", "A1")]),
+        )
+        .unwrap();
+        assert_eq!(anime_only.len(), 1);
+        assert_eq!(anime_only[0].id, "a1");
     }
 }

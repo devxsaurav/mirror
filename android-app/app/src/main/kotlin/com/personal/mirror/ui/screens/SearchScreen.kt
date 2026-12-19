@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -51,10 +52,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +71,7 @@ import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SearchItem
 import com.personal.mirror.data.api.UnifiedSearchResult
+import com.personal.mirror.ui.components.OttDotBadge
 import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.theme.MirrorColors
@@ -223,7 +231,8 @@ fun SearchScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                        .horizontalScroll(rememberScrollState())
+                        .selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -381,8 +390,13 @@ fun SearchScreen(
             }
 
             else -> {
+                val allPortrait = filteredItems.isNotEmpty() && filteredItems.all { it.isPortrait }
+                val config = LocalConfiguration.current
+                val fontScale = LocalDensity.current.fontScale
+                val portraitColumns = if (config.screenWidthDp < 360 || fontScale >= 1.35f) 2 else 3
+                val gridColumns = if (allPortrait) portraitColumns else 2
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                    columns = GridCells.Fixed(gridColumns),
                     contentPadding = PaddingValues(
                         start = MirrorDimens.ScreenHorizontal,
                         end = MirrorDimens.ScreenHorizontal,
@@ -399,6 +413,8 @@ fun SearchScreen(
                     ) { item ->
                         SearchResultCard(
                             item = item,
+                            usePortraitLayout = allPortrait,
+                            showOttBadge = filterOtt == null,
                             onClick = { onOpenTitle(item.ott, item.id) },
                         )
                     }
@@ -417,6 +433,7 @@ private fun FilterChipItem(
 ) {
     Row(
         modifier = Modifier
+            .defaultMinSize(minHeight = 40.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(if (selected) MirrorColors.Surface3 else MirrorColors.Surface1)
             .border(
@@ -424,8 +441,12 @@ private fun FilterChipItem(
                 color = if (selected) MirrorColors.Accent else MirrorColors.Hairline,
                 shape = RoundedCornerShape(9.dp),
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -434,6 +455,8 @@ private fun FilterChipItem(
                 color = if (selected) MirrorColors.TextPrimary else MirrorColors.TextSecondary,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             ),
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -441,6 +464,8 @@ private fun FilterChipItem(
 @Composable
 private fun SearchResultCard(
     item: SearchItem,
+    usePortraitLayout: Boolean,
+    showOttBadge: Boolean,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(MirrorDimens.PosterRadius)
@@ -448,21 +473,50 @@ private fun SearchResultCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 10f)
+                .aspectRatio(if (usePortraitLayout) 2f / 3f else 16f / 10f)
                 .clip(shape)
                 .background(MirrorColors.Surface2),
         ) {
-            AsyncImage(
-                model = item.poster,
-                contentDescription = item.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (!usePortraitLayout && item.isPortrait) {
+                // Keep full portrait cover artwork visible inside mixed 16:10 grids (e.g. Anime in "All").
+                AsyncImage(
+                    model = item.poster,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(0.22f),
+                )
+                AsyncImage(
+                    model = item.poster,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 2.dp),
+                )
+            } else {
+                AsyncImage(
+                    model = item.poster,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (showOttBadge) {
+                OttDotBadge(
+                    ott = item.ott,
+                    compact = true,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp),
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(
@@ -471,7 +525,7 @@ private fun SearchResultCard(
                 color = MirrorColors.TextPrimary,
                 fontWeight = FontWeight.Medium,
             ),
-            maxLines = 1,
+            maxLines = if (usePortraitLayout) 2 else 1,
             overflow = TextOverflow.Ellipsis,
         )
     }

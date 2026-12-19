@@ -53,7 +53,7 @@ Download the latest `Mirror-v*-ios-unsigned.ipa` from [GitHub Releases](https://
 - **Native AVPlayer (`tauri-plugin-mirror-player`):** Full-screen `AVPlayerViewController` with hardware decoding, Picture-in-Picture (PiP), AirPlay, background audio (`UIBackgroundModes: audio`), and Control Center / Lock Screen Now Playing metadata & remote transport controls.
 - **Local Rust HLS Proxy (`mirror-core`):** Rewrites upstream playlists, normalizes disguised media segments to `video/mp2t`, refreshes expired stream tokens mid-playback, and triggers automatic player close + OTP verification modal on `NO_TOKEN` / `401` / `403`.
 - **Continue Watching & Up Next:** Native playback progress, pause, dismiss (`closed`), and end events persist directly into SQLite (`save_progress_and_spawn_up_next`), with resume reconciliation and an 8-second auto-play Up Next banner.
-- **Offline HLS Downloads (No `ffmpeg`):** Parallel segment downloader writes local VOD HLS folders (`master.m3u8`, `video.m3u8`, optional `audio.m3u8`, `.ts` segments) into `Documents/Downloads` and plays them offline through the local proxy's `/offline/{id}/master.m3u8` route. Interrupted downloads resume from preserved staging segments on relaunch.
+- **Offline downloads** save supported HLS playlists and media segments in `Documents/Downloads`. Anime sources can also supply a direct MP4. Choose your anime audio preference in Settings before saving an episode. Open Downloads to play saved episodes without a connection. Interrupted transfers can reuse compatible partial files on relaunch.
 - **Native Home Screen Widgets (WidgetKit, iOS 15.0+):** Ships an embedded `MirrorWidgets.appex` extension with three dark-cinema widgets synced automatically via App Groups (`tauri-plugin-mirror-widgets`):
   - **Continue Watching** (Small & Medium): Landscape 16:9 backdrop artwork, OTT badge, Offline pill, progress bar or amber **Up Next** badge, and direct Resume / Play Next CTA.
   - **Quick Bar** (Medium): Four-tile launcher for Search, Resume Latest, Downloads (with completed offline count badge), and Home.
@@ -107,7 +107,7 @@ Mirror registers the `mirror://` custom URL scheme so tapping any widget opens o
 
 - **No LAN Cast / TV Remote:** Compiled out of the iOS binary (`mirror-core` built with `default-features = false`, omitting `mdns-sd` and `if-addrs`) and hidden in the UI via `platform_capabilities`.
 - **Sideload Update Handoff (No Silent Self-Install):** iOS sandboxing prevents sideloaded apps from replacing themselves in place; instead, Mirror checks for new iOS releases in-app and hands off one-tap updates to SideStore (`sidestore://install`), AltStore (`altstore://install`), or Safari (`.ipa` download), alongside the official `altstore-source.json` feed.
-- **No `ffmpeg` / MP4 Export:** Offline downloads are stored as local HLS segment folders rather than remuxed `.mp4` files. Encrypted (`#EXT-X-KEY`) or fMP4 (`#EXT-X-MAP`) streams cannot fall back to ffmpeg remuxing on iOS.
+- **Format limits** apply to offline playback. iOS can save unencrypted HLS with separate initialization files and direct anime MP4s. Encrypted and byte-range HLS downloads remain unsupported. Mirror does not convert HLS to MP4 on iOS.
 - **No `mpv` Engine:** Uses Apple's native `AVPlayer` exclusively.
 
 ---

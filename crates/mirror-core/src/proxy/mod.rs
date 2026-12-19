@@ -38,6 +38,9 @@ pub const EVENT_PROXY_NO_TOKEN: &str = "proxy-no-token";
 
 const STREAM_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
 const NO_TOKEN_COOLDOWN: Duration = Duration::from_secs(3);
+const IMAGE_PROXY_TIMEOUT: Duration = Duration::from_secs(10);
+const SEGMENT_REFRESH_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_REFRESH_VARIANT_SCANS: usize = 4;
 
 #[derive(Clone)]
 pub struct ProxyConfig {
@@ -159,9 +162,62 @@ pub struct ProxyState {
     pub event_sink: Option<Arc<dyn EventSink>>,
     seq: Arc<AtomicU64>,
     pub port: u16,
+    listener: Option<Arc<Mutex<LocalListener>>>,
+}
+
+struct LocalListener {
+    router: Router,
+    task: tokio::task::JoinHandle<()>,
+    health_url: String,
+}
+
+fn serve_local(socket: tokio::net::TcpListener, router: Router) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        if let Err(error) = axum::serve(socket, router).await {
+            tracing::error!("local proxy server stopped: {error}");
+        }
+    })
 }
 
 impl ProxyState {
+    /// A suspended socket may stop accepting even while the server task is alive.
+    /// Keep the original port so existing AVPlayer and WebView URLs stay valid.
+    pub async fn recover_listener(&self) -> Result<(), String> {
+        let Some(listener) = &self.listener else {
+            return Ok(());
+        };
+        let Ok(mut server) = listener.try_lock() else {
+            return Ok(());
+        };
+        let probe = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(2))
+            .build()
+            .map_err(|e| e.to_string())?;
+        if !server.task.is_finished() {
+            for _ in 0..2 {
+                if probe
+                    .get(&server.health_url)
+                    .send()
+                    .await
+                    .is_ok_and(|r| r.status() == StatusCode::NO_CONTENT)
+                {
+                    return Ok(());
+                }
+            }
+        }
+        server.task.abort();
+        if !server.task.is_finished() {
+            let _ = (&mut server.task).await;
+        }
+        let socket = tokio::net::TcpListener::bind(("127.0.0.1", self.port))
+            .await
+            .map_err(|e| format!("local proxy restart failed: {e}"))?;
+        server.task = serve_local(socket, server.router.clone());
+        Ok(())
+    }
+
     pub fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
@@ -179,10 +235,15 @@ impl ProxyState {
         }
     }
 
+    pub async fn clear_no_token_cooldown(&self) {
+        *self.no_token_at.lock().await = None;
+    }
+
     pub async fn register_session(&self, session: StreamSession) -> (String, String) {
         let id = Uuid::new_v4().to_string();
         let is_mp4 = session.mime_type.eq_ignore_ascii_case("video/mp4");
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let mut evicted_ids = Vec::new();
         {
             let mut guard = self.sessions.write().await;
             if guard.len() >= 64 {
@@ -191,11 +252,18 @@ impl ProxyState {
                 entries.sort_by_key(|(_, ts)| *ts);
                 for (old_k, _) in entries.into_iter().take(16) {
                     guard.remove(&old_k);
+                    evicted_ids.push(old_k);
                 }
             }
             guard.insert(id.clone(), (session, seq));
         }
-        *self.no_token_at.lock().await = None;
+        if !evicted_ids.is_empty() {
+            let mut seg_cache = self.refreshed_segments.write().await;
+            for old_k in evicted_ids {
+                seg_cache.remove(&old_k);
+            }
+        }
+        self.clear_no_token_cooldown().await;
         let local_entry = if is_mp4 {
             format!("{}/media/{}", self.base_url(), id)
         } else {
@@ -266,7 +334,8 @@ pub async fn start_proxy_server_with_config(
         .map_err(|e| format!("local_addr error: {e}"))?
         .port();
 
-    let state = ProxyState {
+    let mut state = ProxyState {
+        listener: None,
         client,
         db,
         images,
@@ -290,7 +359,9 @@ pub async fn start_proxy_server_with_config(
         .allow_methods(Any)
         .allow_headers(Any);
 
+    let health_path = format!("/health/{}", Uuid::new_v4());
     let app = Router::new()
+        .route(&health_path, get(|| async { StatusCode::NO_CONTENT }))
         .route("/hls/{session_id}/master.m3u8", get(handle_master))
         .route(
             "/hls/{session_id}/media-variant.m3u8",
@@ -321,11 +392,12 @@ pub async fn start_proxy_server_with_config(
         .layer(cors)
         .with_state(state.clone());
 
-    tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app).await {
-            tracing::error!("local proxy server stopped: {e}");
-        }
-    });
+    // Only the host owns the supervisor. Router state has no reference back to it.
+    state.listener = Some(Arc::new(Mutex::new(LocalListener {
+        health_url: format!("{}{health_path}", state.base_url()),
+        task: serve_local(listener, app.clone()),
+        router: app,
+    })));
 
     Ok(state)
 }
@@ -345,10 +417,22 @@ async fn handle_master(
         return (StatusCode::NOT_FOUND, "unknown stream session").into_response();
     };
 
-    let mut fetched =
-        fetch_text_with_headers(&state.client, &sess.master_url, &sess.referer, &sess.headers)
-            .await;
-    if fetched.is_err() && !sess.ott.is_anime() {
+    let mut fetched = fetch_text_with_headers(
+        &state.client,
+        &sess.master_url,
+        &sess.referer,
+        &sess.headers,
+    )
+    .await;
+    if !sess.ott.is_anime()
+        && matches!(
+            fetched,
+            Err((
+                StatusCode::FORBIDDEN | StatusCode::GONE | StatusCode::UNAUTHORIZED,
+                _
+            ))
+        )
+    {
         match try_refresh_session(&state, &session_id, &sess).await {
             Ok(refreshed) => {
                 sess = refreshed;
@@ -422,8 +506,13 @@ async fn handle_media_variant(
     let Some((sess, _)) = state.sessions.read().await.get(&session_id).cloned() else {
         return (StatusCode::NOT_FOUND, "unknown stream session").into_response();
     };
-    match fetch_text_with_headers(&state.client, &sess.master_url, &sess.referer, &sess.headers)
-        .await
+    match fetch_text_with_headers(
+        &state.client,
+        &sess.master_url,
+        &sess.referer,
+        &sess.headers,
+    )
+    .await
     {
         Ok((text, final_url)) => {
             let rewritten = rewrite_m3u8(&text, &final_url, &state.base_url(), &session_id, false);
@@ -485,7 +574,9 @@ async fn handle_direct_media(
 
     let resp = match req.send().await {
         Ok(r) => r,
-        Err(e) => return (StatusCode::BAD_GATEWAY, format!("media proxy error: {e}")).into_response(),
+        Err(e) => {
+            return (StatusCode::BAD_GATEWAY, format!("media proxy error: {e}")).into_response()
+        }
     };
 
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -531,9 +622,7 @@ async fn handle_direct_media(
 
     builder
         .body(Body::from_stream(resp.bytes_stream()))
-        .unwrap_or_else(|_| {
-            (StatusCode::INTERNAL_SERVER_ERROR, "media body error").into_response()
-        })
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "media body error").into_response())
 }
 
 async fn handle_manifest(
@@ -715,7 +804,11 @@ async fn handle_segment(
         .to_lowercase();
 
     let lower_target = target.to_ascii_lowercase();
-    let ct = if is_anime && (upstream_ct.contains("mp4") || lower_target.contains(".m4s") || lower_target.contains(".mp4")) {
+    let ct = if is_anime
+        && (upstream_ct.contains("mp4")
+            || lower_target.contains(".m4s")
+            || lower_target.contains(".mp4"))
+    {
         "video/mp4"
     } else if upstream_ct.contains("font")
         || upstream_ct.contains("image")
@@ -751,7 +844,12 @@ async fn handle_subtitle(
     let Some(target) = decode_proxy_url(&q.u) else {
         return (StatusCode::BAD_REQUEST, "invalid sub url").into_response();
     };
-    let sess = state.sessions.read().await.get(&session_id).map(|(s, _)| s.clone());
+    let sess = state
+        .sessions
+        .read()
+        .await
+        .get(&session_id)
+        .map(|(s, _)| s.clone());
     let referer = sess
         .as_ref()
         .map(|s| s.referer.clone())
@@ -848,12 +946,15 @@ async fn handle_image(State(state): State<ProxyState>, Query(q): Query<UrlQuery>
     }
     let bypass = q.nocache.unwrap_or(0) == 1;
     let referer = state.client.stream_referer();
-    match state
-        .images
-        .get_or_fetch_with_referer(&target, bypass, &referer)
-        .await
+    match tokio::time::timeout(
+        IMAGE_PROXY_TIMEOUT,
+        state
+            .images
+            .get_or_fetch_with_referer(&target, bypass, &referer),
+    )
+    .await
     {
-        Ok((bytes, ct)) => {
+        Ok(Ok((bytes, ct))) => {
             let cache_ctrl = if bypass {
                 "no-store"
             } else {
@@ -868,7 +969,8 @@ async fn handle_image(State(state): State<ProxyState>, Query(q): Query<UrlQuery>
                     (StatusCode::INTERNAL_SERVER_ERROR, "image error").into_response()
                 })
         }
-        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_GATEWAY, e).into_response(),
+        Err(_) => (StatusCode::GATEWAY_TIMEOUT, "image fetch timed out").into_response(),
     }
 }
 
@@ -1057,7 +1159,8 @@ async fn serve_local_file_with_ranges(path: &FsPath, ct: &str, headers: &HeaderM
         Err(_) => return (StatusCode::NOT_FOUND, "file missing on disk").into_response(),
     };
     let file_size = match file.metadata().await {
-        Ok(m) => m.len(),
+        Ok(m) if m.is_file() => m.len(),
+        Ok(_) => return (StatusCode::NOT_FOUND, "not a regular file").into_response(),
         Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "stat error").into_response(),
     };
 
@@ -1128,14 +1231,12 @@ fn parse_byte_range(hdr: &str, size: u64) -> Option<(u64, u64)> {
     }
 }
 
-fn apply_session_headers(
+pub(crate) fn apply_session_headers(
     mut req: reqwest::RequestBuilder,
     referer: &str,
     extra: &HashMap<String, String>,
 ) -> reqwest::RequestBuilder {
-    let has_ua = extra
-        .keys()
-        .any(|k| k.eq_ignore_ascii_case("user-agent"));
+    let has_ua = extra.keys().any(|k| k.eq_ignore_ascii_case("user-agent"));
     let has_ref = extra.keys().any(|k| k.eq_ignore_ascii_case("referer"));
     if !has_ua {
         req = req.header(USER_AGENT, STREAM_UA);
@@ -1276,33 +1377,44 @@ async fn try_refresh_segment_url(
     }
 
     let refreshed = try_refresh_session_locked(state, session_id, old).await?;
-    let Ok((master_text, master_final)) =
-        fetch_text(&state.client, &refreshed.master_url, &refreshed.referer).await
-    else {
-        return Ok(None);
-    };
+    let scan_result = tokio::time::timeout(SEGMENT_REFRESH_TIMEOUT, async {
+        let Ok((master_text, master_final)) =
+            fetch_text(&state.client, &refreshed.master_url, &refreshed.referer).await
+        else {
+            return HashMap::new();
+        };
 
-    let variant_urls =
-        find_candidate_variants_for_segment(&master_text, &master_final, target_path);
-    let mut seg_map = HashMap::new();
-    for v_url in variant_urls {
-        if let Ok((v_text, v_final)) = fetch_text(&state.client, &v_url, &refreshed.referer).await {
-            let base = Url::parse(&v_final).ok();
-            for line in v_text.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
-                    continue;
+        let variant_urls =
+            find_candidate_variants_for_segment(&master_text, &master_final, target_path);
+        let mut seg_map = HashMap::new();
+        for v_url in variant_urls.into_iter().take(MAX_REFRESH_VARIANT_SCANS) {
+            if let Ok((v_text, v_final)) =
+                fetch_text(&state.client, &v_url, &refreshed.referer).await
+            {
+                let base = Url::parse(&v_final).ok();
+                for line in v_text.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() || trimmed.starts_with('#') {
+                        continue;
+                    }
+                    let abs = resolve_rel_url(base.as_ref(), trimmed);
+                    if let Ok(parsed) = Url::parse(&abs) {
+                        seg_map.insert(parsed.path().to_string(), abs);
+                    }
                 }
-                let abs = resolve_rel_url(base.as_ref(), trimmed);
-                if let Ok(parsed) = Url::parse(&abs) {
-                    seg_map.insert(parsed.path().to_string(), abs);
+                if seg_map.contains_key(target_path) {
+                    break;
                 }
-            }
-            if seg_map.contains_key(target_path) {
-                break;
             }
         }
-    }
+        seg_map
+    })
+    .await;
+
+    let seg_map = match scan_result {
+        Ok(map) => map,
+        Err(_) => return Ok(None),
+    };
 
     let matched = seg_map.get(target_path).cloned();
     let seq = state
@@ -1343,6 +1455,32 @@ mod tests {
             sanitize_relative_asset("v_00001.ts"),
             Some(PathBuf::from("v_00001.ts"))
         );
+    }
+
+    #[tokio::test]
+    async fn foreground_reuses_healthy_listener_and_rebinds_lost_socket() {
+        let client = Arc::new(NetMirrorClient::new());
+        let images = Arc::new(ImageCache::new(
+            std::env::temp_dir().join(Uuid::new_v4().to_string()),
+            client.stream_client().clone(),
+        ));
+        let proxy = start_proxy_server(client, Arc::new(AppDb::open_in_memory().unwrap()), images)
+            .await
+            .unwrap();
+        let supervisor = proxy.listener.as_ref().unwrap();
+        let initial = supervisor.lock().await.task.id();
+        proxy.recover_listener().await.unwrap();
+        assert_eq!(initial, supervisor.lock().await.task.id());
+        supervisor.lock().await.task.abort();
+        tokio::task::yield_now().await;
+        proxy.recover_listener().await.unwrap();
+        let server = supervisor.lock().await;
+        assert_ne!(initial, server.task.id());
+        assert_eq!(
+            reqwest::get(&server.health_url).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        server.task.abort();
     }
 
     #[tokio::test]
@@ -1495,10 +1633,7 @@ mod tests {
             let http = client.http_client().clone();
             let seg_url = format!("http://127.0.0.1:{up_port}/seg/{idx}.ts");
             let encoded = crate::hls::encode_proxy_url(&seg_url);
-            let req_url = format!(
-                "{}/hls/{session_id}/seg.ts?u={encoded}",
-                proxy.base_url()
-            );
+            let req_url = format!("{}/hls/{session_id}/seg.ts?u={encoded}", proxy.base_url());
             handles.push(tokio::spawn(async move {
                 http.get(req_url).send().await.unwrap().status().as_u16()
             }));
@@ -1585,7 +1720,10 @@ mod tests {
 
         let missing_resp = client
             .http_client()
-            .get(format!("{}/offline/dl-sub/sub/sub_99.vtt", proxy.base_url()))
+            .get(format!(
+                "{}/offline/dl-sub/sub/sub_99.vtt",
+                proxy.base_url()
+            ))
             .send()
             .await
             .unwrap();
@@ -1724,18 +1862,19 @@ mod tests {
             .unwrap();
         assert!(ext_sub_pl.contains(&format!("/hls/{hls_id}/sub.vtt?u=")));
 
-        let sub_vtt = client
-            .http_client()
-            .get(proxy.proxy_subtitle_url(
-                &hls_id,
-                &format!("http://127.0.0.1:{up_port}/anime/en.ass"),
-            ))
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
+        let sub_vtt =
+            client
+                .http_client()
+                .get(proxy.proxy_subtitle_url(
+                    &hls_id,
+                    &format!("http://127.0.0.1:{up_port}/anime/en.ass"),
+                ))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
         assert!(sub_vtt.starts_with("WEBVTT\n\n"));
         assert!(sub_vtt.contains("Anime line"));
 
@@ -1783,6 +1922,233 @@ mod tests {
         let forbidden = client.http_client().get(&err_url).send().await.unwrap();
         assert_eq!(forbidden.status(), 403);
         assert_eq!(sink.0.load(Ordering::Relaxed), 0);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_proxy_serves_offline_fmp4_hls_with_init_map_and_range() {
+        let tmp = std::env::temp_dir().join(format!("mirror-offline-fmp4-{}", Uuid::new_v4()));
+        let dir = tmp.join("Show [dl-fmp4]");
+        std::fs::create_dir_all(&dir).unwrap();
+        let master_path = dir.join("master.m3u8");
+        std::fs::write(
+            &master_path,
+            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nvideo.m3u8\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("video.m3u8"),
+            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"v_init.mp4\"\n#EXTINF:5.000,\nv_00000.m4s\n#EXT-X-ENDLIST\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("v_init.mp4"), b"ftypisomINIT").unwrap();
+        std::fs::write(dir.join("v_00000.m4s"), b"moofmdatSEG0").unwrap();
+
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        db.upsert_download(&DownloadRecord {
+            id: "dl-fmp4".into(),
+            ott: "nf".into(),
+            title_id: "t1".into(),
+            content_id: "c1".into(),
+            title: "Show".into(),
+            ep_label: String::new(),
+            poster: String::new(),
+            quality: "best".into(),
+            audio_lang: "en".into(),
+            status: "completed".into(),
+            progress: 100.0,
+            bytes_written: 24,
+            file_path: master_path.to_string_lossy().to_string(),
+            file_exists: true,
+            error: String::new(),
+            created_at: 1,
+            updated_at: 1,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
+        })
+        .unwrap();
+
+        let client = Arc::new(NetMirrorClient::new());
+        let images = Arc::new(ImageCache::new(
+            tmp.join("imgs"),
+            client.stream_client().clone(),
+        ));
+        let proxy = start_proxy_server(Arc::clone(&client), Arc::clone(&db), images)
+            .await
+            .unwrap();
+
+        let video_pl = client
+            .http_client()
+            .get(format!("{}/offline/dl-fmp4/video.m3u8", proxy.base_url()))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(video_pl.contains(&format!(
+            "#EXT-X-MAP:URI=\"{}/offline/dl-fmp4/v_init.mp4\"",
+            proxy.base_url()
+        )));
+        assert!(video_pl.contains(&format!("{}/offline/dl-fmp4/v_00000.m4s", proxy.base_url())));
+
+        let init_resp = client
+            .http_client()
+            .get(format!("{}/offline/dl-fmp4/v_init.mp4", proxy.base_url()))
+            .header(reqwest::header::RANGE, "bytes=0-3")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(init_resp.status(), 206);
+        assert_eq!(
+            init_resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("video/mp4")
+        );
+        assert_eq!(init_resp.text().await.unwrap(), "ftyp");
+
+        let seg_resp = client
+            .http_client()
+            .get(format!("{}/offline/dl-fmp4/v_00000.m4s", proxy.base_url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(seg_resp.status(), 200);
+        assert_eq!(
+            seg_resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("video/mp4")
+        );
+        assert_eq!(seg_resp.text().await.unwrap(), "moofmdatSEG0");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_proxy_master_does_not_refresh_on_transient_502() {
+        use std::sync::atomic::AtomicUsize;
+
+        let resolve_calls = Arc::new(AtomicUsize::new(0));
+        let resolve_calls_route = Arc::clone(&resolve_calls);
+        let upstream = Router::new()
+            .route(
+                "/player.php",
+                get(move || {
+                    let counter = Arc::clone(&resolve_calls_route);
+                    async move {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        r#"{"status":"otp","video_link":""}"#
+                    }
+                }),
+            )
+            .route(
+                "/master.m3u8",
+                get(|| async { (StatusCode::BAD_GATEWAY, "transient upstream error") }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("mirror-proxy-502-{}", Uuid::new_v4()));
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        db.set_token("valid-token").unwrap();
+        let client = Arc::new(NetMirrorClient::with_base_url(format!(
+            "http://127.0.0.1:{up_port}/"
+        )));
+        let images = Arc::new(ImageCache::new(
+            tmp.join("imgs"),
+            client.stream_client().clone(),
+        ));
+        let proxy = start_proxy_server(Arc::clone(&client), Arc::clone(&db), images)
+            .await
+            .unwrap();
+        let (session_id, master_url) = proxy
+            .register_session(StreamSession::netmirror(
+                Ott::Nf,
+                "c1".into(),
+                format!("http://127.0.0.1:{up_port}/master.m3u8"),
+                "https://net52.cc".into(),
+            ))
+            .await;
+
+        let resp = client.http_client().get(master_url).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(resolve_calls.load(Ordering::Relaxed), 0);
+        assert!(proxy.get_session(&session_id).await.is_some());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_proxy_clear_no_token_cooldown_allows_immediate_refresh() {
+        use std::sync::atomic::AtomicUsize;
+
+        let resolve_calls = Arc::new(AtomicUsize::new(0));
+        let resolve_calls_route = Arc::clone(&resolve_calls);
+        let upstream = Router::new().route(
+            "/player.php",
+            get(move || {
+                let counter = Arc::clone(&resolve_calls_route);
+                async move {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    r#"{"status":"otp","video_link":""}"#
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("mirror-proxy-cooldown-{}", Uuid::new_v4()));
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        db.set_token("expired-token").unwrap();
+        let client = Arc::new(NetMirrorClient::with_base_url(format!(
+            "http://127.0.0.1:{up_port}/"
+        )));
+        let images = Arc::new(ImageCache::new(
+            tmp.join("imgs"),
+            client.stream_client().clone(),
+        ));
+        let proxy = start_proxy_server(Arc::clone(&client), Arc::clone(&db), images)
+            .await
+            .unwrap();
+        let (session_id, _) = proxy
+            .register_session(StreamSession::netmirror(
+                Ott::Nf,
+                "c1".into(),
+                format!("http://127.0.0.1:{up_port}/master.m3u8"),
+                "https://net52.cc".into(),
+            ))
+            .await;
+        let sess = proxy.get_session(&session_id).await.unwrap();
+
+        assert!(matches!(
+            try_refresh_session(&proxy, &session_id, &sess).await,
+            Err(RefreshError::NoToken)
+        ));
+        assert!(matches!(
+            try_refresh_session(&proxy, &session_id, &sess).await,
+            Err(RefreshError::NoTokenThrottled)
+        ));
+        assert_eq!(resolve_calls.load(Ordering::Relaxed), 1);
+
+        proxy.clear_no_token_cooldown().await;
+        assert!(matches!(
+            try_refresh_session(&proxy, &session_id, &sess).await,
+            Err(RefreshError::NoToken)
+        ));
+        assert_eq!(resolve_calls.load(Ordering::Relaxed), 2);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

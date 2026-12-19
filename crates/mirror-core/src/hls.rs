@@ -312,12 +312,105 @@ where
 
 /// Parses media segment URLs and their `#EXTINF` durations (in seconds, defaulting to 6.0).
 pub fn parse_media_segments_with_durations(playlist: &str, base_url: &str) -> Vec<(f64, String)> {
-    let base = Url::parse(base_url).ok();
-    let mut out = Vec::new();
+    parse_hls_media_playlist(playlist, base_url)
+        .segments
+        .into_iter()
+        .map(|s| (s.duration_sec, s.url))
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedHlsSegment {
+    pub duration_sec: f64,
+    pub url: String,
+    pub discontinuity_before: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedMediaPlaylist {
+    pub media_sequence: u64,
+    pub target_duration: u64,
+    pub init_map_url: Option<String>,
+    pub has_byterange: bool,
+    pub has_encrypted_key: bool,
+    pub segments: Vec<ParsedHlsSegment>,
+}
+
+impl ParsedMediaPlaylist {
+    /// Returns true when the playlist uses encryption methods other than `NONE`.
+    pub fn is_encrypted(&self) -> bool {
+        self.has_encrypted_key
+    }
+}
+
+/// Parses an HLS media playlist, properly handling URL-encoded base URLs, `#EXT-X-KEY:METHOD=NONE`,
+/// `#EXT-X-MAP:` initialization segments, `#EXT-X-BYTERANGE:`, `#EXT-X-MEDIA-SEQUENCE:`, and
+/// `#EXT-X-DISCONTINUITY`.
+pub fn parse_hls_media_playlist(playlist: &str, base_url: &str) -> ParsedMediaPlaylist {
+    let base_encoded = base_url
+        .trim()
+        .replace('[', "%5B")
+        .replace(']', "%5D")
+        .replace(' ', "%20");
+    let base = Url::parse(&base_encoded).ok();
+
+    let mut media_sequence: u64 = 0;
+    let mut target_duration: u64 = 0;
+    let mut init_map_url: Option<String> = None;
+    let mut has_byterange = false;
+    let mut has_encrypted_key = false;
     let mut pending_dur: f64 = 6.0;
+    let mut pending_discontinuity = false;
+    let mut segments = Vec::new();
+
     for line in playlist.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            if let Ok(seq) = rest.trim().parse::<u64>() {
+                media_sequence = seq;
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("#EXT-X-TARGETDURATION:") {
+            if let Ok(d) = rest.trim().parse::<f64>() {
+                if d.is_finite() && d > 0.0 {
+                    target_duration = d.ceil().max(1.0) as u64;
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("#EXT-X-KEY:") {
+            let attrs = parse_hls_attributes(rest);
+            let method = attrs
+                .get("METHOD")
+                .map(|m| m.trim().to_ascii_uppercase())
+                .unwrap_or_default();
+            if !method.is_empty() && method != "NONE" {
+                has_encrypted_key = true;
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("#EXT-X-MAP:") {
+            let attrs = parse_hls_attributes(rest);
+            if attrs.contains_key("BYTERANGE") {
+                has_byterange = true;
+            }
+            if let Some(raw_uri) = attrs.get("URI").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                if init_map_url.is_none() {
+                    init_map_url = Some(resolve_rel_url(base.as_ref(), raw_uri));
+                }
+            }
+            continue;
+        }
+        if trimmed.starts_with("#EXT-X-BYTERANGE:") {
+            has_byterange = true;
+            continue;
+        }
+        if trimmed.starts_with("#EXT-X-DISCONTINUITY") {
+            pending_discontinuity = true;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("#EXTINF:") {
@@ -333,10 +426,31 @@ pub fn parse_media_segments_with_durations(playlist: &str, base_url: &str) -> Ve
             continue;
         }
         let abs = resolve_rel_url(base.as_ref(), trimmed);
-        out.push((pending_dur, abs));
+        segments.push(ParsedHlsSegment {
+            duration_sec: pending_dur,
+            url: abs,
+            discontinuity_before: pending_discontinuity,
+        });
         pending_dur = 6.0;
+        pending_discontinuity = false;
     }
-    out
+
+    if target_duration == 0 {
+        target_duration = segments
+            .iter()
+            .map(|s| s.duration_sec.ceil().max(1.0) as u64)
+            .max()
+            .unwrap_or(6);
+    }
+
+    ParsedMediaPlaylist {
+        media_sequence,
+        target_duration,
+        init_map_url,
+        has_byterange,
+        has_encrypted_key,
+        segments,
+    }
 }
 
 pub fn parse_media_segments(playlist: &str, base_url: &str) -> Vec<String> {
@@ -550,14 +664,35 @@ pub fn rewrite_local_m3u8(content: &str, prefix: &str) -> String {
 
 /// Generates a local VOD media playlist (`video.m3u8` / `audio.m3u8`) for no-remux offline HLS folders.
 pub fn build_local_media_playlist(segments: &[(f64, String)]) -> String {
+    build_local_media_playlist_with_options(segments, None, 0)
+}
+
+/// Generates a local VOD media playlist with optional fMP4 `#EXT-X-MAP:` init segment and
+/// starting media sequence number. Uses HLS version 7 when an init map is present.
+pub fn build_local_media_playlist_with_options(
+    segments: &[(f64, String)],
+    init_map_name: Option<&str>,
+    media_sequence: u64,
+) -> String {
     let target_dur = segments
         .iter()
         .map(|(d, _)| d.ceil().max(1.0) as u64)
         .max()
         .unwrap_or(6);
+    let version = if init_map_name.is_some_and(|s| !s.trim().is_empty()) {
+        7
+    } else {
+        3
+    };
     let mut out = format!(
-        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:{target_dur}\n#EXT-X-MEDIA-SEQUENCE:0\n"
+        "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:{target_dur}\n#EXT-X-MEDIA-SEQUENCE:{media_sequence}\n"
     );
+    if let Some(init_name) = init_map_name.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(&format!(
+            "#EXT-X-MAP:URI=\"{}\"\n",
+            escape_hls_quoted(init_name)
+        ));
+    }
     for (dur, filename) in segments {
         out.push_str(&format!("#EXTINF:{dur:.3},\n{filename}\n"));
     }
@@ -718,7 +853,12 @@ pub enum SubtitlePlaylistContent {
 /// Distinguishes a direct `.vtt`/`.srt` subtitle document from an HLS subtitle `.m3u8` playlist.
 pub fn parse_subtitle_playlist_content(body: &str, base_url: &str) -> SubtitlePlaylistContent {
     let trimmed = body.trim_start_matches('\u{feff}').trim();
-    if trimmed.starts_with("WEBVTT") || (!trimmed.starts_with("#EXTM3U") && trimmed.contains("-->")) {
+    if trimmed.starts_with("WEBVTT")
+        || trimmed.starts_with("[Script Info]")
+        || trimmed.starts_with("Dialogue:")
+        || trimmed.contains("\nDialogue:")
+        || (!trimmed.starts_with("#EXTM3U") && trimmed.contains("-->"))
+    {
         return SubtitlePlaylistContent::Direct(trimmed.to_string());
     }
     let segs = parse_media_segments(trimmed, base_url);
@@ -736,11 +876,9 @@ pub fn merge_webvtt_contents(parts: &[String]) -> String {
         if cleaned.trim().is_empty() {
             continue;
         }
-        let vtt = if cleaned.trim_start().starts_with("WEBVTT") {
-            cleaned.replace("\r\n", "\n").replace('\r', "\n")
-        } else {
-            srt_to_vtt(cleaned)
-        };
+        let vtt = normalize_subtitle_to_vtt(cleaned)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
 
         // Split into blank-line-separated blocks, skipping header / NOTE / STYLE blocks.
         let mut current = Vec::new();
@@ -1214,16 +1352,24 @@ mod tests {
             SubtitlePlaylistContent::Direct(_)
         ));
 
+        let direct_ass = "[Script Info]\n[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,ASS cue\n";
+        assert!(matches!(
+            parse_subtitle_playlist_content(direct_ass, "https://cdn.example/subs/en.ass"),
+            SubtitlePlaylistContent::Direct(_)
+        ));
+
         let merged = merge_webvtt_contents(&[
             "WEBVTT\n\nNOTE comment\n\n00:00:01.000 --> 00:00:03.000\nFirst line\n".to_string(),
             "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nFirst line\n\n00:00:04.000 --> 00:00:06.000\nSecond line\n".to_string(),
             "1\r\n00:00:07,500 --> 00:00:09,250\r\nThird SRT cue\r\n".to_string(),
+            "[Script Info]\n[Events]\nDialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Fourth ASS cue{\\i0}\n".to_string(),
         ]);
         assert!(merged.starts_with("WEBVTT\n\n"));
         assert_eq!(merged.matches("WEBVTT").count(), 1);
         assert_eq!(merged.matches("First line").count(), 1);
         assert!(merged.contains("00:00:04.000 --> 00:00:06.000\nSecond line"));
         assert!(merged.contains("00:00:07.500 --> 00:00:09.250\nThird SRT cue"));
+        assert!(merged.contains("00:00:10.000 --> 00:00:12.500\nFourth ASS cue"));
     }
 
     #[test]
@@ -1323,5 +1469,55 @@ mod tests {
         assert!(wrapped.contains("TYPE=SUBTITLES,GROUP-ID=\"ext-subs\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES"));
         assert!(wrapped.contains("http://127.0.0.1:9999/hls/s1/ext-sub/0.m3u8"));
         assert!(wrapped.contains("http://127.0.0.1:9999/hls/s1/media-variant.m3u8"));
+    }
+
+    #[test]
+    fn test_parse_hls_media_playlist_handles_method_none_fmp4_and_bracketed_base() {
+        let none_and_fmp4 = "#EXTM3U\n\
+#EXT-X-VERSION:7\n\
+#EXT-X-TARGETDURATION:6\n\
+#EXT-X-MEDIA-SEQUENCE:10\n\
+#EXT-X-KEY:METHOD=NONE\n\
+#EXT-X-MAP:URI=\"init.mp4\"\n\
+#EXTINF:5.500,\n\
+seg_000.m4s\n\
+#EXTINF:6.000,\n\
+seg_001.m4s\n\
+#EXT-X-ENDLIST\n";
+        let parsed = parse_hls_media_playlist(
+            none_and_fmp4,
+            "https://cdn.example/show [s1]/1080p/index.m3u8",
+        );
+        assert!(!parsed.is_encrypted());
+        assert!(!parsed.has_byterange);
+        assert_eq!(parsed.media_sequence, 10);
+        assert_eq!(parsed.target_duration, 6);
+        assert_eq!(
+            parsed.init_map_url.as_deref(),
+            Some("https://cdn.example/show%20%5Bs1%5D/1080p/init.mp4")
+        );
+        assert_eq!(parsed.segments.len(), 2);
+        assert_eq!(
+            parsed.segments[0].url,
+            "https://cdn.example/show%20%5Bs1%5D/1080p/seg_000.m4s"
+        );
+
+        let local_fmp4 = build_local_media_playlist_with_options(
+            &[(5.5, "v_00000.m4s".into())],
+            Some("v_init.mp4"),
+            10,
+        );
+        assert!(local_fmp4.contains("#EXT-X-VERSION:7"));
+        assert!(local_fmp4.contains("#EXT-X-MEDIA-SEQUENCE:10"));
+        assert!(local_fmp4.contains("#EXT-X-MAP:URI=\"v_init.mp4\""));
+        let rewritten = rewrite_local_m3u8(&local_fmp4, "http://127.0.0.1:9999/offline/dl1");
+        assert!(rewritten.contains("#EXT-X-MAP:URI=\"http://127.0.0.1:9999/offline/dl1/v_init.mp4\""));
+        assert!(rewritten.contains("http://127.0.0.1:9999/offline/dl1/v_00000.m4s"));
+
+        let encrypted = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:5.0,\nseg0.ts\n";
+        assert!(parse_hls_media_playlist(encrypted, "https://cdn.example/v.m3u8").is_encrypted());
+
+        let byterange = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"720@0\"\n#EXTINF:5.0,\nseg0.m4s\n";
+        assert!(parse_hls_media_playlist(byterange, "https://cdn.example/v.m3u8").has_byterange);
     }
 }

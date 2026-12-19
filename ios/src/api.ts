@@ -18,6 +18,27 @@ export async function takePendingWidgetAction(): Promise<WidgetActionEnvelope | 
   return parseWidgetActionEnvelope(raw);
 }
 
-export async function syncWidgets(): Promise<void> {
-  await invoke<void>("sync_widgets");
+export async function syncWidgets(force = true): Promise<void> {
+  await invoke<void>("sync_widgets", { force });
+}
+
+/**
+ * Registers multiple event listeners without leaking successful subscriptions if one fails
+ * or if the owner unmounts while registration is still in flight.
+ */
+export async function registerListenersSafely(
+  registrations: Array<Promise<() => void>>,
+  isDisposed: () => boolean,
+): Promise<Array<() => void>> {
+  const settled = await Promise.allSettled(registrations);
+  const active: Array<() => void> = [];
+  for (const result of settled) {
+    if (result.status !== "fulfilled") continue;
+    if (isDisposed()) {
+      result.value();
+    } else {
+      active.push(result.value);
+    }
+  }
+  return active;
 }

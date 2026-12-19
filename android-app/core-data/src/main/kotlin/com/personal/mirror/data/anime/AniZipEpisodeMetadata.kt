@@ -3,6 +3,7 @@ package com.personal.mirror.data.anime
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 data class AniZipEpisodeInfo(
@@ -14,8 +15,19 @@ data class AniZipEpisodeInfo(
     val episodeNumber: Int,
 )
 
+data class AniZipArtwork(
+    val banner: String = "",
+    val fanart: String = "",
+    val poster: String = "",
+)
+
+data class AniZipMappings(
+    val episodes: Map<String, AniZipEpisodeInfo> = emptyMap(),
+    val artwork: AniZipArtwork = AniZipArtwork(),
+)
+
 /**
- * Best-effort keyless episode metadata enrichment backed by `api.ani.zip/mappings`.
+ * Best-effort keyless episode metadata and fallback artwork enrichment backed by `api.ani.zip/mappings`.
  * Failures or timeouts never block episode listing or playback.
  */
 class AniZipEpisodeMetadata(
@@ -23,28 +35,31 @@ class AniZipEpisodeMetadata(
     private val http: AnimeHttpClient,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
-    private data class CachedEpisodes(
-        val items: Map<String, AniZipEpisodeInfo>,
+    private data class CachedMappings(
+        val value: AniZipMappings,
         val untilMs: Long,
     )
 
-    private val cache = ConcurrentHashMap<Int, CachedEpisodes>()
+    private val cache = ConcurrentHashMap<Int, CachedMappings>()
 
     fun clearCache() {
         cache.clear()
     }
 
-    suspend fun get(anilistId: Int): Map<String, AniZipEpisodeInfo> {
-        val now = clockMs()
-        cache[anilistId]?.takeIf { now < it.untilMs }?.let { return it.items }
+    suspend fun get(anilistId: Int): Map<String, AniZipEpisodeInfo> =
+        getMappings(anilistId).episodes
 
-        val parsedUrl = baseUrl.toHttpUrlOrNull() ?: return emptyMap()
+    suspend fun getMappings(anilistId: Int): AniZipMappings {
+        val now = clockMs()
+        cache[anilistId]?.takeIf { now < it.untilMs }?.let { return it.value }
+
+        val parsedUrl = baseUrl.toHttpUrlOrNull() ?: return AniZipMappings()
         val target = parsedUrl.newBuilder()
             .setQueryParameter("anilist_id", anilistId.toString())
             .build()
             .toString()
 
-        var items: Map<String, AniZipEpisodeInfo> = emptyMap()
+        var value = AniZipMappings()
         var ttlMs = NEGATIVE_TTL_MS
 
         val body = withTimeoutOrNull(TIMEOUT_MS) {
@@ -56,7 +71,7 @@ class AniZipEpisodeMetadata(
                 val mappedId = root.optJSONObject("mappings")?.optInt("anilist_id", 0) ?: 0
                 if (mappedId == anilistId) {
                     val epsObj = root.optJSONObject("episodes")
-                    if (epsObj != null) {
+                    val episodes = if (epsObj != null) {
                         val map = LinkedHashMap<String, AniZipEpisodeInfo>()
                         val keys = epsObj.keys()
                         while (keys.hasNext()) {
@@ -76,12 +91,18 @@ class AniZipEpisodeMetadata(
                                 titles = titleMap,
                                 summary = AnimeParsing.looseString(epObj, "summary"),
                                 overview = AnimeParsing.looseString(epObj, "overview"),
-                                image = AnimeParsing.looseString(epObj, "image"),
+                                image = AnimeParsing.firstValidHttpUrl(AnimeParsing.looseString(epObj, "image")),
                                 lengthMinutes = epObj.optInt("length", 0),
                                 episodeNumber = epObj.optInt("episodeNumber", 0),
                             )
                         }
-                        items = map
+                        map
+                    } else {
+                        emptyMap()
+                    }
+                    val artwork = parseArtwork(root)
+                    if (episodes.isNotEmpty() || artwork != AniZipArtwork()) {
+                        value = AniZipMappings(episodes = episodes, artwork = artwork)
                         ttlMs = POSITIVE_TTL_MS
                     }
                 }
@@ -91,8 +112,26 @@ class AniZipEpisodeMetadata(
         if (cache.size > MAX_CACHE_ENTRIES) {
             cache.clear()
         }
-        cache[anilistId] = CachedEpisodes(items, clockMs() + ttlMs)
-        return items
+        cache[anilistId] = CachedMappings(value, clockMs() + ttlMs)
+        return value
+    }
+
+    private fun parseArtwork(root: JSONObject): AniZipArtwork {
+        val images = root.optJSONArray("images") ?: return AniZipArtwork()
+        var banner = ""
+        var fanart = ""
+        var poster = ""
+        for (i in 0 until images.length()) {
+            val imgObj = images.optJSONObject(i) ?: continue
+            val url = AnimeParsing.firstValidHttpUrl(AnimeParsing.looseString(imgObj, "url"))
+            if (url.isEmpty()) continue
+            when (AnimeParsing.looseString(imgObj, "coverType").lowercase(Locale.US)) {
+                "banner" -> if (banner.isEmpty()) banner = url
+                "fanart" -> if (fanart.isEmpty()) fanart = url
+                "poster" -> if (poster.isEmpty()) poster = url
+            }
+        }
+        return AniZipArtwork(banner = banner, fanart = fanart, poster = poster)
     }
 
     companion object {

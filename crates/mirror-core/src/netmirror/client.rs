@@ -175,9 +175,12 @@ impl NetMirrorClient {
             .connect_timeout(Duration::from_secs(6))
             .timeout(Duration::from_secs(12))
             .tcp_nodelay(true)
+            .tcp_keepalive(Duration::from_secs(15))
             .pool_max_idle_per_host(12)
-            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_idle_timeout(Duration::from_secs(30))
             .http2_adaptive_window(true)
+            .http2_keep_alive_interval(Duration::from_secs(20))
+            .http2_keep_alive_timeout(Duration::from_secs(10))
             .build()
             .expect("reqwest api client");
 
@@ -186,9 +189,12 @@ impl NetMirrorClient {
             .connect_timeout(Duration::from_secs(8))
             .read_timeout(Duration::from_secs(25))
             .tcp_nodelay(true)
+            .tcp_keepalive(Duration::from_secs(15))
             .pool_max_idle_per_host(24)
-            .pool_idle_timeout(Duration::from_secs(120))
+            .pool_idle_timeout(Duration::from_secs(45))
             .http2_adaptive_window(true)
+            .http2_keep_alive_interval(Duration::from_secs(20))
+            .http2_keep_alive_timeout(Duration::from_secs(10))
             .build()
             .expect("reqwest stream client");
 

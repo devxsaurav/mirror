@@ -1,3 +1,4 @@
+mod anime;
 pub mod remux;
 
 use std::collections::{HashMap, HashSet};
@@ -8,26 +9,25 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use futures_util::stream::{self, StreamExt};
-use reqwest::header::{REFERER, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use uuid::Uuid;
 
+use crate::anime::{parse_episode_id, AnimeService};
 use crate::db::{AppDb, DownloadRecord, DownloadedAudioTrack, DownloadedSubtitleTrack};
 use crate::events::{emit_typed, EventSink};
 use crate::hls::{
-    merge_webvtt_contents, parse_hls_master, parse_media_segments_with_durations,
+    merge_webvtt_contents, parse_hls_master, parse_hls_media_playlist,
     parse_subtitle_playlist_content, HlsMediaTrack, SubtitlePlaylistContent,
 };
 use crate::netmirror::{NetMirrorClient, NetMirrorError, Ott};
-use crate::proxy::{ProxyState, StreamSession};
+use crate::proxy::{apply_session_headers, ProxyState, StreamSession};
 
 pub use self::remux::{
-    sidecar_subs_dir_for, BoxFuture, ControlSignal, NoRemuxHlsRemuxer, RemuxAudioTrack,
-    RemuxOutcome, RemuxRequest, RemuxSubtitleTrack, Remuxer,
+    sidecar_subs_dir_for, BoxFuture, ControlSignal, LocalMediaPlaylistMeta, NoRemuxHlsRemuxer,
+    RemuxAudioTrack, RemuxMediaMeta, RemuxOutcome, RemuxRequest, RemuxSubtitleTrack, Remuxer,
 };
 
-const STREAM_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
 const CONCURRENT_DOWNLOADS: usize = 2;
 const PARALLEL_SEGMENTS_PER_DOWNLOAD: usize = 8;
 const MAX_DOWNLOAD_TOKEN_REFRESHES: usize = 6;
@@ -35,6 +35,9 @@ const MAX_CONSECUTIVE_REFRESH_FAILURES: usize = 2;
 pub const SESSION_EXPIRED_ERROR: &str = "Session expired · Verify to resume";
 
 pub fn needs_otp_verification(rec: &DownloadRecord) -> bool {
+    if rec.ott.eq_ignore_ascii_case("anime") {
+        return false;
+    }
     if rec.status != "paused" && rec.status != "failed" {
         return false;
     }
@@ -59,11 +62,16 @@ pub struct EnqueueDownloadRequest {
     pub quality: String,
     pub audio_lang: String,
     pub duration_hint_sec: f64,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub exclude_providers: Vec<String>,
 }
 
 pub struct DownloadManager {
     db: Arc<AppDb>,
     client: Arc<NetMirrorClient>,
+    anime: Option<Arc<AnimeService>>,
     proxy: ProxyState,
     remuxer: Arc<dyn Remuxer>,
     events: Arc<dyn EventSink>,
@@ -84,6 +92,7 @@ impl DownloadManager {
         Self {
             db,
             client,
+            anime: None,
             proxy,
             remuxer,
             events,
@@ -91,6 +100,12 @@ impl DownloadManager {
             next_generation: AtomicU64::new(1),
             controls: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Enables keyless anime downloads (used by iOS; desktop leaves this unset).
+    pub fn with_anime(mut self, anime: Arc<AnimeService>) -> Self {
+        self.anime = Some(anime);
+        self
     }
 
     fn emit_updated(&self, rec: &DownloadRecord) {
@@ -145,11 +160,17 @@ impl DownloadManager {
             return Err(self.remuxer.unavailable_error());
         }
 
-        let _token = self
-            .db
-            .get_token()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "NO_TOKEN".to_string())?;
+        let needs_token = self.anime.is_none()
+            || requests
+                .iter()
+                .any(|r| Ott::from_str_opt(&r.ott).is_some_and(|o| !o.is_anime()));
+        if needs_token {
+            let _token = self
+                .db
+                .get_token()
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "NO_TOKEN".to_string())?;
+        }
 
         let settings = self.db.get_settings().unwrap_or_default();
         let dl_dir = PathBuf::from(&settings.download_dir);
@@ -160,17 +181,40 @@ impl DownloadManager {
             .map_err(|e| format!("failed to create download folder: {e}"))?;
 
         let existing = self.db.list_downloads().unwrap_or_default();
+        let mut seen_batch = HashSet::new();
         let mut created = Vec::new();
+        let wants_hls_folder = self.remuxer.output_is_hls_folder();
 
         for req in requests {
             let Some(ott) = Ott::from_str_opt(&req.ott) else {
                 continue;
             };
-            if ott.is_anime() {
+            let anime_audio = if ott.is_anime() {
+                if self.anime.is_none() {
+                    continue;
+                }
+                Some(parse_episode_id(&req.content_id).map_err(|e| e.to_string())?.1)
+            } else {
+                None
+            };
+            if !seen_batch.insert((req.ott.clone(), req.content_id.clone())) {
                 continue;
             }
 
-            if let Some(prev) = existing
+            let base_label = if req.ep_label.is_empty() {
+                req.title.clone()
+            } else {
+                format!("{} - {}", req.title, req.ep_label)
+            };
+            let display_name = match anime_audio {
+                Some(audio) => format!("{base_label} ({})", audio.as_str()),
+                None => base_label,
+            };
+            let audio_lang = anime_audio
+                .map(|a| a.as_str().to_string())
+                .unwrap_or_else(|| req.audio_lang.clone());
+
+            let (id, file_path, progress, bytes_written) = if let Some(prev) = existing
                 .iter()
                 .find(|d| d.ott == req.ott && d.content_id == req.content_id)
             {
@@ -181,30 +225,45 @@ impl DownloadManager {
                     continue;
                 }
                 if prev.status == "paused" {
-                    if let Ok(resumed) = self.resume(&prev.id).await {
-                        created.push(resumed);
-                    }
+                    let resumed = self.resume(&prev.id).await?;
+                    created.push(resumed);
                     continue;
                 }
-            }
 
-            let id = Uuid::new_v4().to_string();
-            let safe_name = sanitize_filename(&if req.ep_label.is_empty() {
-                req.title.clone()
+                // Reuse the existing row ID for `failed`, `cancelled`, or missing-file `completed`
+                // records so retries never leave orphaned duplicate rows in SQLite or the UI.
+                let prev_is_hls = prev.file_path.to_ascii_lowercase().ends_with(".m3u8");
+                let prev_base_dir = if prev.file_path.trim().is_empty() {
+                    None
+                } else if prev_is_hls {
+                    Path::new(&prev.file_path).parent().and_then(Path::parent)
+                } else {
+                    Path::new(&prev.file_path).parent()
+                };
+                let can_reuse_path = !prev.file_path.trim().is_empty()
+                    && prev_is_hls == wants_hls_folder
+                    && prev_base_dir.is_some_and(|base| base == dl_dir.as_path());
+                let path = if can_reuse_path {
+                    prev.file_path.clone()
+                } else {
+                    build_download_output_path(&dl_dir, &display_name, &prev.id, wants_hls_folder)
+                };
+                let preserve_progress = prev.status == "failed" && can_reuse_path;
+                (
+                    prev.id.clone(),
+                    path,
+                    if preserve_progress { prev.progress } else { 0.0 },
+                    if preserve_progress {
+                        prev.bytes_written
+                    } else {
+                        0
+                    },
+                )
             } else {
-                format!("{} - {}", req.title, req.ep_label)
-            });
-            let file_path = if self.remuxer.output_is_hls_folder() {
-                dl_dir
-                    .join(format!("{safe_name} [{}]", &id[..6]))
-                    .join("master.m3u8")
-                    .to_string_lossy()
-                    .to_string()
-            } else {
-                dl_dir
-                    .join(format!("{safe_name} [{}].mp4", &id[..6]))
-                    .to_string_lossy()
-                    .to_string()
+                let new_id = Uuid::new_v4().to_string();
+                let path =
+                    build_download_output_path(&dl_dir, &display_name, &new_id, wants_hls_folder);
+                (new_id, path, 0.0, 0)
             };
 
             let now = Utc::now().timestamp();
@@ -217,10 +276,10 @@ impl DownloadManager {
                 ep_label: req.ep_label.clone(),
                 poster: req.poster.clone(),
                 quality: req.quality.clone(),
-                audio_lang: req.audio_lang.clone(),
+                audio_lang,
                 status: "queued".to_string(),
-                progress: 0.0,
-                bytes_written: 0,
+                progress,
+                bytes_written,
                 file_path,
                 file_exists: false,
                 error: String::new(),
@@ -229,6 +288,26 @@ impl DownloadManager {
                 audio_tracks: Vec::new(),
                 subtitle_tracks: Vec::new(),
             };
+
+            if ott.is_anime() {
+                let requested_provider = anime::normalize_provider(req.provider.as_deref());
+                let exclude_providers: Vec<String> = req
+                    .exclude_providers
+                    .iter()
+                    .filter_map(|p| anime::normalize_provider(Some(p)))
+                    .collect();
+                if requested_provider.is_some() || !exclude_providers.is_empty() {
+                    let stage_dir = staging_dir_for(&record.file_path, &record.id);
+                    anime::write_anime_meta(
+                        &stage_dir,
+                        &anime::AnimeDownloadMeta {
+                            requested_provider,
+                            resolved_provider: None,
+                            exclude_providers,
+                        },
+                    );
+                }
+            }
 
             self.db
                 .upsert_download(&record)
@@ -260,17 +339,23 @@ impl DownloadManager {
         if !self.remuxer.is_available() {
             return Err(self.remuxer.unavailable_error());
         }
-        let _token = self
-            .db
-            .get_token()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "NO_TOKEN".to_string())?;
-
         let mut rec = self
             .db
             .get_download(id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "Download not found".to_string())?;
+
+        let is_anime = Ott::from_str_opt(&rec.ott).is_some_and(|o| o.is_anime());
+        if is_anime && self.anime.is_none() {
+            return Err("Anime downloads are not enabled on this platform".to_string());
+        }
+        if !is_anime {
+            let _token = self
+                .db
+                .get_token()
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "NO_TOKEN".to_string())?;
+        }
 
         if rec.status == "downloading"
             || rec.status == "queued"
@@ -396,10 +481,14 @@ impl DownloadManager {
                 return;
             }
 
-            let Some(ott) = Ott::from_str_opt(&rec_task.ott).filter(|o| !o.is_anime()) else {
+            let Some(ott) = Ott::from_str_opt(&rec_task.ott) else {
                 mgr.claim_exit_gen(&rec_task.id, generation).await;
                 return;
             };
+            if ott.is_anime() && mgr.anime.is_none() {
+                mgr.claim_exit_gen(&rec_task.id, generation).await;
+                return;
+            }
 
             rec_task.status = "downloading".into();
             rec_task.error.clear();
@@ -409,62 +498,67 @@ impl DownloadManager {
                 return;
             }
 
-            let token = match mgr.db.get_token().ok().flatten() {
-                Some(t) => t,
-                None => {
-                    if mgr.claim_exit_gen(&rec_task.id, generation).await {
-                        rec_task.status = "paused".into();
-                        rec_task.error = SESSION_EXPIRED_ERROR.into();
-                        rec_task.updated_at = Utc::now().timestamp();
-                        mgr.persist_existing(&rec_task);
+            let outcome = if ott.is_anime() {
+                let anime_svc = Arc::clone(mgr.anime.as_ref().expect("checked anime.is_some()"));
+                anime::run_anime_download(&mgr, anime_svc, &mut rec_task, &mut ctrl_rx).await
+            } else {
+                let token = match mgr.db.get_token().ok().flatten() {
+                    Some(t) => t,
+                    None => {
+                        if mgr.claim_exit_gen(&rec_task.id, generation).await {
+                            rec_task.status = "paused".into();
+                            rec_task.error = SESSION_EXPIRED_ERROR.into();
+                            rec_task.updated_at = Utc::now().timestamp();
+                            mgr.persist_existing(&rec_task);
+                        }
+                        return;
                     }
-                    return;
-                }
-            };
+                };
 
-            let resolve_res = tokio::select! {
-                res = mgr.client.resolve(ott, &rec_task.content_id, &token) => res,
-                _ = wait_for_stop(&mut ctrl_rx) => {
-                    let sig = *ctrl_rx.borrow();
-                    if mgr.claim_exit_gen(&rec_task.id, generation).await {
-                        finish_stopped(&mgr.db, mgr.events.as_ref(), &mut rec_task, sig).await;
+                let resolve_res = tokio::select! {
+                    res = mgr.client.resolve(ott, &rec_task.content_id, &token) => res,
+                    _ = wait_for_stop(&mut ctrl_rx) => {
+                        let sig = *ctrl_rx.borrow();
+                        if mgr.claim_exit_gen(&rec_task.id, generation).await {
+                            finish_stopped(&mgr.db, mgr.events.as_ref(), &mut rec_task, sig).await;
+                        }
+                        return;
                     }
-                    return;
-                }
-            };
+                };
 
-            let resolved = match resolve_res {
-                Ok(r) => r,
-                Err(NetMirrorError::NoToken) => {
-                    if mgr.claim_exit_gen(&rec_task.id, generation).await {
-                        rec_task.status = "paused".into();
-                        rec_task.error = SESSION_EXPIRED_ERROR.into();
-                        rec_task.updated_at = Utc::now().timestamp();
-                        mgr.persist_existing(&rec_task);
+                let resolved = match resolve_res {
+                    Ok(r) => r,
+                    Err(NetMirrorError::NoToken) => {
+                        if mgr.claim_exit_gen(&rec_task.id, generation).await {
+                            rec_task.status = "paused".into();
+                            rec_task.error = SESSION_EXPIRED_ERROR.into();
+                            rec_task.updated_at = Utc::now().timestamp();
+                            mgr.persist_existing(&rec_task);
+                        }
+                        return;
                     }
-                    return;
-                }
-                Err(e) => {
-                    if mgr.claim_exit_gen(&rec_task.id, generation).await {
-                        rec_task.status = "failed".into();
-                        rec_task.error = format!("Stream resolve failed: {e}");
-                        rec_task.updated_at = Utc::now().timestamp();
-                        mgr.persist_existing(&rec_task);
+                    Err(e) => {
+                        if mgr.claim_exit_gen(&rec_task.id, generation).await {
+                            rec_task.status = "failed".into();
+                            rec_task.error = format!("Stream resolve failed: {e}");
+                            rec_task.updated_at = Utc::now().timestamp();
+                            mgr.persist_existing(&rec_task);
+                        }
+                        return;
                     }
-                    return;
-                }
-            };
+                };
 
-            let outcome = run_parallel_hls_download(
-                &mgr,
-                ott,
-                &resolved.url,
-                &resolved.referer,
-                &mut rec_task,
-                dur_hint,
-                &mut ctrl_rx,
-            )
-            .await;
+                run_parallel_hls_download(
+                    &mgr,
+                    ott,
+                    &resolved.url,
+                    &resolved.referer,
+                    &mut rec_task,
+                    dur_hint,
+                    &mut ctrl_rx,
+                )
+                .await
+            };
 
             if !mgr.claim_exit_gen(&rec_task.id, generation).await {
                 return;
@@ -653,16 +747,21 @@ fn staging_dir_for(file_path: &str, id: &str) -> PathBuf {
     parent.join(".mirror-tmp").join(id)
 }
 
-async fn fetch_playlist_text(
-    client: &NetMirrorClient,
+fn encode_request_url(url: &str) -> String {
+    url.trim()
+        .replace('[', "%5B")
+        .replace(']', "%5D")
+        .replace(' ', "%20")
+}
+
+async fn fetch_playlist_text_with_headers(
+    http: &reqwest::Client,
     url: &str,
     referer: &str,
+    headers: &HashMap<String, String>,
 ) -> Result<(String, String), FetchErr> {
-    let resp = client
-        .http_client()
-        .get(url)
-        .header(REFERER, referer)
-        .header(USER_AGENT, STREAM_UA)
+    let safe_url = encode_request_url(url);
+    let resp = apply_session_headers(http.get(&safe_url), referer, headers)
         .send()
         .await
         .map_err(|e| FetchErr::Other(format!("playlist request failed: {e}")))?;
@@ -682,13 +781,26 @@ async fn fetch_playlist_text(
     Ok((text, final_url))
 }
 
+async fn fetch_playlist_text(
+    client: &NetMirrorClient,
+    url: &str,
+    referer: &str,
+) -> Result<(String, String), FetchErr> {
+    let empty = HashMap::new();
+    fetch_playlist_text_with_headers(client.http_client(), url, referer, &empty).await
+}
+
 #[derive(Debug, Clone)]
 struct ResolvedAudioPlan {
     track: HlsMediaTrack,
+    init_map_url: Option<String>,
+    media_sequence: u64,
     segs: Vec<(f64, String)>,
 }
 
 struct ResolvedSegmentPlan {
+    video_init_map_url: Option<String>,
+    video_media_sequence: u64,
     video_segs: Vec<(f64, String)>,
     audio_tracks: Vec<ResolvedAudioPlan>,
     subtitle_tracks: Vec<HlsMediaTrack>,
@@ -753,6 +865,8 @@ async fn resolve_segment_plan(
 
         let Some(parsed_master) = parse_hls_master(&master_text, &master_final, audio_lang) else {
             return Ok(ResolvedSegmentPlan {
+                video_init_map_url: None,
+                video_media_sequence: 0,
                 video_segs: Vec::new(),
                 audio_tracks: Vec::new(),
                 subtitle_tracks: Vec::new(),
@@ -769,8 +883,15 @@ async fn resolve_segment_plan(
                 Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
             };
 
-        if video_m3u8.contains("#EXT-X-KEY:") || video_m3u8.contains("#EXT-X-MAP:") {
+        let supports_fmp4 = mgr.remuxer.supports_local_fmp4();
+        let parsed_video = parse_hls_media_playlist(&video_m3u8, &video_final);
+        if parsed_video.is_encrypted()
+            || parsed_video.has_byterange
+            || (parsed_video.init_map_url.is_some() && !supports_fmp4)
+        {
             return Ok(ResolvedSegmentPlan {
+                video_init_map_url: None,
+                video_media_sequence: 0,
                 video_segs: Vec::new(),
                 audio_tracks: Vec::new(),
                 subtitle_tracks: Vec::new(),
@@ -779,7 +900,11 @@ async fn resolve_segment_plan(
             });
         }
 
-        let video_segs = parse_media_segments_with_durations(&video_m3u8, &video_final);
+        let video_segs: Vec<(f64, String)> = parsed_video
+            .segments
+            .into_iter()
+            .map(|s| (s.duration_sec, s.url))
+            .collect();
         if video_segs.is_empty() {
             return Err(DownloadOutcome::Failed(
                 "No video segments found in stream".into(),
@@ -793,8 +918,14 @@ async fn resolve_segment_plan(
         for track in parsed_master.audio_tracks {
             match fetch_playlist_text(&mgr.client, &track.url, &referer).await {
                 Ok((atext, afinal)) => {
-                    if atext.contains("#EXT-X-KEY:") || atext.contains("#EXT-X-MAP:") {
+                    let parsed_audio = parse_hls_media_playlist(&atext, &afinal);
+                    if parsed_audio.is_encrypted()
+                        || parsed_audio.has_byterange
+                        || (parsed_audio.init_map_url.is_some() && !supports_fmp4)
+                    {
                         return Ok(ResolvedSegmentPlan {
+                            video_init_map_url: None,
+                            video_media_sequence: 0,
                             video_segs: Vec::new(),
                             audio_tracks: Vec::new(),
                             subtitle_tracks: Vec::new(),
@@ -802,7 +933,11 @@ async fn resolve_segment_plan(
                             needs_fallback: true,
                         });
                     }
-                    let parsed = parse_media_segments_with_durations(&atext, &afinal);
+                    let parsed: Vec<(f64, String)> = parsed_audio
+                        .segments
+                        .into_iter()
+                        .map(|s| (s.duration_sec, s.url))
+                        .collect();
                     if parsed.is_empty() {
                         tracing::warn!(
                             "Skipping audio track '{}' ({}) — playlist has no segments",
@@ -814,6 +949,8 @@ async fn resolve_segment_plan(
                     }
                     resolved_audio.push(ResolvedAudioPlan {
                         track,
+                        init_map_url: parsed_audio.init_map_url,
+                        media_sequence: parsed_audio.media_sequence,
                         segs: parsed,
                     });
                 }
@@ -841,6 +978,8 @@ async fn resolve_segment_plan(
         }
 
         return Ok(ResolvedSegmentPlan {
+            video_init_map_url: parsed_video.init_map_url,
+            video_media_sequence: parsed_video.media_sequence,
             video_segs,
             audio_tracks: resolved_audio,
             subtitle_tracks: parsed_master.subtitle_tracks,
@@ -857,6 +996,7 @@ struct ExpectedAudioTrack {
     lang: String,
     name: String,
     seg_count: usize,
+    has_init_map: bool,
 }
 
 fn make_track_slug(lang: &str, name: &str, used: &mut HashSet<String>) -> String {
@@ -903,9 +1043,28 @@ fn make_track_slug(lang: &str, name: &str, used: &mut HashSet<String>) -> String
     }
 }
 
+#[cfg(test)]
 fn merge_refreshed_segment_urls(
     fresh_video: Vec<(f64, String)>,
     fresh_audio_tracks: Vec<ResolvedAudioPlan>,
+    expected_video_count: usize,
+    expected_audio: &[ExpectedAudioTrack],
+) -> Result<(Vec<String>, Vec<usize>), String> {
+    merge_refreshed_segment_urls_with_maps(
+        None,
+        fresh_video,
+        fresh_audio_tracks,
+        false,
+        expected_video_count,
+        expected_audio,
+    )
+}
+
+fn merge_refreshed_segment_urls_with_maps(
+    fresh_video_init: Option<String>,
+    fresh_video: Vec<(f64, String)>,
+    fresh_audio_tracks: Vec<ResolvedAudioPlan>,
+    expected_video_has_init: bool,
     expected_video_count: usize,
     expected_audio: &[ExpectedAudioTrack],
 ) -> Result<(Vec<String>, Vec<usize>), String> {
@@ -916,8 +1075,19 @@ fn merge_refreshed_segment_urls(
             expected_video_count
         ));
     }
-    let total_audio_expected: usize = expected_audio.iter().map(|a| a.seg_count).sum();
-    let mut combined = Vec::with_capacity(expected_video_count + total_audio_expected);
+    if expected_video_has_init && fresh_video_init.as_deref().is_none_or(str::is_empty) {
+        return Err("Refreshed video playlist is missing its fMP4 init segment".into());
+    }
+    let total_audio_expected: usize = expected_audio
+        .iter()
+        .map(|a| a.seg_count + usize::from(a.has_init_map))
+        .sum();
+    let mut combined = Vec::with_capacity(
+        usize::from(expected_video_has_init) + expected_video_count + total_audio_expected,
+    );
+    if expected_video_has_init {
+        combined.push(fresh_video_init.unwrap_or_default());
+    }
     combined.extend(
         fresh_video
             .into_iter()
@@ -930,6 +1100,9 @@ fn merge_refreshed_segment_urls(
     for (track_idx, expected) in expected_audio.iter().enumerate() {
         let exp_lang = expected.lang.trim().to_ascii_lowercase();
         let exp_name = expected.name.trim().to_ascii_lowercase();
+        let has_required_init = |f: &ResolvedAudioPlan| {
+            !expected.has_init_map || f.init_map_url.as_deref().is_some_and(|u| !u.is_empty())
+        };
 
         // 1. Exact (lang, name) match with sufficient segments
         let matched = fresh_audio_tracks
@@ -938,6 +1111,7 @@ fn merge_refreshed_segment_urls(
             .position(|(i, f)| {
                 !used_fresh[i]
                     && f.segs.len() >= expected.seg_count
+                    && has_required_init(f)
                     && f.track.lang.trim().to_ascii_lowercase() == exp_lang
                     && f.track.name.trim().to_ascii_lowercase() == exp_name
             })
@@ -949,6 +1123,7 @@ fn merge_refreshed_segment_urls(
                 fresh_audio_tracks.iter().enumerate().position(|(i, f)| {
                     !used_fresh[i]
                         && f.segs.len() >= expected.seg_count
+                        && has_required_init(f)
                         && crate::tracks::matches_language(
                             Some(&f.track.lang),
                             Some(&f.track.name),
@@ -960,6 +1135,14 @@ fn merge_refreshed_segment_urls(
         match matched {
             Some(fresh_idx) => {
                 used_fresh[fresh_idx] = true;
+                if expected.has_init_map {
+                    combined.push(
+                        fresh_audio_tracks[fresh_idx]
+                            .init_map_url
+                            .clone()
+                            .unwrap_or_default(),
+                    );
+                }
                 combined.extend(
                     fresh_audio_tracks[fresh_idx]
                         .segs
@@ -970,7 +1153,8 @@ fn merge_refreshed_segment_urls(
             }
             None => {
                 // Keep index alignment by padding placeholders and mark only this audio track failed.
-                combined.extend(std::iter::repeat_n(String::new(), expected.seg_count));
+                let pad_count = expected.seg_count + usize::from(expected.has_init_map);
+                combined.extend(std::iter::repeat_n(String::new(), pad_count));
                 failed_audio_indices.push(track_idx);
             }
         }
@@ -985,12 +1169,13 @@ fn merge_refreshed_segment_urls(
     Ok((combined, failed_audio_indices))
 }
 
-async fn fetch_and_merge_subtitle_track(
-    client: &NetMirrorClient,
+async fn fetch_and_merge_subtitle_track_with_headers(
+    http: &reqwest::Client,
     track: &HlsMediaTrack,
     referer: &str,
+    headers: &HashMap<String, String>,
 ) -> Result<String, String> {
-    let (body, final_url) = fetch_playlist_text(client, &track.url, referer)
+    let (body, final_url) = fetch_playlist_text_with_headers(http, &track.url, referer, headers)
         .await
         .map_err(|e| format!("subtitle fetch failed: {e}"))?;
 
@@ -1008,11 +1193,13 @@ async fn fetch_and_merge_subtitle_track(
                 return Err("subtitle playlist had no segments".into());
             }
             let referer_owned = referer.to_string();
+            let headers_owned = headers.clone();
             let parts: Vec<Option<String>> = stream::iter(seg_urls)
                 .map(|url| {
                     let ref_s = referer_owned.clone();
+                    let hdrs = anime::media_headers(&track.url, &url, &headers_owned);
                     async move {
-                        match fetch_playlist_text(client, &url, &ref_s).await {
+                        match fetch_playlist_text_with_headers(http, &url, &ref_s, &hdrs).await {
                             Ok((text, _)) => Some(text),
                             Err(e) => {
                                 tracing::warn!("Subtitle segment fetch failed ({url}): {e}");
@@ -1034,6 +1221,15 @@ async fn fetch_and_merge_subtitle_track(
             }
         }
     }
+}
+
+async fn fetch_and_merge_subtitle_track(
+    client: &NetMirrorClient,
+    track: &HlsMediaTrack,
+    referer: &str,
+) -> Result<String, String> {
+    let empty = HashMap::new();
+    fetch_and_merge_subtitle_track_with_headers(client.http_client(), track, referer, &empty).await
 }
 
 fn hls_output_dir_for(file_path: &str) -> PathBuf {
@@ -1140,6 +1336,9 @@ async fn run_parallel_hls_download(
         };
     }
 
+    let video_init_map_url = plan.video_init_map_url;
+    let video_media_sequence = plan.video_media_sequence;
+    let video_has_init_map = video_init_map_url.is_some();
     let video_segs = plan.video_segs;
     let audio_plans = plan.audio_tracks;
     let subtitle_plans = plan.subtitle_tracks;
@@ -1150,6 +1349,7 @@ async fn run_parallel_hls_download(
             lang: a.track.lang.clone(),
             name: a.track.name.clone(),
             seg_count: a.segs.len(),
+            has_init_map: a.init_map_url.is_some(),
         })
         .collect();
     let had_separate_audio = !audio_plans.is_empty();
@@ -1177,14 +1377,38 @@ async fn run_parallel_hls_download(
         dest: PathBuf,
     }
 
-    let total_audio_segs: usize = expected_audio.iter().map(|a| a.seg_count).sum();
-    let mut initial_urls = Vec::with_capacity(video_segs.len() + total_audio_segs);
-    let mut jobs = Vec::with_capacity(video_segs.len() + total_audio_segs);
+    let total_audio_segs: usize = expected_audio
+        .iter()
+        .map(|a| a.seg_count + usize::from(a.has_init_map))
+        .sum();
+    let mut initial_urls =
+        Vec::with_capacity(usize::from(video_has_init_map) + video_segs.len() + total_audio_segs);
+    let mut jobs =
+        Vec::with_capacity(usize::from(video_has_init_map) + video_segs.len() + total_audio_segs);
     let mut video_files: Vec<(f64, String)> = Vec::with_capacity(video_segs.len());
     let mut planned_audio_tracks: Vec<RemuxAudioTrack> = Vec::with_capacity(audio_plans.len());
+    let mut planned_audio_metas: Vec<LocalMediaPlaylistMeta> =
+        Vec::with_capacity(audio_plans.len());
 
+    let video_init_map_name = if let Some(init_url) = video_init_map_url {
+        let name = "v_init.mp4".to_string();
+        let dest = stage_dir.join(&name);
+        let job_idx = initial_urls.len();
+        initial_urls.push(init_url);
+        jobs.push(SegJob {
+            idx: job_idx,
+            owner: SegOwner::Video,
+            name: name.clone(),
+            dest,
+        });
+        Some(name)
+    } else {
+        None
+    };
+
+    let video_ext = if video_has_init_map { "m4s" } else { "ts" };
     for (idx, (dur, u)) in video_segs.into_iter().enumerate() {
-        let name = format!("v_{idx:05}.ts");
+        let name = format!("v_{idx:05}.{video_ext}");
         let dest = stage_dir.join(&name);
         video_files.push((dur, name.clone()));
         let job_idx = initial_urls.len();
@@ -1204,9 +1428,26 @@ async fn run_parallel_hls_download(
             &audio_plan.track.name,
             &mut used_audio_slugs,
         );
+        let audio_has_init = audio_plan.init_map_url.is_some();
+        let audio_init_map_name = if let Some(init_url) = audio_plan.init_map_url {
+            let name = format!("a_{slug}_init.mp4");
+            let dest = stage_dir.join(&name);
+            let job_idx = initial_urls.len();
+            initial_urls.push(init_url);
+            jobs.push(SegJob {
+                idx: job_idx,
+                owner: SegOwner::Audio(track_idx),
+                name: name.clone(),
+                dest,
+            });
+            Some(name)
+        } else {
+            None
+        };
+        let audio_ext = if audio_has_init { "m4s" } else { "ts" };
         let mut seg_files = Vec::with_capacity(audio_plan.segs.len());
         for (seg_idx, (dur, u)) in audio_plan.segs.into_iter().enumerate() {
-            let name = format!("a_{slug}_{seg_idx:05}.ts");
+            let name = format!("a_{slug}_{seg_idx:05}.{audio_ext}");
             let dest = stage_dir.join(&name);
             seg_files.push((dur, name.clone()));
             let job_idx = initial_urls.len();
@@ -1224,6 +1465,10 @@ async fn run_parallel_hls_download(
             name: audio_plan.track.name,
             is_default: audio_plan.track.is_default,
             segments: seg_files,
+        });
+        planned_audio_metas.push(LocalMediaPlaylistMeta {
+            init_map_name: audio_init_map_name,
+            media_sequence: audio_plan.media_sequence,
         });
     }
 
@@ -1556,9 +1801,11 @@ async fn run_parallel_hls_download(
                                     };
                                     match refresh_res {
                                         Ok(fresh) if !fresh.needs_fallback => {
-                                            match merge_refreshed_segment_urls(
+                                            match merge_refreshed_segment_urls_with_maps(
+                                                fresh.video_init_map_url,
                                                 fresh.video_segs,
                                                 fresh.audio_tracks,
+                                                video_has_init_map,
                                                 expected_video_count,
                                                 &expected_audio,
                                             ) {
@@ -1688,12 +1935,18 @@ async fn run_parallel_hls_download(
     }
 
     let failed_audio_set = failed_audio_tracks.lock().await.clone();
-    let mut surviving_audio_tracks: Vec<RemuxAudioTrack> = planned_audio_tracks
+    let mut surviving_audio_tracks: Vec<RemuxAudioTrack> = Vec::new();
+    let mut surviving_audio_metas: Vec<LocalMediaPlaylistMeta> = Vec::new();
+    for (idx, (track, meta)) in planned_audio_tracks
         .into_iter()
+        .zip(planned_audio_metas.into_iter())
         .enumerate()
-        .filter(|(idx, _)| !failed_audio_set.contains(idx))
-        .map(|(_, track)| track)
-        .collect();
+    {
+        if !failed_audio_set.contains(&idx) {
+            surviving_audio_tracks.push(track);
+            surviving_audio_metas.push(meta);
+        }
+    }
     if had_separate_audio && surviving_audio_tracks.is_empty() {
         return DownloadOutcome::Failed("All audio tracks failed to download".into());
     }
@@ -1716,8 +1969,15 @@ async fn run_parallel_hls_download(
         subtitle_tracks: &downloaded_subtitles,
         output_path: Path::new(&rec_task.file_path),
     };
+    let media_meta = RemuxMediaMeta {
+        video: LocalMediaPlaylistMeta {
+            init_map_name: video_init_map_name,
+            media_sequence: video_media_sequence,
+        },
+        audio: surviving_audio_metas,
+    };
 
-    match mgr.remuxer.remux(req, ctrl_rx).await {
+    match mgr.remuxer.remux_with_meta(req, &media_meta, ctrl_rx).await {
         RemuxOutcome::Completed {
             final_path,
             audio_tracks,
@@ -1733,16 +1993,15 @@ async fn run_parallel_hls_download(
     }
 }
 
-async fn fetch_segment_to_file(
+async fn fetch_segment_to_file_with_headers(
     client: &reqwest::Client,
     url: &str,
     referer: &str,
+    headers: &HashMap<String, String>,
     dest: &Path,
 ) -> Result<u64, FetchErr> {
-    let resp = client
-        .get(url)
-        .header(REFERER, referer)
-        .header(USER_AGENT, STREAM_UA)
+    let safe_url = encode_request_url(url);
+    let resp = apply_session_headers(client.get(&safe_url), referer, headers)
         .send()
         .await
         .map_err(|e| FetchErr::Other(format!("http error: {e}")))?;
@@ -1758,6 +2017,9 @@ async fn fetch_segment_to_file(
         .bytes()
         .await
         .map_err(|e| FetchErr::Other(format!("read error: {e}")))?;
+    if bytes.is_empty() {
+        return Err(FetchErr::Other("empty segment response".into()));
+    }
     let len = bytes.len() as u64;
     let tmp = dest.with_extension("part");
     tokio::fs::write(&tmp, &bytes)
@@ -1767,6 +2029,51 @@ async fn fetch_segment_to_file(
         .await
         .map_err(|e| FetchErr::Other(format!("rename error: {e}")))?;
     Ok(len)
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].trim_end_matches(['.', ' '])
+}
+
+fn build_download_output_path(
+    dl_dir: &Path,
+    display_name: &str,
+    id: &str,
+    wants_hls_folder: bool,
+) -> String {
+    let safe_name = sanitize_filename(display_name);
+    let capped = truncate_utf8_bytes(&safe_name, 120);
+    let stem = if capped.is_empty() { "video" } else { capped };
+    let short_id = &id[..id.len().min(6)];
+    if wants_hls_folder {
+        dl_dir
+            .join(format!("{stem} [{short_id}]"))
+            .join("master.m3u8")
+            .to_string_lossy()
+            .to_string()
+    } else {
+        dl_dir
+            .join(format!("{stem} [{short_id}].mp4"))
+            .to_string_lossy()
+            .to_string()
+    }
+}
+
+async fn fetch_segment_to_file(
+    client: &reqwest::Client,
+    url: &str,
+    referer: &str,
+    dest: &Path,
+) -> Result<u64, FetchErr> {
+    let empty = HashMap::new();
+    fetch_segment_to_file_with_headers(client, url, referer, &empty, dest).await
 }
 
 pub fn sanitize_filename(name: &str) -> String {
@@ -1928,12 +2235,15 @@ mod tests {
                 forced: false,
                 url: format!("https://cdn.example/{lang}.m3u8"),
             },
+            init_map_url: None,
+            media_sequence: 0,
             segs: segs.into_iter().map(|s| (6.0, s.into())).collect(),
         };
         let make_exp = |lang: &str, name: &str, seg_count: usize| ExpectedAudioTrack {
             lang: lang.into(),
             name: name.into(),
             seg_count,
+            has_init_map: false,
         };
 
         // Exact match aligns video then multiple audio tracks
@@ -2345,6 +2655,293 @@ video.m3u8\n"
             DownloadOutcome::Failed(err) => panic!("expected Completed, got Failed: {err}"),
             _ => panic!("expected Completed"),
         }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_no_remux_fmp4_and_key_method_none_download_end_to_end() {
+        use axum::routing::get;
+        use axum::Router;
+
+        let app = Router::new()
+            .route(
+                "/master.m3u8",
+                get(|| async {
+                    "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"eng\",NAME=\"English\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1200000,AUDIO=\"aac\",RESOLUTION=1920x1080\n\
+video.m3u8\n"
+                }),
+            )
+            .route(
+                "/video.m3u8",
+                get(|| async {
+                    "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-KEY:METHOD=NONE\n#EXT-X-MAP:URI=\"v_init.mp4\"\n#EXTINF:5.0,\nv0.m4s\n#EXT-X-ENDLIST\n"
+                }),
+            )
+            .route("/v_init.mp4", get(|| async { b"FTYP_V_INIT".as_slice() }))
+            .route("/v0.m4s", get(|| async { b"MOOF_V_SEG0".as_slice() }))
+            .route(
+                "/audio.m3u8",
+                get(|| async {
+                    "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-KEY:METHOD=NONE\n#EXT-X-MAP:URI=\"a_init.mp4\"\n#EXTINF:5.0,\na0.m4s\n#EXT-X-ENDLIST\n"
+                }),
+            )
+            .route("/a_init.mp4", get(|| async { b"FTYP_A_INIT".as_slice() }))
+            .route("/a0.m4s", get(|| async { b"MOOF_A_SEG0".as_slice() }));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("mirror-fmp4-dl-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let client = Arc::new(NetMirrorClient::with_base_url(format!(
+            "http://127.0.0.1:{port}/"
+        )));
+        let images = Arc::new(crate::cache::ImageCache::new(
+            tmp.join("imgs"),
+            client.stream_client().clone(),
+        ));
+        let proxy = crate::proxy::start_proxy_server(
+            Arc::clone(&client),
+            Arc::clone(&db),
+            images,
+        )
+        .await
+        .unwrap();
+        let events: Arc<dyn EventSink> = Arc::new(crate::events::NoopEventSink);
+        let mgr = Arc::new(DownloadManager::new(
+            Arc::clone(&db),
+            client,
+            proxy,
+            Arc::new(NoRemuxHlsRemuxer),
+            events,
+        ));
+
+        let out_master = tmp.join("Fmp4Show [dlf]").join("master.m3u8");
+        let mut rec = DownloadRecord {
+            id: "dl-fmp4-1".into(),
+            ott: "nf".into(),
+            title_id: "t1".into(),
+            content_id: "c1".into(),
+            title: "Fmp4Show".into(),
+            ep_label: String::new(),
+            poster: String::new(),
+            quality: "best".into(),
+            audio_lang: "en".into(),
+            status: "downloading".into(),
+            progress: 0.0,
+            bytes_written: 0,
+            file_path: out_master.to_string_lossy().to_string(),
+            file_exists: false,
+            error: String::new(),
+            created_at: 1,
+            updated_at: 1,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
+        };
+        db.upsert_download(&rec).unwrap();
+
+        let (_tx, mut rx) = tokio::sync::watch::channel(ControlSignal::Run);
+        let master_url = format!("http://127.0.0.1:{port}/master.m3u8");
+        let outcome = run_parallel_hls_download(
+            &mgr,
+            Ott::Nf,
+            &master_url,
+            "https://net52.cc",
+            &mut rec,
+            60.0,
+            &mut rx,
+        )
+        .await;
+
+        match outcome {
+            DownloadOutcome::Completed {
+                final_path,
+                audio_tracks,
+                ..
+            } => {
+                assert_eq!(final_path, out_master);
+                assert_eq!(audio_tracks.len(), 1);
+                let out_dir = final_path.parent().unwrap();
+                let video_m3u8 = std::fs::read_to_string(out_dir.join("video.m3u8")).unwrap();
+                assert!(video_m3u8.contains("#EXT-X-VERSION:7"));
+                assert!(video_m3u8.contains("#EXT-X-MAP:URI=\"v_init.mp4\""));
+                assert!(video_m3u8.contains("v_00000.m4s"));
+                assert_eq!(std::fs::read(out_dir.join("v_init.mp4")).unwrap(), b"FTYP_V_INIT");
+                assert_eq!(std::fs::read(out_dir.join("v_00000.m4s")).unwrap(), b"MOOF_V_SEG0");
+
+                let audio_m3u8 = std::fs::read_to_string(out_dir.join("audio_0.m3u8")).unwrap();
+                assert!(audio_m3u8.contains("#EXT-X-MAP:URI=\"a_eng_english_init.mp4\""));
+                assert!(audio_m3u8.contains("a_eng_english_00000.m4s"));
+                assert_eq!(
+                    std::fs::read(out_dir.join("a_eng_english_init.mp4")).unwrap(),
+                    b"FTYP_A_INIT"
+                );
+            }
+            DownloadOutcome::Failed(err) => panic!("expected Completed, got Failed: {err}"),
+            _ => panic!("expected Completed"),
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_enqueue_reuses_failed_row_and_propagates_no_token_on_paused_resume() {
+        let tmp = std::env::temp_dir().join(format!("mirror-enqueue-reuse-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = Arc::new(
+            AppDb::open_in_memory()
+                .unwrap()
+                .with_default_download_dir(tmp.to_string_lossy().to_string()),
+        );
+        db.set_token("tok-1").unwrap();
+
+        let client = Arc::new(NetMirrorClient::new());
+        let images = Arc::new(crate::cache::ImageCache::new(
+            tmp.join("imgs"),
+            client.stream_client().clone(),
+        ));
+        let proxy = crate::proxy::start_proxy_server(
+            Arc::clone(&client),
+            Arc::clone(&db),
+            images,
+        )
+        .await
+        .unwrap();
+        let events: Arc<dyn EventSink> = Arc::new(crate::events::NoopEventSink);
+        let mgr = Arc::new(DownloadManager::new(
+            Arc::clone(&db),
+            client,
+            proxy,
+            Arc::new(NoRemuxHlsRemuxer),
+            events,
+        ));
+
+        let existing_path = tmp
+            .join("Show - S1 E1 [deadbe]")
+            .join("master.m3u8")
+            .to_string_lossy()
+            .to_string();
+        db.upsert_download(&DownloadRecord {
+            id: "deadbeef-1234-5678-9abc-def012345678".into(),
+            ott: "nf".into(),
+            title_id: "t1".into(),
+            content_id: "c1".into(),
+            title: "Show".into(),
+            ep_label: "S1 E1".into(),
+            poster: String::new(),
+            quality: "best".into(),
+            audio_lang: "en".into(),
+            status: "failed".into(),
+            progress: 42.0,
+            bytes_written: 1024,
+            file_path: existing_path.clone(),
+            file_exists: false,
+            error: "Network timeout".into(),
+            created_at: 1,
+            updated_at: 1,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
+        })
+        .unwrap();
+
+        let req = EnqueueDownloadRequest {
+            ott: "nf".into(),
+            title_id: "t1".into(),
+            content_id: "c1".into(),
+            title: "Show".into(),
+            ep_label: "S1 E1".into(),
+            poster: String::new(),
+            quality: "best".into(),
+            audio_lang: "en".into(),
+            duration_hint_sec: 1200.0,
+            provider: None,
+            exclude_providers: Vec::new(),
+        };
+        let created = mgr.enqueue_batch(vec![req.clone(), req]).await.unwrap();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].id, "deadbeef-1234-5678-9abc-def012345678");
+        assert_eq!(created[0].file_path, existing_path);
+        assert_eq!(created[0].status, "queued");
+        assert_eq!(created[0].progress, 42.0);
+        assert_eq!(db.list_downloads().unwrap().len(), 1);
+
+        // Long titles stay under APFS 255-byte component limit.
+        let long_path = build_download_output_path(&tmp, &"A".repeat(400), "12345678", true);
+        let folder = Path::new(&long_path)
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy();
+        assert!(folder.len() < 140, "folder name too long: {}", folder.len());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_segment_rejects_empty_200_body() {
+        use axum::routing::get;
+        use axum::Router;
+
+        let app = Router::new().route("/empty.ts", get(|| async { b"".as_slice() }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("mirror-empty-seg-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let client = NetMirrorClient::new();
+        let dest = tmp.join("v_00000.ts");
+        let res = fetch_segment_to_file(
+            client.stream_client(),
+            &format!("http://127.0.0.1:{port}/empty.ts"),
+            "https://net52.cc",
+            &dest,
+        )
+        .await;
+        assert!(matches!(res, Err(FetchErr::Other(msg)) if msg.contains("empty")));
+        assert!(!dest.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_no_remux_cleans_leftover_part_files() {
+        let tmp = std::env::temp_dir().join(format!("mirror-clean-part-{}", Uuid::new_v4()));
+        let stage = tmp.join("stage");
+        let out_dir = tmp.join("out");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("v_00000.ts"), b"VIDEO0").unwrap();
+        std::fs::write(stage.join("v_00001.part"), b"PARTIAL_JUNK").unwrap();
+
+        let remuxer = NoRemuxHlsRemuxer;
+        let (_tx, mut rx) = tokio::sync::watch::channel(ControlSignal::Run);
+        let outcome = remuxer
+            .remux(
+                RemuxRequest {
+                    download_id: "dl-clean",
+                    stage_dir: &stage,
+                    video_segments: &[(5.0, "v_00000.ts".into())],
+                    audio_tracks: &[],
+                    subtitle_tracks: &[],
+                    output_path: &out_dir.join("master.m3u8"),
+                },
+                &mut rx,
+            )
+            .await;
+
+        assert!(matches!(outcome, RemuxOutcome::Completed { .. }));
+        assert!(out_dir.join("v_00000.ts").is_file());
+        assert!(!out_dir.join("v_00001.part").exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

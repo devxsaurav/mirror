@@ -204,8 +204,11 @@ describe("iOS adaptive layout helpers", () => {
       },
     };
 
-    const switched = buildAnimeAudioSwitchTarget(animeTarget, "dub", 522_400, providers);
+    const switched = buildAnimeAudioSwitchTarget(
+      { ...animeTarget, offlineDownloadId: "saved-sub" }, "dub", 522_400, providers,
+    );
     expect(switched).not.toBeNull();
+    expect(switched?.offlineDownloadId).toBeUndefined();
     expect(switched?.contentId).toBe("21:dub:1011");
     expect(switched?.seasonId).toBe("21:dub");
     expect(switched?.startSec).toBeCloseTo(522.4);

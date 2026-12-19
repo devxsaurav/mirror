@@ -1,5 +1,7 @@
+import { AnimeArtwork } from "./AnimeArtwork";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   Bookmark,
   Check,
@@ -7,14 +9,18 @@ import {
   Circle,
   Download,
   HardDrive,
+  KeyRound,
   Loader2,
   Pause,
   Play,
+  RefreshCw,
+  RotateCw,
   Star,
 } from "lucide-react";
 import {
   canStartDownloads,
   DEFAULT_ANIME_PROVIDER_OPTIONS,
+  downloadNeedsOtp,
   filterAnimeProvidersForAudio,
   findSeasonForSelection,
   formatTime,
@@ -29,7 +35,6 @@ import {
   proxyImg,
   remapAnimeEpisodesAudio,
   resolveAnimePreferences,
-  resolveSeasonEditionId,
   resolveWatchProgressMs,
   switchAnimeSeasonAudio,
   validateAnimeEpisodeJump,
@@ -58,7 +63,24 @@ import {
   useTitleImdbRating,
 } from "@mirror/ui";
 import { api } from "../api";
+import { getDownloadRowPresentation, selectLatestDownloadsByContentId } from "../downloadState";
 import { isPortraitPosterUrl } from "../layout";
+import {
+  cancelSeasonRequests,
+  canStartNonSupersedingSeasonRequest,
+  createSeasonRequestTracker,
+  finishSeasonRequest,
+  getSeasonRequestFlags,
+  isCurrentSeasonRequest,
+  mergeSeasonPage,
+  remapEpisodesForAudio,
+  resolveAnimeSeasonSelection,
+  resolveInitialAnimeSeasonId,
+  startSeasonRequest,
+  type SeasonErrorState,
+  type SeasonRequestKind,
+  type SeasonRequestTracker,
+} from "./titleDetailSeasonState";
 
 interface TitleDetailViewProps {
   ott: Ott;
@@ -74,10 +96,14 @@ interface TitleDetailViewProps {
   onEnqueueDownload: (req: EnqueueDownloadRequest) => Promise<void>;
   onPauseDownload: (id: string) => Promise<void>;
   onResumeDownload: (id: string) => Promise<void>;
+  onOpenOtp?: () => void;
   onWatchlistChanged: () => void;
   onProgressChanged: () => void;
   onToast: (msg: string) => void;
 }
+
+const FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60";
 
 export function TitleDetailView({
   ott,
@@ -93,6 +119,7 @@ export function TitleDetailView({
   onEnqueueDownload,
   onPauseDownload,
   onResumeDownload,
+  onOpenOtp,
   onWatchlistChanged,
   onProgressChanged,
   onToast,
@@ -103,9 +130,13 @@ export function TitleDetailView({
   const [selectedSeasonId, setSelectedSeasonId] = useState("");
   const [nextPage, setNextPage] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadingSeason, setLoadingSeason] = useState(false);
+  const [activeSeasonRequest, setActiveSeasonRequest] = useState<SeasonRequestKind | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [seasonError, setSeasonError] = useState<SeasonErrorState | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [inWatchlist, setInWatchlist] = useState(false);
+  const [togglingWatchlist, setTogglingWatchlist] = useState(false);
+  const [togglingWatchedIds, setTogglingWatchedIds] = useState<Set<string>>(() => new Set());
   const [seriesCta, setSeriesCta] = useState<SeriesPrimaryCta | null>(null);
   const [backdropFailed, setBackdropFailed] = useState(false);
   const [animeProviders, setAnimeProviders] = useState<AnimeProviderInfo[]>([]);
@@ -116,10 +147,10 @@ export function TitleDetailView({
   const [episodeJumpInput, setEpisodeJumpInput] = useState("");
   const [episodeJumpError, setEpisodeJumpError] = useState<string | null>(null);
   const [episodeJumpStatus, setEpisodeJumpStatus] = useState("");
-  const [jumpingEpisode, setJumpingEpisode] = useState(false);
   const [highlightedEpisodeNum, setHighlightedEpisodeNum] = useState<number | null>(null);
   const [jumpScrollSeq, setJumpScrollSeq] = useState(0);
-  const seasonReqRef = useRef(0);
+  const seasonTrackerRef = useRef<SeasonRequestTracker>(createSeasonRequestTracker());
+  const { loadingSeason, jumpingEpisode } = getSeasonRequestFlags(activeSeasonRequest);
   const jumpInputId = useId();
   const jumpErrorId = useId();
   const jumpInputRef = useRef<HTMLInputElement | null>(null);
@@ -127,10 +158,25 @@ export function TitleDetailView({
   const episodeActionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
   const isAnime = isAnimeOtt(ott);
-  const downloadsEnabled = !isAnime && canStartDownloads(capabilities, false);
+  const downloadsEnabled = canStartDownloads(capabilities, false);
   const preferredAnimeAudio = resolveAnimePreferences(settings).audioEdition;
+  const preferredAnimeAudioRef = useRef<AnimeAudioEdition>(preferredAnimeAudio);
+  preferredAnimeAudioRef.current = preferredAnimeAudio;
   const prevPreferredAudioRef = useRef<AnimeAudioEdition>(preferredAnimeAudio);
+  const activeAudioRef = useRef<AnimeAudioEdition>(preferredAnimeAudio);
   const fetchedTitleImdb = useTitleImdbRating(bundle?.detail ?? null, api.getTitleImdbRating);
+
+  const beginSeasonRequest = (kind: SeasonRequestKind): number => {
+    const reqId = startSeasonRequest(seasonTrackerRef.current, kind);
+    setActiveSeasonRequest(kind);
+    return reqId;
+  };
+
+  const endSeasonRequest = (reqId: number) => {
+    if (isCurrentSeasonRequest(seasonTrackerRef.current, reqId)) {
+      setActiveSeasonRequest(finishSeasonRequest(seasonTrackerRef.current, reqId));
+    }
+  };
 
   useEffect(() => {
     setSelectedProvider(resolveAnimePreferences(settings).provider);
@@ -140,6 +186,7 @@ export function TitleDetailView({
     if (prevPreferredAudioRef.current === preferredAnimeAudio) return;
     prevPreferredAudioRef.current = preferredAnimeAudio;
     if (!isAnime) return;
+    activeAudioRef.current = preferredAnimeAudio;
     setSelectedSeasonId((curr) =>
       curr ? switchAnimeSeasonAudio(curr, preferredAnimeAudio) ?? curr : curr,
     );
@@ -183,35 +230,33 @@ export function TitleDetailView({
     };
   }, [isAnime]);
 
-  const downloadByContentId = useMemo(() => {
-    const map = new Map<string, DownloadRecord>();
-    for (const d of downloads) {
-      if (d.ott === ott && d.titleId === titleId) {
-        map.set(d.contentId, d);
-      }
-    }
-    return map;
-  }, [downloads, ott, titleId]);
+  const downloadByContentId = useMemo(
+    () => selectLatestDownloadsByContentId(downloads, ott, titleId),
+    [downloads, ott, titleId],
+  );
 
   useEffect(() => {
     let cancelled = false;
-    seasonReqRef.current += 1;
+    const audioAtStart = preferredAnimeAudioRef.current;
+    activeAudioRef.current = audioAtStart;
+    setActiveSeasonRequest(cancelSeasonRequests(seasonTrackerRef.current));
     setLoading(true);
     setError(null);
+    setSeasonError(null);
     setBundle(null);
     setSeriesCta(null);
     setEpisodes([]);
     setSelectedSeasonId("");
     setNextPage(null);
     setProgressMap({});
-    setLoadingSeason(false);
     setInWatchlist(false);
+    setTogglingWatchlist(false);
+    setTogglingWatchedIds(new Set());
     setBackdropFailed(false);
     setLoadedMinPage(1);
     setEpisodeJumpInput("");
     setEpisodeJumpError(null);
     setEpisodeJumpStatus("");
-    setJumpingEpisode(false);
     setHighlightedEpisodeNum(null);
     setJumpScrollSeq(0);
 
@@ -224,39 +269,49 @@ export function TitleDetailView({
         setInWatchlist(res.inWatchlist);
 
         if (res.detail.type === "series") {
-          let initSeasonId = pickInitialSeasonId(
+          const pickedSeasonId = pickInitialSeasonId(
             res.detail.seasons,
             res.progress,
             res.detail.seasonId,
           );
-          if (isAnime && Object.keys(res.progress).length === 0) {
-            const prefAudio = resolveAnimePreferences(settings).audioEdition;
-            const targetSeason =
-              findSeasonForSelection(res.detail.seasons, res.detail.seasonId) ??
-              findSeasonForSelection(res.detail.seasons, initSeasonId) ??
-              res.detail.seasons[0];
-            if (targetSeason) {
-              initSeasonId = resolveSeasonEditionId(targetSeason, prefAudio, ott);
-            } else if (initSeasonId) {
-              initSeasonId = switchAnimeSeasonAudio(initSeasonId, prefAudio) ?? initSeasonId;
-            }
+          const initSeasonId = isAnime
+            ? resolveInitialAnimeSeasonId({
+                seasons: res.detail.seasons,
+                detailSeasonId: res.detail.seasonId,
+                pickedSeasonId,
+                hasProgress: Object.keys(res.progress).length > 0,
+                audioAtStart,
+                latestAudio: preferredAnimeAudioRef.current,
+              })
+            : pickedSeasonId;
+          if (isAnime) {
+            activeAudioRef.current =
+              getAnimeAudioFromIds(undefined, initSeasonId) ?? preferredAnimeAudioRef.current;
           }
           setSelectedSeasonId(initSeasonId);
           if (initSeasonId === res.detail.seasonId && res.detail.episodes) {
-            setEpisodes(res.detail.episodes.items);
+            const audioForItems = activeAudioRef.current;
+            setEpisodes(remapEpisodesForAudio(isAnime, res.detail.episodes.items, audioForItems));
             setNextPage(res.detail.episodes.nextPage);
           } else if (initSeasonId) {
-            const initReqId = ++seasonReqRef.current;
-            setLoadingSeason(true);
+            const initReqId = beginSeasonRequest("season");
             try {
               const page = await api.getSeason(ott, initSeasonId, 1);
-              if (!cancelled && seasonReqRef.current === initReqId) {
-                setEpisodes(page.items);
+              if (!cancelled && isCurrentSeasonRequest(seasonTrackerRef.current, initReqId)) {
+                const audioForItems = activeAudioRef.current;
+                setEpisodes(remapEpisodesForAudio(isAnime, page.items, audioForItems));
                 setNextPage(page.nextPage);
               }
+            } catch (seasonErr) {
+              if (!cancelled && isCurrentSeasonRequest(seasonTrackerRef.current, initReqId)) {
+                setSeasonError({
+                  message: `Failed to load episodes: ${String(seasonErr)}`,
+                  action: "season",
+                });
+              }
             } finally {
-              if (!cancelled && seasonReqRef.current === initReqId) {
-                setLoadingSeason(false);
+              if (!cancelled) {
+                endSeasonRequest(initReqId);
               }
             }
           }
@@ -275,9 +330,9 @@ export function TitleDetailView({
 
     return () => {
       cancelled = true;
-      seasonReqRef.current += 1;
+      cancelSeasonRequests(seasonTrackerRef.current);
     };
-  }, [ott, titleId]);
+  }, [ott, titleId, retryNonce]);
 
   // Refresh progress & Up Next CTA whenever native playback updates progress
   useEffect(() => {
@@ -358,99 +413,206 @@ export function TitleDetailView({
   }, [bundle, ott, selectedSeason, selectedSeasonId, episodes, progressMap]);
 
   const handleSelectSeason = async (seasonId: string) => {
-    const resolvedId = isAnime
-      ? switchAnimeSeasonAudio(seasonId, activeAnimeAudio) ?? seasonId
-      : seasonId;
-    setSelectedSeasonId(resolvedId);
+    const { resolvedSeasonId, nextAudio } = resolveAnimeSeasonSelection(
+      seasonId,
+      isAnime,
+      activeAudioRef.current,
+    );
+    if (isAnime) {
+      activeAudioRef.current = nextAudio;
+    }
+    setSelectedSeasonId(resolvedSeasonId);
     setEpisodes([]);
     setNextPage(null);
+    setSeasonError(null);
     setLoadedMinPage(1);
     setEpisodeJumpInput("");
     setEpisodeJumpError(null);
     setEpisodeJumpStatus("");
-    setJumpingEpisode(false);
     setHighlightedEpisodeNum(null);
-    const reqId = ++seasonReqRef.current;
-    setLoadingSeason(true);
+    const reqId = beginSeasonRequest("season");
     try {
-      const page = await api.getSeason(ott, resolvedId, 1);
-      if (seasonReqRef.current === reqId) {
-        setEpisodes(page.items);
+      const page = await api.getSeason(ott, resolvedSeasonId, 1);
+      if (isCurrentSeasonRequest(seasonTrackerRef.current, reqId)) {
+        const audioForItems = activeAudioRef.current;
+        setEpisodes(remapEpisodesForAudio(isAnime, page.items, audioForItems));
         setNextPage(page.nextPage);
       }
     } catch (e) {
-      if (seasonReqRef.current === reqId) {
-        onToast(`Failed to load season: ${String(e)}`);
+      if (isCurrentSeasonRequest(seasonTrackerRef.current, reqId)) {
+        const message = `Failed to load season: ${String(e)}`;
+        setSeasonError({ message, action: "season" });
+        onToast(message);
       }
     } finally {
-      if (seasonReqRef.current === reqId) setLoadingSeason(false);
+      endSeasonRequest(reqId);
     }
   };
 
   const handleLoadEarlierEpisodes = async () => {
-    if (loadedMinPage <= 1 || !selectedSeasonId || loadingSeason || jumpingEpisode) return;
+    if (
+      loadedMinPage <= 1 ||
+      !selectedSeasonId ||
+      !canStartNonSupersedingSeasonRequest(seasonTrackerRef.current)
+    ) {
+      return;
+    }
     const prevPage = loadedMinPage - 1;
-    const reqId = ++seasonReqRef.current;
-    setLoadingSeason(true);
+    const reqId = beginSeasonRequest("earlier");
+    setSeasonError(null);
     try {
       const page = await api.getSeason(ott, selectedSeasonId, prevPage);
-      if (seasonReqRef.current === reqId) {
-        setEpisodes((prev) => {
-          const seen = new Set(page.items.map((item) => item.id));
-          return [...page.items, ...prev.filter((item) => !seen.has(item.id))];
-        });
+      if (isCurrentSeasonRequest(seasonTrackerRef.current, reqId)) {
+        const audioForItems = activeAudioRef.current;
+        setEpisodes((prev) =>
+          mergeSeasonPage(prev, page.items, "earlier", isAnime, audioForItems),
+        );
         setLoadedMinPage(prevPage);
       }
     } catch (e) {
-      if (seasonReqRef.current === reqId) {
-        onToast(`Failed to load earlier episodes: ${String(e)}`);
+      if (isCurrentSeasonRequest(seasonTrackerRef.current, reqId)) {
+        const message = `Failed to load earlier episodes: ${String(e)}`;
+        setSeasonError({ message, action: "earlier" });
+        onToast(message);
       }
     } finally {
-      if (seasonReqRef.current === reqId) setLoadingSeason(false);
+      endSeasonRequest(reqId);
     }
   };
 
   const handleLoadMoreEpisodes = async () => {
-    if (!nextPage || !selectedSeasonId || loadingSeason) return;
-    const reqId = ++seasonReqRef.current;
-    setLoadingSeason(true);
+    if (
+      !nextPage ||
+      !selectedSeasonId ||
+      !canStartNonSupersedingSeasonRequest(seasonTrackerRef.current)
+    ) {
+      return;
+    }
+    const reqId = beginSeasonRequest("more");
+    setSeasonError(null);
     try {
       const page = await api.getSeason(ott, selectedSeasonId, nextPage);
-      if (seasonReqRef.current === reqId) {
-        setEpisodes((prev) => {
-          const seen = new Set(prev.map((item) => item.id));
-          return [...prev, ...page.items.filter((item) => !seen.has(item.id))];
-        });
+      if (isCurrentSeasonRequest(seasonTrackerRef.current, reqId)) {
+        const audioForItems = activeAudioRef.current;
+        setEpisodes((prev) =>
+          mergeSeasonPage(prev, page.items, "more", isAnime, audioForItems),
+        );
         setNextPage(page.nextPage);
       }
     } catch (e) {
-      if (seasonReqRef.current === reqId) {
-        onToast(`Failed to load more episodes: ${String(e)}`);
+      if (isCurrentSeasonRequest(seasonTrackerRef.current, reqId)) {
+        const message = `Failed to load more episodes: ${String(e)}`;
+        setSeasonError({ message, action: "more" });
+        onToast(message);
       }
     } finally {
-      if (seasonReqRef.current === reqId) setLoadingSeason(false);
+      endSeasonRequest(reqId);
+    }
+  };
+
+  const handleRetrySeasonError = () => {
+    if (!seasonError || !canStartNonSupersedingSeasonRequest(seasonTrackerRef.current)) return;
+    if (seasonError.action === "earlier") {
+      void handleLoadEarlierEpisodes();
+    } else if (seasonError.action === "more") {
+      void handleLoadMoreEpisodes();
+    } else if (selectedSeasonId) {
+      void handleSelectSeason(selectedSeasonId);
     }
   };
 
   if (loading) {
     return (
-      <div className="h-full flex items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-[#9b9ba8]" />
+      <div className="h-full flex flex-col overflow-hidden bg-[#08080a]">
+        <header className="ios-header-bar shrink-0 border-b border-white/[0.065] pl-[calc(12px+env(safe-area-inset-left,0px))] pr-[calc(12px+env(safe-area-inset-right,0px))] pb-2 flex items-center justify-between gap-2 z-20">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Go back"
+            className={`btn-press min-h-[44px] min-w-[44px] rounded-xl text-[#f4f4f6] flex items-center justify-center cursor-pointer ${FOCUS_RING}`}
+          >
+            <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+          </button>
+          <div className="h-4 w-32 rounded skeleton-shimmer" aria-hidden="true" />
+          <span className="w-[44px] shrink-0" aria-hidden="true" />
+        </header>
+        <div className="flex-1 overflow-hidden" aria-busy="true">
+          <span className="sr-only" role="status" aria-live="polite">
+            Loading title details…
+          </span>
+          <div className="h-[220px] sm:h-[260px] w-full skeleton-shimmer" />
+          <div className="pl-[calc(16px+env(safe-area-inset-left,0px))] sm:pl-[calc(24px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] sm:pr-[calc(24px+env(safe-area-inset-right,0px))] -mt-8 relative space-y-5">
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-2">
+                <div className="h-5 w-16 rounded skeleton-shimmer" />
+                <div className="h-5 w-12 rounded skeleton-shimmer" />
+                <div className="h-5 w-14 rounded skeleton-shimmer" />
+              </div>
+              <div className="h-7 w-2/3 rounded skeleton-shimmer" />
+            </div>
+            <div className="flex items-center gap-2.5">
+              <div className="flex-1 h-12 rounded-xl skeleton-shimmer" />
+              <div className="h-12 w-12 rounded-xl skeleton-shimmer shrink-0" />
+            </div>
+            <div className="space-y-2">
+              <div className="h-4 w-full rounded skeleton-shimmer" />
+              <div className="h-4 w-11/12 rounded skeleton-shimmer" />
+              <div className="h-4 w-3/4 rounded skeleton-shimmer" />
+            </div>
+          </div>
+        </div>
       </div>
     );
   }
 
   if (error || !bundle) {
     return (
-      <div className="h-full flex flex-col items-center justify-center gap-3 p-6 text-center">
-        <p className="text-[14px] text-[#c8c8d2]">{error || "Title unavailable"}</p>
-        <button
-          type="button"
-          onClick={onBack}
-          className="btn-press min-h-[44px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13.5px] font-semibold cursor-pointer"
+      <div className="h-full flex flex-col overflow-hidden bg-[#08080a]">
+        <header className="ios-header-bar shrink-0 border-b border-white/[0.065] pl-[calc(12px+env(safe-area-inset-left,0px))] pr-[calc(12px+env(safe-area-inset-right,0px))] pb-2 flex items-center justify-between gap-2 z-20">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Go back"
+            className={`btn-press min-h-[44px] min-w-[44px] rounded-xl text-[#f4f4f6] flex items-center justify-center cursor-pointer ${FOCUS_RING}`}
+          >
+            <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+          </button>
+          <span className="font-display text-[15px] font-semibold text-[#f4f4f6]">Details</span>
+          <span className="w-[44px] shrink-0" aria-hidden="true" />
+        </header>
+        <div
+          role="alert"
+          className="flex-1 flex flex-col items-center justify-center gap-4 pl-[calc(24px+env(safe-area-inset-left,0px))] pr-[calc(24px+env(safe-area-inset-right,0px))] py-6 text-center"
         >
-          Back
-        </button>
+          <div className="h-11 w-11 rounded-2xl bg-rose-500/10 border border-rose-400/25 flex items-center justify-center text-rose-300">
+            <AlertCircle className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div className="space-y-1.5 max-w-[38ch]">
+            <h1 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
+              Couldn’t load title
+            </h1>
+            <p className="text-[13.5px] text-rose-300 break-words leading-relaxed">
+              {error || "This title is currently unavailable."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className={`btn-press min-h-[44px] px-5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              onClick={onBack}
+              className={`btn-press min-h-[44px] px-5 rounded-xl bg-[#111115] border border-white/[0.1] text-[#f4f4f6] text-[13.5px] font-medium cursor-pointer ${FOCUS_RING}`}
+            >
+              Go back
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -469,6 +631,10 @@ export function TitleDetailView({
     movieProgress && !isWatchProgressCompleted(movieProgress)
       ? resolveWatchProgressMs(movieProgress).positionMs / 1000
       : 0;
+  const seasonLabels = detail.seasons.map(({ label }) =>
+    isAnime ? label.match(/\bSeason +[0-9]+(?: +(?:Cour|Part) +[0-9]+)?$/i)?.[0] ?? label : label,
+  );
+  const distinctSeasonLabels = new Set(seasonLabels).size === seasonLabels.length;
   const movieDownload = downloadByContentId.get(detail.id);
   const movieOfflineId =
     movieDownload?.status === "completed" && movieDownload.fileExists
@@ -484,7 +650,13 @@ export function TitleDetailView({
 
   const handleEpisodeJumpSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!isAnime || !selectedSeasonId || jumpingEpisode) return;
+    if (
+      !isAnime ||
+      !selectedSeasonId ||
+      !canStartNonSupersedingSeasonRequest(seasonTrackerRef.current)
+    ) {
+      return;
+    }
     const validation = validateAnimeEpisodeJump(episodeJumpInput, releasedEpisodes);
     if (!validation.ok) {
       setEpisodeJumpError(validation.message);
@@ -501,32 +673,32 @@ export function TitleDetailView({
       return;
     }
 
-    const reqId = ++seasonReqRef.current;
-    setJumpingEpisode(true);
+    setSeasonError(null);
+    const reqId = beginSeasonRequest("jump");
     try {
       const page = await api.getSeason(ott, selectedSeasonId, validation.page);
-      if (seasonReqRef.current !== reqId) return;
-      if (!page.items.some((ep) => ep.num === validation.episodeNumber)) {
+      if (!isCurrentSeasonRequest(seasonTrackerRef.current, reqId)) return;
+      const audioForItems = activeAudioRef.current;
+      const items = remapEpisodesForAudio(isAnime, page.items, audioForItems);
+      if (!items.some((ep) => ep.num === validation.episodeNumber)) {
         setEpisodeJumpError(`Episode ${validation.episodeNumber} isn't released yet.`);
         setEpisodeJumpStatus("");
         jumpInputRef.current?.focus();
         return;
       }
-      setEpisodes(page.items);
+      setEpisodes(items);
       setNextPage(page.nextPage);
       setLoadedMinPage(validation.page);
       setHighlightedEpisodeNum(validation.episodeNumber);
       setJumpScrollSeq((n) => n + 1);
       setEpisodeJumpStatus(`Showing episode ${validation.episodeNumber}`);
     } catch (err) {
-      if (seasonReqRef.current === reqId) {
+      if (isCurrentSeasonRequest(seasonTrackerRef.current, reqId)) {
         setEpisodeJumpError(`Couldn't load episode ${validation.episodeNumber}: ${String(err)}`);
         setEpisodeJumpStatus("");
       }
     } finally {
-      if (seasonReqRef.current === reqId) {
-        setJumpingEpisode(false);
-      }
+      endSeasonRequest(reqId);
     }
   };
 
@@ -536,6 +708,16 @@ export function TitleDetailView({
     : null;
   const ctaAudioSuffix = ctaAnimeAudio ? ` · ${getAnimeAudioLabel(ctaAnimeAudio, true)}` : "";
 
+  const isSeriesLoadingInitial =
+    detail.type === "series" && loadingSeason && episodes.length === 0 && !seriesCta;
+  const isSeriesNoEpisodes =
+    detail.type === "series" &&
+    !loadingSeason &&
+    episodes.length === 0 &&
+    !seriesCta &&
+    !isUnreleasedAnime;
+  const primaryDisabled = isUnreleasedAnime || isSeriesLoadingInitial || isSeriesNoEpisodes;
+
   const basePrimaryLabel =
     detail.type === "series"
       ? seriesCta?.label || "Play S1 · E1"
@@ -544,13 +726,17 @@ export function TitleDetailView({
         : "Play";
   const primaryLabel = isUnreleasedAnime
     ? "Not yet aired"
-    : isAnime
-      ? `${basePrimaryLabel}${ctaAudioSuffix}`
-      : basePrimaryLabel;
+    : isSeriesLoadingInitial
+      ? "Loading episodes…"
+      : isSeriesNoEpisodes
+        ? "No episodes"
+        : isAnime
+          ? `${basePrimaryLabel}${ctaAudioSuffix}`
+          : basePrimaryLabel;
   const pinnedAnimeProvider = isAnime ? effectiveSelectedProvider : undefined;
 
   const handlePrimaryPlay = () => {
-    if (isUnreleasedAnime) return;
+    if (primaryDisabled) return;
     if (detail.type === "movie") {
       onPlay({
         ott,
@@ -642,6 +828,12 @@ export function TitleDetailView({
   };
 
   const handleToggleWatched = async (ep: Episode, idx: number) => {
+    if (togglingWatchedIds.has(ep.id)) return;
+    setTogglingWatchedIds((prev) => {
+      const next = new Set(prev);
+      next.add(ep.id);
+      return next;
+    });
     const sNum = selectedSeason?.number || 1;
     const epNum = ep.num || idx + 1;
     const existing = progressMap[ep.id];
@@ -680,10 +872,18 @@ export function TitleDetailView({
         return reverted;
       });
       onToast(`Failed to update watched status: ${String(e)}`);
+    } finally {
+      setTogglingWatchedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(ep.id);
+        return next;
+      });
     }
   };
 
   const handleToggleWatchlist = async () => {
+    if (togglingWatchlist) return;
+    setTogglingWatchlist(true);
     const prev = inWatchlist;
     setInWatchlist(!prev);
     try {
@@ -703,10 +903,15 @@ export function TitleDetailView({
     } catch (e) {
       setInWatchlist(prev);
       onToast(`Failed to update Watchlist: ${String(e)}`);
+    } finally {
+      setTogglingWatchlist(false);
     }
   };
 
   const queueDownload = (contentId: string, epLabel: string, runtimeStr: string) => {
+    const animeAudio = isAnime
+      ? getAnimeAudioFromIds(contentId, selectedSeasonId) ?? activeAnimeAudio
+      : null;
     void onEnqueueDownload({
       ott,
       titleId: detail.id,
@@ -715,21 +920,24 @@ export function TitleDetailView({
       epLabel,
       poster: detail.poster,
       quality: "best",
-      audioLang: bundle.trackPref?.audioLang || settings.defaultAudioLang || "en",
+      audioLang: animeAudio ?? (bundle.trackPref?.audioLang || settings.defaultAudioLang || "en"),
       durationHintSec: parseRuntimeSeconds(runtimeStr),
+      ...(isAnime && effectiveSelectedProvider !== "auto"
+        ? { provider: effectiveSelectedProvider }
+        : {}),
     });
   };
 
   return (
     <div className="h-full flex flex-col overflow-hidden bg-[#08080a]">
-      <header className="ios-header-bar shrink-0 border-b border-white/[0.065] px-3 pb-2 flex items-center justify-between gap-2 z-20">
+      <header className="ios-header-bar shrink-0 border-b border-white/[0.065] pl-[calc(12px+env(safe-area-inset-left,0px))] pr-[calc(12px+env(safe-area-inset-right,0px))] pb-2 flex items-center justify-between gap-2 z-20">
         <button
           type="button"
           onClick={onBack}
           aria-label="Go back"
-          className="btn-press min-h-[44px] min-w-[44px] rounded-xl text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+          className={`btn-press min-h-[44px] min-w-[44px] rounded-xl text-[#f4f4f6] flex items-center justify-center cursor-pointer ${FOCUS_RING}`}
         >
-          <ArrowLeft className="h-5 w-5" />
+          <ArrowLeft className="h-5 w-5" aria-hidden="true" />
         </button>
 
         <span className="font-display text-[15px] font-semibold truncate flex-1 text-center">
@@ -741,10 +949,12 @@ export function TitleDetailView({
 
       <div className="flex-1 overflow-y-auto scroll-touch pb-12">
         <div className="relative h-[220px] sm:h-[260px] w-full overflow-hidden bg-[#0c0c10]">
-          {!backdropFailed && (detail.backdrop || detail.poster) ? (
+          {isAnime ? (
+            <AnimeArtwork proxyBaseUrl={proxyBaseUrl} wide={detail.backdrop} poster={detail.poster} eager />
+          ) : !backdropFailed && (detail.backdrop || detail.poster) ? (
             <img
               src={proxyImg(proxyBaseUrl, detail.backdrop || detail.poster)}
-              alt={detail.title}
+              alt=""
               onError={() => setBackdropFailed(true)}
               className="w-full h-full object-cover object-top"
             />
@@ -754,7 +964,7 @@ export function TitleDetailView({
           <div className="absolute inset-0 bg-gradient-to-t from-[#08080a] via-[#08080a]/45 to-transparent" />
         </div>
 
-        <div className="px-4 sm:px-6 -mt-12 relative space-y-5">
+        <div className="pl-[calc(16px+env(safe-area-inset-left,0px))] sm:pl-[calc(24px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] sm:pr-[calc(24px+env(safe-area-inset-right,0px))] -mt-12 relative space-y-5">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <OttBadge ott={ott} />
@@ -792,70 +1002,143 @@ export function TitleDetailView({
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              disabled={isUnreleasedAnime}
+              disabled={primaryDisabled}
               onClick={handlePrimaryPlay}
-              className="btn-press flex-1 min-w-0 min-h-[48px] px-5 rounded-xl bg-[#f4f4f6] text-[#08080a] font-semibold text-[15px] inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className={`btn-press flex-1 min-w-0 min-h-[48px] px-5 rounded-xl bg-[#f4f4f6] text-[#08080a] font-semibold text-[15px] inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${FOCUS_RING}`}
             >
-              <Play className="h-4.5 w-4.5 fill-current shrink-0" />
+              {isSeriesLoadingInitial ? (
+                <Loader2 className="h-4.5 w-4.5 animate-spin shrink-0" aria-hidden="true" />
+              ) : (
+                <Play className="h-4.5 w-4.5 fill-current shrink-0" aria-hidden="true" />
+              )}
               <span className="truncate">{primaryLabel}</span>
             </button>
 
-            {detail.type === "movie" && downloadsEnabled && (
-              movieDownload?.status === "completed" && movieDownload.fileExists ? (
-                <span className="min-h-[48px] px-3.5 rounded-xl bg-[#111115] border border-white/[0.08] text-[13px] text-emerald-300 inline-flex items-center gap-2 shrink-0">
-                  <HardDrive className="h-4 w-4" />
-                  <span className="hidden sm:inline">Downloaded</span>
-                </span>
-              ) : movieDownload?.status === "downloading" || movieDownload?.status === "queued" ? (
-                <button
-                  type="button"
-                  onClick={() => void onPauseDownload(movieDownload.id)}
-                  aria-label="Pause download"
-                  className="btn-press min-h-[48px] px-3.5 rounded-xl bg-[#111115] border border-white/[0.1] text-[13px] text-[#f4f4f6] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <Pause className="h-4 w-4" />
-                  <span className="font-mono-num">{Math.round(movieDownload.progress)}%</span>
-                </button>
-              ) : movieDownload?.status === "paused" ? (
+            {detail.type === "movie" && downloadsEnabled && (() => {
+              if (!movieDownload || movieDownload.status === "cancelled") {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => queueDownload(detail.id, "", detail.runtime)}
+                    aria-label={`Download ${detail.title}`}
+                    className={`btn-press min-h-[48px] min-w-[48px] px-3.5 rounded-xl bg-[#111115] border border-white/[0.1] text-[13.5px] font-medium text-[#f4f4f6] inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="hidden sm:inline">Download</span>
+                  </button>
+                );
+              }
+              const moviePres = getDownloadRowPresentation(movieDownload);
+              if (movieDownload.status === "completed" && movieDownload.fileExists) {
+                return (
+                  <span
+                    aria-label="Downloaded for offline playback"
+                    className="min-h-[48px] px-3.5 rounded-xl bg-[#111115] border border-white/[0.08] text-[13px] text-emerald-300 inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    <HardDrive className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="sm:hidden">Saved</span>
+                    <span className="hidden sm:inline">Downloaded</span>
+                  </span>
+                );
+              }
+              if (moviePres.needsOtp) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => (onOpenOtp ? onOpenOtp() : void onResumeDownload(movieDownload.id))}
+                    aria-label={`Verify session to resume ${detail.title}`}
+                    className={`btn-press min-h-[48px] px-3.5 rounded-xl bg-[#e5a93b] text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Verify</span>
+                  </button>
+                );
+              }
+              if (movieDownload.status === "downloading" || movieDownload.status === "queued") {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => void onPauseDownload(movieDownload.id)}
+                    aria-label={`Pause download for ${detail.title}, ${moviePres.statusLabel}`}
+                    className={`btn-press min-h-[48px] px-3.5 rounded-xl bg-[#111115] border border-white/[0.1] text-[13px] text-[#f4f4f6] inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <Pause className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="font-mono-num tabular-nums">
+                      {movieDownload.status === "queued" && movieDownload.progress <= 0
+                        ? "Queued"
+                        : `${Math.round(movieDownload.progress)}%`}
+                    </span>
+                  </button>
+                );
+              }
+              if (movieDownload.status === "paused") {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => void onResumeDownload(movieDownload.id)}
+                    aria-label={`Resume download for ${detail.title}`}
+                    className={`btn-press min-h-[48px] px-3.5 rounded-xl bg-[#111115] border border-white/[0.1] text-[13px] text-[#f4f4f6] inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <Play className="h-4 w-4 fill-current shrink-0" aria-hidden="true" />
+                    <span>Resume</span>
+                  </button>
+                );
+              }
+              return (
                 <button
                   type="button"
                   onClick={() => void onResumeDownload(movieDownload.id)}
-                  aria-label="Resume download"
-                  className="btn-press min-h-[48px] px-3.5 rounded-xl bg-[#111115] border border-white/[0.1] text-[13px] text-[#f4f4f6] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  aria-label={`${moviePres.primaryActionLabel} ${detail.title}`}
+                  className={`btn-press min-h-[48px] px-3.5 rounded-xl bg-[#111115] border border-rose-400/35 text-[13px] font-medium text-rose-200 inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${FOCUS_RING}`}
                 >
-                  <Download className="h-4 w-4" />
-                  <span>Resume</span>
+                  <RotateCw className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{moviePres.isMissingFile ? "Redownload" : "Retry"}</span>
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => queueDownload(detail.id, "", detail.runtime)}
-                  aria-label="Download movie"
-                  className="btn-press min-h-[48px] min-w-[48px] px-3.5 rounded-xl bg-[#111115] border border-white/[0.1] text-[13.5px] font-medium text-[#f4f4f6] inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer"
-                >
-                  <Download className="h-4 w-4" />
-                  <span className="hidden sm:inline">Download</span>
-                </button>
-              )
-            )}
+              );
+            })()}
 
             <button
               type="button"
+              disabled={togglingWatchlist}
               onClick={() => void handleToggleWatchlist()}
               aria-label={inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}
               aria-pressed={inWatchlist}
-              className={`btn-press min-h-[48px] min-w-[48px] rounded-xl border flex items-center justify-center shrink-0 cursor-pointer ${
+              className={`btn-press min-h-[48px] min-w-[48px] rounded-xl border flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-60 ${FOCUS_RING} ${
                 inWatchlist
                   ? "bg-[#e5a93b]/15 border-[#e5a93b]/45 text-[#e5a93b]"
                   : "bg-[#111115] border-white/[0.1] text-[#f4f4f6]"
               }`}
             >
-              <Bookmark className={`h-5 w-5 ${inWatchlist ? "fill-current" : ""}`} />
+              <Bookmark
+                className={`h-5 w-5 ${inWatchlist ? "fill-current" : ""}`}
+                aria-hidden="true"
+              />
             </button>
           </div>
 
+          {detail.type === "movie" &&
+            downloadsEnabled &&
+            movieDownload &&
+            (downloadNeedsOtp(movieDownload) ||
+              movieDownload.status === "failed" ||
+              (movieDownload.status === "completed" && !movieDownload.fileExists)) && (
+              <div
+                role="status"
+                className="rounded-xl bg-[#111115] border border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-3"
+              >
+                <p
+                  className={`text-[12.5px] leading-snug break-words min-w-0 ${
+                    downloadNeedsOtp(movieDownload) ? "text-amber-300" : "text-rose-200"
+                  }`}
+                >
+                  {getDownloadRowPresentation(movieDownload).detailMessage ||
+                    getDownloadRowPresentation(movieDownload).statusLabel}
+                </p>
+              </div>
+            )}
+
           {detail.desc && (
-            <p className="text-[14px] leading-[1.6] text-[#c8c8d2]">{detail.desc}</p>
+            <p className="text-[14px] leading-[1.6] text-[#c8c8d2] max-w-[68ch]">{detail.desc}</p>
           )}
 
           {detail.genres.length > 0 && <GenrePills genres={detail.genres} />}
@@ -867,6 +1150,11 @@ export function TitleDetailView({
                   <h2 className="font-display text-[17px] font-semibold">Episodes</h2>
                   <span className="font-mono-num text-[12px] text-[#838391]">
                     {isAnime && releasedEpisodes > 0 ? releasedEpisodes : episodes.length}
+                    {isAnime && (
+                      <span className="ml-2 rounded bg-[#e5a93b]/10 px-1.5 py-1 text-[#f3ca74]">
+                        {getAnimeAudioLabel(activeAnimeAudio, true)}
+                      </span>
+                    )}
                   </span>
                 </div>
 
@@ -884,22 +1172,23 @@ export function TitleDetailView({
                     }))}
                   />
                 ) : detail.seasons.length > 1 || !isAnime ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {detail.seasons.map((s) => {
+                  <div role="group" aria-label="Seasons" className="flex flex-wrap gap-1.5">
+                    {detail.seasons.map((s, index) => {
                       const active = (selectedSeason?.id || selectedSeasonId) === s.id;
                       return (
                         <button
                           key={s.id}
                           type="button"
                           aria-pressed={active}
+                          aria-label={s.label}
                           onClick={() => void handleSelectSeason(s.id)}
-                          className={`btn-press min-h-[44px] px-3.5 rounded-lg text-[13px] font-medium cursor-pointer ${
+                          className={`btn-press min-h-[44px] px-3.5 rounded-lg text-[13px] font-medium cursor-pointer ${FOCUS_RING} ${
                             active
                               ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
                               : "bg-[#111115] border border-white/[0.08] text-[#9b9ba8]"
                           }`}
                         >
-                          {s.label}
+                          {distinctSeasonLabels ? seasonLabels[index] : s.label}
                         </button>
                       );
                     })}
@@ -914,7 +1203,7 @@ export function TitleDetailView({
                       <form
                         onSubmit={(e) => void handleEpisodeJumpSubmit(e)}
                         noValidate
-                        className="flex items-center gap-1.5"
+                        className="flex min-w-0 flex-1 items-center gap-1.5"
                       >
                         <label htmlFor={jumpInputId} className="sr-only">
                           Jump to episode number
@@ -936,7 +1225,7 @@ export function TitleDetailView({
                           aria-label={`Jump to episode number, 1 to ${releasedEpisodes}`}
                           aria-invalid={Boolean(episodeJumpError)}
                           aria-describedby={episodeJumpError ? jumpErrorId : undefined}
-                          className={`min-h-[44px] w-[132px] px-3 rounded-xl bg-[#111115] border font-mono-num tabular-nums text-[14px] text-[#f4f4f6] placeholder:text-[#6e6e7c] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60 ${
+                          className={`min-h-[44px] min-w-0 w-full flex-1 px-3 rounded-xl bg-[#111115] border font-mono-num tabular-nums text-base text-[#f4f4f6] placeholder:text-[#838391] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60 ${
                             episodeJumpError
                               ? "border-rose-400/60"
                               : "border-white/[0.1] focus:border-white/[0.22]"
@@ -946,16 +1235,18 @@ export function TitleDetailView({
                           type="submit"
                           disabled={jumpingEpisode || loadingSeason}
                           aria-label="Jump to episode"
-                          className="btn-press min-h-[44px] px-4 rounded-xl bg-[#1a1a22] border border-white/[0.1] text-[13.5px] font-medium text-[#f4f4f6] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          className={`btn-press min-h-[44px] px-4 rounded-xl bg-[#1a1a22] border border-white/[0.1] text-[13.5px] font-medium text-[#f4f4f6] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
                         >
-                          {jumpingEpisode && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          {jumpingEpisode && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          )}
                           <span>Jump</span>
                         </button>
                       </form>
                     )}
 
                     {animeProviderOptions.length > 0 && (
-                      <div className="flex items-center gap-2 ml-auto">
+                      <div className="flex items-center gap-2 w-full justify-between sm:w-auto sm:ml-auto">
                         <span className="text-[12px] text-[#838391]">Source</span>
                         <Select
                           ariaLabel="Select anime stream source"
@@ -990,16 +1281,18 @@ export function TitleDetailView({
                     <button
                       type="button"
                       disabled={loadingSeason || jumpingEpisode}
+                      aria-label="Load earlier episodes"
                       onClick={() => void handleLoadEarlierEpisodes()}
-                      className="btn-press min-h-[44px] px-3 rounded-lg bg-white/[0.07] text-[#f4f4f6] text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
+                      className={`btn-press min-h-[44px] px-3 rounded-lg bg-white/[0.07] text-[#f4f4f6] text-[12.5px] font-medium cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
                     >
                       Earlier
                     </button>
                     <button
                       type="button"
                       disabled={loadingSeason || jumpingEpisode}
+                      aria-label="Back to episode 1"
                       onClick={() => void handleSelectSeason(selectedSeasonId)}
-                      className="btn-press min-h-[44px] px-3 rounded-lg bg-white/[0.05] text-[#c8c8d2] text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
+                      className={`btn-press min-h-[44px] px-3 rounded-lg bg-white/[0.05] text-[#c8c8d2] text-[12.5px] font-medium cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
                     >
                       Ep 1
                     </button>
@@ -1007,8 +1300,30 @@ export function TitleDetailView({
                 </div>
               )}
 
+              {seasonError && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-rose-500/10 border border-rose-400/25 px-3.5 py-3 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <p className="text-[12.5px] text-rose-200 min-w-0 break-words flex-1">
+                    {seasonError.message}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={loadingSeason || jumpingEpisode}
+                    onClick={handleRetrySeasonError}
+                    className={`btn-press shrink-0 min-h-[44px] px-3.5 rounded-lg bg-[#f4f4f6] text-[#08080a] text-[12.5px] font-semibold cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
               {loadingSeason && episodes.length === 0 ? (
-                <div className="space-y-2.5">
+                <div className="space-y-2.5" aria-busy="true">
+                  <span className="sr-only" role="status" aria-live="polite">
+                    Loading episodes…
+                  </span>
                   {[0, 1, 2].map((i) => (
                     <div key={i} className="h-24 rounded-xl skeleton-shimmer" />
                   ))}
@@ -1020,6 +1335,42 @@ export function TitleDetailView({
                     Released episodes will appear here automatically once this title airs.
                   </p>
                 </div>
+              ) : episodes.length === 0 ? (
+                !seasonError && !episodeJumpError ? (
+                  <div className="rounded-xl bg-[#111115] border border-white/[0.075] px-4 py-6 text-center space-y-3">
+                    <div className="space-y-1">
+                      <div className="text-[14px] font-medium text-[#f4f4f6]">
+                        No episodes available
+                      </div>
+                      <p className="text-[12.5px] text-[#838391]">
+                        Episodes for this season couldn’t be found yet.
+                      </p>
+                    </div>
+                    {selectedSeasonId && (
+                      <button
+                        type="button"
+                        disabled={loadingSeason || jumpingEpisode}
+                        onClick={() => void handleSelectSeason(selectedSeasonId)}
+                        className={`btn-press min-h-[44px] px-4 rounded-xl bg-white/[0.08] border border-white/[0.1] text-[13px] font-medium text-[#f4f4f6] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Reload episodes</span>
+                      </button>
+                    )}
+                  </div>
+                ) : !seasonError && selectedSeasonId ? (
+                  <div className="flex justify-center py-2">
+                    <button
+                      type="button"
+                      disabled={loadingSeason || jumpingEpisode}
+                      onClick={() => void handleSelectSeason(selectedSeasonId)}
+                      className={`btn-press min-h-[44px] px-4 rounded-xl bg-white/[0.08] border border-white/[0.1] text-[13px] font-medium text-[#f4f4f6] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Reload episodes</span>
+                    </button>
+                  </div>
+                ) : null
               ) : (
                 <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.075] overflow-hidden">
                   {episodes.map((ep, idx) => {
@@ -1034,6 +1385,9 @@ export function TitleDetailView({
                     const sNum = selectedSeason?.number || 1;
                     const epNum = ep.num || idx + 1;
                     const isHighlighted = highlightedEpisodeNum === epNum;
+                    const isTogglingWatched = togglingWatchedIds.has(ep.id);
+                    const epLabelText = ep.title || `Episode ${epNum}`;
+                    const epPlayAria = `Play episode ${epNum}${ep.title ? `, ${ep.title}` : ""}${ep.runtime ? `, ${ep.runtime}` : ""}${watched ? ", watched" : ""}${isOffline ? ", available offline" : ""}`;
 
                     return (
                       <div
@@ -1053,99 +1407,187 @@ export function TitleDetailView({
                             else episodeActionRefs.current.delete(epNum);
                           }}
                           type="button"
+                          aria-label={epPlayAria}
                           onClick={() => handlePlayEpisode(ep, idx)}
-                          className="flex-1 min-w-0 min-h-[44px] flex items-center gap-3 text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60"
+                          className={`flex-1 min-w-0 min-h-[44px] flex items-center gap-3 text-left cursor-pointer rounded-lg ${FOCUS_RING}`}
                         >
-                          <div className="relative w-[112px] sm:w-[144px] aspect-video shrink-0 rounded-lg overflow-hidden border border-white/[0.08]">
-                            <MediaImage
-                              proxyBaseUrl={proxyBaseUrl}
-                              src={ep.still || detail.backdrop || detail.poster}
-                              alt=""
-                              fallbackLabel={`E${epNum}`}
-                            />
-                            <span className="absolute inset-0 bg-black/25 flex items-center justify-center">
+                          <div className="relative w-[34%] max-w-[144px] aspect-video shrink-0 rounded-lg overflow-hidden border border-white/[0.08]">
+                            {isAnime ? (
+                              <AnimeArtwork proxyBaseUrl={proxyBaseUrl} wide={ep.still || detail.backdrop}
+                                poster={detail.poster} />
+                            ) : (
+                              <MediaImage
+                                proxyBaseUrl={proxyBaseUrl}
+                                src={ep.still || detail.backdrop || detail.poster}
+                                alt=""
+                                fallbackLabel={`E${epNum}`}
+                              />
+                            )}
+                            <span
+                              aria-hidden="true"
+                              className="absolute inset-0 bg-black/25 flex items-center justify-center"
+                            >
                               <span className="h-8 w-8 rounded-full bg-black/70 text-white flex items-center justify-center">
                                 <Play className="h-3.5 w-3.5 fill-current translate-x-[0.5px]" />
                               </span>
                             </span>
                             {pct > 0 && (
-                              <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20">
+                              <div
+                                aria-hidden="true"
+                                className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20"
+                              >
                                 <div className="h-full bg-[#e5a93b]" style={{ width: `${pct}%` }} />
                               </div>
                             )}
                           </div>
 
                           <div className="flex-1 min-w-0 space-y-1">
-                            <div className="flex items-start gap-1.5">
+                            <div className="flex flex-wrap items-baseline gap-x-1.5">
                               <span className="font-mono-num text-[11.5px] text-[#9b9ba8] shrink-0 mt-0.5">
                                 E{String(epNum).padStart(2, "0")}
                               </span>
-                              <span className="text-[14px] font-medium text-[#f4f4f6] line-clamp-2 sm:truncate">
-                                {ep.title || `Episode ${epNum}`}
+                              <span className="text-[14px] font-medium break-words text-[#f4f4f6] line-clamp-2">
+                                {epLabelText}
                               </span>
                             </div>
                             <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[#838391]">
                               {ep.runtime && <span className="font-mono-num">{ep.runtime}</span>}
                               {watched && (
                                 <span className="inline-flex items-center gap-0.5 text-emerald-300">
-                                  <Check className="h-3 w-3" />
+                                  <Check className="h-3 w-3" aria-hidden="true" />
                                   Watched
                                 </span>
                               )}
                               {isOffline && (
                                 <span className="inline-flex items-center gap-0.5 text-[#d4d4dc]">
-                                  <HardDrive className="h-3 w-3" />
+                                  <HardDrive className="h-3 w-3" aria-hidden="true" />
                                   Offline
                                 </span>
                               )}
+                              {!isOffline &&
+                                downloadsEnabled &&
+                                dl &&
+                                (downloadNeedsOtp(dl) ||
+                                  dl.status === "failed" ||
+                                  (dl.status === "completed" && !dl.fileExists)) && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 break-words ${
+                                      downloadNeedsOtp(dl) ? "text-amber-300" : "text-rose-300"
+                                    }`}
+                                  >
+                                    {getDownloadRowPresentation(dl).statusLabel}
+                                  </span>
+                                )}
                             </div>
+                            {!isOffline &&
+                              downloadsEnabled &&
+                              dl &&
+                              (downloadNeedsOtp(dl) ||
+                                dl.status === "failed" ||
+                                (dl.status === "completed" && !dl.fileExists)) && (
+                                <p className="text-[11.5px] text-[#c8c8d2] leading-snug line-clamp-2 break-words">
+                                  {getDownloadRowPresentation(dl).detailMessage}
+                                </p>
+                              )}
                           </div>
                         </button>
 
                         <div className="flex items-center justify-end gap-1.5 sm:gap-1 shrink-0 pt-1 sm:pt-0 border-t border-white/[0.05] sm:border-t-0">
                           <button
                             type="button"
+                            disabled={isTogglingWatched}
+                            aria-pressed={watched}
                             onClick={() => void handleToggleWatched(ep, idx)}
-                            aria-label={watched ? "Mark as unwatched" : "Mark as watched"}
-                            className="btn-press min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-[#838391] cursor-pointer"
+                            aria-label={
+                              watched
+                                ? `Mark episode ${epNum} as unwatched`
+                                : `Mark episode ${epNum} as watched`
+                            }
+                            className={`btn-press min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-[#838391] cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
                           >
                             {watched ? (
-                              <CheckCircle2 className="h-4.5 w-4.5 text-emerald-400" />
+                              <CheckCircle2
+                                className="h-4.5 w-4.5 text-emerald-400"
+                                aria-hidden="true"
+                              />
                             ) : (
-                              <Circle className="h-4.5 w-4.5" />
+                              <Circle className="h-4.5 w-4.5" aria-hidden="true" />
                             )}
                           </button>
 
-                          {downloadsEnabled && (
-                            isOffline ? null : dl?.status === "downloading" || dl?.status === "queued" ? (
-                              <button
-                                type="button"
-                                onClick={() => void onPauseDownload(dl.id)}
-                                aria-label="Pause download"
-                                className="btn-press min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-[#e5a93b] cursor-pointer"
-                              >
-                                <span className="font-mono-num text-[11px]">{Math.round(dl.progress)}%</span>
-                              </button>
-                            ) : dl?.status === "paused" ? (
+                          {downloadsEnabled && (() => {
+                            const epAudio = isAnime
+                              ? getAnimeAudioFromIds(ep.id, selectedSeasonId) ?? activeAnimeAudio
+                              : null;
+                            const epDlLabel = epAudio
+                              ? `S${sNum} E${epNum} ${getAnimeAudioLabel(epAudio, true)}`
+                              : `S${sNum} E${epNum}`;
+                            if (isOffline) return null;
+                            if (!dl || dl.status === "cancelled") {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => queueDownload(ep.id, `S${sNum} E${epNum}`, ep.runtime)}
+                                  aria-label={`Download ${epDlLabel}`}
+                                  className={`btn-press min-h-[44px] min-w-[44px] rounded-lg px-3 gap-2 bg-white/[0.07] flex items-center justify-center text-[#f4f4f6] cursor-pointer ${FOCUS_RING}`}
+                                >
+                                  <Download className="h-4.5 w-4.5" aria-hidden="true" />
+                                  <span className="text-[13px] font-medium sm:hidden">Download</span>
+                                </button>
+                              );
+                            }
+                            const epPres = getDownloadRowPresentation(dl);
+                            if (epPres.needsOtp) {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => (onOpenOtp ? onOpenOtp() : void onResumeDownload(dl.id))}
+                                  aria-label={`Verify session to resume ${epDlLabel}`}
+                                  className={`btn-press min-h-[44px] min-w-[44px] rounded-lg bg-[#e5a93b]/18 flex items-center justify-center text-[#e5a93b] cursor-pointer ${FOCUS_RING}`}
+                                >
+                                  <KeyRound className="h-4.5 w-4.5" aria-hidden="true" />
+                                </button>
+                              );
+                            }
+                            if (dl.status === "downloading" || dl.status === "queued") {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => void onPauseDownload(dl.id)}
+                                  aria-label={`Pause download for ${epDlLabel}, ${epPres.statusLabel}`}
+                                  className={`btn-press min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-[#e5a93b] cursor-pointer ${FOCUS_RING}`}
+                                >
+                                  <span className="font-mono-num tabular-nums text-[11px]">
+                                    {dl.status === "queued" && dl.progress <= 0
+                                      ? "Queued"
+                                      : `Pause · ${Math.round(dl.progress)}%`}
+                                  </span>
+                                </button>
+                              );
+                            }
+                            if (dl.status === "paused") {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => void onResumeDownload(dl.id)}
+                                  aria-label={`Resume download for ${epDlLabel}`}
+                                  className={`btn-press min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-[#f4f4f6] cursor-pointer ${FOCUS_RING}`}
+                                >
+                                  <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                                </button>
+                              );
+                            }
+                            return (
                               <button
                                 type="button"
                                 onClick={() => void onResumeDownload(dl.id)}
-                                aria-label="Resume download"
-                                className="btn-press min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-[#f4f4f6] cursor-pointer"
+                                aria-label={`${epPres.primaryActionLabel} ${epDlLabel}`}
+                                className={`btn-press min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-rose-300 cursor-pointer ${FOCUS_RING}`}
                               >
-                                <Download className="h-4.5 w-4.5" />
+                                <RotateCw className="h-4 w-4" aria-hidden="true" />
                               </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => queueDownload(ep.id, `S${sNum} E${epNum}`, ep.runtime)}
-                                aria-label={`Download S${sNum} E${epNum}`}
-                                className="btn-press min-h-[44px] min-w-[44px] rounded-lg flex items-center justify-center text-[#9b9ba8] cursor-pointer"
-                              >
-                                <Download className="h-4.5 w-4.5" />
-                              </button>
-                            )
-                          )}
+                            );
+                          })()}
                         </div>
                       </div>
                     );
@@ -1156,11 +1598,11 @@ export function TitleDetailView({
               {nextPage && (
                 <button
                   type="button"
-                  disabled={loadingSeason}
+                  disabled={loadingSeason || jumpingEpisode}
                   onClick={() => void handleLoadMoreEpisodes()}
-                  className="btn-press w-full min-h-[44px] rounded-xl bg-[#111115] border border-white/[0.08] text-[13.5px] font-medium text-[#d4d4dc] inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  className={`btn-press w-full min-h-[44px] rounded-xl bg-[#111115] border border-white/[0.08] text-[13.5px] font-medium text-[#d4d4dc] inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
                 >
-                  {loadingSeason && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {loadingSeason && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
                   <span>Load more episodes</span>
                 </button>
               )}

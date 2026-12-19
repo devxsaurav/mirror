@@ -120,7 +120,7 @@ invoke<PlaybackSession>("resolve_playback", { ott: "anime", contentId: string })
 
 - **Keyless:** does not check or require a NetMirror OTP token.
 - `contentId`: `"<anilist_id>:<sub|dub>:<episode>"`.
-- Races all configured keyless anime providers concurrently (cancelling losers on the first valid HLS or MP4 stream), registers the winning stream with the local Rust proxy, and returns `PlaybackSession`:
+- Races eligible keyless providers in stages with a [bounded HD selection window](anime-providers.md), registers the winning stream with the local Rust proxy, and returns `PlaybackSession`:
 
 ```ts
 export interface ExternalSubtitleTrack {

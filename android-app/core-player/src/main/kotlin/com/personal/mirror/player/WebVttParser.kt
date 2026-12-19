@@ -330,7 +330,8 @@ class SubtitleFetcher(private val http: OkHttpClient) {
         headers: Map<String, String> = emptyMap(),
         onPartialCues: ((List<VttCue>) -> Unit)? = null,
     ): List<VttCue> = withContext(Dispatchers.IO) {
-        val playlistBody = fetchText(track.playlistUrl, referer, userAgent, headers)
+        val playlistOrigin = originKey(track.playlistUrl)
+        val playlistBody = fetchText(track.playlistUrl, referer, userAgent, headers, playlistOrigin)
         if (playlistBody == null) {
             Log.w("MirrorSub", "Playlist fetch failed: ${track.playlistUrl}")
             return@withContext emptyList()
@@ -353,7 +354,7 @@ class SubtitleFetcher(private val http: OkHttpClient) {
         segments.chunked(effectiveBatch).forEachIndexed { batchIdx, batch ->
             val batchResults = coroutineScope {
                 batch.map { segUrl ->
-                    async { fetchText(segUrl, referer, userAgent, headers) }
+                    async { fetchText(segUrl, referer, userAgent, headers, playlistOrigin) }
                 }.awaitAll()
             }
             var added = false
@@ -384,16 +385,21 @@ class SubtitleFetcher(private val http: OkHttpClient) {
         referer: String,
         userAgent: String,
         headers: Map<String, String> = emptyMap(),
+        allowedAuthOrigin: String? = originKey(url),
     ): String? {
         return runCatching {
             val safeUrl = url.replace("[", "%5B").replace("]", "%5D").replace(" ", "%20")
+            val targetOrigin = originKey(safeUrl) ?: return@runCatching null
+            val allowCredentials = allowedAuthOrigin != null && targetOrigin == allowedAuthOrigin
             val reqBuilder = Request.Builder()
                 .url(safeUrl)
                 .header("User-Agent", userAgent)
             var hasReferer = false
             for ((k, v) in headers) {
                 if (k.isBlank() || v.isBlank()) continue
-                if (k.equals("Referer", ignoreCase = true)) hasReferer = true
+                val lower = k.trim().lowercase(Locale.US)
+                if (!allowCredentials && lower in credentialHeaders) continue
+                if (lower == "referer") hasReferer = true
                 reqBuilder.header(k, v)
             }
             if (!hasReferer && referer.isNotBlank()) {
@@ -410,5 +416,16 @@ class SubtitleFetcher(private val http: OkHttpClient) {
         }.onFailure {
             Log.w("MirrorSub", "Subtitle request failed: ${it.javaClass.simpleName}")
         }.getOrNull()
+    }
+
+    companion object {
+        private val credentialHeaders = setOf("authorization", "cookie", "proxy-authorization")
+
+        internal fun originKey(rawUrl: String?): String? {
+            val parsed = rawUrl?.trim()?.toHttpUrlOrNull() ?: return null
+            if (parsed.scheme != "http" && parsed.scheme != "https") return null
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+            return "${parsed.scheme}://${parsed.host.lowercase(Locale.US)}:${parsed.port}"
+        }
     }
 }

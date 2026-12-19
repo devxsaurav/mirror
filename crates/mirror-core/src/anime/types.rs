@@ -161,7 +161,22 @@ pub struct MediaTitle {
 #[serde(rename_all = "camelCase")]
 pub struct MediaCoverImage {
     #[serde(default)]
+    pub extra_large: Option<String>,
+    #[serde(default)]
     pub large: Option<String>,
+    #[serde(default)]
+    pub medium: Option<String>,
+}
+
+impl MediaCoverImage {
+    /// Returns the highest-quality valid poster URL available (`extraLarge` -> `large` -> `medium`).
+    pub fn best(&self) -> String {
+        select_best_artwork(&[
+            self.extra_large.as_deref(),
+            self.large.as_deref(),
+            self.medium.as_deref(),
+        ])
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -266,15 +281,26 @@ impl Media {
         out
     }
 
-    pub fn image(&self) -> String {
-        if let Some(banner) = self.banner_image.as_deref().filter(|s| !s.is_empty()) {
-            return banner.to_string();
+    pub fn banner_url(&self) -> Option<String> {
+        let banner = self.banner_image.as_deref()?.trim();
+        if !banner.is_empty() && valid_url(banner) {
+            Some(banner.to_string())
+        } else {
+            None
         }
-        self.cover_image.large.clone().unwrap_or_default()
+    }
+
+    pub fn image(&self) -> String {
+        select_best_artwork(&[
+            self.banner_image.as_deref(),
+            self.cover_image.extra_large.as_deref(),
+            self.cover_image.large.as_deref(),
+            self.cover_image.medium.as_deref(),
+        ])
     }
 
     pub fn poster(&self) -> String {
-        self.cover_image.large.clone().unwrap_or_default()
+        self.cover_image.best()
     }
 
     pub fn mal_id(&self) -> i32 {
@@ -522,6 +548,16 @@ pub fn valid_url(raw: &str) -> bool {
         && u.host_str().is_some_and(|h| !h.is_empty())
         && u.username().is_empty()
         && u.password().is_none()
+}
+
+pub(crate) fn select_best_artwork(candidates: &[Option<&str>]) -> String {
+    candidates
+        .iter()
+        .flatten()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty() && valid_url(s))
+        .map(ToString::to_string)
+        .unwrap_or_default()
 }
 
 pub fn is_hls(raw: &str) -> bool {

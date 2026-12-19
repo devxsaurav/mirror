@@ -29,6 +29,7 @@ const DEFAULT_SEQUENTIAL_TIMEOUT: Duration = Duration::from_secs(12);
 /// Keyless anime catalog, metadata, stream resolution, and skip-time service.
 /// Keeps AniList identities strictly isolated from replaceable stream adapters.
 pub struct AnimeService {
+    pub race: Arc<super::race::RaceState>,
     pub metadata: Arc<AniListClient>,
     pub prefix_search: Option<Arc<KitsuPrefixSearch>>,
     pub episode_metadata: Option<Arc<EpisodeMetadataClient>>,
@@ -56,6 +57,9 @@ impl AnimeService {
         let skip_client = Some(Arc::new(SkipClient::new(config.aniskip_url, http.clone())));
 
         let mut providers: Vec<Arc<dyn AnimeProvider>> = vec![
+            Arc::new(ReAnimeProvider::direct("https://api.hiyori.tv", "miruro", "Miruro", http.clone())),
+            Arc::new(ReAnimeProvider::direct("https://anivexa-api-nine.vercel.app", "animepahe", "AnimePahe", http.clone())),
+            Arc::new(ReAnimeProvider::direct("https://anivexa-api-nine.vercel.app", "allmanga", "AllManga", http.clone())),
             Arc::new(ReAnimeProvider::new(config.reanime_url, http.clone())),
             Arc::new(ScraperProvider::new(
                 ScraperKind::AnimeGG,
@@ -144,6 +148,7 @@ impl AnimeService {
             http,
             timeout: None,
             concurrent: true,
+            race: Default::default(),
         }
     }
 
@@ -247,6 +252,25 @@ impl AnimeService {
         }
 
         let episodes = self.enriched_episode_page(&media, AudioEdition::Sub, 1).await;
+        let poster = {
+            let p = media.poster();
+            if !p.is_empty() {
+                p
+            } else {
+                media.image()
+            }
+        };
+        let backdrop = media
+            .banner_url()
+            .or_else(|| {
+                episodes
+                    .items
+                    .iter()
+                    .map(|ep| ep.still.trim())
+                    .find(|s| !s.is_empty() && *s != poster && valid_url(s))
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_else(|| poster.clone());
 
         Ok(TitleDetail {
             id: raw_id.to_string(),
@@ -266,8 +290,8 @@ impl AnimeService {
             },
             quality: String::new(),
             desc: plain(media.description.as_deref().unwrap_or("")),
-            backdrop: media.image(),
-            poster: media.poster(),
+            backdrop,
+            poster,
             langs: vec![
                 Lang {
                     code: "sub".into(),
@@ -347,6 +371,11 @@ impl AnimeService {
             .filter(|s| !s.is_empty())
             .collect();
 
+        if self.concurrent && excluded.is_empty() {
+            if let Some(hit) = self.race.cached(raw_episode_id) {
+                return Ok((media, hit));
+            }
+        }
         let stream = if self.concurrent {
             self.resolve_concurrent(&media, ep, audio, &excluded, exclude_providers)
                 .await?
@@ -354,6 +383,9 @@ impl AnimeService {
             self.resolve_sequential(&media, ep, audio, &excluded, exclude_providers)
                 .await?
         };
+        if self.concurrent {
+            self.race.save(raw_episode_id.to_owned(), stream.clone());
+        }
         Ok((media, stream))
     }
 
@@ -483,9 +515,12 @@ impl AnimeService {
         raw_excluded: &[String],
     ) -> Result<AnimeStream, AnimeError> {
         let overall_timeout = self.timeout.unwrap_or(DEFAULT_CONCURRENT_TIMEOUT);
-        let mut join_set: JoinSet<(String, Result<AnimeStream, AnimeError>)> = JoinSet::new();
+        let mut join_set = JoinSet::new();
 
-        for provider in &self.providers {
+        let mut eligible = self.providers.clone();
+        eligible.sort_by_key(|p| self.race.cost(p.name()));
+        for provider in &eligible {
+            if audio == AudioEdition::Sub && !provider.supports_sub() { continue; }
             if !provider.is_configured() || excluded.contains(&provider.name().to_ascii_lowercase())
             {
                 continue;
@@ -495,7 +530,12 @@ impl AnimeService {
             }
             let p = Arc::clone(provider);
             let m = media.clone();
+            let http = self.http.clone();
+            let race = self.race.clone();
+            let delay = Duration::from_millis((join_set.len()/4) as u64 * 250);
             join_set.spawn(async move {
+                tokio::time::sleep(delay).await;
+                let start = std::time::Instant::now();
                 let name = p.name().to_string();
                 let res = p.resolve(&m, ep, audio).await.and_then(|s| {
                     if is_playable_stream(&s) {
@@ -504,7 +544,12 @@ impl AnimeService {
                         Err(AnimeError::Unavailable("no playable stream".into()))
                     }
                 });
-                (name, res)
+                let height = match &res {
+                    Ok(s) => super::race::height(&http, s).await,
+                    Err(_) => 0,
+                };
+                race.record(&name, start.elapsed(), res.is_ok());
+                (name, res, height)
             });
         }
 
@@ -516,24 +561,31 @@ impl AnimeService {
         }
 
         let mut any_timed_out = false;
-        let deadline = tokio::time::Instant::now() + overall_timeout;
+        let mut deadline = tokio::time::Instant::now() + overall_timeout;
+        let mut best = None;
+        let mut best_height = 0;
 
         loop {
             match tokio::time::timeout_at(deadline, join_set.join_next()).await {
+                Err(_) if best.is_some() => break,
                 Err(_) => {
                     join_set.abort_all();
                     return Err(AnimeError::Timeout(ep));
                 }
                 Ok(None) => break,
-                Ok(Some(Ok((name, Ok(mut stream))))) => {
-                    // Cancel all slower losers immediately once a healthy stream wins.
-                    join_set.abort_all();
+                Ok(Some(Ok((name, Ok(mut stream), height)))) => {
+                    if best.is_some() && height <= best_height { continue; }
+                    if best.is_none() {
+                        deadline = deadline.min(tokio::time::Instant::now() + Duration::from_millis(450));
+                    }
                     stream.provider = name;
                     stream.failed_providers = raw_excluded.to_vec();
                     promote_default_english_subtitle(&mut stream, audio);
-                    return Ok(stream);
+                    best = Some(stream);
+                    best_height = height;
+                    if height >= 1080 { break; }
                 }
-                Ok(Some(Ok((name, Err(err))))) => {
+                Ok(Some(Ok((name, Err(err), _)))) => {
                     if err.is_timeout() {
                         any_timed_out = true;
                     }
@@ -552,6 +604,7 @@ impl AnimeService {
             }
         }
 
+        if let Some(stream) = best { return Ok(stream); }
         if any_timed_out {
             Err(AnimeError::Timeout(ep))
         } else {
@@ -731,6 +784,7 @@ mod tests {
             http: build_http_client(),
             timeout: Some(Duration::from_secs(2)),
             concurrent: false,
+            race: Default::default(),
         };
 
         let (_, auto_stream) = svc

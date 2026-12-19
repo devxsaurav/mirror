@@ -14,13 +14,16 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -62,6 +65,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -71,6 +75,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -78,7 +83,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -95,6 +103,8 @@ import com.personal.mirror.data.anime.AnimeCanonicalId
 import com.personal.mirror.data.anime.AnimeEpisodeUxLogic
 import com.personal.mirror.data.anime.AnimePlaybackPrefs
 import com.personal.mirror.data.anime.EpisodeJumpValidation
+import com.personal.mirror.data.anime.EpisodeQueryIntent
+import com.personal.mirror.data.anime.EpisodeRangePage
 import com.personal.mirror.data.api.EpisodeItem
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
@@ -114,6 +124,18 @@ import com.personal.mirror.data.local.findNextEpisodeInList
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
 import com.personal.mirror.data.local.resolveSeriesPrimaryCta
 import com.personal.mirror.player.TrackLogic
+import com.personal.mirror.ui.components.AnimeArtwork
+import com.personal.mirror.ui.components.AnimeEpisodeErrorCard
+import com.personal.mirror.ui.components.AnimeEpisodeGridRow
+import com.personal.mirror.ui.components.AnimeEpisodeGridShimmer
+import com.personal.mirror.ui.components.AnimeEpisodeHeaderRow
+import com.personal.mirror.ui.components.AnimeEpisodePaginationFooter
+import com.personal.mirror.ui.components.AnimeEpisodeRangeBar
+import com.personal.mirror.ui.components.AnimeEpisodeRangePickerSheet
+import com.personal.mirror.ui.components.AnimeEpisodeSearchJumpBar
+import com.personal.mirror.ui.components.AnimeEpisodeViewMode
+import com.personal.mirror.ui.components.AnimeSeasonChipStrip
+import com.personal.mirror.ui.components.AnimeTargetedEpisodeCard
 import com.personal.mirror.ui.components.DownloadStatusButton
 import com.personal.mirror.ui.components.DownloadedBadgePill
 import com.personal.mirror.ui.components.OttDotBadge
@@ -127,6 +149,7 @@ import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 typealias PlayRequest = com.personal.mirror.player.PlayRequest
@@ -161,6 +184,157 @@ internal fun resolveInitialSeasonEditionId(
         season.editions.firstOrNull { it.id == clean }?.let { return it.id }
     }
     return season.id
+}
+
+internal enum class EpisodeRequestKind {
+    SEASON,
+    RANGE,
+    JUMP,
+    LOAD_MORE,
+    LOAD_EARLIER,
+    AUTO_NEXT,
+}
+
+/**
+ * Superseding generation guard for concurrent season, range, jump, and pagination requests.
+ * Prevents stale successes, failures, or cancelled calls from mutating current UI state.
+ */
+internal class EpisodePageRequestGuard {
+    data class Token(
+        val id: Long,
+        val seasonId: String,
+        val page: Int,
+        val kind: EpisodeRequestKind,
+        val episodeNum: Int? = null,
+    )
+
+    private var seq = 0L
+    private var active: Token? = null
+
+    fun begin(
+        seasonId: String,
+        page: Int,
+        kind: EpisodeRequestKind,
+        episodeNum: Int? = null,
+    ): Token {
+        val token = Token(
+            id = ++seq,
+            seasonId = seasonId,
+            page = page,
+            kind = kind,
+            episodeNum = episodeNum,
+        )
+        active = token
+        return token
+    }
+
+    fun isInFlight(
+        seasonId: String,
+        page: Int,
+        kind: EpisodeRequestKind,
+        episodeNum: Int? = null,
+    ): Boolean {
+        val cur = active ?: return false
+        return cur.seasonId == seasonId &&
+            cur.page == page &&
+            cur.kind == kind &&
+            cur.episodeNum == episodeNum
+    }
+
+    fun hasActiveRequest(): Boolean = active != null
+
+    fun isCurrent(token: Token, currentSeasonId: String): Boolean {
+        val cur = active ?: return false
+        return cur.id == token.id && token.seasonId == currentSeasonId
+    }
+
+    fun finish(token: Token) {
+        if (active?.id == token.id) {
+            active = null
+        }
+    }
+
+    fun invalidate() {
+        seq++
+        active = null
+    }
+
+    suspend fun <T> execute(
+        token: Token,
+        currentSeasonId: () -> String,
+        block: suspend () -> T,
+        onSuccess: (T) -> Unit,
+        onFailure: (Throwable) -> Unit,
+        onComplete: () -> Unit = {},
+    ) {
+        try {
+            val value = block()
+            val stillCurrent = isCurrent(token, currentSeasonId())
+            finish(token)
+            if (stillCurrent) {
+                onSuccess(value)
+                onComplete()
+            }
+        } catch (ce: CancellationException) {
+            finish(token)
+            throw ce
+        } catch (err: Throwable) {
+            val stillCurrent = isCurrent(token, currentSeasonId())
+            finish(token)
+            if (stillCurrent) {
+                onFailure(err)
+                onComplete()
+            }
+        }
+    }
+}
+
+internal data class EpisodeScrollTarget(
+    val index: Int,
+    val expectedKey: Any,
+)
+
+/**
+ * Resolves the LazyColumn item index and key to keep visible on numeric jump or grid selection.
+ * For anime with a visible action card, always targets the action card (index 3) so jumps and
+ * grid tile selections never scroll past Play/Cast/Download to a distant row.
+ */
+internal fun resolveEpisodeScrollTarget(
+    isAnime: Boolean,
+    targetedCardShown: Boolean,
+    episodes: List<EpisodeItem>,
+    targetEpisodeId: String,
+    isGrid: Boolean,
+    gridColumns: Int,
+    hasLoadEarlierItem: Boolean,
+): EpisodeScrollTarget? {
+    if (isAnime && targetedCardShown) {
+        return EpisodeScrollTarget(
+            index = 3,
+            expectedKey = "anime_targeted_ep",
+        )
+    }
+    val headerItems = 3 + (if (isAnime && targetedCardShown) 1 else 0) + (if (!isAnime && hasLoadEarlierItem) 1 else 0)
+    val idx = AnimeEpisodeUxLogic.episodeLazyListIndex(
+        headerItemCount = headerItems,
+        episodes = episodes,
+        targetEpisodeId = targetEpisodeId,
+        isGrid = isGrid,
+        gridColumns = gridColumns,
+    ) ?: return null
+    val expectedKey = if (isGrid) {
+        val epIdx = episodes.indexOfFirst { it.id == targetEpisodeId }
+        val cols = gridColumns.coerceAtLeast(1)
+        val rowStartIdx = (epIdx / cols) * cols
+        "ep_grid_${episodes[rowStartIdx].id}"
+    } else {
+        "ep_$targetEpisodeId"
+    }
+    return EpisodeScrollTarget(index = idx, expectedKey = expectedKey)
+}
+
+private class EpisodeJobHolder {
+    var job: Job? = null
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -212,33 +386,126 @@ fun DetailScreen(
     var expandDesc by remember(ott, titleId) { mutableStateOf(false) }
     var episodeProgress by remember(ott, titleId) { mutableStateOf<Map<String, EpisodeProgressEntry>>(emptyMap()) }
     var jumpInput by remember(ott, titleId) { mutableStateOf("") }
+    var episodeSearchQuery by remember(ott, titleId) { mutableStateOf("") }
     var jumpError by remember(ott, titleId) { mutableStateOf<String?>(null) }
     var jumpingToEpisode by remember(ott, titleId) { mutableStateOf(false) }
+    var episodesError by remember(ott, titleId) { mutableStateOf<String?>(null) }
+    var failedRangePage by remember(ott, titleId) { mutableIntStateOf(1) }
+    var animeViewMode by remember(ott, titleId) { mutableStateOf(AnimeEpisodeViewMode.LIST) }
+    var showRangePickerSheet by remember(ott, titleId) { mutableStateOf(false) }
     var highlightedEpisodeId by remember(ott, titleId) { mutableStateOf<String?>(null) }
+    var highlightedFromJump by remember(ott, titleId) { mutableStateOf(false) }
     var pendingScrollEpisodeId by remember(ott, titleId) { mutableStateOf<String?>(null) }
+    var scrollRequestSeq by remember(ott, titleId) { mutableIntStateOf(0) }
+    var topOverlayHeightPx by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+    val episodeRequestGuard = remember(ott, titleId) { EpisodePageRequestGuard() }
+    val episodeJobHolder = remember(ott, titleId) { EpisodeJobHolder() }
+
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
+
+    fun cancelActiveEpisodeRequest(clearError: Boolean = true) {
+        episodeRequestGuard.invalidate()
+        episodeJobHolder.job?.cancel()
+        episodeJobHolder.job = null
+        loadingEpisodes = false
+        jumpingToEpisode = false
+        loadingEarlierEpisodes = false
+        if (clearError) {
+            episodesError = null
+            jumpError = null
+        }
+    }
+
+    DisposableEffect(ott, titleId) {
+        onDispose {
+            episodeJobHolder.job?.cancel()
+            episodeJobHolder.job = null
+            episodeRequestGuard.invalidate()
+        }
+    }
 
     fun fetchSeasonPageOne(season: SeasonInfo, targetSeasonId: String = season.id) {
-        scope.launch {
-            episodes = emptyList()
-            firstLoadedPage = 1
-            firstEpisodeOfSeason = null
-            nextPage = null
-            highlightedEpisodeId = null
-            jumpError = null
-            loadingEpisodes = true
-            runCatching { api.season(ott, targetSeasonId, page = 1) }
-                .onSuccess { page ->
-                    if (selectedSeasonId == targetSeasonId) {
-                        episodes = page.items
+        episodeJobHolder.job?.cancel()
+        val token = episodeRequestGuard.begin(targetSeasonId, page = 1, kind = EpisodeRequestKind.SEASON)
+        episodes = emptyList()
+        firstLoadedPage = 1
+        firstEpisodeOfSeason = null
+        nextPage = null
+        highlightedEpisodeId = null
+        highlightedFromJump = false
+        pendingScrollEpisodeId = null
+        jumpError = null
+        episodesError = null
+        failedRangePage = 1
+        episodeSearchQuery = ""
+        jumpingToEpisode = false
+        loadingEarlierEpisodes = false
+        loadingEpisodes = true
+        episodeJobHolder.job = scope.launch {
+            episodeRequestGuard.execute(
+                token = token,
+                currentSeasonId = { selectedSeasonId },
+                block = { api.season(ott, targetSeasonId, page = 1) },
+                onSuccess = { page ->
+                    episodes = page.items
+                    firstEpisodeOfSeason = page.items.firstOrNull()
+                    firstLoadedPage = 1
+                    nextPage = page.nextPage
+                    episodesError = null
+                },
+                onFailure = { err ->
+                    episodesError = err.message ?: "Check your connection and try again."
+                    failedRangePage = 1
+                },
+                onComplete = {
+                    loadingEpisodes = false
+                },
+            )
+        }
+    }
+
+    fun loadAnimePage(targetPage: Int) {
+        val targetSeasonId = selectedSeasonId.ifBlank { selectedSeason?.id.orEmpty() }
+        if (targetSeasonId.isBlank() || targetPage < 1) return
+        if (episodeRequestGuard.isInFlight(targetSeasonId, targetPage, EpisodeRequestKind.RANGE)) return
+        episodeJobHolder.job?.cancel()
+        val token = episodeRequestGuard.begin(targetSeasonId, page = targetPage, kind = EpisodeRequestKind.RANGE)
+        loadingEpisodes = true
+        jumpingToEpisode = false
+        loadingEarlierEpisodes = false
+        episodesError = null
+        jumpError = null
+        episodeSearchQuery = ""
+        highlightedEpisodeId = null
+        highlightedFromJump = false
+        pendingScrollEpisodeId = null
+        failedRangePage = targetPage
+        episodeJobHolder.job = scope.launch {
+            episodeRequestGuard.execute(
+                token = token,
+                currentSeasonId = { selectedSeasonId },
+                block = { api.season(ott, targetSeasonId, page = targetPage) },
+                onSuccess = { page ->
+                    episodes = page.items
+                    firstLoadedPage = targetPage
+                    if (targetPage == 1) {
                         firstEpisodeOfSeason = page.items.firstOrNull()
-                        firstLoadedPage = 1
-                        nextPage = page.nextPage
                     }
-                }
-            if (selectedSeasonId == targetSeasonId) {
-                loadingEpisodes = false
-            }
+                    nextPage = page.nextPage
+                    episodesError = null
+                },
+                onFailure = { err ->
+                    episodes = emptyList()
+                    episodesError = err.message ?: "Check your connection and try again."
+                    failedRangePage = targetPage
+                },
+                onComplete = {
+                    loadingEpisodes = false
+                },
+            )
         }
     }
 
@@ -327,6 +594,7 @@ fun DetailScreen(
                         defaultAudio = defaultAnimeAudio,
                     )
                     if (desiredSeasonId.isNotBlank() && desiredSeasonId != selectedSeasonId) {
+                        cancelActiveEpisodeRequest(clearError = false)
                         val desiredAudio = AnimeCanonicalId.audioOf(desiredSeasonId) ?: defaultAnimeAudio
                         selectedSeasonId = desiredSeasonId
                         episodes = AnimeEpisodeUxLogic.remapEpisodesToAudio(episodes, desiredAudio)
@@ -334,6 +602,9 @@ fun DetailScreen(
                             it.copy(id = AnimeCanonicalId.withAudio(it.id, desiredAudio))
                         }
                         highlightedEpisodeId = highlightedEpisodeId?.let {
+                            AnimeCanonicalId.withAudio(it, desiredAudio)
+                        }
+                        pendingScrollEpisodeId = pendingScrollEpisodeId?.let {
                             AnimeCanonicalId.withAudio(it, desiredAudio)
                         }
                     }
@@ -382,7 +653,7 @@ fun DetailScreen(
     ) {
         val d = detail ?: return@LaunchedEffect
         val hist = historyEntry ?: return@LaunchedEffect
-        if (!d.isSeries || !hist.isSeries || loadingEpisodes) return@LaunchedEffect
+        if (!d.isSeries || !hist.isSeries || loadingEpisodes || jumpingToEpisode || episodeRequestGuard.hasActiveRequest()) return@LaunchedEffect
         if (!TrackLogic.isCompleted(hist.positionMs, hist.durationMs)) return@LaunchedEffect
         val activeSeasonId = selectedSeasonId.ifBlank { selectedSeason?.id.orEmpty() }
 
@@ -395,32 +666,45 @@ fun DetailScreen(
                 episodes.none { it.id == hist.nextContentId } &&
                 (nextPage != null || ott == Ott.ANIME)
             ) {
-                loadingEpisodes = true
-                if (ott == Ott.ANIME && hist.nextEpisodeNum > 0) {
-                    val targetPage = AnimeEpisodeUxLogic.pageForEpisode(hist.nextEpisodeNum)
-                    val page = runCatching { api.season(ott, activeSeasonId, page = targetPage) }.getOrNull()
-                    if (selectedSeasonId == activeSeasonId && page != null && page.items.isNotEmpty()) {
-                        episodes = page.items
-                        firstLoadedPage = targetPage
-                        nextPage = page.nextPage
-                    }
+                val targetPage = if (ott == Ott.ANIME && hist.nextEpisodeNum > 0) {
+                    AnimeEpisodeUxLogic.pageForEpisode(hist.nextEpisodeNum)
                 } else {
-                    var loaded = episodes
-                    var pageToLoad = nextPage
-                    var guard = 0
-                    while (pageToLoad != null && loaded.none { it.id == hist.nextContentId } && guard < 10) {
-                        val page = runCatching { api.season(ott, activeSeasonId, page = pageToLoad) }.getOrNull() ?: break
-                        if (page.items.isEmpty()) break
-                        loaded = loaded + page.items
-                        pageToLoad = page.nextPage
-                        guard++
+                    nextPage ?: 1
+                }
+                val token = episodeRequestGuard.begin(activeSeasonId, page = targetPage, kind = EpisodeRequestKind.AUTO_NEXT)
+                loadingEpisodes = true
+                try {
+                    if (ott == Ott.ANIME && hist.nextEpisodeNum > 0) {
+                        val page = runCatching { api.season(ott, activeSeasonId, page = targetPage) }.getOrNull()
+                        if (episodeRequestGuard.isCurrent(token, selectedSeasonId) && page != null && page.items.isNotEmpty()) {
+                            episodes = page.items
+                            firstLoadedPage = targetPage
+                            nextPage = page.nextPage
+                        }
+                    } else {
+                        var loaded = episodes
+                        var pageToLoad = nextPage
+                        var guard = 0
+                        while (pageToLoad != null && loaded.none { it.id == hist.nextContentId } && guard < 10) {
+                            if (!episodeRequestGuard.isCurrent(token, selectedSeasonId)) break
+                            val page = runCatching { api.season(ott, activeSeasonId, page = pageToLoad) }.getOrNull() ?: break
+                            if (page.items.isEmpty()) break
+                            loaded = loaded + page.items
+                            pageToLoad = page.nextPage
+                            guard++
+                        }
+                        if (episodeRequestGuard.isCurrent(token, selectedSeasonId)) {
+                            episodes = loaded
+                            nextPage = pageToLoad
+                        }
                     }
-                    if (selectedSeasonId == activeSeasonId) {
-                        episodes = loaded
-                        nextPage = pageToLoad
+                } finally {
+                    val stillCurrent = episodeRequestGuard.isCurrent(token, selectedSeasonId)
+                    episodeRequestGuard.finish(token)
+                    if (stillCurrent) {
+                        loadingEpisodes = false
                     }
                 }
-                loadingEpisodes = false
             }
             return@LaunchedEffect
         }
@@ -428,6 +712,7 @@ fun DetailScreen(
         if (hist.seriesFinished) return@LaunchedEffect
 
         resolvingNextEpisode = true
+        val autoNextToken = episodeRequestGuard.begin(activeSeasonId, page = firstLoadedPage, kind = EpisodeRequestKind.AUTO_NEXT)
         try {
             val curSeason = selectedSeason
             if (curSeason != null && activeSeasonId == hist.lastSeasonId) {
@@ -441,7 +726,7 @@ fun DetailScreen(
                         loaded = directPage.items
                         pageToLoad = directPage.nextPage
                         nextEp = findNextEpisodeInList(loaded, hist.lastContentId, hist.lastEpisodeNum)
-                        if (selectedSeasonId == activeSeasonId) {
+                        if (episodeRequestGuard.isCurrent(autoNextToken, selectedSeasonId)) {
                             episodes = loaded
                             firstLoadedPage = startPage
                             nextPage = pageToLoad
@@ -450,6 +735,7 @@ fun DetailScreen(
                 }
                 var guard = 0
                 while (nextEp == null && pageToLoad != null && guard < 10) {
+                    if (!episodeRequestGuard.isCurrent(autoNextToken, selectedSeasonId)) break
                     val page = runCatching { api.season(ott, activeSeasonId, page = pageToLoad) }.getOrNull() ?: break
                     if (page.items.isEmpty()) break
                     loaded = loaded + page.items
@@ -457,7 +743,7 @@ fun DetailScreen(
                     nextEp = findNextEpisodeInList(loaded, hist.lastContentId, hist.lastEpisodeNum)
                     guard++
                 }
-                if (selectedSeasonId == activeSeasonId && loaded.size != episodes.size) {
+                if (episodeRequestGuard.isCurrent(autoNextToken, selectedSeasonId) && loaded.size != episodes.size) {
                     episodes = loaded
                     nextPage = pageToLoad
                 }
@@ -511,7 +797,7 @@ fun DetailScreen(
                             ),
                             seriesFinished = false,
                         )
-                        if (selectedSeasonId == activeSeasonId) {
+                        if (episodeRequestGuard.isCurrent(autoNextToken, selectedSeasonId)) {
                             selectedSeason = nextSeason
                             selectedSeasonId = targetNextSeasonId
                             episodes = nextPageOne.items
@@ -519,6 +805,7 @@ fun DetailScreen(
                             firstLoadedPage = 1
                             nextPage = nextPageOne.nextPage
                             highlightedEpisodeId = null
+                            highlightedFromJump = false
                         }
                     }
                 } else {
@@ -560,6 +847,7 @@ fun DetailScreen(
                 }
             }
         } finally {
+            episodeRequestGuard.finish(autoNextToken)
             resolvingNextEpisode = false
         }
     }
@@ -577,12 +865,18 @@ fun DetailScreen(
             season.id
         }
         if (selectedSeason?.id == season.id && selectedSeasonId == targetId) return
+        cancelActiveEpisodeRequest()
         selectedSeason = season
         selectedSeasonId = targetId
         seasonMenuOpen = false
         jumpInput = ""
+        episodeSearchQuery = ""
         jumpError = null
+        episodesError = null
+        failedRangePage = 1
         highlightedEpisodeId = null
+        highlightedFromJump = false
+        pendingScrollEpisodeId = null
         firstLoadedPage = 1
         firstEpisodeOfSeason = null
         val d = detail
@@ -610,13 +904,21 @@ fun DetailScreen(
 
     fun loadEarlierEpisodes() {
         val targetSeasonId = selectedSeasonId.ifBlank { selectedSeason?.id.orEmpty() }
-        if (targetSeasonId.isBlank() || firstLoadedPage <= 1 || loadingEarlierEpisodes) return
+        if (targetSeasonId.isBlank() || firstLoadedPage <= 1) return
         val prevPage = firstLoadedPage - 1
-        scope.launch {
-            loadingEarlierEpisodes = true
-            runCatching { api.season(ott, targetSeasonId, page = prevPage) }
-                .onSuccess { page ->
-                    if (selectedSeasonId == targetSeasonId && page.items.isNotEmpty()) {
+        if (episodeRequestGuard.isInFlight(targetSeasonId, prevPage, EpisodeRequestKind.LOAD_EARLIER)) return
+        episodeJobHolder.job?.cancel()
+        val token = episodeRequestGuard.begin(targetSeasonId, page = prevPage, kind = EpisodeRequestKind.LOAD_EARLIER)
+        loadingEpisodes = false
+        jumpingToEpisode = false
+        loadingEarlierEpisodes = true
+        episodeJobHolder.job = scope.launch {
+            episodeRequestGuard.execute(
+                token = token,
+                currentSeasonId = { selectedSeasonId },
+                block = { api.season(ott, targetSeasonId, page = prevPage) },
+                onSuccess = { page ->
+                    if (page.items.isNotEmpty()) {
                         val existing = episodes.map { it.id }.toSet()
                         val prepended = page.items.filterNot { it.id in existing }
                         episodes = prepended + episodes
@@ -625,10 +927,12 @@ fun DetailScreen(
                             firstEpisodeOfSeason = page.items.firstOrNull()
                         }
                     }
-                }
-            if (selectedSeasonId == targetSeasonId) {
-                loadingEarlierEpisodes = false
-            }
+                },
+                onFailure = {},
+                onComplete = {
+                    loadingEarlierEpisodes = false
+                },
+            )
         }
     }
 
@@ -636,47 +940,88 @@ fun DetailScreen(
         val curSeason = selectedSeason ?: return
         val targetSeasonId = selectedSeasonId.ifBlank { curSeason.id }
         val releasedCount = maxOf(curSeason.episodeCount, episodes.maxOfOrNull { it.num } ?: 0)
-        when (val validation = AnimeEpisodeUxLogic.validateEpisodeJump(jumpInput, releasedCount)) {
-            is EpisodeJumpValidation.Invalid -> {
-                jumpError = validation.message
+        when (val intent = AnimeEpisodeUxLogic.parseEpisodeSearchOrJump(jumpInput, releasedCount)) {
+            EpisodeQueryIntent.Empty -> {
+                episodeSearchQuery = ""
+                jumpError = "Enter an episode number (1–$releasedCount) or a title keyword."
             }
-            is EpisodeJumpValidation.Valid -> {
+            is EpisodeQueryIntent.Search -> {
                 jumpError = null
+                episodeSearchQuery = intent.query
                 focusManager.clearFocus()
-                val alreadyLoaded = episodes.firstOrNull { it.num == validation.episodeNum }
-                if (alreadyLoaded != null) {
-                    highlightedEpisodeId = alreadyLoaded.id
-                    pendingScrollEpisodeId = alreadyLoaded.id
-                    return
-                }
-                if (jumpingToEpisode) return
-                scope.launch {
-                    jumpingToEpisode = true
-                    runCatching { api.season(ott, targetSeasonId, page = validation.page) }
-                        .onSuccess { page ->
-                            if (selectedSeasonId == targetSeasonId) {
-                                val targetEp = page.items.firstOrNull { it.num == validation.episodeNum }
-                                if (targetEp == null) {
-                                    jumpError = "Episode ${validation.episodeNum} isn't released yet."
-                                } else {
-                                    episodes = page.items
-                                    firstLoadedPage = validation.page
-                                    if (validation.page == 1) {
-                                        firstEpisodeOfSeason = page.items.firstOrNull()
+            }
+            is EpisodeQueryIntent.Jump -> {
+                when (val validation = intent.validation) {
+                    is EpisodeJumpValidation.Invalid -> {
+                        jumpError = validation.message
+                    }
+                    is EpisodeJumpValidation.Valid -> {
+                        jumpError = null
+                        episodeSearchQuery = ""
+                        focusManager.clearFocus()
+                        val alreadyLoaded = episodes.firstOrNull { it.num == validation.episodeNum }
+                        if (alreadyLoaded != null) {
+                            cancelActiveEpisodeRequest()
+                            highlightedEpisodeId = alreadyLoaded.id
+                            highlightedFromJump = true
+                            pendingScrollEpisodeId = alreadyLoaded.id
+                            scrollRequestSeq++
+                            return
+                        }
+                        if (
+                            episodeRequestGuard.isInFlight(
+                                targetSeasonId,
+                                validation.page,
+                                EpisodeRequestKind.JUMP,
+                                validation.episodeNum,
+                            )
+                        ) {
+                            return
+                        }
+                        episodeJobHolder.job?.cancel()
+                        val token = episodeRequestGuard.begin(
+                            seasonId = targetSeasonId,
+                            page = validation.page,
+                            kind = EpisodeRequestKind.JUMP,
+                            episodeNum = validation.episodeNum,
+                        )
+                        jumpingToEpisode = true
+                        loadingEpisodes = false
+                        loadingEarlierEpisodes = false
+                        episodesError = null
+                        jumpError = null
+                        episodeJobHolder.job = scope.launch {
+                            episodeRequestGuard.execute(
+                                token = token,
+                                currentSeasonId = { selectedSeasonId },
+                                block = { api.season(ott, targetSeasonId, page = validation.page) },
+                                onSuccess = { page ->
+                                    val targetEp = page.items.firstOrNull { it.num == validation.episodeNum }
+                                    if (targetEp == null) {
+                                        jumpError = "Episode ${validation.episodeNum} isn't released yet."
+                                    } else {
+                                        episodes = page.items
+                                        firstLoadedPage = validation.page
+                                        if (validation.page == 1) {
+                                            firstEpisodeOfSeason = page.items.firstOrNull()
+                                        }
+                                        nextPage = page.nextPage
+                                        episodesError = null
+                                        jumpError = null
+                                        highlightedEpisodeId = targetEp.id
+                                        highlightedFromJump = true
+                                        pendingScrollEpisodeId = targetEp.id
+                                        scrollRequestSeq++
                                     }
-                                    nextPage = page.nextPage
-                                    highlightedEpisodeId = targetEp.id
-                                    pendingScrollEpisodeId = targetEp.id
-                                }
-                            }
+                                },
+                                onFailure = { err ->
+                                    jumpError = err.message ?: "Unable to load episode ${validation.episodeNum}."
+                                },
+                                onComplete = {
+                                    jumpingToEpisode = false
+                                },
+                            )
                         }
-                        .onFailure { err ->
-                            if (selectedSeasonId == targetSeasonId) {
-                                jumpError = err.message ?: "Unable to load episode ${validation.episodeNum}."
-                            }
-                        }
-                    if (selectedSeasonId == targetSeasonId) {
-                        jumpingToEpisode = false
                     }
                 }
             }
@@ -687,37 +1032,87 @@ fun DetailScreen(
         val targetSeasonId = selectedSeasonId.ifBlank { selectedSeason?.id.orEmpty() }
         if (targetSeasonId.isBlank()) return
         val pageNum = nextPage ?: return
-        if (loadingEpisodes) return
-        scope.launch {
-            loadingEpisodes = true
-            runCatching { api.season(ott, targetSeasonId, page = pageNum) }
-                .onSuccess { page ->
-                    if (selectedSeasonId == targetSeasonId) {
-                        val existing = episodes.map { it.id }.toSet()
-                        episodes = episodes + page.items.filterNot { it.id in existing }
-                        nextPage = page.nextPage
-                    }
-                }
-            if (selectedSeasonId == targetSeasonId) {
-                loadingEpisodes = false
-            }
+        if (episodeRequestGuard.isInFlight(targetSeasonId, pageNum, EpisodeRequestKind.LOAD_MORE)) return
+        episodeJobHolder.job?.cancel()
+        val token = episodeRequestGuard.begin(targetSeasonId, page = pageNum, kind = EpisodeRequestKind.LOAD_MORE)
+        jumpingToEpisode = false
+        loadingEarlierEpisodes = false
+        loadingEpisodes = true
+        episodeJobHolder.job = scope.launch {
+            episodeRequestGuard.execute(
+                token = token,
+                currentSeasonId = { selectedSeasonId },
+                block = { api.season(ott, targetSeasonId, page = pageNum) },
+                onSuccess = { page ->
+                    val existing = episodes.map { it.id }.toSet()
+                    episodes = episodes + page.items.filterNot { it.id in existing }
+                    nextPage = page.nextPage
+                },
+                onFailure = {},
+                onComplete = {
+                    loadingEpisodes = false
+                },
+            )
         }
     }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(pendingScrollEpisodeId, episodes, firstLoadedPage) {
+    val isAnimeGridActive = ott == Ott.ANIME && animeViewMode == AnimeEpisodeViewMode.GRID
+    val displayedAnimeEpisodes = remember(episodes, episodeSearchQuery, ott) {
+        if (ott == Ott.ANIME && episodeSearchQuery.isNotBlank()) {
+            AnimeEpisodeUxLogic.filterLoadedEpisodes(episodes, episodeSearchQuery)
+        } else {
+            episodes
+        }
+    }
+    val animeGridColumns = remember(configuration.screenWidthDp, fontScale, selectedSeason?.episodeCount, episodes.size) {
+        val maxEp = maxOf(selectedSeason?.episodeCount ?: 0, episodes.maxOfOrNull { it.num } ?: 0)
+        val availWidth = (configuration.screenWidthDp - (MirrorDimens.ScreenHorizontal.value * 2f)).coerceAtLeast(240f)
+        AnimeEpisodeUxLogic.computeAnimeEpisodeGridColumns(availWidth, fontScale, maxEp)
+    }
+    val statusBarTopPx = WindowInsets.statusBars.getTop(density)
+    val fallbackOverlayPx = statusBarTopPx + with(density) { (48.dp + 16.dp).roundToPx() }
+    val scrollBreathingRoomPx = with(density) { 8.dp.roundToPx() }
+    LaunchedEffect(
+        pendingScrollEpisodeId,
+        scrollRequestSeq,
+        displayedAnimeEpisodes,
+        firstLoadedPage,
+        isAnimeGridActive,
+        animeGridColumns,
+        fallbackOverlayPx,
+        scrollBreathingRoomPx,
+    ) {
         val targetId = pendingScrollEpisodeId ?: return@LaunchedEffect
-        val epIdx = episodes.indexOfFirst { it.id == targetId }
-        if (epIdx >= 0) {
-            // LazyColumn layout: 0=backdrop, 1=meta, 2=season_header, [3=load_earlier_ep], episodes...
-            val lazyIdx = 3 + (if (firstLoadedPage > 1) 1 else 0) + epIdx
-            runCatching { listState.animateScrollToItem(index = lazyIdx, scrollOffset = -140) }
+        val targetedShown = isAnimeGridActive && highlightedEpisodeId != null && episodes.any { it.id == highlightedEpisodeId }
+        val targetList = if (ott == Ott.ANIME) displayedAnimeEpisodes else episodes
+        val target = resolveEpisodeScrollTarget(
+            isAnime = ott == Ott.ANIME,
+            targetedCardShown = targetedShown,
+            episodes = targetList,
+            targetEpisodeId = targetId,
+            isGrid = isAnimeGridActive,
+            gridColumns = animeGridColumns,
+            hasLoadEarlierItem = firstLoadedPage > 1,
+        )
+        if (target != null) {
+            withFrameNanos { }
+            val safeTopOffsetPx = if (topOverlayHeightPx > 0) topOverlayHeightPx else fallbackOverlayPx
+            val scrollOffsetPx = -(safeTopOffsetPx + scrollBreathingRoomPx)
+            val visibleItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == target.expectedKey }
+            val fullyVisibleBelowHeader = visibleItem != null &&
+                visibleItem.offset >= safeTopOffsetPx &&
+                (visibleItem.offset + visibleItem.size) <= listState.layoutInfo.viewportEndOffset
+            if (!fullyVisibleBelowHeader) {
+                runCatching { listState.animateScrollToItem(index = target.index, scrollOffset = scrollOffsetPx) }
+            }
             pendingScrollEpisodeId = null
         }
     }
-    val showStickyHeader by remember {
+    val stickyHeaderThresholdPx = with(density) { 80.dp.roundToPx() }
+    val showStickyHeader by remember(stickyHeaderThresholdPx) {
         derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 220
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > stickyHeaderThresholdPx
         }
     }
     val stickyAlpha by animateFloatAsState(
@@ -765,6 +1160,66 @@ fun DetailScreen(
 
             else -> {
                 val d = detail!!
+                val curSeason = selectedSeason
+                val activeSeasonId = selectedSeasonId.ifBlank { curSeason?.id.orEmpty() }
+                val releasedCount = maxOf(curSeason?.episodeCount ?: 0, episodes.maxOfOrNull { it.num } ?: 0)
+                val activeAnimeAudio = AnimeCanonicalId.audioOf(activeSeasonId) ?: defaultAnimeAudio
+                val ctaEpisodesForCurrent = remember(episodes, firstLoadedPage, firstEpisodeOfSeason) {
+                    val firstEp = firstEpisodeOfSeason
+                    if (firstLoadedPage > 1 && firstEp != null && episodes.none { it.id == firstEp.id }) {
+                        listOf(firstEp) + episodes
+                    } else {
+                        episodes
+                    }
+                }
+                val activeSeriesCta = if (d.ott == Ott.ANIME && d.isSeries) {
+                    resolveSeriesPrimaryCta(
+                        selectedSeason = curSeason,
+                        episodes = ctaEpisodesForCurrent,
+                        historyEntry = historyEntry,
+                        episodeProgress = episodeProgress,
+                        defaultStillUrl = d.backdrop,
+                        selectedSeasonId = activeSeasonId,
+                    )
+                } else {
+                    null
+                }
+                val currentEpisodeNum = activeSeriesCta?.takeIf { it.seasonId == activeSeasonId }?.episodeNum
+                val currentContentId = activeSeriesCta?.takeIf { it.seasonId == activeSeasonId }?.contentId
+                val animeRanges = remember(
+                    d.ott,
+                    releasedCount,
+                    firstLoadedPage,
+                    activeSeasonId,
+                    episodeProgress,
+                    currentEpisodeNum,
+                ) {
+                    if (d.ott == Ott.ANIME) {
+                        AnimeEpisodeUxLogic.buildEpisodeRanges(
+                            releasedEpisodeCount = releasedCount,
+                            activePage = firstLoadedPage,
+                            activeSeasonId = activeSeasonId,
+                            episodeProgress = episodeProgress,
+                            currentEpisodeNum = currentEpisodeNum,
+                        )
+                    } else {
+                        emptyList()
+                    }
+                }
+                val loadedRangeLabel = remember(episodes, firstLoadedPage, releasedCount, d.ott) {
+                    if (d.ott != Ott.ANIME || episodes.isEmpty()) {
+                        null
+                    } else {
+                        "${episodes.first().num}–${episodes.last().num}"
+                    }
+                }
+                val targetedEpisode = remember(episodes, highlightedEpisodeId, d.ott) {
+                    if (d.ott == Ott.ANIME && highlightedEpisodeId != null) {
+                        episodes.firstOrNull { it.id == highlightedEpisodeId }
+                    } else {
+                        null
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -777,12 +1232,16 @@ fun DetailScreen(
                                 .fillMaxWidth()
                                 .height(290.dp),
                         ) {
-                            AsyncImage(
-                                model = d.backdrop.ifEmpty { d.poster },
-                                contentDescription = d.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                            if (d.ott == Ott.ANIME) {
+                                AnimeArtwork(d.backdrop, d.poster, d.title, Modifier.fillMaxSize())
+                            } else {
+                                AsyncImage(
+                                    model = d.backdrop.ifEmpty { d.poster },
+                                    contentDescription = d.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -825,6 +1284,43 @@ fun DetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 OttDotBadge(ott = d.ott)
+                                if (d.ott == Ott.ANIME) {
+                                    val formatLabel = AnimeEpisodeUxLogic.formatAnimeFormatLabel(d.format)
+                                    val statusLabel = AnimeEpisodeUxLogic.formatAnimeStatusLabel(d.status)
+                                    if (formatLabel.isNotEmpty()) {
+                                        Text(
+                                            text = formatLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = MirrorColors.TextPrimary,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(MirrorColors.Surface2)
+                                                .border(0.5.dp, MirrorColors.Hairline, RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                    if (statusLabel.isNotEmpty()) {
+                                        val isAiring = d.status.equals("RELEASING", ignoreCase = true)
+                                        Text(
+                                            text = statusLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = if (isAiring) MirrorColors.Accent else MirrorColors.TextSecondary,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (isAiring) MirrorColors.AccentMuted else MirrorColors.Surface1)
+                                                .border(
+                                                    0.5.dp,
+                                                    if (isAiring) MirrorColors.Accent.copy(alpha = 0.55f) else MirrorColors.Hairline,
+                                                    RoundedCornerShape(6.dp),
+                                                )
+                                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
                                 if (movieDownload?.status == DownloadStatus.COMPLETED) {
                                     DownloadedBadgePill(label = "Downloaded · ${movieDownload.qualityLabel}")
                                 } else if (downloadedEpCount > 0) {
@@ -1022,7 +1518,7 @@ fun DetailScreen(
                                     )
                                 }
 
-                                if (!d.isSeries && d.ott != Ott.ANIME) {
+                                if (!d.isSeries) {
                                     Box(
                                         modifier = Modifier
                                             .size(48.dp)
@@ -1193,16 +1689,21 @@ fun DetailScreen(
                                 }
                             }
 
-                            // Audio languages
-                            if (d.langs.isNotEmpty()) {
+                            // Audio languages (or anime genres from AniList)
+                            val metaTags = if (d.ott == Ott.ANIME) {
+                                d.genres.take(6)
+                            } else {
+                                d.langs.map { it.label }
+                            }
+                            if (metaTags.isNotEmpty()) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.padding(top = 2.dp),
                                 ) {
-                                    d.langs.forEach { lang ->
+                                    metaTags.forEach { tag ->
                                         Text(
-                                            text = lang.label,
+                                            text = tag,
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 color = MirrorColors.TextSecondary,
                                             ),
@@ -1220,8 +1721,397 @@ fun DetailScreen(
 
                     // Season picker + Download Season + Episodes (for series)
                     if (d.isSeries && d.seasons.isNotEmpty()) {
+                        fun playEpisodeItem(ep: EpisodeItem, cast: Boolean) {
+                            highlightedEpisodeId = null
+                            highlightedFromJump = false
+                            val prog = episodeProgress[ep.id]
+                            val startPos = if (prog != null && !TrackLogic.isCompleted(prog.positionMs, prog.durationMs)) {
+                                prog.positionMs
+                            } else {
+                                0L
+                            }
+                            val req = PlayRequest(
+                                ott = d.ott,
+                                titleId = d.id,
+                                title = d.title,
+                                isSeries = true,
+                                poster = d.poster,
+                                backdrop = d.backdrop,
+                                contentId = ep.id,
+                                seasonId = activeSeasonId,
+                                seasonNum = selectedSeason?.number ?: 1,
+                                episodeNum = ep.num,
+                                episodeTitle = ep.title,
+                                stillUrl = ep.still,
+                                startPositionMs = startPos,
+                                queue = episodes, // Always pass full loaded page so Up Next/queue works even when filtered
+                            )
+                            if (cast) onCastPlay(req) else onPlay(req)
+                        }
+
+                        fun requestEpisodeDownload(ep: EpisodeItem) {
+                            val season = (curSeason ?: SeasonInfo(activeSeasonId, 1, "Season 1", releasedCount)).let {
+                                if (activeSeasonId.isNotBlank()) it.copy(id = activeSeasonId) else it
+                            }
+                            onDownloadEpisode(d, season, ep)
+                        }
+
+                        if (d.ott == Ott.ANIME) {
+                            item(key = "season_header") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 22.dp, bottom = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    AnimeEpisodeHeaderRow(
+                                        releasedCount = releasedCount,
+                                        activeAudio = activeAnimeAudio,
+                                        viewMode = animeViewMode,
+                                        onViewModeChange = { animeViewMode = it },
+                                    )
+
+                                    if (curSeason != null && releasedCount > 0) {
+                                        val animeSeasonDownloads = remember(downloadsByKey, d.ott, d.id, activeSeasonId) {
+                                            downloadsByKey.values.filter {
+                                                it.ott == d.ott &&
+                                                    it.titleId == d.id &&
+                                                    it.seasonId == activeSeasonId
+                                            }
+                                        }
+                                        val completedCount = animeSeasonDownloads.count { it.status == DownloadStatus.COMPLETED }
+                                        val activeCount = animeSeasonDownloads.count { it.status.isPendingOrActive }
+                                        val allSaved = completedCount >= releasedCount
+                                        val seasonDlLabel = when {
+                                            allSaved -> "Saved"
+                                            activeCount > 0 -> "Downloading ($completedCount/$releasedCount)"
+                                            completedCount > 0 -> "Download remaining (${releasedCount - completedCount})"
+                                            else -> "Download Season"
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = MirrorDimens.ScreenHorizontal),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(if (allSaved) MirrorColors.AccentMuted else MirrorColors.Surface2)
+                                                    .border(
+                                                        0.75.dp,
+                                                        if (allSaved || activeCount > 0) MirrorColors.Accent.copy(alpha = 0.6f)
+                                                        else MirrorColors.Hairline,
+                                                        RoundedCornerShape(8.dp),
+                                                    )
+                                                    .clickable(enabled = !allSaved) {
+                                                        val targetSeason = if (activeSeasonId.isNotBlank()) {
+                                                            curSeason.copy(id = activeSeasonId)
+                                                        } else {
+                                                            curSeason
+                                                        }
+                                                        onDownloadSeason(d, targetSeason, episodes)
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (allSaved) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                                    contentDescription = seasonDlLabel,
+                                                    tint = if (allSaved || activeCount > 0) MirrorColors.Accent else MirrorColors.TextPrimary,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                                Text(
+                                                    text = seasonDlLabel,
+                                                    style = MaterialTheme.typography.labelMedium.merge(TabularNumberStyle).copy(
+                                                        color = if (allSaved || activeCount > 0) MirrorColors.Accent else MirrorColors.TextPrimary,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (d.seasons.size in 2..6) {
+                                        AnimeSeasonChipStrip(
+                                            seasons = d.seasons,
+                                            selectedSeasonId = curSeason?.id,
+                                            onSelectSeason = { selectSeason(it) },
+                                        )
+                                    } else if (d.seasons.size > 6) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = MirrorDimens.ScreenHorizontal),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(MirrorColors.Surface2)
+                                                    .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(8.dp))
+                                                    .clickable { seasonMenuOpen = true }
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = curSeason?.label ?: "Season 1",
+                                                    style = MaterialTheme.typography.labelMedium.copy(color = MirrorColors.TextPrimary),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ExpandMore,
+                                                    contentDescription = "Select anime season or release",
+                                                    tint = MirrorColors.TextSecondary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = seasonMenuOpen,
+                                                onDismissRequest = { seasonMenuOpen = false },
+                                                containerColor = MirrorColors.Surface2,
+                                            ) {
+                                                d.seasons.forEach { season ->
+                                                    val suffix = if (season.episodeCount > 0) " (${season.episodeCount})" else ""
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                text = "${season.label}$suffix",
+                                                                color = if (season.id == curSeason?.id) MirrorColors.Accent else MirrorColors.TextPrimary,
+                                                            )
+                                                        },
+                                                        onClick = { selectSeason(season) },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (animeRanges.size > 1) {
+                                        AnimeEpisodeRangeBar(
+                                            ranges = animeRanges,
+                                            onSelectRange = { range -> loadAnimePage(range.page) },
+                                            onOpenAllRanges = { showRangePickerSheet = true },
+                                        )
+                                    }
+
+                                    if (releasedCount > 0) {
+                                        val isNumericIntent = AnimeEpisodeUxLogic.parseEpisodeSearchOrJump(
+                                            jumpInput,
+                                            releasedCount,
+                                        ) is EpisodeQueryIntent.Jump
+                                        val activeMatchCount = if (episodeSearchQuery.isNotBlank()) {
+                                            displayedAnimeEpisodes.size
+                                        } else {
+                                            null
+                                        }
+                                        AnimeEpisodeSearchJumpBar(
+                                            input = jumpInput,
+                                            onInputChange = { raw ->
+                                                jumpInput = raw.take(64)
+                                                if (jumpError != null) jumpError = null
+                                                when (val intent = AnimeEpisodeUxLogic.parseEpisodeSearchOrJump(jumpInput, releasedCount)) {
+                                                    EpisodeQueryIntent.Empty -> episodeSearchQuery = ""
+                                                    is EpisodeQueryIntent.Search -> episodeSearchQuery = intent.query
+                                                    is EpisodeQueryIntent.Jump -> episodeSearchQuery = ""
+                                                }
+                                            },
+                                            releasedCount = releasedCount,
+                                            loadedRangeLabel = loadedRangeLabel,
+                                            searchMatchCount = activeMatchCount,
+                                            errorMessage = jumpError,
+                                            isJumping = jumpingToEpisode,
+                                            isNumericJump = isNumericIntent,
+                                            onSubmit = { performEpisodeJump() },
+                                            onClear = {
+                                                jumpInput = ""
+                                                episodeSearchQuery = ""
+                                                jumpError = null
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isAnimeGridActive && targetedEpisode != null) {
+                                item(key = "anime_targeted_ep") {
+                                    val tState = AnimeEpisodeUxLogic.resolveEpisodeVisualState(
+                                        episode = targetedEpisode,
+                                        progress = episodeProgress[targetedEpisode.id],
+                                        currentContentId = currentContentId,
+                                        targetedEpisodeId = highlightedEpisodeId,
+                                    )
+                                    val targetedDownload = downloadsByKey[DownloadEntry.downloadKey(d.ott, targetedEpisode.id)]
+                                    val targetedMetrics = targetedDownload?.let { liveMetrics[it.key] }
+                                    AnimeTargetedEpisodeCard(
+                                        episode = targetedEpisode,
+                                        visualState = tState,
+                                        isJumped = highlightedFromJump,
+                                        download = targetedDownload,
+                                        downloadMetrics = targetedMetrics,
+                                        showDownloadAction = true,
+                                        onPlay = { playEpisodeItem(it, cast = false) },
+                                        onCast = if (isTvConnected) {
+                                            { playEpisodeItem(it, cast = true) }
+                                        } else {
+                                            null
+                                        },
+                                        onDownloadClick = { requestEpisodeDownload(targetedEpisode) },
+                                        onPauseDownload = { targetedDownload?.let(onPauseDownload) },
+                                        onResumeDownload = { targetedDownload?.let(onResumeDownload) },
+                                        onManageDownload = { onManageDownload(it) },
+                                        onDismiss = {
+                                            highlightedEpisodeId = null
+                                            highlightedFromJump = false
+                                        },
+                                        modifier = Modifier.padding(bottom = 10.dp),
+                                    )
+                                }
+                            }
+
+                            when {
+                                loadingEpisodes && episodes.isEmpty() -> {
+                                    item(key = "ep_loading") {
+                                        AnimeEpisodeGridShimmer(
+                                            columns = if (isAnimeGridActive) animeGridColumns else 1,
+                                            rows = if (isAnimeGridActive) 5 else 3,
+                                        )
+                                    }
+                                }
+                                episodesError != null && episodes.isEmpty() -> {
+                                    item(key = "ep_error") {
+                                        val failedRange = animeRanges.firstOrNull { it.page == failedRangePage }?.label
+                                        AnimeEpisodeErrorCard(
+                                            rangeLabel = failedRange,
+                                            message = episodesError.orEmpty(),
+                                            onRetry = { loadAnimePage(failedRangePage) },
+                                        )
+                                    }
+                                }
+                                episodes.isEmpty() -> {
+                                    item(key = "ep_empty") {
+                                        Text(
+                                            text = "No released episodes are listed yet.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MirrorColors.TextSecondary,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = MirrorDimens.ScreenHorizontal, vertical = 18.dp),
+                                        )
+                                    }
+                                }
+                                displayedAnimeEpisodes.isEmpty() && episodeSearchQuery.isNotBlank() -> {
+                                    item(key = "ep_search_empty") {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = MirrorDimens.ScreenHorizontal, vertical = 16.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(MirrorColors.Surface1)
+                                                .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(12.dp))
+                                                .padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = "No matches for \"$episodeSearchQuery\" in ep ${loadedRangeLabel.orEmpty()}",
+                                                style = MaterialTheme.typography.titleMedium,
+                                            )
+                                            Text(
+                                                text = if (releasedCount > 50) {
+                                                    "Title search checks the loaded range only. Enter an episode number (1–$releasedCount) to jump anywhere."
+                                                } else {
+                                                    "Try another keyword or clear the filter."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                            OutlinedButton(
+                                                onClick = {
+                                                    jumpInput = ""
+                                                    episodeSearchQuery = ""
+                                                    jumpError = null
+                                                },
+                                                shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                            ) {
+                                                Text("Clear filter", color = MirrorColors.TextPrimary)
+                                            }
+                                        }
+                                    }
+                                }
+                                isAnimeGridActive -> {
+                                    val rows = displayedAnimeEpisodes.chunked(animeGridColumns)
+                                    items(
+                                        items = rows,
+                                        key = { row -> "ep_grid_${row.first().id}" },
+                                    ) { row ->
+                                        AnimeEpisodeGridRow(
+                                            rowEpisodes = row,
+                                            columns = animeGridColumns,
+                                            visualStateFor = { ep ->
+                                                AnimeEpisodeUxLogic.resolveEpisodeVisualState(
+                                                    episode = ep,
+                                                    progress = episodeProgress[ep.id],
+                                                    currentContentId = currentContentId,
+                                                    targetedEpisodeId = highlightedEpisodeId,
+                                                )
+                                            },
+                                            onEpisodeClick = { ep ->
+                                                cancelActiveEpisodeRequest(clearError = false)
+                                                highlightedEpisodeId = ep.id
+                                                highlightedFromJump = false
+                                                pendingScrollEpisodeId = ep.id
+                                                scrollRequestSeq++
+                                            },
+                                            modifier = Modifier.padding(vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    items(
+                                        items = displayedAnimeEpisodes,
+                                        key = { "ep_${it.id}" },
+                                    ) { ep ->
+                                        val epDownload = downloadsByKey[DownloadEntry.downloadKey(d.ott, ep.id)]
+                                        val epMetrics = epDownload?.let { liveMetrics[it.key] }
+                                        EpisodeRowCard(
+                                            episode = ep.copy(still = ep.still.ifBlank { d.backdrop.ifBlank { d.poster } }),
+                                            progress = episodeProgress[ep.id],
+                                            download = epDownload,
+                                            downloadMetrics = epMetrics,
+                                            showDownloadAction = true,
+                                            highlighted = ep.id == highlightedEpisodeId,
+                                            isCurrent = !currentContentId.isNullOrBlank() && ep.id == currentContentId,
+                                            onDownloadClick = { requestEpisodeDownload(ep) },
+                                            onPauseDownload = { epDownload?.let(onPauseDownload) },
+                                            onResumeDownload = { epDownload?.let(onResumeDownload) },
+                                            onManageDownload = { onManageDownload(it) },
+                                            onCastClick = if (isTvConnected) {
+                                                { playEpisodeItem(ep, cast = true) }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = { playEpisodeItem(ep, cast = false) },
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (animeRanges.size > 1 && episodes.isNotEmpty() && episodeSearchQuery.isBlank()) {
+                                val prevRange = animeRanges.firstOrNull { it.page == firstLoadedPage - 1 }
+                                val nextRange = animeRanges.firstOrNull { it.page == firstLoadedPage + 1 }
+                                item(key = "anime_range_pager") {
+                                    AnimeEpisodePaginationFooter(
+                                        prevRange = prevRange,
+                                        nextRange = nextRange,
+                                        loading = loadingEpisodes || jumpingToEpisode,
+                                        onSelectRange = { loadAnimePage(it.page) },
+                                    )
+                                }
+                            }
+                        } else {
                         item(key = "season_header") {
-                            val curSeason = selectedSeason
                             val seasonDownloads = remember(downloadsByKey, d.ott, d.id, curSeason?.id, episodes) {
                                 val epIds = episodes.map { it.id }.toSet()
                                 downloadsByKey.values.filter {
@@ -1251,9 +2141,10 @@ fun DetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    if (curSeason != null && d.ott != Ott.ANIME) {
+                                    if (curSeason != null) {
                                         Row(
                                             modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(
                                                     if (allSeasonDownloaded) MirrorColors.AccentMuted else MirrorColors.Surface2,
@@ -1295,6 +2186,7 @@ fun DetailScreen(
                                     Box {
                                         Row(
                                             modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(MirrorColors.Surface2)
                                                 .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(8.dp))
@@ -1346,130 +2238,6 @@ fun DetailScreen(
                                     }
                                 }
                             }
-                            val releasedCount = maxOf(curSeason?.episodeCount ?: 0, episodes.maxOfOrNull { it.num } ?: 0)
-                            val showEpisodeJump = AnimeEpisodeUxLogic.shouldShowEpisodeJump(
-                                ott = d.ott,
-                                releasedEpisodeCount = releasedCount,
-                                loadedEpisodeCount = episodes.size,
-                                hasNextPage = nextPage != null,
-                            )
-                            if (showEpisodeJump) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = MirrorDimens.ScreenHorizontal)
-                                        .padding(bottom = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        OutlinedTextField(
-                                            value = jumpInput,
-                                            onValueChange = { raw ->
-                                                jumpInput = raw.filter { it.isDigit() }.take(5)
-                                                if (jumpError != null) jumpError = null
-                                            },
-                                            placeholder = {
-                                                Text(
-                                                    text = "Jump to episode (1–$releasedCount)",
-                                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                                        color = MirrorColors.TextTertiary,
-                                                    ),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            },
-                                            trailingIcon = {
-                                                if (jumpInput.isNotEmpty() && !jumpingToEpisode) {
-                                                    IconButton(onClick = {
-                                                        jumpInput = ""
-                                                        jumpError = null
-                                                    }) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Close,
-                                                            contentDescription = "Clear episode number",
-                                                            tint = MirrorColors.TextSecondary,
-                                                            modifier = Modifier.size(18.dp),
-                                                        )
-                                                    }
-                                                }
-                                            },
-                                            singleLine = true,
-                                            isError = jumpError != null,
-                                            keyboardOptions = KeyboardOptions(
-                                                keyboardType = KeyboardType.Number,
-                                                imeAction = ImeAction.Go,
-                                            ),
-                                            keyboardActions = KeyboardActions(
-                                                onGo = { performEpisodeJump() },
-                                            ),
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = OutlinedTextFieldDefaults.colors(
-                                                focusedContainerColor = MirrorColors.Surface1,
-                                                unfocusedContainerColor = MirrorColors.Surface1,
-                                                focusedBorderColor = MirrorColors.Accent,
-                                                unfocusedBorderColor = MirrorColors.Hairline,
-                                                errorBorderColor = MirrorColors.Danger,
-                                                focusedTextColor = MirrorColors.TextPrimary,
-                                                unfocusedTextColor = MirrorColors.TextPrimary,
-                                                cursorColor = MirrorColors.Accent,
-                                            ),
-                                            textStyle = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .semantics {
-                                                    contentDescription = "Jump to episode number, 1 to $releasedCount"
-                                                },
-                                        )
-                                        Button(
-                                            onClick = { performEpisodeJump() },
-                                            enabled = !jumpingToEpisode,
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = MirrorColors.ActionPrimaryBg,
-                                                contentColor = MirrorColors.ActionPrimaryFg,
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                                            modifier = Modifier
-                                                .height(54.dp)
-                                                .semantics { contentDescription = "Go to episode" },
-                                        ) {
-                                            if (jumpingToEpisode) {
-                                                CircularProgressIndicator(
-                                                    color = MirrorColors.ActionPrimaryFg,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            } else {
-                                                Text(
-                                                    text = "Go",
-                                                    style = MaterialTheme.typography.labelLarge.copy(
-                                                        color = MirrorColors.ActionPrimaryFg,
-                                                    ),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (jumpError != null) {
-                                        Text(
-                                            text = jumpError.orEmpty(),
-                                            style = MaterialTheme.typography.labelSmall.copy(color = MirrorColors.Danger),
-                                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                                        )
-                                    } else if (episodes.isNotEmpty() && (firstLoadedPage > 1 || nextPage != null)) {
-                                        Text(
-                                            text = "Showing episodes ${episodes.first().num}–${episodes.last().num} of $releasedCount",
-                                            style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
-                                                color = MirrorColors.TextTertiary,
-                                            ),
-                                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                                        )
-                                    }
-                                }
-                            }
                             if (seasonOtpPaused.isNotEmpty()) {
                                 SessionExpiredDownloadBanner(
                                     pausedCount = seasonOtpPaused.size,
@@ -1509,7 +2277,6 @@ fun DetailScreen(
                                 )
                             }
                         } else {
-                            val activeSeasonId = selectedSeasonId.ifBlank { selectedSeason?.id.orEmpty() }
                             if (firstLoadedPage > 1) {
                                 item(key = "load_earlier_ep") {
                                     val prevRange = AnimeEpisodeUxLogic.episodeRangeForPage(
@@ -1523,7 +2290,7 @@ fun DetailScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = MirrorDimens.ScreenHorizontal, vertical = 6.dp)
-                                            .height(44.dp),
+                                            .defaultMinSize(minHeight = 48.dp),
                                     ) {
                                         if (loadingEarlierEpisodes) {
                                             CircularProgressIndicator(
@@ -1636,7 +2403,7 @@ fun DetailScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = MirrorDimens.ScreenHorizontal, vertical = 10.dp)
-                                            .height(44.dp),
+                                            .defaultMinSize(minHeight = 48.dp),
                                     ) {
                                         if (loadingEpisodes) {
                                             CircularProgressIndicator(
@@ -1650,6 +2417,7 @@ fun DetailScreen(
                                     }
                                 }
                             }
+                        }
                         }
                     }
 
@@ -1711,8 +2479,8 @@ fun DetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(start = 66.dp, end = 66.dp, top = 8.dp, bottom = 8.dp)
-                            .height(44.dp),
+                            .padding(start = 68.dp, end = 68.dp, top = 8.dp, bottom = 8.dp)
+                            .defaultMinSize(minHeight = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -1729,6 +2497,7 @@ fun DetailScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onSizeChanged { topOverlayHeightPx = it.height }
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1737,7 +2506,7 @@ fun DetailScreen(
                 IconButton(
                     onClick = onBack,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(if (showStickyHeader) Color.Transparent else Color(0xB80B0B0D))
                         .then(
@@ -1756,7 +2525,7 @@ fun DetailScreen(
                 IconButton(
                     onClick = onOpenCast,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(
                             when {
@@ -1782,6 +2551,41 @@ fun DetailScreen(
                     )
                 }
             }
+        }
+
+        if (showRangePickerSheet && ott == Ott.ANIME && detail != null && selectedSeason != null) {
+            val sheetSeason = selectedSeason!!
+            val sheetSeasonId = selectedSeasonId.ifBlank { sheetSeason.id }
+            val sheetReleasedCount = maxOf(sheetSeason.episodeCount, episodes.maxOfOrNull { it.num } ?: 0)
+            val sheetCtaEps = remember(episodes, firstLoadedPage, firstEpisodeOfSeason) {
+                val firstEp = firstEpisodeOfSeason
+                if (firstLoadedPage > 1 && firstEp != null && episodes.none { it.id == firstEp.id }) {
+                    listOf(firstEp) + episodes
+                } else {
+                    episodes
+                }
+            }
+            val sheetCurrentNum = resolveSeriesPrimaryCta(
+                selectedSeason = sheetSeason,
+                episodes = sheetCtaEps,
+                historyEntry = historyEntry,
+                episodeProgress = episodeProgress,
+                defaultStillUrl = detail!!.backdrop,
+                selectedSeasonId = sheetSeasonId,
+            )?.takeIf { it.seasonId == sheetSeasonId }?.episodeNum
+            val sheetRanges = AnimeEpisodeUxLogic.buildEpisodeRanges(
+                releasedEpisodeCount = sheetReleasedCount,
+                activePage = firstLoadedPage,
+                activeSeasonId = sheetSeasonId,
+                episodeProgress = episodeProgress,
+                currentEpisodeNum = sheetCurrentNum,
+            )
+            AnimeEpisodeRangePickerSheet(
+                title = "${detail!!.title} · $sheetReleasedCount episodes",
+                ranges = sheetRanges,
+                onSelectRange = { range -> loadAnimePage(range.page) },
+                onDismiss = { showRangePickerSheet = false },
+            )
         }
     }
 }
@@ -1843,7 +2647,7 @@ private fun MovieDownloadStatusStrip(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 when {
                     needsOtp -> {
-                        IconButton(onClick = onResume, modifier = Modifier.size(44.dp)) {
+                        IconButton(onClick = onResume, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 imageVector = Icons.Rounded.Key,
                                 contentDescription = "Verify session to resume",
@@ -1853,7 +2657,7 @@ private fun MovieDownloadStatusStrip(
                         }
                     }
                     entry.status == DownloadStatus.COMPLETED && entry.isMp4 -> {
-                        IconButton(onClick = onOpenExternal, modifier = Modifier.size(44.dp)) {
+                        IconButton(onClick = onOpenExternal, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                 contentDescription = "Open in external player",
@@ -1863,7 +2667,7 @@ private fun MovieDownloadStatusStrip(
                         }
                     }
                     entry.status.isPendingOrActive && entry.status != DownloadStatus.MUXING -> {
-                        IconButton(onClick = onPause, modifier = Modifier.size(44.dp)) {
+                        IconButton(onClick = onPause, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 imageVector = Icons.Rounded.Pause,
                                 contentDescription = "Pause",
@@ -1873,7 +2677,7 @@ private fun MovieDownloadStatusStrip(
                         }
                     }
                     entry.status.isResumable -> {
-                        IconButton(onClick = onResume, modifier = Modifier.size(44.dp)) {
+                        IconButton(onClick = onResume, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
                                 contentDescription = "Resume",
@@ -1907,6 +2711,7 @@ private fun EpisodeRowCard(
     downloadMetrics: LiveDownloadMetrics?,
     showDownloadAction: Boolean = true,
     highlighted: Boolean = false,
+    isCurrent: Boolean = false,
     onDownloadClick: () -> Unit,
     onPauseDownload: () -> Unit,
     onResumeDownload: () -> Unit,
@@ -1916,25 +2721,37 @@ private fun EpisodeRowCard(
 ) {
     val frac = if (progress != null) TrackLogic.progressFraction(progress.positionMs, progress.durationMs) else 0f
     val watched = progress != null && TrackLogic.isCompleted(progress.positionMs, progress.durationMs)
+    val rowStateDesc = buildList {
+        if (highlighted) add("Targeted episode ${episode.num}")
+        if (isCurrent) add("Current episode")
+        if (watched) add("Watched")
+        else if (progress != null && progress.positionMs > 5_000L) add("${TrackLogic.formatTimeMs(progress.positionMs)} watched")
+    }.joinToString(", ")
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (highlighted) {
-                    Modifier
+                when {
+                    highlighted -> Modifier
                         .padding(horizontal = MirrorDimens.ScreenHorizontal - 6.dp, vertical = 2.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MirrorColors.AccentMuted.copy(alpha = 0.28f))
                         .border(1.dp, MirrorColors.Accent.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-                        .semantics { stateDescription = "Targeted episode ${episode.num}" }
-                } else {
-                    Modifier
+                    isCurrent -> Modifier
+                        .padding(horizontal = MirrorDimens.ScreenHorizontal - 6.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MirrorColors.Surface1)
+                        .border(0.75.dp, MirrorColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                    else -> Modifier
                 },
             )
+            .semantics {
+                if (rowStateDesc.isNotEmpty()) stateDescription = rowStateDesc
+            }
             .clickable(onClick = onClick)
             .padding(
-                horizontal = if (highlighted) 8.dp else MirrorDimens.ScreenHorizontal,
+                horizontal = if (highlighted || isCurrent) 8.dp else MirrorDimens.ScreenHorizontal,
                 vertical = 8.dp,
             ),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1946,7 +2763,11 @@ private fun EpisodeRowCard(
         ) {
             Box(
                 modifier = Modifier
-                    .width(126.dp)
+                    .width(when {
+                        LocalConfiguration.current.screenWidthDp < 360 || onCastClick != null -> 84.dp
+                        LocalConfiguration.current.screenWidthDp < 420 -> 104.dp
+                        else -> 126.dp
+                    })
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(6.dp))
                     .background(MirrorColors.Surface2),
@@ -2001,6 +2822,7 @@ private fun EpisodeRowCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val subParts = buildList {
+                    if (isCurrent) add("Current")
                     if (episode.runtime.isNotEmpty()) add(episode.runtime)
                     if (watched) {
                         add("Watched")
@@ -2012,7 +2834,11 @@ private fun EpisodeRowCard(
                     Text(
                         text = subParts.joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
-                            color = if (watched) MirrorColors.Accent else MirrorColors.TextSecondary,
+                            color = when {
+                                isCurrent -> MirrorColors.Accent
+                                watched -> MirrorColors.Success
+                                else -> MirrorColors.TextSecondary
+                            },
                         ),
                     )
                 }
@@ -2023,22 +2849,34 @@ private fun EpisodeRowCard(
                         download.status == DownloadStatus.COMPLETED || download.status.isActive -> MirrorColors.Accent
                         else -> MirrorColors.TextSecondary
                     }
-                    Text(
-                        text = downloadStatusInlineSummary(download, downloadMetrics),
-                        style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(color = dlColor),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = if (download.needsOtpVerification) {
-                            Modifier.clickable(onClick = onResumeDownload)
-                        } else {
-                            Modifier
-                        },
-                    )
+                    val dlSummary = downloadStatusInlineSummary(download, downloadMetrics)
+                    if (download.needsOtpVerification) {
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clickable(onClick = onResumeDownload),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = dlSummary,
+                                style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(color = dlColor),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = dlSummary,
+                            style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(color = dlColor),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
             if (onCastClick != null) {
-                IconButton(onClick = onCastClick, modifier = Modifier.size(44.dp)) {
+                IconButton(onClick = onCastClick, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.CastConnected,
                         contentDescription = "Play episode on TV",
@@ -2056,6 +2894,7 @@ private fun EpisodeRowCard(
                     onPause = onPauseDownload,
                     onResume = onResumeDownload,
                     onManage = onManageDownload,
+                    modifier = Modifier.size(48.dp),
                 )
             }
         }

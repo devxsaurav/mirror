@@ -56,15 +56,15 @@ crates/mirror-core/src/anime/
 ## 3. Resolution, Fallback & Source Selection
 
 - **Default (`resolve_playback("anime", contentId)`):** runs `AnimeService::resolve_concurrent`:
-  - Spawns all configured providers eligible for the requested audio (`sub`/`dub`) in a `tokio::task::JoinSet` under a 40s overall deadline.
-  - Immediately aborts all slower/hanging providers (`join_set.abort_all()`) as soon as the first provider returns a valid `application/x-mpegURL` or `video/mp4` URL.
+  - Starts eligible providers in groups of four spaced 250 ms apart, ordered by recent latency and failures, under a 40s overall deadline.
+  - Reads HLS master resolutions and keeps the best candidate for up to 450 ms after the first playable result. A 1080p or higher stream can win immediately.
   - Rejects HTML/embed-only URLs and promotes the first English external subtitle to `default = true` when `audio == Sub` and no default was marked.
 - **Explicit Source & Recovery (`resolve_anime_playback`):**
   - Pin a source by setting `provider: "<slug>"`.
   - Recover from playback failures by passing `excludeProviders: ["<failed_provider>", ...]`.
 
 ### Optional Environment Overrides
-All built-in scrapers and reference providers work with zero configuration. Two optional self-hosted API adapters can be enabled via environment variables:
+The [direct providers](anime-providers.md) and built-in site adapters work with zero configuration. Optional self-hosted adapters use the following environment variables.
 - `MIRROR_REANIME_URL` — base URL for a self-hosted `ReAnime-API` server.
 - `MIRROR_ANIKOTO_API_URL` — base URL for a maintained AniKoto JSON API deployment.
 

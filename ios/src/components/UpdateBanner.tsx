@@ -9,6 +9,9 @@ interface UpdateBannerProps {
   onDismiss: () => void;
 }
 
+const FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60";
+
 export function UpdateBanner({
   updateInfo,
   isRegular = false,
@@ -33,13 +36,13 @@ export function UpdateBanner({
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0">
             <div className="h-9 w-9 rounded-xl bg-[#e5a93b]/15 border border-[#e5a93b]/30 flex items-center justify-center shrink-0 mt-0.5">
-              <Sparkles className="h-4 w-4 text-[#e5a93b]" />
+              <Sparkles className="h-4 w-4 text-[#e5a93b]" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <div className="text-[14px] font-semibold text-[#f4f4f6] truncate">
+              <div className="text-[14px] font-semibold text-[#f4f4f6] leading-snug">
                 Mirror v{updateInfo.latestVersion} available
               </div>
-              <div className="font-mono-num text-[12px] text-[#9b9ba8] truncate">
+              <div className="font-mono-num text-[12px] text-[#9b9ba8] leading-snug">
                 {ipaUrl
                   ? updateInfo.assetSize
                     ? `${formatBytes(updateInfo.assetSize)} · Update via SideStore or AltStore`
@@ -53,9 +56,9 @@ export function UpdateBanner({
             type="button"
             onClick={onDismiss}
             aria-label="Dismiss update banner"
-            className="btn-press min-h-[44px] min-w-[44px] -mr-1.5 -mt-1.5 rounded-xl text-[#9b9ba8] active:bg-white/[0.08] flex items-center justify-center shrink-0 cursor-pointer"
+            className={`btn-press min-h-[44px] min-w-[44px] -mr-1.5 -mt-1.5 rounded-xl text-[#9b9ba8] active:bg-white/[0.08] flex items-center justify-center shrink-0 cursor-pointer ${FOCUS_RING}`}
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -69,7 +72,7 @@ export function UpdateBanner({
                   "SideStore isn't installed — tap Download IPA or AltStore instead",
                 )
               }
-              className="btn-press w-full min-h-[44px] px-3.5 rounded-xl bg-[#e5a93b] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className={`btn-press w-full min-h-[44px] px-3.5 rounded-xl bg-[#e5a93b] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
             >
               <span>Update in SideStore</span>
             </button>
@@ -82,7 +85,7 @@ export function UpdateBanner({
                     "AltStore isn't installed — tap Download IPA or SideStore instead",
                   )
                 }
-                className="btn-press min-h-[44px] px-3 rounded-xl bg-white/[0.1] text-[#f4f4f6] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className={`btn-press min-h-[44px] px-3 rounded-xl bg-white/[0.1] text-[#f4f4f6] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 text-center cursor-pointer ${FOCUS_RING}`}
               >
                 <span>AltStore</span>
               </button>
@@ -94,9 +97,9 @@ export function UpdateBanner({
                     "Could not open download link in Safari",
                   )
                 }
-                className="btn-press min-h-[44px] px-3 rounded-xl bg-white/[0.06] text-[#d4d4dc] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className={`btn-press min-h-[44px] px-3 rounded-xl bg-white/[0.06] text-[#d4d4dc] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 text-center cursor-pointer ${FOCUS_RING}`}
               >
-                <Download className="h-4 w-4 shrink-0" />
+                <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Download IPA</span>
               </button>
             </div>
@@ -110,9 +113,9 @@ export function UpdateBanner({
                 "Could not open release page in Safari",
               )
             }
-            className="btn-press w-full min-h-[44px] px-3.5 rounded-xl bg-[#e5a93b] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            className={`btn-press w-full min-h-[44px] px-3.5 rounded-xl bg-[#e5a93b] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
           >
-            <ExternalLink className="h-4 w-4" />
+            <ExternalLink className="h-4 w-4" aria-hidden="true" />
             <span>View Release</span>
           </button>
         )}

@@ -166,6 +166,7 @@ fun ContinueWatchingCard(
     modifier: Modifier = Modifier,
     isDownloaded: Boolean = false,
     onRemove: () -> Unit = onLongPress,
+    catalogPoster: String? = null,
 ) {
     val isUpNext = entry.isSeries && TrackLogic.isCompleted(entry.positionMs, entry.durationMs)
     val progress = if (isUpNext) 0f else TrackLogic.progressFraction(entry.positionMs, entry.durationMs)
@@ -194,12 +195,17 @@ fun ContinueWatchingCard(
                     onClickLabel = if (isUpNext) "Play next episode of ${entry.title}" else "Resume ${entry.title}",
                 ),
         ) {
-            AsyncImage(
-                model = imageUrl,
-                contentDescription = if (isUpNext) "Play next episode of ${entry.title}" else "Resume ${entry.title}",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (entry.ott == Ott.ANIME) {
+                val wide = imageUrl.takeUnless { it == entry.poster || it.contains("/cover/") }.orEmpty()
+                AnimeArtwork(wide, catalogPoster ?: entry.poster.ifBlank { imageUrl }, entry.title, Modifier.fillMaxSize())
+            } else {
+                AsyncImage(
+                    model = imageUrl,
+                    contentDescription = if (isUpNext) "Play next episode of ${entry.title}" else "Resume ${entry.title}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -714,4 +720,29 @@ private fun formatUpdateBytes(bytes: Long): String {
     if (kb < 1024.0) return String.format("%.1f KB", kb)
     val mb = kb / 1024.0
     return String.format("%.1f MB", mb)
+}
+
+@Composable
+internal fun AnimeArtwork(wide: String, poster: String, title: String, modifier: Modifier) {
+    var failed by remember(wide, poster) { mutableStateOf(false) }
+    val image = if (failed || wide.isBlank()) poster else wide
+    val portrait = image.isNotBlank() && ((image == poster && !image.contains("/banner/")) || image.contains("/cover/") || image.contains("/posters/"))
+    Box(modifier, contentAlignment = Alignment.Center) {
+        if (portrait) {
+            AsyncImage(
+                model = image,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = 0.22f,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        AsyncImage(
+            model = image,
+            contentDescription = title,
+            contentScale = if (portrait) ContentScale.Fit else ContentScale.Crop,
+            onError = { if (poster.isNotBlank() && image != poster) failed = true },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
 }

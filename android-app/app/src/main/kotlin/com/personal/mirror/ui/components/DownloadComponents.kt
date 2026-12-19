@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.personal.mirror.data.download.DownloadAudioOption
 import com.personal.mirror.data.download.DownloadEntry
 import com.personal.mirror.data.download.DownloadFormatters
 import com.personal.mirror.data.download.DownloadProbeResult
@@ -420,7 +421,9 @@ fun DownloadOptionsBottomSheet(
     preferredAudio: String?,
     freeStorageBytes: Long,
     exportToGallery: Boolean,
-    probe: suspend () -> Result<DownloadProbeResult>,
+    audioChoicesOverride: List<DownloadAudioOption> = emptyList(),
+    reprobeOnAudioChange: Boolean = false,
+    probe: suspend (audioLang: String) -> Result<DownloadProbeResult>,
     onConfirm: (qualityHeight: Int, audioLang: String, rememberQuality: Boolean) -> Unit,
     onNeedOtp: () -> Unit,
     onDismiss: () -> Unit,
@@ -437,10 +440,12 @@ fun DownloadOptionsBottomSheet(
     var selectedAudio by remember { mutableStateOf(preferredAudio.orEmpty()) }
     var rememberDefault by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    val probeKey = if (reprobeOnAudioChange) selectedAudio else "once"
+    LaunchedEffect(probeKey) {
         loading = true
         probeError = null
-        val res = probe()
+        probeResult = null
+        val res = probe(selectedAudio)
         res.onSuccess { data ->
             probeResult = data
             val heights = data.qualities.map { it.height }.filter { it > 0 }
@@ -451,8 +456,10 @@ fun DownloadOptionsBottomSheet(
                     heights.any { it <= selectedHeight } -> heights.filter { it <= selectedHeight }.max()
                     else -> heights.min()
                 }
+            } else if (data.qualities.isNotEmpty()) {
+                selectedHeight = data.qualities.first().height
             }
-            if (data.audioTracks.isNotEmpty() && selectedAudio.isBlank()) {
+            if (audioChoicesOverride.isEmpty() && data.audioTracks.isNotEmpty() && selectedAudio.isBlank()) {
                 val defaultTrack = data.audioTracks.firstOrNull { it.isDefault } ?: data.audioTracks.first()
                 selectedAudio = defaultTrack.lang
             }
@@ -531,6 +538,12 @@ fun DownloadOptionsBottomSheet(
                             )
                         }
                     } else {
+                        if (!probeError.isNullOrBlank()) {
+                            Text(
+                                text = "Couldn’t check qualities (${probeError}). Using default options.",
+                                style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.Danger),
+                            )
+                        }
                         fallbackHeights.forEach { h ->
                             QualityChoiceRow(
                                 label = "${h}p",
@@ -543,8 +556,8 @@ fun DownloadOptionsBottomSheet(
                 }
             }
 
-            // Audio selection (if multiple tracks available)
-            val audioTracks = probeResult?.audioTracks.orEmpty()
+            // Audio selection (if multiple tracks available or explicit edition choices provided)
+            val audioTracks = audioChoicesOverride.ifEmpty { probeResult?.audioTracks.orEmpty() }
             if (audioTracks.size > 1) {
                 Text("AUDIO LANGUAGE", style = MaterialTheme.typography.labelSmall)
                 FlowRow(
