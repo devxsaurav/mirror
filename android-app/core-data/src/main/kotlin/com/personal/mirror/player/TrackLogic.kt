@@ -24,6 +24,53 @@ enum class SubtitleStyle(val code: String, val label: String) {
     }
 }
 
+enum class SubtitlePosition(val code: String, val label: String) {
+    BOTTOM("bottom", "Bottom"),
+    LOWER("lower", "Raised"),
+    CENTER("center", "Center"),
+    TOP("top", "Top");
+
+    companion object {
+        fun fromCode(code: String?): SubtitlePosition =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: BOTTOM
+    }
+}
+
+enum class SubtitleWeight(val code: String, val label: String, val value: Int) {
+    LIGHT("light", "Light", 300),
+    REGULAR("regular", "Regular", 400),
+    MEDIUM("medium", "Medium", 500),
+    BOLD("bold", "Bold", 700);
+
+    companion object {
+        fun fromCode(code: String?): SubtitleWeight =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: MEDIUM
+    }
+}
+
+enum class SubtitleColor(val code: String, val label: String, val argb: Long) {
+    WHITE("white", "White", 0xFFFFFFFFL),
+    YELLOW("yellow", "Yellow", 0xFFFFEB3BL),
+    CYAN("cyan", "Cyan", 0xFF00E5FFL),
+    GREEN("green", "Green", 0xFF69F0AEL);
+
+    companion object {
+        fun fromCode(code: String?): SubtitleColor =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: WHITE
+    }
+}
+
+enum class SubtitleFont(val code: String, val label: String) {
+    SANS("sans", "Sans"),
+    SERIF("serif", "Serif"),
+    MONO("mono", "Mono");
+
+    companion object {
+        fun fromCode(code: String?): SubtitleFont =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: SANS
+    }
+}
+
 enum class SkipMode(val code: String, val label: String) {
     MANUAL("manual", "Button"),
     AUTO("auto", "Auto-skip"),
@@ -45,12 +92,25 @@ data class TrackPrefs(
     val subtitleStyle: SubtitleStyle = SubtitleStyle.SHADOW,
     val introSkipMode: SkipMode = SkipMode.MANUAL,
     val outroSkipMode: SkipMode = SkipMode.MANUAL,
+    val subtitlePosition: SubtitlePosition = SubtitlePosition.BOTTOM,
+    val subtitleWeight: SubtitleWeight = SubtitleWeight.MEDIUM,
+    val subtitleColor: SubtitleColor = SubtitleColor.WHITE,
+    val subtitleFont: SubtitleFont = SubtitleFont.SANS,
 ) {
     val preferredAudio: String? get() = audioLang.trim().takeIf { it.isNotEmpty() }
     val subtitlesOff: Boolean get() = subtitleLang.equals("off", ignoreCase = true)
     val preferredSubtitle: String?
         get() = subtitleLang.trim().takeIf { it.isNotEmpty() && !it.equals("off", ignoreCase = true) }
     val fixedHeight: Int? get() = maxHeight.takeIf { it > 0 }
+
+    fun resetSubtitleAppearance(): TrackPrefs = copy(
+        subtitleSize = SubtitleSize.MEDIUM,
+        subtitleStyle = SubtitleStyle.SHADOW,
+        subtitlePosition = SubtitlePosition.BOTTOM,
+        subtitleWeight = SubtitleWeight.MEDIUM,
+        subtitleColor = SubtitleColor.WHITE,
+        subtitleFont = SubtitleFont.SANS,
+    )
 }
 
 data class VideoTrackCandidate(

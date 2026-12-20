@@ -3,8 +3,12 @@ package com.personal.mirror.data.local
 import android.content.Context
 import com.personal.mirror.data.api.ApiConfig
 import com.personal.mirror.player.SkipMode
+import com.personal.mirror.player.SubtitleColor
+import com.personal.mirror.player.SubtitleFont
+import com.personal.mirror.player.SubtitlePosition
 import com.personal.mirror.player.SubtitleSize
 import com.personal.mirror.player.SubtitleStyle
+import com.personal.mirror.player.SubtitleWeight
 import com.personal.mirror.player.TrackPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -71,6 +75,10 @@ open class AppPrefs(context: Context) {
             .putBoolean(KEY_AUTO_NEXT, next.autoNext)
             .putString(KEY_SUB_SIZE, next.subtitleSize.code)
             .putString(KEY_SUB_STYLE, next.subtitleStyle.code)
+            .putString(KEY_SUB_POSITION, next.subtitlePosition.code)
+            .putString(KEY_SUB_WEIGHT, next.subtitleWeight.code)
+            .putString(KEY_SUB_COLOR, next.subtitleColor.code)
+            .putString(KEY_SUB_FONT, next.subtitleFont.code)
             .putString(KEY_INTRO_SKIP_MODE, next.introSkipMode.code)
             .putString(KEY_OUTRO_SKIP_MODE, next.outroSkipMode.code)
             .apply()
@@ -98,6 +106,10 @@ open class AppPrefs(context: Context) {
         subtitleStyle = SubtitleStyle.fromCode(prefs.getString(KEY_SUB_STYLE, null)),
         introSkipMode = SkipMode.fromCode(prefs.getString(KEY_INTRO_SKIP_MODE, null)),
         outroSkipMode = SkipMode.fromCode(prefs.getString(KEY_OUTRO_SKIP_MODE, null)),
+        subtitlePosition = SubtitlePosition.fromCode(prefs.getString(KEY_SUB_POSITION, null)),
+        subtitleWeight = SubtitleWeight.fromCode(prefs.getString(KEY_SUB_WEIGHT, null)),
+        subtitleColor = SubtitleColor.fromCode(prefs.getString(KEY_SUB_COLOR, null)),
+        subtitleFont = SubtitleFont.fromCode(prefs.getString(KEY_SUB_FONT, null)),
     )
 
     companion object {
@@ -114,6 +126,10 @@ open class AppPrefs(context: Context) {
         private const val KEY_AUTO_NEXT = "pref_auto_next"
         private const val KEY_SUB_SIZE = "pref_sub_size"
         private const val KEY_SUB_STYLE = "pref_sub_style"
+        private const val KEY_SUB_POSITION = "pref_sub_position"
+        private const val KEY_SUB_WEIGHT = "pref_sub_weight"
+        private const val KEY_SUB_COLOR = "pref_sub_color"
+        private const val KEY_SUB_FONT = "pref_sub_font"
         private const val KEY_INTRO_SKIP_MODE = "pref_intro_skip_mode"
         private const val KEY_OUTRO_SKIP_MODE = "pref_outro_skip_mode"
         private const val KEY_AUTO_UPDATE = "pref_auto_update"

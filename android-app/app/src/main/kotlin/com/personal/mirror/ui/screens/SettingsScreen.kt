@@ -95,10 +95,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -125,8 +123,9 @@ import com.personal.mirror.data.download.StorageStats
 import com.personal.mirror.data.update.UpdateInfo
 import com.personal.mirror.data.update.UpdateState
 import com.personal.mirror.player.SkipMode
-import com.personal.mirror.player.SubtitleSize
-import com.personal.mirror.player.SubtitleStyle
+import com.personal.mirror.player.CinemaSubtitleOverlay
+import com.personal.mirror.player.SubtitleAppearanceControls
+import com.personal.mirror.player.subtitleAlignment
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.player.TrackPrefs
 import com.personal.mirror.ui.components.DiscordMarkIcon
@@ -353,11 +352,10 @@ fun SettingsScreen(
                     trackPrefs = trackPrefs,
                     onOpenAudioPicker = { activePicker = ActivePicker.AUDIO_LANGUAGE },
                     onOpenSubtitlePicker = { activePicker = ActivePicker.SUBTITLE_LANGUAGE },
-                    onSelectSubtitleSize = { sz ->
-                        onUpdateTrackPrefs { it.copy(subtitleSize = sz) }
-                    },
-                    onSelectSubtitleStyle = { st ->
-                        onUpdateTrackPrefs { it.copy(subtitleStyle = st) }
+                    onAppearanceChange = onUpdateTrackPrefs,
+                    onResetSubtitleAppearance = {
+                        onUpdateTrackPrefs { it.resetSubtitleAppearance() }
+                        showToastMessage("Subtitle appearance reset")
                     },
                 )
 
@@ -1441,9 +1439,13 @@ private fun AudioSubtitlesSettingsContent(
     trackPrefs: TrackPrefs,
     onOpenAudioPicker: () -> Unit,
     onOpenSubtitlePicker: () -> Unit,
-    onSelectSubtitleSize: (SubtitleSize) -> Unit,
-    onSelectSubtitleStyle: (SubtitleStyle) -> Unit,
+    onAppearanceChange: ((TrackPrefs) -> TrackPrefs) -> Unit,
+    onResetSubtitleAppearance: () -> Unit,
 ) {
+    val pinPreview = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 500
+    val isAppearanceCustomized = remember(trackPrefs) {
+        trackPrefs != trackPrefs.resetSubtitleAppearance()
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -1455,8 +1457,14 @@ private fun AudioSubtitlesSettingsContent(
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Signature Element: Live Cinema Subtitle Preview
-        item(key = "sub_live_preview") {
-            SubtitleCinemaPreviewCard(trackPrefs = trackPrefs)
+        if (pinPreview) {
+            stickyHeader(key = "sub_live_preview") {
+                Box(Modifier.background(MirrorColors.Canvas).padding(bottom = 8.dp)) {
+                    SubtitleCinemaPreviewCard(trackPrefs)
+                }
+            }
+        } else {
+            item(key = "sub_live_preview") { SubtitleCinemaPreviewCard(trackPrefs) }
         }
 
         // Language preferences (Picker sheets for 5+ choices)
@@ -1477,42 +1485,31 @@ private fun AudioSubtitlesSettingsContent(
             }
         }
 
-        // Subtitle Appearance (3-option segmented controls)
         item(key = "sub_appearance") {
             SettingsSectionGroup(label = "SUBTITLE APPEARANCE") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "Text size",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    SettingsSegmentedRow(
-                        options = SubtitleSize.entries.map { SettingsOption(it, it.label) },
-                        selectedValue = trackPrefs.subtitleSize,
-                        onSelect = onSelectSubtitleSize,
-                    )
+                Box(Modifier.padding(14.dp)) {
+                    SubtitleAppearanceControls(trackPrefs, onAppearanceChange)
                 }
+            }
+        }
 
-                SettingsInsetDivider()
-
-                Column(
+        if (isAppearanceCustomized) {
+            item(key = "sub_appearance_reset") {
+                OutlinedButton(
+                    onClick = onResetSubtitleAppearance,
+                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                    border = BorderStroke(0.75.dp, MirrorColors.Hairline),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MirrorColors.Surface1,
+                        contentColor = MirrorColors.TextSecondary,
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .height(48.dp),
                 ) {
                     Text(
-                        text = "Caption background",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    SettingsSegmentedRow(
-                        options = SubtitleStyle.entries.map { SettingsOption(it, it.label) },
-                        selectedValue = trackPrefs.subtitleStyle,
-                        onSelect = onSelectSubtitleStyle,
+                        text = "Reset Subtitle Appearance",
+                        style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.TextSecondary),
                     )
                 }
             }
@@ -1522,97 +1519,20 @@ private fun AudioSubtitlesSettingsContent(
 
 @Composable
 private fun SubtitleCinemaPreviewCard(trackPrefs: TrackPrefs) {
-    val previewFontSp = when (trackPrefs.subtitleSize) {
-        SubtitleSize.SMALL -> 13.sp
-        SubtitleSize.MEDIUM -> 16.sp
-        SubtitleSize.LARGE -> 19.sp
-    }
-
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(142.dp)
+            .height(148.dp)
             .clip(RoundedCornerShape(CardRadius))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF17161B),
-                        Color(0xFF0C0C10),
-                        Color(0xFF060608),
-                    ),
-                ),
-            )
-            .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(CardRadius))
-            .padding(14.dp),
+            .background(Brush.verticalGradient(listOf(Color(0xFF566678), Color(0xFF293441), Color(0xFF10151A))))
+            .border(1.dp, MirrorColors.Hairline, RoundedCornerShape(CardRadius))
+            .padding(12.dp),
     ) {
-        // Subtle cinema metadata tag in top-start
-        Row(
-            modifier = Modifier.align(Alignment.TopStart),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(if (trackPrefs.subtitlesOff) MirrorColors.TextTertiary else MirrorColors.Accent),
-            )
-            Text(
-                text = if (trackPrefs.subtitlesOff) {
-                    "SUBTITLES OFF BY DEFAULT"
-                } else {
-                    "PREVIEW · ${trackPrefs.subtitleSize.label.uppercase()} · ${trackPrefs.subtitleStyle.label.uppercase()}"
-                },
-                style = MaterialTheme.typography.labelSmall.copy(
-                    color = MirrorColors.TextTertiary,
-                    letterSpacing = 0.7.sp,
-                ),
-            )
-        }
-
-        // Bottom-centered rendered subtitle matching PlayerActivity styling
-        val sampleModifier = when (trackPrefs.subtitleStyle) {
-            SubtitleStyle.SHADOW -> Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-            SubtitleStyle.PILL -> Modifier
-                .clip(RoundedCornerShape(100.dp))
-                .background(Color(0xBF000000))
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-            SubtitleStyle.BOX -> Modifier
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color(0xDC000000))
-                .padding(horizontal = 12.dp, vertical = 5.dp)
-        }
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 8.dp)
-                .then(sampleModifier),
-        ) {
-            Text(
-                text = "We used to look up at the sky and wonder.",
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = previewFontSp,
-                    lineHeight = (previewFontSp.value * 1.32f).sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (trackPrefs.subtitlesOff) {
-                        MirrorColors.TextTertiary
-                    } else {
-                        MirrorColors.TextPrimary
-                    },
-                    shadow = if (trackPrefs.subtitleStyle == SubtitleStyle.SHADOW) {
-                        Shadow(
-                            color = Color(0xEE000000),
-                            offset = Offset(0f, 2f),
-                            blurRadius = 6f,
-                        )
-                    } else {
-                        null
-                    },
-                ),
-                textAlign = TextAlign.Center,
-            )
-        }
+        CinemaSubtitleOverlay(
+            cues = listOf("Subtitle preview"),
+            prefs = trackPrefs,
+            modifier = Modifier.align(trackPrefs.subtitleAlignment()),
+        )
     }
 }
 

@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -114,18 +115,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1696,7 +1695,7 @@ class PlayerActivity : ComponentActivity() {
         var controlsVisible by remember { mutableStateOf(true) }
         var locked by remember { mutableStateOf(false) }
         var openPanel by remember { mutableStateOf(SidePanel.NONE) }
-        var tracksInitialTab by remember { mutableIntStateOf(0) }
+        var tracksTab by remember { mutableIntStateOf(0) }
         var showRemainingTime by remember { mutableStateOf(false) }
 
         // Gesture HUD states
@@ -1758,7 +1757,8 @@ class PlayerActivity : ComponentActivity() {
             )
 
             // Cinema Compose Subtitle Layer — lifts smoothly above controls when visible
-            if (!isInPip && selectedSubTrack != null) {
+            val previewStyle = openPanel == SidePanel.TRACKS && tracksTab == 3
+            if (!isInPip && selectedSubTrack != null && !previewStyle) {
                 val subBottomPadding by animateDpAsState(
                     targetValue = if (controlsVisible && !locked && openPanel == SidePanel.NONE) 118.dp else 26.dp,
                     animationSpec = tween(220),
@@ -1766,12 +1766,20 @@ class PlayerActivity : ComponentActivity() {
                 )
                 CinemaSubtitleOverlay(
                     cues = activeCues,
-                    size = trackPrefs.subtitleSize,
-                    style = trackPrefs.subtitleStyle,
+                    prefs = trackPrefs,
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .align(trackPrefs.subtitleAlignment())
                         .padding(horizontal = 48.dp)
-                        .padding(bottom = subBottomPadding),
+                        .padding(
+                            top = if (trackPrefs.subtitlePosition == SubtitlePosition.TOP) {
+                                if (controlsVisible && !locked && openPanel == SidePanel.NONE) 80.dp else 26.dp
+                            } else 0.dp,
+                            bottom = when (trackPrefs.subtitlePosition) {
+                                SubtitlePosition.BOTTOM -> subBottomPadding
+                                SubtitlePosition.LOWER -> subBottomPadding - 26.dp
+                                else -> 0.dp
+                            },
+                        ),
                 )
             }
 
@@ -2139,7 +2147,7 @@ class PlayerActivity : ComponentActivity() {
                                                         .clip(RoundedCornerShape(4.dp))
                                                         .background(MirrorColors.AccentMuted)
                                                         .clickable {
-                                                            tracksInitialTab = 0
+                                                            tracksTab = 0
                                                             openPanel = SidePanel.TRACKS
                                                         }
                                                         .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -2158,7 +2166,7 @@ class PlayerActivity : ComponentActivity() {
                                                     .then(
                                                         if (!isPlayingOffline) {
                                                             Modifier.clickable {
-                                                                tracksInitialTab = 2
+                                                                tracksTab = 2
                                                                 openPanel = SidePanel.TRACKS
                                                             }
                                                         } else {
@@ -2371,7 +2379,7 @@ class PlayerActivity : ComponentActivity() {
                                         label = if (subTag != null) "Audio · $subTag" else "Audio & Subs",
                                         highlighted = subTag != null,
                                         onClick = {
-                                            tracksInitialTab = 0
+                                            tracksTab = 0
                                             openPanel = SidePanel.TRACKS
                                         },
                                     )
@@ -2395,7 +2403,7 @@ class PlayerActivity : ComponentActivity() {
                                             label = qualityPillLabel,
                                             highlighted = !tracksState.autoQuality,
                                             onClick = {
-                                                tracksInitialTab = 2
+                                                tracksTab = 2
                                                 openPanel = SidePanel.TRACKS
                                             },
                                         )
@@ -2569,6 +2577,16 @@ class PlayerActivity : ComponentActivity() {
                 )
             }
 
+            if (previewStyle && !isInPip) {
+                Box(Modifier.fillMaxSize().padding(end = 320.dp).padding(20.dp)) {
+                    CinemaSubtitleOverlay(
+                        cues = listOf("Subtitle preview"),
+                        prefs = trackPrefs,
+                        modifier = Modifier.align(trackPrefs.subtitleAlignment()),
+                    )
+                }
+            }
+
             AnimatedVisibility(
                 visible = openPanel != SidePanel.NONE && !isInPip,
                 enter = slideInHorizontally(tween(220)) { it },
@@ -2602,7 +2620,8 @@ class PlayerActivity : ComponentActivity() {
                             selectedSub = selectedSubTrack,
                             subtitleOffsetMs = subtitleOffsetMs,
                             prefs = trackPrefs,
-                            initialTab = tracksInitialTab,
+                            tab = tracksTab,
+                            onTabChange = { tracksTab = it },
                             isOffline = isPlayingOffline,
                             isBuffering = isBuffering,
                             animeAudioCode = if (ott == Ott.ANIME) AnimeCanonicalId.audioOf(currentContentId) else null,
@@ -2616,8 +2635,7 @@ class PlayerActivity : ComponentActivity() {
                             onAdjustSubtitleOffset = { delta -> subtitleOffsetMs = (subtitleOffsetMs + delta).coerceIn(-10_000L, 10_000L) },
                             onResetSubtitleOffset = { subtitleOffsetMs = 0L },
                             onSelectQuality = { selectVideoQuality(it) },
-                            onSelectSubSize = { sz -> app.prefs.updateTrackPrefs { it.copy(subtitleSize = sz) } },
-                            onSelectSubStyle = { st -> app.prefs.updateTrackPrefs { it.copy(subtitleStyle = st) } },
+                            onAppearanceChange = app.prefs::updateTrackPrefs,
                             onClose = { openPanel = SidePanel.NONE },
                         )
 
@@ -2782,78 +2800,6 @@ class PlayerActivity : ComponentActivity() {
                         castHandoffError = null
                     },
                 )
-            }
-        }
-    }
-
-    @Composable
-    private fun CinemaSubtitleOverlay(
-        cues: List<String>,
-        size: SubtitleSize,
-        style: SubtitleStyle,
-        modifier: Modifier = Modifier,
-    ) {
-        if (cues.isEmpty()) return
-        Column(
-            modifier = modifier.widthIn(max = 560.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            cues.forEach { rawLine ->
-                val spans = remember(rawLine) { TrackLogic.parseCueSpans(rawLine) }
-                if (spans.isEmpty()) return@forEach
-                val annotated = buildAnnotatedString {
-                    spans.forEach { sp ->
-                        withStyle(
-                            SpanStyle(
-                                fontStyle = if (sp.italic) FontStyle.Italic else FontStyle.Normal,
-                                fontWeight = if (sp.bold) FontWeight.Bold else FontWeight.Medium,
-                            ),
-                        ) {
-                            append(sp.text)
-                        }
-                    }
-                }
-                val bgColor = when (style) {
-                    SubtitleStyle.SHADOW -> Color.Transparent
-                    SubtitleStyle.PILL -> Color(0xB80B0B0D)
-                    SubtitleStyle.BOX -> Color(0xDD000000)
-                }
-                val textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = Color(0xFFFAF9F5),
-                    fontSize = size.fontSp.sp,
-                    lineHeight = (size.fontSp * 1.32f).sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.1.sp,
-                    shadow = if (style == SubtitleStyle.SHADOW) {
-                        Shadow(
-                            color = Color(0xF0000000),
-                            offset = Offset(0f, 2.5f),
-                            blurRadius = 7f,
-                        )
-                    } else {
-                        Shadow(
-                            color = Color(0x88000000),
-                            offset = Offset(0f, 1f),
-                            blurRadius = 3f,
-                        )
-                    },
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(if (style == SubtitleStyle.PILL) 8.dp else 3.dp))
-                        .background(bgColor)
-                        .padding(
-                            horizontal = if (style == SubtitleStyle.SHADOW) 4.dp else 12.dp,
-                            vertical = if (style == SubtitleStyle.SHADOW) 1.dp else 4.dp,
-                        ),
-                ) {
-                    Text(
-                        text = annotated,
-                        style = textStyle,
-                        textAlign = TextAlign.Center,
-                    )
-                }
             }
         }
     }
@@ -3026,7 +2972,8 @@ class PlayerActivity : ComponentActivity() {
         selectedSub: ExternalSubtitleTrack?,
         subtitleOffsetMs: Long,
         prefs: TrackPrefs,
-        initialTab: Int,
+        tab: Int,
+        onTabChange: (Int) -> Unit,
         isOffline: Boolean,
         isBuffering: Boolean,
         animeAudioCode: String? = null,
@@ -3037,11 +2984,9 @@ class PlayerActivity : ComponentActivity() {
         onAdjustSubtitleOffset: (Long) -> Unit,
         onResetSubtitleOffset: () -> Unit,
         onSelectQuality: (VideoQualityOption?) -> Unit,
-        onSelectSubSize: (SubtitleSize) -> Unit,
-        onSelectSubStyle: (SubtitleStyle) -> Unit,
+        onAppearanceChange: ((TrackPrefs) -> TrackPrefs) -> Unit,
         onClose: () -> Unit,
     ) {
-        var tab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0 Audio, 1 Subtitles, 2 Quality
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -3066,22 +3011,22 @@ class PlayerActivity : ComponentActivity() {
 
             // Clean segmented tabs
             Row(
-                modifier = Modifier
+                modifier = Modifier.selectableGroup()
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(9.dp))
                     .background(MirrorColors.Canvas)
                     .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(9.dp))
                     .padding(3.dp),
             ) {
-                listOf("Audio", "Subtitles", "Quality").forEachIndexed { idx, label ->
+                listOf("Audio", "Subtitles", "Quality", "Style").forEachIndexed { idx, label ->
                     val sel = idx == tab
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(7.dp))
                             .background(if (sel) MirrorColors.Surface3 else Color.Transparent)
-                            .clickable { tab = idx }
-                            .padding(vertical = 7.dp),
+                            .selectable(sel, role = Role.Tab) { onTabChange(idx) }
+                            .sizeIn(minHeight = 48.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -3096,7 +3041,10 @@ class PlayerActivity : ComponentActivity() {
             }
             Spacer(Modifier.height(10.dp))
 
+            // Start each tab at its first option, even after scrolling a long track list.
+            val tabScroll = remember(tab) { androidx.compose.foundation.lazy.LazyListState() }
             LazyColumn(
+                state = tabScroll,
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -3146,6 +3094,11 @@ class PlayerActivity : ComponentActivity() {
 
                     1 -> {
                         item {
+                            SidePanelOptionRow("Subtitle appearance", false, "Position, text and background") {
+                                onTabChange(3)
+                            }
+                        }
+                        item {
                             SidePanelOptionRow("Off", selectedSub == null) { onSelectSubtitle(null) }
                         }
                         if (subTracks.isEmpty()) {
@@ -3162,124 +3115,56 @@ class PlayerActivity : ComponentActivity() {
                             }
                         }
 
-                        // Subtitle Appearance & Sync controls
                         item {
                             Spacer(Modifier.height(10.dp))
                             HorizontalDivider(color = MirrorColors.Hairline)
                             Spacer(Modifier.height(10.dp))
-                            Text("SUBTITLE SIZE", style = MaterialTheme.typography.labelSmall)
+                            val seconds = subtitleOffsetMs / 1000.0
+                            val offset = String.format(java.util.Locale.getDefault(), "%.1f", kotlin.math.abs(seconds))
+                            val timing = when {
+                                seconds < 0 -> "$offset s earlier"
+                                seconds > 0 -> "$offset s later"
+                                else -> "In sync"
+                            }
+                            Text("Subtitle timing · $timing", style = MaterialTheme.typography.labelLarge)
                             Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                SubtitleSize.entries.forEach { sz ->
-                                    val sel = prefs.subtitleSize == sz
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("Earlier" to -500L, "Reset" to 0L, "Later" to 500L).forEach { (label, delta) ->
+                                    val enabled = when {
+                                        delta == 0L -> subtitleOffsetMs != 0L
+                                        else -> subtitleOffsetMs + delta in -10_000L..10_000L
+                                    }
                                     Box(
-                                        modifier = Modifier
-                                            .weight(1f)
+                                        modifier = Modifier.weight(1f)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(if (sel) MirrorColors.Surface3 else MirrorColors.Canvas)
-                                            .border(
-                                                0.75.dp,
-                                                if (sel) MirrorColors.Accent else MirrorColors.Hairline,
-                                                RoundedCornerShape(8.dp),
-                                            )
-                                            .clickable { onSelectSubSize(sz) }
-                                            .padding(vertical = 7.dp),
+                                            .background(MirrorColors.Canvas)
+                                            .clickable(enabled = enabled, role = Role.Button) {
+                                                if (delta == 0L) onResetSubtitleOffset() else onAdjustSubtitleOffset(delta)
+                                            }
+                                            .sizeIn(minHeight = 48.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            text = sz.label,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                color = if (sel) MirrorColors.Accent else MirrorColors.TextSecondary,
-                                            ),
+                                            if (delta == 0L) label else "$label\n0.5 s",
+                                            textAlign = TextAlign.Center,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (enabled) MirrorColors.TextPrimary else MirrorColors.TextTertiary,
                                         )
                                     }
-                                }
-                            }
-
-                            Spacer(Modifier.height(10.dp))
-                            Text("SUBTITLE STYLE", style = MaterialTheme.typography.labelSmall)
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                SubtitleStyle.entries.forEach { st ->
-                                    val sel = prefs.subtitleStyle == st
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (sel) MirrorColors.Surface3 else MirrorColors.Canvas)
-                                            .border(
-                                                0.75.dp,
-                                                if (sel) MirrorColors.Accent else MirrorColors.Hairline,
-                                                RoundedCornerShape(8.dp),
-                                            )
-                                            .clickable { onSelectSubStyle(st) }
-                                            .padding(vertical = 7.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = st.label,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                color = if (sel) MirrorColors.Accent else MirrorColors.TextSecondary,
-                                            ),
-                                        )
-                                    }
-                                }
-                            }
-
-                            Spacer(Modifier.height(10.dp))
-                            Text("SUBTITLE SYNC", style = MaterialTheme.typography.labelSmall)
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(MirrorColors.Canvas)
-                                        .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(8.dp))
-                                        .clickable { onAdjustSubtitleOffset(-500L) }
-                                        .padding(vertical = 7.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text("−0.5s", style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(color = MirrorColors.TextPrimary))
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(MirrorColors.Surface3)
-                                        .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(8.dp))
-                                        .clickable { onResetSubtitleOffset() }
-                                        .padding(vertical = 7.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    val sec = subtitleOffsetMs / 1000.0
-                                    val lbl = if (subtitleOffsetMs == 0L) "0.0s" else String.format(java.util.Locale.US, "%+.1fs", sec)
-                                    Text(lbl, style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(color = if (subtitleOffsetMs == 0L) MirrorColors.TextSecondary else MirrorColors.Accent))
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(MirrorColors.Canvas)
-                                        .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(8.dp))
-                                        .clickable { onAdjustSubtitleOffset(500L) }
-                                        .padding(vertical = 7.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text("+0.5s", style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(color = MirrorColors.TextPrimary))
                                 }
                             }
                             Spacer(Modifier.height(12.dp))
+                        }
+                    }
+
+                    3 -> {
+                        item { SubtitleAppearanceControls(prefs, onAppearanceChange) }
+                        if (prefs != prefs.resetSubtitleAppearance()) {
+                            item {
+                                SidePanelOptionRow("Reset subtitle appearance", false) {
+                                    onAppearanceChange { it.resetSubtitleAppearance() }
+                                }
+                            }
                         }
                     }
 

@@ -126,4 +126,86 @@ class TrackLogicTest {
         assertEquals("Best", TrackLogic.qualityPrefLabel(9999))
         assertEquals("1080p", TrackLogic.qualityPrefLabel(1080))
     }
+
+    @Test
+    fun subtitleAppearanceEnumsExposeLabelsValuesAndFallback() {
+        assertEquals(
+            listOf(SubtitlePosition.BOTTOM, SubtitlePosition.LOWER, SubtitlePosition.CENTER, SubtitlePosition.TOP),
+            SubtitlePosition.entries,
+        )
+        assertEquals("Raised", SubtitlePosition.LOWER.label)
+        assertEquals(SubtitlePosition.LOWER, SubtitlePosition.fromCode("LOWER"))
+        assertEquals(SubtitlePosition.BOTTOM, SubtitlePosition.fromCode("unknown"))
+        assertEquals(SubtitlePosition.BOTTOM, SubtitlePosition.fromCode(null))
+
+        assertEquals(
+            listOf(SubtitleWeight.LIGHT, SubtitleWeight.REGULAR, SubtitleWeight.MEDIUM, SubtitleWeight.BOLD),
+            SubtitleWeight.entries,
+        )
+        assertEquals(listOf(300, 400, 500, 700), SubtitleWeight.entries.map { it.value })
+        assertEquals(SubtitleWeight.BOLD, SubtitleWeight.fromCode("Bold"))
+        assertEquals(SubtitleWeight.MEDIUM, SubtitleWeight.fromCode("invalid"))
+        assertEquals(SubtitleWeight.MEDIUM, SubtitleWeight.fromCode(null))
+
+        assertEquals(
+            listOf(SubtitleColor.WHITE, SubtitleColor.YELLOW, SubtitleColor.CYAN, SubtitleColor.GREEN),
+            SubtitleColor.entries,
+        )
+        assertTrue(SubtitleColor.entries.all { it.argb ushr 24 == 0xFFL })
+        assertEquals(SubtitleColor.entries.size, SubtitleColor.entries.map { it.argb }.toSet().size)
+        assertEquals(SubtitleColor.CYAN, SubtitleColor.fromCode("CYAN"))
+        assertEquals(SubtitleColor.WHITE, SubtitleColor.fromCode("magenta"))
+        assertEquals(SubtitleColor.WHITE, SubtitleColor.fromCode(null))
+
+        assertEquals(
+            listOf(SubtitleFont.SANS, SubtitleFont.SERIF, SubtitleFont.MONO),
+            SubtitleFont.entries,
+        )
+        assertEquals(SubtitleFont.MONO, SubtitleFont.fromCode("Mono"))
+        assertEquals(SubtitleFont.SANS, SubtitleFont.fromCode("comic"))
+        assertEquals(SubtitleFont.SANS, SubtitleFont.fromCode(null))
+    }
+
+    @Test
+    fun resetSubtitleAppearanceResetsOnlySixAppearanceFields() {
+        val defaults = TrackPrefs()
+        assertEquals(SubtitleSize.MEDIUM, defaults.subtitleSize)
+        assertEquals(SubtitleStyle.SHADOW, defaults.subtitleStyle)
+        assertEquals(SubtitlePosition.BOTTOM, defaults.subtitlePosition)
+        assertEquals(SubtitleWeight.MEDIUM, defaults.subtitleWeight)
+        assertEquals(SubtitleColor.WHITE, defaults.subtitleColor)
+        assertEquals(SubtitleFont.SANS, defaults.subtitleFont)
+
+        val custom = TrackPrefs(
+            audioLang = "hi",
+            subtitleLang = "en",
+            maxHeight = 720,
+            playbackSpeed = 1.5f,
+            autoNext = false,
+            subtitleSize = SubtitleSize.LARGE,
+            subtitleStyle = SubtitleStyle.BOX,
+            introSkipMode = SkipMode.AUTO,
+            outroSkipMode = SkipMode.OFF,
+            subtitlePosition = SubtitlePosition.TOP,
+            subtitleWeight = SubtitleWeight.BOLD,
+            subtitleColor = SubtitleColor.YELLOW,
+            subtitleFont = SubtitleFont.MONO,
+        )
+
+        val reset = custom.resetSubtitleAppearance()
+        assertEquals("hi", reset.audioLang)
+        assertEquals("en", reset.subtitleLang)
+        assertEquals(720, reset.maxHeight)
+        assertEquals(1.5f, reset.playbackSpeed, 0f)
+        assertFalse(reset.autoNext)
+        assertEquals(SkipMode.AUTO, reset.introSkipMode)
+        assertEquals(SkipMode.OFF, reset.outroSkipMode)
+
+        assertEquals(SubtitleSize.MEDIUM, reset.subtitleSize)
+        assertEquals(SubtitleStyle.SHADOW, reset.subtitleStyle)
+        assertEquals(SubtitlePosition.BOTTOM, reset.subtitlePosition)
+        assertEquals(SubtitleWeight.MEDIUM, reset.subtitleWeight)
+        assertEquals(SubtitleColor.WHITE, reset.subtitleColor)
+        assertEquals(SubtitleFont.SANS, reset.subtitleFont)
+    }
 }

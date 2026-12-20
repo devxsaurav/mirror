@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -37,10 +38,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Pause
@@ -68,6 +71,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -84,6 +88,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -133,8 +138,13 @@ import com.personal.mirror.player.SegmentSkipper
 import com.personal.mirror.player.SkipSegmentKind
 import com.personal.mirror.player.StreamRequestGuard
 import com.personal.mirror.player.StreamingConfig
+import com.personal.mirror.player.SubtitleColor
 import com.personal.mirror.player.SubtitleFetcher
+import com.personal.mirror.player.SubtitleFont
+import com.personal.mirror.player.SubtitlePosition
+import com.personal.mirror.player.SubtitleSize
 import com.personal.mirror.player.SubtitleStyle
+import com.personal.mirror.player.SubtitleWeight
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.player.VideoQualityOption
 import com.personal.mirror.player.VideoTrackCandidate
@@ -341,7 +351,12 @@ class TvPlayerActivity : ComponentActivity() {
                     seekBadgeText = seekBadgeText,
                     subtitleLines = activeSubLines,
                     subtitleFontSp = trackPrefs.subtitleSize.fontSp * systemCaptionScale,
+                    subtitleSize = trackPrefs.subtitleSize,
                     subtitleStyle = trackPrefs.subtitleStyle,
+                    subtitlePosition = trackPrefs.subtitlePosition,
+                    subtitleWeight = trackPrefs.subtitleWeight,
+                    subtitleColor = trackPrefs.subtitleColor,
+                    subtitleFont = trackPrefs.subtitleFont,
                     audioTracks = audioTracks,
                     videoQualityOptions = videoQualityOptions,
                     autoVideoQuality = autoVideoQuality,
@@ -389,6 +404,13 @@ class TvPlayerActivity : ComponentActivity() {
                     },
                     onSelectAudio = { selectAudioTrack(it) },
                     onSelectSubtitle = { selectSubtitleTrack(it, persist = true) },
+                    onSelectSubSize = { sz -> app.prefs.updateTrackPrefs { it.copy(subtitleSize = sz) } },
+                    onSelectSubStyle = { st -> app.prefs.updateTrackPrefs { it.copy(subtitleStyle = st) } },
+                    onSelectSubFont = { f -> app.prefs.updateTrackPrefs { it.copy(subtitleFont = f) } },
+                    onSelectSubColor = { c -> app.prefs.updateTrackPrefs { it.copy(subtitleColor = c) } },
+                    onSelectSubWeight = { w -> app.prefs.updateTrackPrefs { it.copy(subtitleWeight = w) } },
+                    onSelectSubPosition = { p -> app.prefs.updateTrackPrefs { it.copy(subtitlePosition = p) } },
+                    onResetSubAppearance = { app.prefs.updateTrackPrefs { it.resetSubtitleAppearance() } },
                     onSelectVideoQualityOption = { opt -> selectVideoQualityOption(opt) },
                     onSelectQuality = { applyMaxHeight(it) },
                     onSelectSpeed = { applyPlaybackSpeed(it) },
@@ -2172,7 +2194,12 @@ private fun TvPlayerScreen(
     seekBadgeText: String?,
     subtitleLines: List<String>,
     subtitleFontSp: Float,
+    subtitleSize: SubtitleSize,
     subtitleStyle: SubtitleStyle,
+    subtitlePosition: SubtitlePosition,
+    subtitleWeight: SubtitleWeight,
+    subtitleColor: SubtitleColor,
+    subtitleFont: SubtitleFont,
     audioTracks: List<TvTrackOption>,
     videoQualityOptions: List<VideoQualityOption>,
     autoVideoQuality: Boolean,
@@ -2203,6 +2230,13 @@ private fun TvPlayerScreen(
     onSelectEpisode: (EpisodeItem) -> Unit,
     onSelectAudio: (TvTrackOption) -> Unit,
     onSelectSubtitle: (ExternalSubtitleTrack?) -> Unit,
+    onSelectSubSize: (SubtitleSize) -> Unit,
+    onSelectSubStyle: (SubtitleStyle) -> Unit,
+    onSelectSubFont: (SubtitleFont) -> Unit,
+    onSelectSubColor: (SubtitleColor) -> Unit,
+    onSelectSubWeight: (SubtitleWeight) -> Unit,
+    onSelectSubPosition: (SubtitlePosition) -> Unit,
+    onResetSubAppearance: () -> Unit,
     onSelectVideoQualityOption: (VideoQualityOption?) -> Unit,
     onSelectQuality: (Int) -> Unit,
     onSelectSpeed: (Float) -> Unit,
@@ -2215,6 +2249,14 @@ private fun TvPlayerScreen(
 ) {
     val playFocus = remember { FocusRequester() }
     val scrubberFocus = remember { FocusRequester() }
+    var subAppearanceActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showTracksDrawer) {
+        if (!showTracksDrawer) subAppearanceActive = false
+    }
+
+    val showingSamplePreview = showTracksDrawer && subAppearanceActive && subtitleLines.isEmpty()
+    val renderedSubtitleLines = if (showingSamplePreview) listOf("Sample subtitle preview") else subtitleLines
 
     // Predictive-back & Android 13+ safe Back handling (works with both KEYCODE_BACK and OnBackInvokedCallback)
     BackHandler(
@@ -2272,66 +2314,22 @@ private fun TvPlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Subtitles overlay (10-foot legible, preserves italic/bold spans & honors subtitleStyle)
-        if (subtitleLines.isNotEmpty()) {
-            val subBottomPad = when {
-                osdVisible -> 136.dp
-                quickSeekBarVisible -> 76.dp
-                else -> 40.dp
-            }
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = subBottomPad, start = 64.dp, end = 64.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                subtitleLines.forEach { rawLine ->
-                    val spans = TrackLogic.parseCueSpans(rawLine)
-                    if (spans.isNotEmpty()) {
-                        val styled = buildAnnotatedString {
-                            spans.forEach { sp ->
-                                withStyle(
-                                    SpanStyle(
-                                        fontStyle = if (sp.italic) FontStyle.Italic else FontStyle.Normal,
-                                        fontWeight = if (sp.bold) FontWeight.Bold else FontWeight.Medium,
-                                    ),
-                                ) {
-                                    append(sp.text)
-                                }
-                            }
-                        }
-                        if (styled.text.isNotBlank()) {
-                            val bgModifier = when (subtitleStyle) {
-                                SubtitleStyle.SHADOW -> Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                SubtitleStyle.PILL -> Modifier
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(Color(0x99000000))
-                                    .padding(horizontal = 14.dp, vertical = 4.dp)
-                                SubtitleStyle.BOX -> Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xCC000000))
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                            }
-                            Text(
-                                text = styled,
-                                fontSize = (subtitleFontSp * 1.25f).sp,
-                                color = Color.White,
-                                textAlign = TextAlign.Center,
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    shadow = Shadow(
-                                        color = Color.Black,
-                                        offset = Offset(2f, 2f),
-                                        blurRadius = if (subtitleStyle == SubtitleStyle.SHADOW) 8f else 5f,
-                                    ),
-                                ),
-                                modifier = Modifier
-                                    .padding(vertical = 2.dp)
-                                    .then(bgModifier),
-                            )
-                        }
-                    }
-                }
-            }
+        // Subtitles overlay (rendered under OSD/spinners when drawer is closed; moved above scrim in drawer)
+        if (!showTracksDrawer && renderedSubtitleLines.isNotEmpty()) {
+            TvSubtitleOverlay(
+                subtitleLines = renderedSubtitleLines,
+                subtitleFontSp = subtitleFontSp,
+                subtitleStyle = subtitleStyle,
+                subtitlePosition = subtitlePosition,
+                subtitleWeight = subtitleWeight,
+                subtitleColor = subtitleColor,
+                subtitleFont = subtitleFont,
+                osdVisible = osdVisible,
+                quickSeekBarVisible = quickSeekBarVisible,
+                statusBannerVisible = statusBannerText != null,
+                drawerOpen = false,
+                showingSample = false,
+            )
         }
 
         // Loading / Buffering spinner
@@ -2822,26 +2820,61 @@ private fun TvPlayerScreen(
         // D-pad Audio / Subtitles / Quality / Speed Side Drawer
         if (showTracksDrawer) {
             val drawerFirstOptionFocus = remember { FocusRequester() }
+            val clearSubPreviewMod = remember {
+                Modifier.onFocusChanged { if (it.hasFocus) subAppearanceActive = false }
+            }
+            val showSubPreviewMod = remember {
+                Modifier.onFocusChanged { if (it.hasFocus) subAppearanceActive = true }
+            }
             LaunchedEffect(Unit) { runCatching { drawerFirstOptionFocus.requestFocus() } }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0x99000000)),
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(Color(0x24000000), Color(0x88000000)),
+                        ),
+                    ),
             ) {
+                // Keep live (or sample) subtitle preview unobscured in the left stage above the scrim.
+                if (renderedSubtitleLines.isNotEmpty()) {
+                    TvSubtitleOverlay(
+                        subtitleLines = renderedSubtitleLines,
+                        subtitleFontSp = subtitleFontSp,
+                        subtitleStyle = subtitleStyle,
+                        subtitlePosition = subtitlePosition,
+                        subtitleWeight = subtitleWeight,
+                        subtitleColor = subtitleColor,
+                        subtitleFont = subtitleFont,
+                        osdVisible = false,
+                        quickSeekBarVisible = false,
+                        statusBannerVisible = statusBannerText != null,
+                        drawerOpen = true,
+                        showingSample = showingSamplePreview,
+                    )
+                }
+
                 LazyColumn(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .width(440.dp)
                         .fillMaxHeight()
                         .background(TvColors.Surface1)
-                        .border(1.dp, TvColors.Hairline)
-                        .padding(start = 24.dp, end = TvDimens.OverscanHorizontal, top = 24.dp, bottom = 24.dp),
+                        .border(1.dp, TvColors.Hairline),
+                    contentPadding = PaddingValues(
+                        start = 24.dp,
+                        end = TvDimens.OverscanHorizontal,
+                        top = 24.dp,
+                        bottom = 24.dp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     item(key = "hdr") {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(clearSubPreviewMod),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -2868,6 +2901,7 @@ private fun TvPlayerScreen(
                         }
                         item(key = "anime_audio_row") {
                             FlowRow(
+                                modifier = clearSubPreviewMod,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -2893,6 +2927,7 @@ private fun TvPlayerScreen(
                     }
                     item(key = "quality_row") {
                         FlowRow(
+                            modifier = clearSubPreviewMod,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -2941,6 +2976,7 @@ private fun TvPlayerScreen(
                     }
                     item(key = "speed_row") {
                         FlowRow(
+                            modifier = clearSubPreviewMod,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -2963,6 +2999,7 @@ private fun TvPlayerScreen(
                     }
                     item(key = "aspect_row") {
                         FlowRow(
+                            modifier = clearSubPreviewMod,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -2991,10 +3028,12 @@ private fun TvPlayerScreen(
                         items(audioTracks, key = { "a_${it.groupIndex}_${it.trackIndex}" }) { opt ->
                             TvFocusableSurface(
                                 onClick = { onSelectAudio(opt) },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(clearSubPreviewMod),
                                 backgroundColor = if (opt.selected) TvColors.Surface3 else TvColors.Surface2,
                                 focusedBackgroundColor = TvColors.ActionPrimaryBg,
-                                borderColor = if (opt.selected) Color(0x33FFFFFF) else TvColors.HairlineSubtle,
+                                borderColor = if (opt.selected) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
                                 focusedBorderColor = TvColors.FocusRing,
                                 scaleOnFocus = 1.015f,
                                 role = Role.RadioButton,
@@ -3022,10 +3061,12 @@ private fun TvPlayerScreen(
                         val isOff = activeSubTrackId == null
                         TvFocusableSurface(
                             onClick = { onSelectSubtitle(null) },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(clearSubPreviewMod),
                             backgroundColor = if (isOff) TvColors.Surface3 else TvColors.Surface2,
                             focusedBackgroundColor = TvColors.ActionPrimaryBg,
-                            borderColor = if (isOff) Color(0x33FFFFFF) else TvColors.HairlineSubtle,
+                            borderColor = if (isOff) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
                             focusedBorderColor = TvColors.FocusRing,
                             scaleOnFocus = 1.015f,
                             role = Role.RadioButton,
@@ -3061,10 +3102,12 @@ private fun TvPlayerScreen(
                         val selected = sub.id == activeSubTrackId
                         TvFocusableSurface(
                             onClick = { onSelectSubtitle(sub) },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(clearSubPreviewMod),
                             backgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
                             focusedBackgroundColor = TvColors.ActionPrimaryBg,
-                            borderColor = if (selected) Color(0x33FFFFFF) else TvColors.HairlineSubtle,
+                            borderColor = if (selected) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
                             focusedBorderColor = TvColors.FocusRing,
                             scaleOnFocus = 1.015f,
                             role = Role.RadioButton,
@@ -3077,6 +3120,179 @@ private fun TvPlayerScreen(
                                 color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             )
+                        }
+                    }
+
+                    item(key = "sub_appearance_hdr") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .then(showSubPreviewMod),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Subtitle Appearance",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.semantics { heading() },
+                            )
+                            TvFilterChip(
+                                label = "Reset",
+                                selected = false,
+                                onClick = onResetSubAppearance,
+                            )
+                        }
+                    }
+                    item(key = "sub_size_row") {
+                        Column(
+                            modifier = showSubPreviewMod,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Size",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TvColors.TextSecondary,
+                            )
+                            FlowRow(
+                                modifier = Modifier.selectableGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                SubtitleSize.entries.forEach { sz ->
+                                    DrawerSubtitleOptionChip(
+                                        label = sz.label,
+                                        selected = subtitleSize == sz,
+                                        onClick = { onSelectSubSize(sz) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item(key = "sub_style_row") {
+                        Column(
+                            modifier = showSubPreviewMod,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Style",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TvColors.TextSecondary,
+                            )
+                            FlowRow(
+                                modifier = Modifier.selectableGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                SubtitleStyle.entries.forEach { st ->
+                                    DrawerSubtitleOptionChip(
+                                        label = st.label,
+                                        selected = subtitleStyle == st,
+                                        onClick = { onSelectSubStyle(st) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item(key = "sub_font_row") {
+                        Column(
+                            modifier = showSubPreviewMod,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Font",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TvColors.TextSecondary,
+                            )
+                            FlowRow(
+                                modifier = Modifier.selectableGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                SubtitleFont.entries.forEach { font ->
+                                    DrawerSubtitleOptionChip(
+                                        label = font.label,
+                                        selected = subtitleFont == font,
+                                        onClick = { onSelectSubFont(font) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item(key = "sub_color_row") {
+                        Column(
+                            modifier = showSubPreviewMod,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Color",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TvColors.TextSecondary,
+                            )
+                            FlowRow(
+                                modifier = Modifier.selectableGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                SubtitleColor.entries.forEach { color ->
+                                    DrawerSubtitleColorChip(
+                                        label = color.label,
+                                        swatchColor = Color(color.argb),
+                                        selected = subtitleColor == color,
+                                        onClick = { onSelectSubColor(color) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item(key = "sub_weight_row") {
+                        Column(
+                            modifier = showSubPreviewMod,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Weight",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TvColors.TextSecondary,
+                            )
+                            FlowRow(
+                                modifier = Modifier.selectableGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                SubtitleWeight.entries.forEach { weight ->
+                                    DrawerSubtitleOptionChip(
+                                        label = weight.label,
+                                        selected = subtitleWeight == weight,
+                                        onClick = { onSelectSubWeight(weight) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item(key = "sub_position_row") {
+                        Column(
+                            modifier = showSubPreviewMod,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Position",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TvColors.TextSecondary,
+                            )
+                            FlowRow(
+                                modifier = Modifier.selectableGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                SubtitlePosition.entries.forEach { pos ->
+                                    DrawerSubtitleOptionChip(
+                                        label = pos.label,
+                                        selected = subtitlePosition == pos,
+                                        onClick = { onSelectSubPosition(pos) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -3213,6 +3429,152 @@ private fun TvPlayerScreen(
 }
 
 @Composable
+private fun TvSubtitleOverlay(
+    subtitleLines: List<String>,
+    subtitleFontSp: Float,
+    subtitleStyle: SubtitleStyle,
+    subtitlePosition: SubtitlePosition,
+    subtitleWeight: SubtitleWeight,
+    subtitleColor: SubtitleColor,
+    subtitleFont: SubtitleFont,
+    osdVisible: Boolean,
+    quickSeekBarVisible: Boolean,
+    statusBannerVisible: Boolean,
+    drawerOpen: Boolean,
+    showingSample: Boolean,
+) {
+    val baseFontFamily = remember(subtitleFont) { subtitleFontFamily(subtitleFont) }
+    val baseFontWeight = remember(subtitleWeight) { FontWeight(subtitleWeight.value.coerceIn(1, 1000)) }
+    val boldFontWeight = remember(baseFontWeight) { FontWeight(maxOf(baseFontWeight.weight, FontWeight.Bold.weight)) }
+    val subTextColor = remember(subtitleColor) { Color(subtitleColor.argb) }
+    val resolvedFontSp = subtitleFontSp * 1.25f
+    val sidePad = if (drawerOpen) 24.dp else 64.dp
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (drawerOpen) Modifier.padding(end = 440.dp) else Modifier),
+    ) {
+        val lowerBottomPad = this.maxHeight * 0.25f
+        val subAlignment: Alignment
+        val subPadding = when (subtitlePosition) {
+            SubtitlePosition.TOP -> {
+                subAlignment = Alignment.TopCenter
+                val topPad = when {
+                    drawerOpen -> 40.dp
+                    osdVisible -> 108.dp
+                    statusBannerVisible -> 92.dp
+                    else -> 40.dp
+                }
+                Modifier.padding(top = topPad, start = sidePad, end = sidePad)
+            }
+            SubtitlePosition.CENTER -> {
+                subAlignment = Alignment.Center
+                Modifier.padding(horizontal = sidePad)
+            }
+            SubtitlePosition.LOWER -> {
+                subAlignment = Alignment.BottomCenter
+                val bottomPad = when {
+                    osdVisible -> maxOf(lowerBottomPad, 156.dp)
+                    quickSeekBarVisible -> maxOf(lowerBottomPad, 96.dp)
+                    else -> lowerBottomPad
+                }
+                Modifier.padding(bottom = bottomPad, start = sidePad, end = sidePad)
+            }
+            SubtitlePosition.BOTTOM -> {
+                subAlignment = Alignment.BottomCenter
+                val bottomPad = when {
+                    osdVisible -> 136.dp
+                    quickSeekBarVisible -> 76.dp
+                    else -> 40.dp
+                }
+                Modifier.padding(bottom = bottomPad, start = sidePad, end = sidePad)
+            }
+        }
+
+        if (showingSample) {
+            val badgeAlign = if (subtitlePosition == SubtitlePosition.TOP) {
+                Alignment.BottomStart
+            } else {
+                Alignment.TopStart
+            }
+            Text(
+                text = "Preview · ${subtitlePosition.label}",
+                style = MaterialTheme.typography.labelSmall,
+                color = TvColors.TextSecondary,
+                modifier = Modifier
+                    .align(badgeAlign)
+                    .padding(horizontal = 24.dp, vertical = 22.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xB30B0B0E))
+                    .border(1.dp, TvColors.Hairline, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .align(subAlignment)
+                .then(subPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            subtitleLines.forEach { rawLine ->
+                val spans = TrackLogic.parseCueSpans(rawLine)
+                if (spans.isNotEmpty()) {
+                    val styled = buildAnnotatedString {
+                        spans.forEach { sp ->
+                            withStyle(
+                                SpanStyle(
+                                    fontStyle = if (sp.italic) FontStyle.Italic else FontStyle.Normal,
+                                    fontWeight = if (sp.bold) boldFontWeight else baseFontWeight,
+                                    fontFamily = baseFontFamily,
+                                ),
+                            ) {
+                                append(sp.text)
+                            }
+                        }
+                    }
+                    if (styled.text.isNotBlank()) {
+                        val bgModifier = when (subtitleStyle) {
+                            SubtitleStyle.SHADOW -> Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            SubtitleStyle.PILL -> Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0x99000000))
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                            SubtitleStyle.BOX -> Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xCC000000))
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        }
+                        Text(
+                            text = styled,
+                            fontSize = resolvedFontSp.sp,
+                            color = subTextColor,
+                            fontFamily = baseFontFamily,
+                            fontWeight = baseFontWeight,
+                            textAlign = TextAlign.Center,
+                            maxLines = if (showingSample) 2 else Int.MAX_VALUE,
+                            overflow = if (showingSample) TextOverflow.Ellipsis else TextOverflow.Clip,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                lineHeight = (resolvedFontSp * 1.28f).sp,
+                                shadow = Shadow(
+                                    color = Color.Black,
+                                    offset = Offset(2f, 2f),
+                                    blurRadius = if (subtitleStyle == SubtitleStyle.SHADOW) 8f else 5f,
+                                ),
+                            ),
+                            modifier = Modifier
+                                .padding(vertical = 2.dp)
+                                .then(bgModifier),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlayerMetaBadge(
     label: String,
     accent: Boolean = false,
@@ -3233,4 +3595,124 @@ private fun PlayerMetaBadge(
             )
             .padding(horizontal = 8.dp, vertical = 4.dp),
     )
+}
+
+@Composable
+private fun DrawerSubtitleOptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    TvFocusableSurface(
+        onClick = onClick,
+        modifier = modifier.height(38.dp),
+        shape = RoundedCornerShape(9.dp),
+        backgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
+        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+        borderColor = if (selected) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
+        focusedBorderColor = TvColors.FocusRing,
+        scaleOnFocus = 1.03f,
+        role = Role.RadioButton,
+        selected = selected,
+    ) { focused ->
+        val contentColor = when {
+            focused -> TvColors.ActionPrimaryFg
+            selected -> TvColors.TextPrimary
+            else -> TvColors.TextSecondary
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = contentColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerSubtitleColorChip(
+    label: String,
+    swatchColor: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    TvFocusableSurface(
+        onClick = onClick,
+        modifier = modifier.height(38.dp),
+        shape = RoundedCornerShape(9.dp),
+        backgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
+        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+        borderColor = if (selected) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
+        focusedBorderColor = TvColors.FocusRing,
+        scaleOnFocus = 1.03f,
+        role = Role.RadioButton,
+        selected = selected,
+    ) { focused ->
+        val contentColor = when {
+            focused -> TvColors.ActionPrimaryFg
+            selected -> TvColors.TextPrimary
+            else -> TvColors.TextSecondary
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(swatchColor)
+                    .border(
+                        width = 1.dp,
+                        color = if (focused) Color(0x9909090B) else Color(0x55FFFFFF),
+                        shape = CircleShape,
+                    ),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = contentColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+private fun subtitleFontFamily(font: SubtitleFont): FontFamily = when (font) {
+    SubtitleFont.SANS -> FontFamily.SansSerif
+    SubtitleFont.SERIF -> FontFamily.Serif
+    SubtitleFont.MONO -> FontFamily.Monospace
 }

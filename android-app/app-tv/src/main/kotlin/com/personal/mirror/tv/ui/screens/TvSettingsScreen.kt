@@ -4,31 +4,37 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,11 +49,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,14 +70,19 @@ import com.personal.mirror.data.update.UpdateInfo
 import com.personal.mirror.data.update.UpdateState
 import com.personal.mirror.player.SkipMode
 import com.personal.mirror.player.StreamingProfile
+import com.personal.mirror.player.SubtitleColor
+import com.personal.mirror.player.SubtitleFont
+import com.personal.mirror.player.SubtitlePosition
 import com.personal.mirror.player.SubtitleSize
 import com.personal.mirror.player.SubtitleStyle
+import com.personal.mirror.player.SubtitleWeight
 import com.personal.mirror.tv.BuildConfig
 import com.personal.mirror.tv.formatPairedAgo
 import com.personal.mirror.tv.remote.TvCastController
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvConfirmDialog
 import com.personal.mirror.tv.ui.components.TvFilterChip
+import com.personal.mirror.tv.ui.components.TvFocusableSurface
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
 import com.personal.mirror.tv.ui.theme.TvTabularStyle
@@ -249,66 +266,6 @@ fun TvSettingsScreen(
                 }
             }
         }
-        item(key = "row_subs") {
-            SettingsCardRow(
-                position = SettingsCardPosition.MIDDLE,
-                title = "Subtitles",
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    subOpts.forEachIndexed { idx, (code, label) ->
-                        TvFilterChip(
-                            label = label,
-                            selected = trackPrefs.subtitleLang.equals(code, ignoreCase = true),
-                            onClick = { prefs.updateTrackPrefs { it.copy(subtitleLang = code) } },
-                            modifier = if (idx == 0) leftToRail else Modifier,
-                        )
-                    }
-                }
-            }
-        }
-        item(key = "row_sub_size") {
-            SettingsCardRow(
-                position = SettingsCardPosition.MIDDLE,
-                title = "Subtitle Size",
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SubtitleSize.entries.forEachIndexed { idx, sz ->
-                        TvFilterChip(
-                            label = sz.label,
-                            selected = trackPrefs.subtitleSize == sz,
-                            onClick = { prefs.updateTrackPrefs { it.copy(subtitleSize = sz) } },
-                            modifier = if (idx == 0) leftToRail else Modifier,
-                        )
-                    }
-                }
-            }
-        }
-        item(key = "row_sub_style") {
-            SettingsCardRow(
-                position = SettingsCardPosition.MIDDLE,
-                title = "Subtitle Style",
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SubtitleStyle.entries.forEachIndexed { idx, st ->
-                        TvFilterChip(
-                            label = st.label,
-                            selected = trackPrefs.subtitleStyle == st,
-                            onClick = { prefs.updateTrackPrefs { it.copy(subtitleStyle = st) } },
-                            modifier = if (idx == 0) leftToRail else Modifier,
-                        )
-                    }
-                }
-            }
-        }
         item(key = "row_skip_intro") {
             SettingsCardRow(
                 position = SettingsCardPosition.MIDDLE,
@@ -354,6 +311,33 @@ fun TvSettingsScreen(
                     )
                 }
             }
+        }
+
+        // 3. Subtitles & Appearance (side-by-side studio card keeps preview visible while adjusting)
+        item(key = "sec_subtitles") {
+            Spacer(Modifier.height(20.dp))
+            SettingsSectionLabel("SUBTITLES")
+        }
+        item(key = "row_subtitles_studio") {
+            SubtitleSettingsCard(
+                subOpts = subOpts,
+                subtitleLang = trackPrefs.subtitleLang,
+                subtitleSize = trackPrefs.subtitleSize,
+                subtitleStyle = trackPrefs.subtitleStyle,
+                subtitleFont = trackPrefs.subtitleFont,
+                subtitleColor = trackPrefs.subtitleColor,
+                subtitleWeight = trackPrefs.subtitleWeight,
+                subtitlePosition = trackPrefs.subtitlePosition,
+                leftToRail = leftToRail,
+                onSelectLang = { code -> prefs.updateTrackPrefs { it.copy(subtitleLang = code) } },
+                onSelectSize = { sz -> prefs.updateTrackPrefs { it.copy(subtitleSize = sz) } },
+                onSelectStyle = { st -> prefs.updateTrackPrefs { it.copy(subtitleStyle = st) } },
+                onSelectFont = { font -> prefs.updateTrackPrefs { it.copy(subtitleFont = font) } },
+                onSelectColor = { color -> prefs.updateTrackPrefs { it.copy(subtitleColor = color) } },
+                onSelectWeight = { weight -> prefs.updateTrackPrefs { it.copy(subtitleWeight = weight) } },
+                onSelectPosition = { pos -> prefs.updateTrackPrefs { it.copy(subtitlePosition = pos) } },
+                onResetAppearance = { prefs.updateTrackPrefs { it.resetSubtitleAppearance() } },
+            )
         }
 
         // 3. Paired Devices (LAN Remote management)
@@ -662,4 +646,459 @@ private fun SettingsCardRow(
             )
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubtitleSettingsCard(
+    subOpts: List<Pair<String, String>>,
+    subtitleLang: String,
+    subtitleSize: SubtitleSize,
+    subtitleStyle: SubtitleStyle,
+    subtitleFont: SubtitleFont,
+    subtitleColor: SubtitleColor,
+    subtitleWeight: SubtitleWeight,
+    subtitlePosition: SubtitlePosition,
+    leftToRail: Modifier,
+    onSelectLang: (String) -> Unit,
+    onSelectSize: (SubtitleSize) -> Unit,
+    onSelectStyle: (SubtitleStyle) -> Unit,
+    onSelectFont: (SubtitleFont) -> Unit,
+    onSelectColor: (SubtitleColor) -> Unit,
+    onSelectWeight: (SubtitleWeight) -> Unit,
+    onSelectPosition: (SubtitlePosition) -> Unit,
+    onResetAppearance: () -> Unit,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(TvColors.Surface1)
+            .border(1.dp, TvColors.HairlineSubtle, shape)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+    ) {
+        val sideBySide = maxWidth >= 640.dp
+        val controls: @Composable (Modifier) -> Unit = { mod ->
+            Column(
+                modifier = mod,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SubtitleControlRow(label = "Language") {
+                    subOpts.forEachIndexed { idx, (code, label) ->
+                        SubtitleOptionChip(
+                            label = label,
+                            selected = subtitleLang.equals(code, ignoreCase = true),
+                            onClick = { onSelectLang(code) },
+                            modifier = if (idx == 0) leftToRail else Modifier,
+                        )
+                    }
+                }
+                SubtitleControlRow(label = "Size") {
+                    SubtitleSize.entries.forEachIndexed { idx, sz ->
+                        SubtitleOptionChip(
+                            label = sz.label,
+                            selected = subtitleSize == sz,
+                            onClick = { onSelectSize(sz) },
+                            modifier = if (idx == 0) leftToRail else Modifier,
+                        )
+                    }
+                }
+                SubtitleControlRow(label = "Style") {
+                    SubtitleStyle.entries.forEachIndexed { idx, st ->
+                        SubtitleOptionChip(
+                            label = st.label,
+                            selected = subtitleStyle == st,
+                            onClick = { onSelectStyle(st) },
+                            modifier = if (idx == 0) leftToRail else Modifier,
+                        )
+                    }
+                }
+                SubtitleControlRow(label = "Font") {
+                    SubtitleFont.entries.forEachIndexed { idx, font ->
+                        SubtitleOptionChip(
+                            label = font.label,
+                            selected = subtitleFont == font,
+                            onClick = { onSelectFont(font) },
+                            modifier = if (idx == 0) leftToRail else Modifier,
+                        )
+                    }
+                }
+                SubtitleControlRow(label = "Color") {
+                    SubtitleColor.entries.forEachIndexed { idx, color ->
+                        SubtitleColorChip(
+                            label = color.label,
+                            swatchColor = Color(color.argb),
+                            selected = subtitleColor == color,
+                            onClick = { onSelectColor(color) },
+                            modifier = if (idx == 0) leftToRail else Modifier,
+                        )
+                    }
+                }
+                SubtitleControlRow(label = "Weight") {
+                    SubtitleWeight.entries.forEachIndexed { idx, weight ->
+                        SubtitleOptionChip(
+                            label = weight.label,
+                            selected = subtitleWeight == weight,
+                            onClick = { onSelectWeight(weight) },
+                            modifier = if (idx == 0) leftToRail else Modifier,
+                        )
+                    }
+                }
+                SubtitleControlRow(label = "Position") {
+                    SubtitlePosition.entries.forEachIndexed { idx, pos ->
+                        SubtitleOptionChip(
+                            label = pos.label,
+                            selected = subtitlePosition == pos,
+                            onClick = { onSelectPosition(pos) },
+                            modifier = if (idx == 0) leftToRail else Modifier,
+                        )
+                    }
+                }
+                HorizontalDivider(color = TvColors.HairlineSubtle)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Restore default appearance",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TvColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                    )
+                    TvActionButton(
+                        label = "Reset",
+                        icon = Icons.Rounded.RestartAlt,
+                        onClick = onResetAppearance,
+                        modifier = leftToRail,
+                    )
+                }
+            }
+        }
+
+        if (sideBySide) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SubtitlePreviewPanel(
+                    subtitleSize = subtitleSize,
+                    subtitleStyle = subtitleStyle,
+                    subtitleFont = subtitleFont,
+                    subtitleColor = subtitleColor,
+                    subtitleWeight = subtitleWeight,
+                    subtitlePosition = subtitlePosition,
+                    modifier = Modifier.width(268.dp),
+                )
+                controls(Modifier.weight(1f))
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SubtitlePreviewPanel(
+                    subtitleSize = subtitleSize,
+                    subtitleStyle = subtitleStyle,
+                    subtitleFont = subtitleFont,
+                    subtitleColor = subtitleColor,
+                    subtitleWeight = subtitleWeight,
+                    subtitlePosition = subtitlePosition,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                controls(Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubtitleControlRow(
+    label: String,
+    chips: @Composable () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = TvColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(72.dp),
+        )
+        FlowRow(
+            modifier = Modifier
+                .weight(1f)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            chips()
+        }
+    }
+}
+
+@Composable
+private fun SubtitlePreviewPanel(
+    subtitleSize: SubtitleSize,
+    subtitleStyle: SubtitleStyle,
+    subtitleFont: SubtitleFont,
+    subtitleColor: SubtitleColor,
+    subtitleWeight: SubtitleWeight,
+    subtitlePosition: SubtitlePosition,
+    modifier: Modifier = Modifier,
+) {
+    val fontFamily = remember(subtitleFont) { subtitleFontFamily(subtitleFont) }
+    val fontWeight = remember(subtitleWeight) { FontWeight(subtitleWeight.value.coerceIn(1, 1000)) }
+    val textColor = remember(subtitleColor) { Color(subtitleColor.argb) }
+    val previewFontSp = subtitleSize.fontSp * 0.9f
+    val bgModifier = when (subtitleStyle) {
+        SubtitleStyle.SHADOW -> Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        SubtitleStyle.PILL -> Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0x99000000))
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+        SubtitleStyle.BOX -> Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xCC000000))
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    }
+    val summary = "${subtitleSize.label} · ${subtitleStyle.label} · ${subtitleFont.label} · ${subtitleColor.label} · ${subtitleWeight.label}"
+    val positionHint = if (subtitlePosition == SubtitlePosition.LOWER) {
+        "Raised sits at ~75% height"
+    } else {
+        null
+    }
+
+    Column(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "Subtitle preview: $summary, position ${subtitlePosition.label}"
+        },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Header stays outside the preview screen so TOP subtitles never overlap labels.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "PREVIEW",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.0.sp,
+                ),
+                color = TvColors.TextTertiary,
+            )
+            Text(
+                text = subtitlePosition.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = TvColors.TextSecondary,
+            )
+        }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(166.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF0A0A0E))
+                .border(1.dp, TvColors.Hairline, RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            val lowerBottomPad = this.maxHeight * 0.25f
+            val subAlignment: Alignment
+            val subPosMod = when (subtitlePosition) {
+                SubtitlePosition.TOP -> {
+                    subAlignment = Alignment.TopCenter
+                    Modifier
+                }
+                SubtitlePosition.CENTER -> {
+                    subAlignment = Alignment.Center
+                    Modifier
+                }
+                SubtitlePosition.LOWER -> {
+                    subAlignment = Alignment.BottomCenter
+                    Modifier.padding(bottom = lowerBottomPad)
+                }
+                SubtitlePosition.BOTTOM -> {
+                    subAlignment = Alignment.BottomCenter
+                    Modifier
+                }
+            }
+            Text(
+                text = "Sample subtitle text",
+                fontSize = previewFontSp.sp,
+                fontFamily = fontFamily,
+                fontWeight = fontWeight,
+                color = textColor,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    lineHeight = (previewFontSp * 1.28f).sp,
+                    shadow = Shadow(
+                        color = Color.Black,
+                        offset = Offset(2f, 2f),
+                        blurRadius = if (subtitleStyle == SubtitleStyle.SHADOW) 8f else 5f,
+                    ),
+                ),
+                modifier = Modifier
+                    .align(subAlignment)
+                    .then(subPosMod)
+                    .then(bgModifier),
+            )
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = TvColors.TextTertiary,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (positionHint != null) {
+                Text(
+                    text = positionHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TvColors.TextTertiary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtitleOptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    TvFocusableSurface(
+        onClick = onClick,
+        modifier = modifier.height(38.dp),
+        shape = RoundedCornerShape(9.dp),
+        backgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface1,
+        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+        borderColor = if (selected) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
+        focusedBorderColor = TvColors.FocusRing,
+        scaleOnFocus = 1.03f,
+        role = Role.RadioButton,
+        selected = selected,
+    ) { focused ->
+        val contentColor = when {
+            focused -> TvColors.ActionPrimaryFg
+            selected -> TvColors.TextPrimary
+            else -> TvColors.TextSecondary
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = contentColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubtitleColorChip(
+    label: String,
+    swatchColor: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    TvFocusableSurface(
+        onClick = onClick,
+        modifier = modifier.height(38.dp),
+        shape = RoundedCornerShape(9.dp),
+        backgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface1,
+        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+        borderColor = if (selected) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
+        focusedBorderColor = TvColors.FocusRing,
+        scaleOnFocus = 1.03f,
+        role = Role.RadioButton,
+        selected = selected,
+    ) { focused ->
+        val contentColor = when {
+            focused -> TvColors.ActionPrimaryFg
+            selected -> TvColors.TextPrimary
+            else -> TvColors.TextSecondary
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(swatchColor)
+                    .border(
+                        width = 1.dp,
+                        color = if (focused) Color(0x9909090B) else Color(0x55FFFFFF),
+                        shape = CircleShape,
+                    ),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = contentColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+private fun subtitleFontFamily(font: SubtitleFont): FontFamily = when (font) {
+    SubtitleFont.SANS -> FontFamily.SansSerif
+    SubtitleFont.SERIF -> FontFamily.Serif
+    SubtitleFont.MONO -> FontFamily.Monospace
 }
