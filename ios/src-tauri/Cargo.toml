@@ -1,6 +1,6 @@
 [package]
 name = "mirror-ios"
-version = "0.5.1"
+version = "0.5.2"
 description = "Tauri v2 iOS and iPadOS streaming client for NetMirror (sideload build)"
 authors.workspace = true
 edition.workspace = true
