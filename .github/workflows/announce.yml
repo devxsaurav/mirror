@@ -1,0 +1,31 @@
+name: Announce published Mirror releases
+on:
+  workflow_dispatch:
+    inputs:
+      tags:
+        description: "Published tags, comma-separated (e.g. desktop-v0.4.1,ios-v0.1.1)"
+        required: true
+        type: string
+      test:
+        description: "Label as a historical test"
+        type: boolean
+        default: true
+permissions:
+  actions: read
+  contents: read
+jobs:
+  announce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Send combined announcement
+        env:
+          TAG: ${{ inputs.tags }}
+          DISCORD_TEST: ${{ inputs.test }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/notify_release.py

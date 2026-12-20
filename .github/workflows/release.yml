@@ -722,3 +722,24 @@ jobs:
             git -C "$META_DIR" commit -m "chore(release): update manifest for ${TAG}"
             git -C "$META_DIR" push origin releases-meta
           fi
+
+  notify-discord:
+    needs: [plan, update-manifest]
+    if: always() && needs.update-manifest.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait for main checks and announce published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 .github/scripts/notify_release.py

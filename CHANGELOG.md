@@ -2,6 +2,28 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, Android TV, and iOS / iPadOS) are documented in this file.
 
+## [v0.5.1] - 2026-12-19
+
+### shared
+- Browse worldwide movie rankings and genre picks in Explore.
+- See IMDb ratings when Mirror finds a matching title and release year.
+
+### desktop
+- Keep your playback position and preferred subtitles when switching providers.
+- Browse genre shelves and preview movie matches before playing.
+
+### android
+- See movie and series ratings beside the release year.
+- Player retries now stay separate, with improved support for ASS subtitles.
+
+### tv
+- Navigate movie discovery with your remote.
+- Find global rankings in Explore and check IMDb scores on the details screen.
+
+### ios
+- Picture in Picture controls are back, and direct MP4 playback now shows subtitles.
+- Playback respects automatic provider selection.
+
 ## [desktop-v0.4.1 / android-v0.3.5 / ios-v0.1.1] - 2026-12-13
 
 ### Multi-Audio & Subtitle Offline Downloads (Desktop, iOS & Android Mobile)

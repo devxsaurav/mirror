@@ -252,3 +252,51 @@ Desktop, Android/TV, and iOS auto-updaters read `updates.json` (with SHA-256 ass
    - `ANDROID_KEY_PASSWORD` (defaults to keystore password if omitted)
 
    If signing secrets are not set, `release.yml` falls back to publishing installable debug APKs as `Mirror-v<version>-android.apk` / `Mirror-v<version>-tv.apk`.
+
+### Merge a local branch and announce a release
+
+Create an incoming webhook in the target Discord channel under Edit Channel →
+Integrations → Webhooks. Store its URL as the repository Actions secret
+`DISCORD_WEBHOOK_URL` using `gh secret set DISCORD_WEBHOOK_URL` at the terminal.
+Paste the URL at the hidden prompt. No bot token is needed.
+
+Commit the feature work and, for curated notes, add a matching heading such as
+`## [v0.6.0]` in CHANGELOG.md. From a clean checkout run:
+
+```bash
+./scripts/merge-release.sh my-feature all 0.6.0
+```
+
+Scopes are desktop, android, tv, ios and all. A patch, minor or major bump
+also works. The command updates local main, merges the local branch, bumps
+versions and pushes main and the tag atomically. It requires direct push access.
+If a merge conflicts, resolve it locally before using scripts/release.sh with
+the scope, version and --push. The wrapper finishes at push time.
+
+The final Publish Release job waits for the manifest and registered main push
+workflows for the tagged commit. Each tag sends one message. Unified tags show
+all four clients. Separate tags announce independently as each release finishes.
+For a combined recap, run **Announce published Mirror releases** in Actions
+with comma-separated published tags, one per platform. Test mode sends a real
+message marked as historical and skips the main build check. Disable it only
+for an intended extra announcement.
+
+Use the following format in CHANGELOG.md for platform-specific highlights.
+For a unified release use a single version such as `## [v0.6.0]` instead.
+Only include shared notes if they apply to every listed platform.
+
+```markdown
+## [desktop-v0.6.0 / ios-v0.5.2]
+### shared
+- Improved subtitle timing.
+### desktop
+- Fixed keyboard navigation.
+### ios
+- Improved Picture in Picture controls.
+```
+
+Other supported headings are `### android` and `### tv`. Without curated notes
+the script uses non-merge commit subjects for each platform's paths since its
+previous client or unified tag. Shared commits may describe multiple clients.
+Discord gets a short preview and the complete generated notes as an attachment.
+If delivery fails, check Discord before rerunning the failed job to avoid duplicates.

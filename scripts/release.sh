@@ -364,11 +364,12 @@ if [ "$NO_TAG" != "true" ]; then
 fi
 
 if [ "$PUSH" = "true" ]; then
-  git push origin HEAD
   if [ "$NO_TAG" != "true" ]; then
-    git push origin "$TAG"
+    git push --atomic --no-follow-tags origin HEAD "refs/tags/$TAG"
+    echo "Pushed commit and tag ${TAG}."
+  else
+    git push origin HEAD
   fi
-  echo "Pushed commit and tag ${TAG}."
 else
   echo ""
   echo "Created commit and tag locally. When ready to publish:"
