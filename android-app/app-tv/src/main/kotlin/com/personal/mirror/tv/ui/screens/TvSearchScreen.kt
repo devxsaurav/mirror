@@ -118,6 +118,7 @@ fun TvSearchScreen(
     var filterOtt by rememberSaveable { mutableStateOf<Ott?>(null) }
     var numberMode by rememberSaveable { mutableStateOf(false) }
     var result by remember { mutableStateOf<UnifiedSearchResult?>(null) }
+    var retryNonce by remember { mutableStateOf(0) }
     var searching by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var isEditingText by remember { mutableStateOf(false) }
@@ -168,7 +169,7 @@ fun TvSearchScreen(
         }
     }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, retryNonce) {
         if (textValue.text != query) {
             textValue = TextFieldValue(query, TextRange(query.length))
         }
@@ -177,22 +178,30 @@ fun TvSearchScreen(
             result = null
             error = null
             searching = false
+            filterOtt = null
             return@LaunchedEffect
         }
-        delay(320L)
         searching = true
         error = null
-        runCatching { api.unifiedSearch(clean) }
-            .onSuccess { res ->
-                result = res
-                if (res.items.isNotEmpty()) {
-                    onRecordSearch(clean)
-                }
+        result = null
+        delay(320L)
+        val res = api.unifiedSearch(clean) { partial ->
+            if (filterOtt != null && filterOtt !in partial.pendingOtts && (partial.countsByOtt[filterOtt] ?: 0) == 0) {
+                filterOtt = null
             }
-            .onFailure { error = it.message ?: "Search failed" }
+            result = partial
+        }
+        result = res
+        if (res.items.isEmpty() && res.failedOtts.isNotEmpty()) {
+            error = "Couldn't check ${res.failedOtts.joinToString { it.displayName }}. Please try again."
+        }
+        if (res.items.isNotEmpty()) onRecordSearch(clean)
         searching = false
     }
 
+    val pendingProviders = if (searching) {
+        (result?.pendingOtts ?: Ott.entries).filter { filterOtt == null || it == filterOtt }
+    } else emptyList()
     val filteredItems = remember(result, filterOtt) {
         val items = result?.items.orEmpty()
         if (filterOtt == null) items else items.filter { it.ott == filterOtt }
@@ -200,13 +209,14 @@ fun TvSearchScreen(
 
     // Use portrait grid only when every visible result is genuinely portrait (e.g., Hotstar filter);
     // otherwise use 16:9 landscape cards matching Netflix/Prime search artwork so posters never clip!
-    val usePortraitGrid = remember(filteredItems) {
-        filteredItems.isNotEmpty() && filteredItems.all { it.isPortrait }
+    val usePortraitGrid = remember(filteredItems, pendingProviders) {
+        filteredItems.isNotEmpty() && filteredItems.all { it.isPortrait } &&
+                pendingProviders.none { it == Ott.NF || it == Ott.PV }
     }
 
     // Transfer focus cleanly to results after clicking a Recent Search chip or submitting IME Search
     LaunchedEffect(result, searching, pendingFocusResults) {
-        if (pendingFocusResults && !searching && (result != null || error != null)) {
+        if (pendingFocusResults && (filteredItems.isNotEmpty() || (!searching && result != null))) {
             pendingFocusResults = false
             withFrameNanos { }
             val focusedResult = filteredItems.isNotEmpty() && runCatching { firstResultFocus.requestFocus() }.isSuccess
@@ -596,7 +606,8 @@ fun TvSearchScreen(
         }
 
         // 3. OTT Filter Chips or Recent Searches
-        if (result != null) {
+        val currentResult = result
+        if (currentResult != null && currentResult.items.isNotEmpty()) {
             item(key = "ott_filters", span = { GridItemSpan(maxLineSpan) }) {
                 Row(
                     modifier = Modifier
@@ -606,13 +617,13 @@ fun TvSearchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TvFilterChip(
-                        label = "All (${result!!.items.size})",
+                        label = "All (${currentResult.items.size})",
                         selected = filterOtt == null,
                         onClick = { filterOtt = null },
                         modifier = leftToRail,
                     )
                     Ott.entries.forEach { ott ->
-                        val count = result!!.countsByOtt[ott] ?: 0
+                        val count = currentResult.countsByOtt[ott] ?: 0
                         if (count > 0) {
                             TvFilterChip(
                                 label = "${ott.displayName} ($count)",
@@ -623,7 +634,7 @@ fun TvSearchScreen(
                     }
                 }
             }
-        } else if (recentSearches.isNotEmpty()) {
+        } else if (!searching && result == null && recentSearches.isNotEmpty()) {
             item(key = "recent_searches", span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -700,10 +711,12 @@ fun TvSearchScreen(
                 TvStateMessage(
                     title = "Search error",
                     subtitle = error.orEmpty(),
+                    actionLabel = "Retry",
+                    onAction = { retryNonce++ },
                     liveAnnounce = true,
                 )
             }
-            result != null && filteredItems.isEmpty() -> item(key = "state_empty", span = { GridItemSpan(maxLineSpan) }) {
+            !searching && result != null && filteredItems.isEmpty() -> item(key = "state_empty", span = { GridItemSpan(maxLineSpan) }) {
                 TvStateMessage(
                     title = "No results found",
                     subtitle = "Try a different keyword or switch platform filter.",
@@ -731,6 +744,7 @@ fun TvSearchScreen(
                     )
                 }
             }
+            searching -> Unit
             else -> item(key = "state_prompt", span = { GridItemSpan(maxLineSpan) }) {
                 Column {
                     Spacer(Modifier.height(6.dp))
@@ -739,6 +753,20 @@ fun TvSearchScreen(
                         subtitle = "Use the QWERTY keyboard above, or search on your phone in Mirror Mobile and tap \"Play on TV\".",
                     )
                 }
+            }
+        }
+        itemsIndexed(pendingProviders, key = { _, ott -> "pending-${ott.code}" }) { _, ott ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    Modifier.fillMaxWidth()
+                        .height(if (usePortraitGrid) TvDimens.PortraitHeight else TvDimens.LandscapeHeight)
+                        .background(TvColors.Surface2, RoundedCornerShape(8.dp)),
+                )
+                Text(
+                    "Searching ${ott.displayName}…",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TvColors.TextSecondary,
+                )
             }
         }
     }

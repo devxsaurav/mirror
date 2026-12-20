@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { AlertCircle, Clock, Search, X } from "lucide-react";
 import type { Ott, SearchItem } from "@mirror/client";
-import { MediaImage, OttBadge } from "@mirror/ui";
+import { MediaImage, OttBadge, useProviderSearch } from "@mirror/ui";
 import { api } from "../api";
 import { isPortraitPosterUrl } from "../layout";
 
@@ -42,24 +42,383 @@ function readRecentSearches(): string[] {
   }
 }
 
+const ALL_OTTS_COUNT = 4;
+
+export function formatProviderList(providers: readonly Ott[]): string {
+  const names = providers.map((ott) => OTT_NAMES[ott] ?? ott.toUpperCase());
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
+}
+
+function getFailedLabel(failed: readonly Ott[], ottFilter: Ott | "all", scopeLabel: string): string {
+  if (ottFilter !== "all") return scopeLabel;
+  if (failed.length >= ALL_OTTS_COUNT) return "all platforms";
+  return formatProviderList(failed);
+}
+
+export function buildSearchStatusMessage(params: {
+  trimmed: string;
+  ottFilter: Ott | "all";
+  scopeLabel: string;
+  results: readonly SearchItem[];
+  pending: readonly Ott[];
+  failed: readonly Ott[];
+  loading: boolean;
+}): string {
+  const { trimmed, ottFilter, scopeLabel, results, pending, failed, loading } = params;
+  if (!trimmed) return "";
+
+  const failedLabel = failed.length > 0 ? getFailedLabel(failed, ottFilter, scopeLabel) : "";
+
+  if (loading && pending.length === 0 && results.length === 0 && failed.length === 0) {
+    return `Searching ${scopeLabel} for ${trimmed}`;
+  }
+
+  if (pending.length > 0) {
+    const pendingLabel = formatProviderList(pending);
+    if (results.length > 0) {
+      const base = `${results.length} ${results.length === 1 ? "result" : "results"} so far for ${trimmed}. Still searching ${pendingLabel}`;
+      return failedLabel ? `${base}. Couldn’t search ${failedLabel}` : base;
+    }
+    if (failedLabel) {
+      return `Searching ${pendingLabel} for ${trimmed}. Couldn’t search ${failedLabel}`;
+    }
+    return `Searching ${pendingLabel} for ${trimmed}`;
+  }
+
+  if (results.length === 0 && failedLabel) {
+    return `Couldn’t search ${failedLabel} for ${trimmed}`;
+  }
+
+  if (results.length === 0) {
+    return `No titles found for ${trimmed} in ${scopeLabel}`;
+  }
+
+  if (failedLabel) {
+    return `${results.length} ${results.length === 1 ? "result" : "results"} for ${trimmed}. Couldn’t search ${failedLabel}`;
+  }
+
+  return `${results.length} ${results.length === 1 ? "result" : "results"} for ${trimmed} in ${scopeLabel}`;
+}
+
+export interface SearchResultsContentProps {
+  trimmed: string;
+  ottFilter: Ott | "all";
+  scopeLabel: string;
+  results: readonly SearchItem[];
+  pending: readonly Ott[];
+  failed: readonly Ott[];
+  loading: boolean;
+  proxyBaseUrl: string;
+  columns: number;
+  onOpenTitle: (ott: Ott, id: string) => void;
+  onRetry: () => void;
+  onClearQuery: () => void;
+  onSelectAllPlatforms: () => void;
+}
+
+export function SearchResultsContent({
+  trimmed,
+  ottFilter,
+  scopeLabel,
+  results,
+  pending,
+  failed,
+  loading,
+  proxyBaseUrl,
+  columns,
+  onOpenTitle,
+  onRetry,
+  onClearQuery,
+  onSelectAllPlatforms,
+}: SearchResultsContentProps) {
+  const allPortrait =
+    ottFilter === "anime" ||
+    (results.length > 0 && results.every((r) => r.ott === "anime" || isPortraitPosterUrl(r.poster)));
+  const skeletonCount = Math.max(4, columns * 2);
+  const isWaiting = loading || pending.length > 0;
+  const failedLabel = failed.length > 0 ? getFailedLabel(failed, ottFilter, scopeLabel) : "";
+  const retryAriaLabel =
+    failed.length === 1 ? `Retry ${OTT_NAMES[failed[0]] ?? failed[0].toUpperCase()}` : "Retry failed platforms";
+
+  if (results.length === 0 && failed.length === 0 && isWaiting && pending.length === 0) {
+    return (
+      <div className="space-y-3" aria-busy="true" aria-label={`Searching ${scopeLabel}`}>
+        <div className="h-4 w-28 rounded skeleton-shimmer" />
+        <div
+          className="grid gap-3"
+          style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+        >
+          {Array.from({ length: skeletonCount }).map((_, idx) => (
+            <div
+              key={idx}
+              aria-hidden="true"
+              className="rounded-xl overflow-hidden bg-[#111115] border border-white/[0.075]"
+            >
+              <div
+                className={`${allPortrait ? "aspect-[2/3]" : "aspect-video"} skeleton-shimmer`}
+              />
+              <div className="p-2.5 space-y-1.5">
+                <div className="h-3.5 w-3/4 rounded skeleton-shimmer" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (results.length === 0 && failed.length > 0 && !isWaiting) {
+    return (
+      <div
+        role="alert"
+        className="py-12 px-4 flex flex-col items-center text-center gap-3"
+      >
+        <div className="h-11 w-11 rounded-2xl bg-rose-500/10 border border-rose-400/25 flex items-center justify-center text-rose-300">
+          <AlertCircle className="h-5 w-5" aria-hidden="true" />
+        </div>
+        <div className="space-y-1 max-w-[38ch]">
+          <p className="text-[14px] font-semibold text-[#f4f4f6]">
+            Couldn’t search {failedLabel}
+          </p>
+          <p className="text-[13px] text-rose-300 leading-relaxed">
+            {failed.length === 1
+              ? "The platform didn’t respond. Check your connection and try again."
+              : "Check your connection and try again."}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onRetry}
+            aria-label={retryAriaLabel}
+            className={`btn-press min-h-[44px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13.5px] font-semibold cursor-pointer ${FOCUS_RING}`}
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onClick={onClearQuery}
+            className={`btn-press min-h-[44px] px-4 rounded-xl bg-[#111115] border border-white/[0.1] text-[#f4f4f6] text-[13.5px] font-medium cursor-pointer ${FOCUS_RING}`}
+          >
+            Clear search
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (results.length === 0 && failed.length === 0 && !isWaiting) {
+    return (
+      <div className="py-14 px-4 flex flex-col items-center text-center gap-3">
+        <div className="space-y-1 max-w-[36ch]">
+          <p className="text-[14px] font-medium text-[#f4f4f6]">
+            No titles found for “{trimmed}”
+          </p>
+          <p className="text-[13px] text-[#838391] leading-relaxed">
+            {ottFilter === "all"
+              ? "Check the spelling or try a shorter title."
+              : `No matches in ${scopeLabel}. Try searching all platforms or a different title.`}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          {ottFilter !== "all" ? (
+            <button
+              type="button"
+              onClick={onSelectAllPlatforms}
+              className={`btn-press min-h-[44px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13.5px] font-semibold cursor-pointer ${FOCUS_RING}`}
+            >
+              Search all platforms
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onClearQuery}
+            className={`btn-press min-h-[44px] px-4 rounded-xl text-[13.5px] cursor-pointer ${FOCUS_RING} ${
+              ottFilter === "all"
+                ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
+                : "bg-[#111115] border border-white/[0.1] text-[#f4f4f6] font-medium"
+            }`}
+          >
+            Clear search
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {results.length > 0 && (
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <p className="text-[12.5px] text-[#9b9ba8]">
+            <span className="font-mono-num tabular-nums text-[#f4f4f6]">
+              {results.length}
+            </span>{" "}
+            {results.length === 1 ? "result" : "results"}
+            {ottFilter !== "all" ? ` in ${scopeLabel}` : ""}
+          </p>
+          {pending.length > 0 && (
+            <p className="text-[12px] text-[#838391]">
+              Still searching {formatProviderList(pending)}…
+            </p>
+          )}
+        </div>
+      )}
+
+      {failed.length > 0 && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-rose-500/10 border border-rose-400/25 px-3.5 py-2.5"
+        >
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <AlertCircle
+              className="h-4 w-4 text-rose-300 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-[13px] font-medium text-[#f4f4f6]">
+                Couldn’t search {failedLabel}
+              </p>
+              {results.length > 0 && (
+                <p className="text-[12px] text-rose-200/80">
+                  Showing available results from other platforms.
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onRetry}
+            aria-label={retryAriaLabel}
+            className={`btn-press min-h-[44px] px-3.5 rounded-lg bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold cursor-pointer shrink-0 ${FOCUS_RING}`}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {results.length > 0 && (
+        <div
+          className="grid gap-3"
+          style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+        >
+          {results.map((item) => {
+            const portrait = item.ott === "anime" || isPortraitPosterUrl(item.poster);
+            return (
+              <button
+                key={`${item.ott}-${item.id}`}
+                type="button"
+                aria-label={`${item.title}, ${OTT_NAMES[item.ott] ?? item.ott.toUpperCase()}`}
+                onClick={() => onOpenTitle(item.ott, item.id)}
+                className={`btn-press flex flex-col h-full text-left rounded-xl overflow-hidden bg-[#111115] border border-white/[0.075] cursor-pointer ${FOCUS_RING}`}
+              >
+                <div
+                  className={`relative w-full ${allPortrait ? "aspect-[2/3]" : "aspect-video"} bg-[#17171d]`}
+                >
+                  <MediaImage
+                    proxyBaseUrl={proxyBaseUrl}
+                    src={item.poster}
+                    alt=""
+                    fallbackLabel={item.title}
+                    className={portrait ? "object-top" : undefined}
+                  />
+                  {ottFilter === "all" && (
+                    <span className="absolute top-1.5 left-1.5 pointer-events-none" aria-hidden="true">
+                      <OttBadge ott={item.ott} compact />
+                    </span>
+                  )}
+                </div>
+                <div className="p-2.5 flex-1">
+                  <div className="text-[13px] font-medium text-[#f4f4f6] line-clamp-2 leading-snug">
+                    {item.title}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {pending.length > 0 && (
+        <div className="space-y-4" aria-busy="true">
+          {pending.map((ott) => {
+            const cardCount = pending.length === 1 && results.length === 0 ? skeletonCount : columns;
+            const providerName = OTT_NAMES[ott] ?? ott.toUpperCase();
+            const providerPortrait = ott === "anime";
+            return (
+              <section
+                key={ott}
+                aria-label={`Searching ${providerName}`}
+                className="space-y-2"
+              >
+                <div className="flex items-center gap-2 text-[12.5px] text-[#9b9ba8]">
+                  <span aria-hidden="true">
+                    <OttBadge ott={ott} compact />
+                  </span>
+                  <span>Searching {providerName}…</span>
+                </div>
+                <div
+                  className="grid gap-3"
+                  style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+                >
+                  {Array.from({ length: cardCount }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      aria-hidden="true"
+                      className="rounded-xl overflow-hidden bg-[#111115] border border-white/[0.075]"
+                    >
+                      <div
+                        className={`${providerPortrait ? "aspect-[2/3]" : "aspect-video"} skeleton-shimmer`}
+                      />
+                      <div className="p-2.5 space-y-1.5">
+                        <div className="h-3.5 w-3/4 rounded skeleton-shimmer" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewProps) {
   const [query, setQuery] = useState("");
   const [ottFilter, setOttFilter] = useState<Ott | "all">("all");
   const [searchMode, setSearchMode] = useState<"debounced" | "immediate">("debounced");
-  const [results, setResults] = useState<SearchItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<{ key: string; message: string } | null>(null);
-  const [completedKey, setCompletedKey] = useState<string | null>(null);
   const [recent, setRecent] = useState<string[]>(readRecentSearches);
   const [retryNonce, setRetryNonce] = useState(0);
-  const [statusMessage, setStatusMessage] = useState("");
+  const [actionStatus, setActionStatus] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const trimmed = query.trim();
-  const activeKey = trimmed ? `${ottFilter}::${trimmed}` : "";
+  const delayMs = searchMode === "immediate" ? 0 : 320;
   const activeChip = FILTER_CHIPS.find((c) => c.id === ottFilter) ?? FILTER_CHIPS[0];
-  const activeError = error && error.key === activeKey ? error.message : null;
-  const isPending = Boolean(trimmed) && (loading || (completedKey !== activeKey && !activeError));
+
+  const { results, pending, failed, loading } = useProviderSearch(
+    api.searchCatalog,
+    ottFilter,
+    query,
+    delayMs,
+    retryNonce,
+  );
+
+  const statusMessage = trimmed
+    ? buildSearchStatusMessage({
+        trimmed,
+        ottFilter,
+        scopeLabel: activeChip.fullLabel,
+        results,
+        pending,
+        failed,
+        loading,
+      })
+    : actionStatus;
 
   const saveRecent = (q: string) => {
     const cleaned = q.trim();
@@ -75,63 +434,22 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
     });
   };
 
-  useEffect(() => {
-    if (!trimmed) {
-      setResults([]);
-      setLoading(false);
-      setError(null);
-      setCompletedKey(null);
-      return;
-    }
-
-    const requestKey = `${ottFilter}::${trimmed}`;
-    const delayMs = searchMode === "immediate" ? 0 : 320;
-    const scopeLabel = FILTER_CHIPS.find((c) => c.id === ottFilter)?.fullLabel ?? "all platforms";
-    let cancelled = false;
-
-    const timer = setTimeout(async () => {
-      setLoading(true);
-      setError(null);
-      setStatusMessage(`Searching ${scopeLabel} for ${trimmed}`);
-      try {
-        const list = await api.searchCatalog(ottFilter, trimmed);
-        if (!cancelled) {
-          setResults(list);
-          setCompletedKey(requestKey);
-          setStatusMessage(
-            list.length === 0
-              ? `No titles found for ${trimmed} in ${scopeLabel}`
-              : `${list.length} ${list.length === 1 ? "result" : "results"} for ${trimmed} in ${scopeLabel}`,
-          );
-        }
-      } catch (e) {
-        if (!cancelled) {
-          const message = String(e);
-          setResults([]);
-          setError({ key: requestKey, message });
-          setStatusMessage(`Search failed: ${message}`);
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }, delayMs);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [trimmed, ottFilter, retryNonce, searchMode]);
-
   const handleClearQuery = () => {
     setQuery("");
-    setStatusMessage("Search cleared");
+    setActionStatus("Search cleared");
     inputRef.current?.focus();
   };
 
-  const allPortrait =
-    ottFilter === "anime" ||
-    (results.length > 0 && results.every((r) => r.ott === "anime" || isPortraitPosterUrl(r.poster)));
-  const skeletonCount = Math.max(4, columns * 2);
+  const handleRetry = () => {
+    setSearchMode("immediate");
+    setRetryNonce((n) => n + 1);
+  };
+
+  const handleSelectAllPlatforms = () => {
+    setSearchMode("immediate");
+    setOttFilter("all");
+  };
+
   const placeholder =
     ottFilter === "all" ? "Search movies, series & anime" : `Search ${activeChip.fullLabel}`;
 
@@ -166,6 +484,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
               value={query}
               onChange={(e) => {
                 setSearchMode("debounced");
+                setActionStatus("");
                 setQuery(e.target.value);
               }}
               placeholder={placeholder}
@@ -235,7 +554,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
                       } catch {
                         // ignore
                       }
-                      setStatusMessage("Recent searches cleared");
+                      setActionStatus("Recent searches cleared");
                     }}
                     className={`btn-press min-h-[44px] px-2.5 rounded-lg text-[12.5px] text-[#9b9ba8] cursor-pointer ${FOCUS_RING}`}
                   >
@@ -291,10 +610,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
                   {ottFilter !== "all" && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setSearchMode("immediate");
-                        setOttFilter("all");
-                      }}
+                      onClick={handleSelectAllPlatforms}
                       className={`btn-press min-h-[44px] px-4 rounded-xl bg-[#111115] border border-white/[0.1] text-[#f4f4f6] text-[13px] font-medium cursor-pointer ${FOCUS_RING}`}
                     >
                       All platforms
@@ -304,156 +620,25 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
               </div>
             )}
           </div>
-        ) : isPending ? (
-          <div className="space-y-3" aria-busy="true">
-            <div className="h-4 w-28 rounded skeleton-shimmer" />
-            <div
-              className="grid gap-3"
-              style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
-            >
-              {Array.from({ length: skeletonCount }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className="rounded-xl overflow-hidden bg-[#111115] border border-white/[0.075]"
-                >
-                  <div
-                    className={`${allPortrait ? "aspect-[2/3]" : "aspect-video"} skeleton-shimmer`}
-                  />
-                  <div className="p-2.5 space-y-1.5">
-                    <div className="h-3.5 w-3/4 rounded skeleton-shimmer" />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : activeError ? (
-          <div
-            role="alert"
-            className="py-12 px-4 flex flex-col items-center text-center gap-3"
-          >
-            <div className="h-11 w-11 rounded-2xl bg-rose-500/10 border border-rose-400/25 flex items-center justify-center text-rose-300">
-              <AlertCircle className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div className="space-y-1 max-w-[38ch]">
-              <p className="text-[14px] font-semibold text-[#f4f4f6]">
-                Couldn’t search {activeChip.fullLabel}
-              </p>
-              <p className="text-[13px] text-rose-300 break-words leading-relaxed">
-                {activeError}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchMode("immediate");
-                  setRetryNonce((n) => n + 1);
-                }}
-                className={`btn-press min-h-[44px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13.5px] font-semibold cursor-pointer ${FOCUS_RING}`}
-              >
-                Retry
-              </button>
-              <button
-                type="button"
-                onClick={handleClearQuery}
-                className={`btn-press min-h-[44px] px-4 rounded-xl bg-[#111115] border border-white/[0.1] text-[#f4f4f6] text-[13.5px] font-medium cursor-pointer ${FOCUS_RING}`}
-              >
-                Clear search
-              </button>
-            </div>
-          </div>
-        ) : results.length === 0 ? (
-          <div className="py-14 px-4 flex flex-col items-center text-center gap-3">
-            <div className="space-y-1 max-w-[36ch]">
-              <p className="text-[14px] font-medium text-[#f4f4f6]">
-                No titles found for “{trimmed}”
-              </p>
-              <p className="text-[13px] text-[#838391] leading-relaxed">
-                {ottFilter === "all"
-                  ? "Check the spelling or try a shorter title."
-                  : `No matches in ${activeChip.fullLabel}. Try searching all platforms or a different title.`}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              {ottFilter !== "all" ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchMode("immediate");
-                    setOttFilter("all");
-                  }}
-                  className={`btn-press min-h-[44px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13.5px] font-semibold cursor-pointer ${FOCUS_RING}`}
-                >
-                  Search all platforms
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={handleClearQuery}
-                className={`btn-press min-h-[44px] px-4 rounded-xl text-[13.5px] cursor-pointer ${FOCUS_RING} ${
-                  ottFilter === "all"
-                    ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
-                    : "bg-[#111115] border border-white/[0.1] text-[#f4f4f6] font-medium"
-                }`}
-              >
-                Clear search
-              </button>
-            </div>
-          </div>
         ) : (
-          <div className="space-y-3">
-            <div className="flex items-baseline justify-between gap-2">
-              <p className="text-[12.5px] text-[#9b9ba8]">
-                <span className="font-mono-num tabular-nums text-[#f4f4f6]">
-                  {results.length}
-                </span>{" "}
-                {results.length === 1 ? "result" : "results"}
-                {ottFilter !== "all" ? ` in ${activeChip.fullLabel}` : ""}
-              </p>
-            </div>
-            <div
-              className="grid gap-3"
-              style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
-            >
-              {results.map((item) => {
-                const portrait = item.ott === "anime" || isPortraitPosterUrl(item.poster);
-                return (
-                  <button
-                    key={`${item.ott}-${item.id}`}
-                    type="button"
-                    aria-label={`${item.title}, ${OTT_NAMES[item.ott] ?? item.ott.toUpperCase()}`}
-                    onClick={() => {
-                      saveRecent(trimmed);
-                      onOpenTitle(item.ott, item.id);
-                    }}
-                    className={`btn-press flex flex-col h-full text-left rounded-xl overflow-hidden bg-[#111115] border border-white/[0.075] cursor-pointer ${FOCUS_RING}`}
-                  >
-                    <div
-                      className={`relative w-full ${allPortrait ? "aspect-[2/3]" : "aspect-video"} bg-[#17171d]`}
-                    >
-                      <MediaImage
-                        proxyBaseUrl={proxyBaseUrl}
-                        src={item.poster}
-                        alt=""
-                        fallbackLabel={item.title}
-                        className={portrait ? "object-top" : undefined}
-                      />
-                      {ottFilter === "all" && (
-                        <span className="absolute top-1.5 left-1.5 pointer-events-none" aria-hidden="true">
-                          <OttBadge ott={item.ott} compact />
-                        </span>
-                      )}
-                    </div>
-                    <div className="p-2.5 flex-1">
-                      <div className="text-[13px] font-medium text-[#f4f4f6] line-clamp-2 leading-snug">
-                        {item.title}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <SearchResultsContent
+            trimmed={trimmed}
+            ottFilter={ottFilter}
+            scopeLabel={activeChip.fullLabel}
+            results={results}
+            pending={pending}
+            failed={failed}
+            loading={loading}
+            proxyBaseUrl={proxyBaseUrl}
+            columns={columns}
+            onOpenTitle={(ott, id) => {
+              saveRecent(trimmed);
+              onOpenTitle(ott, id);
+            }}
+            onRetry={handleRetry}
+            onClearQuery={handleClearQuery}
+            onSelectAllPlatforms={handleSelectAllPlatforms}
+          />
         )}
       </div>
     </div>

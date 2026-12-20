@@ -117,18 +117,19 @@ fun SearchScreen(
         }
         searching = true
         error = null
-        delay(380)
-        runCatching { api.unifiedSearch(trimmed) }
-            .onSuccess { res ->
-                result = res
-                if (filterOtt != null && (res.countsByOtt[filterOtt] ?: 0) == 0) {
-                    filterOtt = null
-                }
-                if (res.items.isNotEmpty()) onRecordSearch(trimmed)
+        result = null
+        delay(380L)
+        val res = api.unifiedSearch(trimmed) { partial ->
+            if (filterOtt != null && filterOtt !in partial.pendingOtts && (partial.countsByOtt[filterOtt] ?: 0) == 0) {
+                filterOtt = null
             }
-            .onFailure {
-                error = it.message ?: "Search failed"
-            }
+            result = partial
+        }
+        result = res
+        if (res.items.isEmpty() && res.failedOtts.isNotEmpty()) {
+            error = "Couldn't check ${res.failedOtts.joinToString { it.displayName }}. Please try again."
+        }
+        if (res.items.isNotEmpty()) onRecordSearch(trimmed)
         searching = false
     }
 
@@ -257,6 +258,9 @@ fun SearchScreen(
             }
         }
 
+        val pendingProviders = if (searching) {
+            (result?.pendingOtts ?: Ott.entries).filter { filterOtt == null || it == filterOtt }
+        } else emptyList()
         val filteredItems = remember(result, filterOtt) {
             val all = result?.items.orEmpty()
             if (filterOtt == null) all else all.filter { it.ott == filterOtt }
@@ -344,38 +348,6 @@ fun SearchScreen(
                 )
             }
 
-            searching && filteredItems.isEmpty() -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    contentPadding = PaddingValues(
-                        start = MirrorDimens.ScreenHorizontal,
-                        end = MirrorDimens.ScreenHorizontal,
-                        top = 6.dp,
-                        bottom = contentPadding.calculateBottomPadding() + 24.dp,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    userScrollEnabled = false,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(6) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ShimmerBox(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(16f / 10f),
-                            )
-                            ShimmerBox(
-                                modifier = Modifier
-                                    .fillMaxWidth(0.72f)
-                                    .height(13.dp),
-                                cornerRadius = 4.dp,
-                            )
-                        }
-                    }
-                }
-            }
-
             !searching && result != null && filteredItems.isEmpty() -> {
                 StateMessageBlock(
                     title = "No matches for \"${result!!.query}\"",
@@ -390,7 +362,8 @@ fun SearchScreen(
             }
 
             else -> {
-                val allPortrait = filteredItems.isNotEmpty() && filteredItems.all { it.isPortrait }
+                val allPortrait = filteredItems.isNotEmpty() && filteredItems.all { it.isPortrait } &&
+                pendingProviders.none { it == Ott.NF || it == Ott.PV }
                 val config = LocalConfiguration.current
                 val fontScale = LocalDensity.current.fontScale
                 val portraitColumns = if (config.screenWidthDp < 360 || fontScale >= 1.35f) 2 else 3
@@ -417,6 +390,19 @@ fun SearchScreen(
                             showOttBadge = filterOtt == null,
                             onClick = { onOpenTitle(item.ott, item.id) },
                         )
+                    }
+                    items(pendingProviders, key = { "pending-${it.code}" }) { ott ->
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ShimmerBox(
+                                modifier = Modifier.fillMaxWidth()
+                                    .aspectRatio(if (allPortrait) 2f / 3f else 16f / 10f),
+                            )
+                            Text(
+                                "Searching ${ott.displayName}…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MirrorColors.TextSecondary,
+                            )
+                        }
                     }
                 }
             }

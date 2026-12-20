@@ -50,3 +50,4 @@ export {
   type TitleImdbLookupTarget,
   type TitleScoreBadge,
 } from "./imdbRating.ts";
+export { useProviderSearch } from "./useProviderSearch.ts";

@@ -1,9 +1,15 @@
 package com.personal.mirror.data.api
 
 import com.personal.mirror.data.anime.AnimeService
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -106,7 +112,16 @@ class NetMirrorClient(
         if (ott == Ott.ANIME) {
             return requireAnime().search(trimmed)
         }
-        val json = getJson(ott, "search.php", mapOf("s" to trimmed))
+        suspend fun request() = getJson(ott, "search.php", mapOf("s" to trimmed))
+        val json = try {
+            request()
+        } catch (failure: Exception) {
+            if (failure !is IOException &&
+                !(failure is NetMirrorException.Upstream && failure.statusCode in 500..599)
+            ) throw failure
+            delay(200)
+            request()
+        }
         val imgTmpl = json.looseString("imgcdn")
         val arr = json.optJSONArray("searchResult") ?: return emptyList()
         val isPortrait = ott == Ott.HS || imgTmpl.contains("/v/")
@@ -128,54 +143,15 @@ class NetMirrorClient(
         }
     }
 
-    suspend fun unifiedSearch(query: String): UnifiedSearchResult = coroutineScope {
+    fun searchPlatforms(): List<Ott> =
+        Ott.entries.filter { it != Ott.ANIME || animeService != null }
+
+    suspend fun unifiedSearch(
+        query: String,
+        onUpdate: (UnifiedSearchResult) -> Unit = {},
+    ): UnifiedSearchResult {
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) {
-            return@coroutineScope UnifiedSearchResult(
-                query = "",
-                items = emptyList(),
-                countsByOtt = emptyMap(),
-                failedOtts = emptySet(),
-            )
-        }
-        val searchOtts = if (animeService != null) {
-            Ott.entries
-        } else {
-            Ott.entries.filter { it != Ott.ANIME }
-        }
-        val results = searchOtts.map { ott ->
-            async {
-                runCatching { ott to search(ott, trimmed) }
-                    .getOrElse { ott to null }
-            }
-        }.awaitAll()
-
-        val perOtt = linkedMapOf<Ott, List<SearchItem>>()
-        val failed = linkedSetOf<Ott>()
-        for ((ott, list) in results) {
-            if (list == null) {
-                failed.add(ott)
-            } else {
-                perOtt[ott] = list
-            }
-        }
-
-        // Interleave across OTTs so results from all platforms surface near the top.
-        val merged = mutableListOf<SearchItem>()
-        val maxLen = perOtt.values.maxOfOrNull { it.size } ?: 0
-        for (idx in 0 until maxLen) {
-            for (ott in searchOtts) {
-                val list = perOtt[ott] ?: continue
-                if (idx < list.size) merged.add(list[idx])
-            }
-        }
-
-        UnifiedSearchResult(
-            query = trimmed,
-            items = merged,
-            countsByOtt = perOtt.mapValues { it.value.size },
-            failedOtts = failed,
-        )
+        return collectSearchResults(trimmed, searchPlatforms(), { search(it, trimmed) }, onUpdate)
     }
 
     suspend fun title(ott: Ott, id: String): TitleDetail {
@@ -516,4 +492,61 @@ class NetMirrorClient(
             return s.toIntOrNull() ?: s.toDoubleOrNull()?.toInt() ?: 0
         }
     }
+}
+
+internal suspend fun collectSearchResults(
+    query: String,
+    platforms: List<Ott>,
+    search: suspend (Ott) -> List<SearchItem>,
+    onUpdate: (UnifiedSearchResult) -> Unit,
+): UnifiedSearchResult = coroutineScope {
+    val perOtt = mutableMapOf<Ott, List<SearchItem>>()
+    val failed = linkedSetOf<Ott>()
+    val pending = mutableMapOf<Ott, Deferred<List<SearchItem>?>>()
+    fun snapshot(): UnifiedSearchResult {
+        // Keep platform order stable regardless of network completion order.
+        val lists = platforms.mapNotNull { perOtt[it] }
+        val merged = buildList {
+            repeat(lists.maxOfOrNull { it.size } ?: 0) { index ->
+                for (list in lists) list.getOrNull(index)?.let { add(it) }
+            }
+        }
+        val remaining = platforms.filterTo(linkedSetOf()) { it in pending }
+        return UnifiedSearchResult(
+            query = query,
+            items = merged,
+            countsByOtt = perOtt.mapValues { it.value.size },
+            failedOtts = failed.toSet(),
+            pendingOtts = remaining,
+        )
+    }
+
+    if (query.isBlank() || platforms.isEmpty()) return@coroutineScope snapshot()
+    platforms.forEach { ott ->
+        pending[ott] = async {
+            try {
+                search(ott)
+            } catch (_: TimeoutCancellationException) {
+                // A provider's own timeout (e.g. Kitsu) must not cancel other results.
+                currentCoroutineContext().ensureActive()
+                null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+    onUpdate(snapshot())
+    while (pending.isNotEmpty()) {
+        val (ott, items) = select<Pair<Ott, List<SearchItem>?>> {
+            for ((platform, response) in pending) {
+                response.onAwait { platform to it }
+            }
+        }
+        pending.remove(ott)
+        if (items == null) failed.add(ott) else perOtt[ott] = items
+        onUpdate(snapshot())
+    }
+    snapshot()
 }

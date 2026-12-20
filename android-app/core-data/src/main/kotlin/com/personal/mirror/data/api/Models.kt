@@ -88,6 +88,7 @@ data class UnifiedSearchResult(
     val items: List<SearchItem>,
     val countsByOtt: Map<Ott, Int>,
     val failedOtts: Set<Ott>,
+    val pendingOtts: Set<Ott> = emptySet(),
 )
 
 data class TitleDetail(

@@ -45,6 +45,24 @@ class NetMirrorClientTest {
         server.start()
     }
 
+    @Test
+    fun retriesOnlyTheTransientlyFailedPlatform() = runTest {
+        val original = server.dispatcher
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.getHeader("ott") == "nf" && attempts.incrementAndGet() == 1) {
+                    return MockResponse().setResponseCode(503)
+                }
+                return original.dispatch(request)
+            }
+        }
+        val result = client().unifiedSearch("stranger")
+        assertTrue(result.items.any { it.ott == Ott.NF })
+        assertTrue(result.failedOtts.isEmpty())
+        assertEquals(4, server.requestCount)
+    }
+
     @After
     fun tearDown() {
         server.shutdown()

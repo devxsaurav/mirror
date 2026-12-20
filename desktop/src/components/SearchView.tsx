@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { OttBadge, useProviderSearch } from "@mirror/ui";
 import { Clock, CornerDownLeft, Loader2, Play, Search, X } from "lucide-react";
 import { api } from "../api";
 import type { Ott, SearchItem } from "../types";
 import { MediaImage } from "./MediaImage";
+
+export const ALL_OTTS: Ott[] = ["nf", "pv", "hs", "anime"];
+export const PALETTE_RESULT_LIMIT = 16;
 
 const FILTERS: { id: "all" | Ott; label: string; short: string }[] = [
   { id: "all", label: "All", short: "All" },
@@ -11,6 +15,106 @@ const FILTERS: { id: "all" | Ott; label: string; short: string }[] = [
   { id: "hs", label: "Hotstar", short: "HS" },
   { id: "anime", label: "Anime", short: "ANI" },
 ];
+
+export interface SearchViewState {
+  mode: "idle" | "loading" | "error" | "empty" | "results";
+  pendingProviders: Ott[];
+  allPortrait: boolean;
+  showCount: boolean;
+}
+
+export interface PendingSkeletonSlot {
+  key: string;
+  ott: Ott;
+  showLabel: boolean;
+}
+
+export function formatProviderList(providers: readonly Ott[]): string {
+  return providers
+    .map((ott) => FILTERS.find((f) => f.id === ott)?.label ?? ott.toUpperCase())
+    .join(", ");
+}
+
+export function deriveSearchViewState({
+  query,
+  filter,
+  results,
+  pending,
+  failed,
+  loading,
+}: {
+  query: string;
+  filter: "all" | Ott;
+  results: readonly SearchItem[];
+  pending: readonly Ott[];
+  failed: readonly Ott[];
+  loading: boolean;
+}): SearchViewState {
+  if (!query.trim()) {
+    return {
+      mode: "idle",
+      pendingProviders: [],
+      allPortrait: filter === "anime",
+      showCount: false,
+    };
+  }
+
+  const pendingProviders =
+    pending.length > 0
+      ? [...pending]
+      : loading && results.length === 0
+        ? filter === "all"
+          ? [...ALL_OTTS]
+          : [filter]
+        : [];
+
+  const allPortrait =
+    filter === "anime" ||
+    (results.length > 0 &&
+      results.every((r) => r.ott === "anime") &&
+      pendingProviders.every((p) => p === "anime"));
+
+  const showCount =
+    results.length > 0 ||
+    (!loading && pendingProviders.length === 0 && failed.length === 0);
+
+  let mode: SearchViewState["mode"];
+  if (results.length > 0) {
+    mode = "results";
+  } else if (pendingProviders.length > 0 || loading) {
+    mode = "loading";
+  } else if (failed.length > 0) {
+    mode = "error";
+  } else {
+    mode = "empty";
+  }
+
+  return { mode, pendingProviders, allPortrait, showCount };
+}
+
+export function buildPendingSkeletonSlots(
+  pendingProviders: readonly Ott[],
+  resultsCount: number,
+  filter: "all" | Ott,
+): PendingSkeletonSlot[] {
+  const perProvider = resultsCount > 0 ? 1 : filter === "all" ? 2 : 10;
+  const slots: PendingSkeletonSlot[] = [];
+  for (const ott of pendingProviders) {
+    for (let i = 0; i < perProvider; i++) {
+      slots.push({
+        key: `pending-${ott}-${i}`,
+        ott,
+        showLabel: i === 0,
+      });
+    }
+  }
+  return slots;
+}
+
+export function clampSelectedIndex(selectedIdx: number, count: number): number {
+  if (count <= 0) return 0;
+  return Math.max(0, Math.min(selectedIdx, count - 1));
+}
 
 const IS_MAC =
   typeof navigator !== "undefined" &&
@@ -69,51 +173,31 @@ export function SearchView({
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | Ott>("all");
-  const [results, setResults] = useState<SearchItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [searched, setSearched] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [recent, setRecent] = useState<string[]>(readRecentSearches);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  const { results, pending, failed, loading } = useProviderSearch(
+    api.searchCatalog,
+    filter,
+    query,
+    220,
+    retryNonce,
+  );
+
+  const { mode, pendingProviders, allPortrait, showCount } =
+    deriveSearchViewState({ query, filter, results, pending, failed, loading });
+  const skeletonSlots = buildPendingSkeletonSlots(
+    pendingProviders,
+    results.length,
+    filter,
+  );
+  const failedLabel = failed.length > 0 ? formatProviderList(failed) : "";
+  const trimmedQuery = query.trim();
+
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
-
-  useEffect(() => {
-    const trimmed = query.trim();
-    if (!trimmed) {
-      setResults([]);
-      setSearched(false);
-      setSearchError(null);
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    setSearchError(null);
-    const timer = setTimeout(async () => {
-      try {
-        const items = await api.searchCatalog(filter, trimmed);
-        if (cancelled) return;
-        setResults(items);
-        setSearchError(null);
-        setSearched(true);
-      } catch (e) {
-        if (cancelled) return;
-        setResults([]);
-        setSearchError(String(e) || "Search failed. Please try again.");
-        setSearched(true);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }, 220);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [query, filter, retryNonce]);
 
   const openResult = useCallback(
     (item: SearchItem) => {
@@ -136,7 +220,7 @@ export function SearchView({
             <h1 className="font-display text-[22px] font-semibold text-[#f3f2ee]">
               Search
             </h1>
-            {searched && !loading && (
+            {showCount && (
               <span className="font-mono-num text-[12.5px] text-[#858593]">
                 {results.length}
               </span>
@@ -207,7 +291,7 @@ export function SearchView({
 
       <div className="px-6 sm:px-8 pt-6 pb-10 space-y-6">
       {/* Empty query: show recent searches cleanly */}
-      {!query.trim() ? (
+      {mode === "idle" ? (
         recent.length > 0 ? (
           <section className="animate-view space-y-3 pt-1">
             <div className="flex items-center justify-between">
@@ -264,40 +348,18 @@ export function SearchView({
             <p className="text-[13px]">Type a title to search across all platforms</p>
           </div>
         )
-      ) : loading && results.length === 0 ? (
-        <div
-          className={`grid gap-3.5 ${
-            filter === "anime"
-              ? "grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6"
-              : "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
-          }`}
-        >
-          {Array.from({ length: 10 }).map((_, idx) => (
-            <div
-              key={idx}
-              className="rounded-xl overflow-hidden bg-[#111115] border border-white/[0.06]"
-            >
-              <div
-                className={`${
-                  filter === "anime" ? "aspect-[2/3]" : "aspect-video"
-                } skeleton-shimmer`}
-              />
-              <div className="p-3">
-                <div className="h-3.5 w-3/4 rounded skeleton-shimmer" />
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : searchError && !loading ? (
+      ) : mode === "error" ? (
         <div
           role="alert"
           className="animate-view p-5 rounded-xl bg-rose-500/10 border border-rose-500/25 flex flex-wrap items-center justify-between gap-4"
         >
           <div className="space-y-0.5 min-w-0">
             <p className="text-[13.5px] font-medium text-rose-100">
-              Search couldn&apos;t reach the catalog
+              Search couldn&apos;t reach {failedLabel}
             </p>
-            <p className="text-[12.5px] text-rose-200/85 break-words">{searchError}</p>
+            <p className="text-[12.5px] text-rose-200/85 break-words">
+              Check your connection and try again.
+            </p>
           </div>
           <button
             type="button"
@@ -307,10 +369,10 @@ export function SearchView({
             Retry
           </button>
         </div>
-      ) : searched && !loading && results.length === 0 ? (
+      ) : mode === "empty" ? (
         <div className="animate-view py-24 text-center space-y-2">
           <p className="text-[13.5px] text-[#8a8a98]">
-            No titles matched "{query.trim()}".
+            No titles matched &quot;{trimmedQuery}&quot;.
           </p>
           {filter !== "all" && (
             <button
@@ -323,54 +385,92 @@ export function SearchView({
           )}
         </div>
       ) : (
-        (() => {
-          const allPortrait =
-            filter === "anime" ||
-            (results.length > 0 && results.every((r) => r.ott === "anime"));
-          return (
+        <div className="space-y-4">
+          {failed.length > 0 && (
             <div
-              className={`animate-view grid gap-3.5 ${
-                allPortrait
-                  ? "grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6"
-                  : "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
-              }`}
+              role="alert"
+              className="animate-view px-4 py-3 rounded-xl bg-rose-500/10 border border-rose-500/25 flex flex-wrap items-center justify-between gap-3"
             >
-              {results.map((item) => (
-                <button
-                  key={`${item.ott}:${item.id}`}
-                  type="button"
-                  onMouseEnter={() => api.prefetchTitle(item.ott, item.id)}
-                  onClick={() => openResult(item)}
-                  className="card-tile btn-press text-left rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer"
-                >
-                  <div
-                    className={`relative ${
-                      allPortrait ? "aspect-[2/3]" : "aspect-video"
-                    } overflow-hidden`}
-                  >
-                    <MediaImage
-                      proxyBaseUrl={proxyBaseUrl}
-                      src={item.poster}
-                      alt={item.title}
-                      fallbackLabel={item.title}
-                      className={item.ott === "anime" ? "object-top" : undefined}
-                    />
-                    <div className="card-overlay absolute inset-0 bg-black/35 flex items-end justify-end p-2.5">
-                      <span className="card-overlay-pill h-7.5 w-7.5 rounded-full bg-[#f3f2ee] text-[#08080a] flex items-center justify-center">
-                        <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
-                      </span>
-                    </div>
-                  </div>
-                  <div className="px-3 py-2.5">
-                    <p className="text-[13px] font-medium text-[#f3f2ee] truncate">
-                      {item.title}
-                    </p>
-                  </div>
-                </button>
-              ))}
+              <p className="text-[12.5px] text-rose-100 min-w-0 break-words">
+                Couldn&apos;t load {failedLabel}.
+              </p>
+              <button
+                type="button"
+                onClick={() => setRetryNonce((n) => n + 1)}
+                className="btn-press h-7.5 px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-[12px] font-medium text-rose-100 cursor-pointer shrink-0"
+              >
+                Retry
+              </button>
             </div>
-          );
-        })()
+          )}
+
+          <div
+            aria-busy={pendingProviders.length > 0 ? true : undefined}
+            className={`animate-view grid gap-3.5 ${
+              allPortrait
+                ? "grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6"
+                : "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+            }`}
+          >
+            {results.map((item) => (
+              <button
+                key={`${item.ott}:${item.id}`}
+                type="button"
+                onMouseEnter={() => api.prefetchTitle(item.ott, item.id)}
+                onClick={() => openResult(item)}
+                className="card-tile btn-press text-left rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer"
+              >
+                <div
+                  className={`relative ${
+                    allPortrait ? "aspect-[2/3]" : "aspect-video"
+                  } overflow-hidden`}
+                >
+                  <MediaImage
+                    proxyBaseUrl={proxyBaseUrl}
+                    src={item.poster}
+                    alt={item.title}
+                    fallbackLabel={item.title}
+                    className={item.ott === "anime" ? "object-top" : undefined}
+                  />
+                  <div className="card-overlay absolute inset-0 bg-black/35 flex items-end justify-end p-2.5">
+                    <span className="card-overlay-pill h-7.5 w-7.5 rounded-full bg-[#f3f2ee] text-[#08080a] flex items-center justify-center">
+                      <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
+                    </span>
+                  </div>
+                </div>
+                <div className="px-3 py-2.5">
+                  <p className="text-[13px] font-medium text-[#f3f2ee] truncate">
+                    {item.title}
+                  </p>
+                </div>
+              </button>
+            ))}
+
+            {skeletonSlots.map((slot) => (
+              <div
+                key={slot.key}
+                data-pending-provider={slot.ott}
+                aria-label={
+                  slot.showLabel
+                    ? `Loading ${formatProviderList([slot.ott])}`
+                    : undefined
+                }
+                aria-hidden={slot.showLabel ? undefined : true}
+                className="rounded-xl overflow-hidden bg-[#111115] border border-white/[0.06]"
+              >
+                <div
+                  className={`${
+                    allPortrait ? "aspect-[2/3]" : "aspect-video"
+                  } skeleton-shimmer`}
+                />
+                <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                  <div className="h-3.5 w-3/4 rounded skeleton-shimmer" />
+                  {slot.showLabel && <OttBadge ott={slot.ott} compact />}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
       </div>
     </div>
@@ -390,22 +490,41 @@ export function SearchPalette({
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | Ott>("all");
-  const [results, setResults] = useState<SearchItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [paletteError, setPaletteError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [recent, setRecent] = useState<string[]>(readRecentSearches);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
+  const resultsRef = useRef<HTMLDivElement | null>(null);
+
+  const { results, pending, failed, loading } = useProviderSearch(
+    api.searchCatalog,
+    filter,
+    open ? query : "",
+    180,
+    retryNonce,
+  );
+
+  const visibleResults = results.slice(0, PALETTE_RESULT_LIMIT);
+  const clampedSelectedIdx = clampSelectedIndex(
+    selectedIdx,
+    visibleResults.length,
+  );
+  const { mode, pendingProviders } = deriveSearchViewState({
+    query: open ? query : "",
+    filter,
+    results: visibleResults,
+    pending,
+    failed,
+    loading,
+  });
+  const failedLabel = failed.length > 0 ? formatProviderList(failed) : "";
 
   useEffect(() => {
     if (!open) {
       setQuery("");
-      setResults([]);
-      setPaletteError(null);
       setSelectedIdx(0);
-      setLoading(false);
+      setRetryNonce(0);
       return;
     }
     const prevFocus =
@@ -419,44 +538,15 @@ export function SearchPalette({
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
-    const trimmed = query.trim();
-    if (!trimmed) {
-      setResults([]);
-      setPaletteError(null);
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    setPaletteError(null);
-    const t = setTimeout(async () => {
-      try {
-        const items = await api.searchCatalog(filter, trimmed);
-        if (cancelled) return;
-        setResults(items.slice(0, 16));
-        setPaletteError(null);
-        setSelectedIdx(0);
-      } catch (e) {
-        if (cancelled) return;
-        setResults([]);
-        setPaletteError(String(e) || "Search failed");
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }, 180);
-    return () => {
-      cancelled = true;
-      clearTimeout(t);
-    };
-  }, [query, filter, open]);
+    setSelectedIdx(0);
+  }, [query, filter]);
 
   // Keep keyboard-selected item smoothly scrolled into view
   useEffect(() => {
-    if (!open || !listRef.current) return;
-    const el = listRef.current.children[selectedIdx] as HTMLElement | undefined;
+    if (!open || !resultsRef.current) return;
+    const el = resultsRef.current.children[clampedSelectedIdx] as HTMLElement | undefined;
     el?.scrollIntoView({ block: "nearest" });
-  }, [open, selectedIdx]);
+  }, [open, clampedSelectedIdx]);
 
   if (!open) return null;
 
@@ -510,15 +600,19 @@ export function SearchPalette({
     }
 
     if (isInputFocused) {
-      if (e.key === "ArrowDown" && results.length > 0) {
+      if (e.key === "ArrowDown" && visibleResults.length > 0) {
         e.preventDefault();
-        setSelectedIdx((i) => Math.min(i + 1, results.length - 1));
-      } else if (e.key === "ArrowUp" && results.length > 0) {
+        setSelectedIdx((i) =>
+          Math.min(clampSelectedIndex(i, visibleResults.length) + 1, visibleResults.length - 1),
+        );
+      } else if (e.key === "ArrowUp" && visibleResults.length > 0) {
         e.preventDefault();
-        setSelectedIdx((i) => Math.max(i - 1, 0));
-      } else if (e.key === "Enter" && results[selectedIdx]) {
+        setSelectedIdx((i) =>
+          Math.max(clampSelectedIndex(i, visibleResults.length) - 1, 0),
+        );
+      } else if (e.key === "Enter" && visibleResults[clampedSelectedIdx]) {
         e.preventDefault();
-        pickResult(results[selectedIdx]);
+        pickResult(visibleResults[clampedSelectedIdx]);
       }
     }
   };
@@ -590,8 +684,11 @@ export function SearchPalette({
         </div>
 
         {/* Results / Recent / Skeleton */}
-        <div ref={listRef} className="max-h-[420px] overflow-y-auto p-1.5 space-y-0.5">
-          {!query.trim() ? (
+        <div
+          aria-busy={pendingProviders.length > 0 ? true : undefined}
+          className="max-h-[420px] overflow-y-auto p-1.5 space-y-0.5"
+        >
+          {mode === "idle" ? (
             recent.length > 0 ? (
               <div className="p-2 space-y-2">
                 <div className="px-1.5 text-[11px] font-medium text-[#858593]">
@@ -619,68 +716,123 @@ export function SearchPalette({
                 Start typing to jump straight to any title
               </div>
             )
-          ) : loading && results.length === 0 ? (
-            <div className="p-1.5 space-y-1.5">
-              {[0, 1, 2, 3].map((i) => (
-                <div key={i} className="flex items-center gap-3 px-2.5 py-2">
-                  <div className="w-[68px] aspect-video rounded-md skeleton-shimmer shrink-0" />
-                  <div className="h-3.5 w-44 rounded skeleton-shimmer" />
-                </div>
-              ))}
+          ) : mode === "error" ? (
+            <div role="alert" className="py-10 px-4 text-center space-y-3">
+              <div className="space-y-1">
+                <p className="text-[13px] font-medium text-rose-200">
+                  Couldn&apos;t load {failedLabel}
+                </p>
+                <p className="text-[12px] text-rose-200/75 break-words">
+                  Check your connection and try again.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRetryNonce((n) => n + 1)}
+                className="btn-press h-8 px-3.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-[12px] font-medium text-rose-100 cursor-pointer"
+              >
+                Retry
+              </button>
             </div>
-          ) : paletteError ? (
-            <div className="py-10 px-4 text-center space-y-1.5">
-              <p className="text-[13px] font-medium text-rose-200">Catalog search failed</p>
-              <p className="text-[12px] text-rose-200/75 break-words">{paletteError}</p>
-            </div>
-          ) : results.length === 0 ? (
+          ) : mode === "empty" ? (
             <div className="py-12 text-center text-[13px] text-[#858593]">
-              No matches for "{query.trim()}"
+              No matches for &quot;{query.trim()}&quot;
             </div>
           ) : (
-            results.map((item, idx) => {
-              const selected = idx === selectedIdx;
-              return (
-                <button
-                  key={`${item.ott}:${item.id}`}
-                  type="button"
-                  onMouseEnter={() => {
-                    setSelectedIdx(idx);
-                    api.prefetchTitle(item.ott, item.id);
-                  }}
-                  onClick={() => pickResult(item)}
-                  className={`relative w-full px-3 py-2 rounded-xl flex items-center gap-3.5 text-left transition-colors cursor-pointer ${
-                    selected
-                      ? "bg-white/[0.085] text-[#f3f2ee]"
-                      : "text-[#c8c8d2] hover:bg-white/[0.045]"
-                  }`}
-                >
-                  {selected && (
-                    <span className="absolute left-0 top-2.5 bottom-2.5 w-[2.5px] rounded-full bg-[#e5a93c]" />
-                  )}
-                  <div
-                    className={`${
-                      item.ott === "anime" ? "w-[44px] aspect-[2/3]" : "w-[72px] aspect-video"
-                    } rounded-lg overflow-hidden shrink-0 border border-white/[0.08]`}
-                  >
-                    <MediaImage
-                      proxyBaseUrl={proxyBaseUrl}
-                      src={item.poster}
-                      eager
-                      className={item.ott === "anime" ? "object-top" : undefined}
-                    />
-                  </div>
-                  <span className="flex-1 text-[13.5px] font-medium truncate">
-                    {item.title}
-                  </span>
-                  {selected && (
-                    <CornerDownLeft className="h-3.5 w-3.5 text-[#858593] shrink-0" />
-                  )}
-                </button>
-              );
-            })
+            <>
+              {visibleResults.length > 0 && (
+                <div ref={resultsRef} className="space-y-0.5">
+                  {visibleResults.map((item, idx) => {
+                    const selected = idx === clampedSelectedIdx;
+                    return (
+                      <button
+                        key={`${item.ott}:${item.id}`}
+                        type="button"
+                        onMouseEnter={() => {
+                          setSelectedIdx(idx);
+                          api.prefetchTitle(item.ott, item.id);
+                        }}
+                        onClick={() => pickResult(item)}
+                        className={`relative w-full px-3 py-2 rounded-xl flex items-center gap-3.5 text-left transition-colors cursor-pointer ${
+                          selected
+                            ? "bg-white/[0.085] text-[#f3f2ee]"
+                            : "text-[#c8c8d2] hover:bg-white/[0.045]"
+                        }`}
+                      >
+                        {selected && (
+                          <span className="absolute left-0 top-2.5 bottom-2.5 w-[2.5px] rounded-full bg-[#e5a93c]" />
+                        )}
+                        <div
+                          className={`${
+                            item.ott === "anime"
+                              ? "w-[44px] aspect-[2/3]"
+                              : "w-[72px] aspect-video"
+                          } rounded-lg overflow-hidden shrink-0 border border-white/[0.08]`}
+                        >
+                          <MediaImage
+                            proxyBaseUrl={proxyBaseUrl}
+                            src={item.poster}
+                            eager
+                            className={item.ott === "anime" ? "object-top" : undefined}
+                          />
+                        </div>
+                        <span className="flex-1 text-[13.5px] font-medium truncate">
+                          {item.title}
+                        </span>
+                        {selected && (
+                          <CornerDownLeft className="h-3.5 w-3.5 text-[#858593] shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {pendingProviders.length > 0 && (
+                <div className="space-y-0.5">
+                  {pendingProviders.map((ott) => (
+                    <div
+                      key={`pending-${ott}`}
+                      data-pending-provider={ott}
+                      aria-label={`Loading ${formatProviderList([ott])}`}
+                      className="flex items-center gap-3.5 px-3 py-2"
+                    >
+                      <div
+                        className={`${
+                          ott === "anime"
+                            ? "w-[44px] aspect-[2/3]"
+                            : "w-[72px] aspect-video"
+                        } rounded-lg skeleton-shimmer shrink-0`}
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="h-3.5 w-44 max-w-full rounded skeleton-shimmer" />
+                      </div>
+                      <OttBadge ott={ott} compact />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
+
+        {mode !== "idle" && mode !== "error" && failed.length > 0 && (
+          <div
+            role="alert"
+            className="px-4 py-2 bg-rose-500/10 border-t border-rose-500/20 flex items-center justify-between gap-3"
+          >
+            <span className="text-[12px] text-rose-100 truncate">
+              Couldn&apos;t load {failedLabel}
+            </span>
+            <button
+              type="button"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className="btn-press h-6.5 px-2.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-[11.5px] font-medium text-rose-100 cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         <div className="px-4 py-2 bg-[#0b0b0f] border-t border-white/[0.06] flex items-center justify-between text-[11px] font-mono-num text-[#858593]">
           <span>↑↓ navigate · ↵ open · Tab move focus</span>
