@@ -1,124 +1,124 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-19T14:45:54Z",
+  "updatedAt": "2026-12-20T13:44:27Z",
   "clients": {
     "desktop": {
-      "version": "0.5.1",
-      "tag": "v0.5.1",
-      "releaseName": "Mirror v0.5.1",
-      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.3.3...v0.5.1",
-      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.1",
-      "publishedAt": "2026-12-19T14:45:35Z",
+      "version": "0.5.2",
+      "tag": "v0.5.2",
+      "releaseName": "Mirror v0.5.2",
+      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.1...v0.5.2",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.2",
+      "publishedAt": "2026-12-20T13:44:12Z",
       "assets": [
         {
-          "name": "Mirror-0.5.1-1.x86_64.rpm",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror-0.5.1-1.x86_64.rpm",
-          "size": 9816883,
-          "sha256": "b302b30caa043b8f6bee40972524d092f71b8e41f43cb096069159a6f8faabdb"
+          "name": "Mirror-0.5.2-1.x86_64.rpm",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror-0.5.2-1.x86_64.rpm",
+          "size": 9836389,
+          "sha256": "ce71b276421f302efbfa81ddca72d1a61b80b6c3ad14c8d900fe7fd7fe6bec0a"
         },
         {
-          "name": "Mirror_0.5.1_amd64.AppImage",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_amd64.AppImage",
-          "size": 87730680,
-          "sha256": "f0d1290e9deea66e6213eab997d2ea95ce614a0788a45668c06e218dc008390b"
+          "name": "Mirror_0.5.2_amd64.AppImage",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_amd64.AppImage",
+          "size": 87755256,
+          "sha256": "f0864c2a08180faf7988c5098ac66940bc3828b55d7b5e1477777a837d0dd0a5"
         },
         {
-          "name": "Mirror_0.5.1_amd64.deb",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_amd64.deb",
-          "size": 9811992,
-          "sha256": "bf7638d06855c701d7a334b9b533732da8e085ff367d60b2ccecdeea34b993ae"
+          "name": "Mirror_0.5.2_amd64.deb",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_amd64.deb",
+          "size": 9828194,
+          "sha256": "b5c3eb54e76e70f385bc99ec164f4287b0cb042386c60c34227a87c8bdd10ff9"
         },
         {
-          "name": "Mirror_0.5.1_linux_x64.tar.gz",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_linux_x64.tar.gz",
-          "size": 9465909,
-          "sha256": "9d89498b94a8804a9bd87f43dd5c5afa7d6dd757860e5b80f8fd04885890f76f"
+          "name": "Mirror_0.5.2_linux_x64.tar.gz",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_linux_x64.tar.gz",
+          "size": 9482813,
+          "sha256": "1a9b303bd0a8d49381e0545dc3afd0498171dfa9a2f07b15a4759d8d12a57ce4"
         },
         {
-          "name": "Mirror_0.5.1_universal.dmg",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_universal.dmg",
-          "size": 17785776,
-          "sha256": "e333f72fe0d47380d9aa2aa25c9d024517201b1c36c29a2808578525914e42df"
+          "name": "Mirror_0.5.2_universal.dmg",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_universal.dmg",
+          "size": 17821310,
+          "sha256": "183b308397fd2208783fa03adbb5477af6449a443749cb068687166e977227ce"
         },
         {
-          "name": "Mirror_0.5.1_x64-setup.exe",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_x64-setup.exe",
-          "size": 37036344,
-          "sha256": "05682f8860672c48f140a82cfb6caa02f8b8bb0921705378758ff71141e96f5b"
+          "name": "Mirror_0.5.2_x64-setup.exe",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_x64-setup.exe",
+          "size": 37060422,
+          "sha256": "eac6d8a75c03a243c829073f8a16bcb1c27d03986cae702ad004fa2b1bffe5f9"
         },
         {
-          "name": "Mirror_0.5.1_x64_en-US.msi",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_x64_en-US.msi",
-          "size": 50638848,
-          "sha256": "6750bca1d79aedfd3b36fe4b6c5f70de35c4efd4bb79d8536ca8c704b267e3db"
+          "name": "Mirror_0.5.2_x64_en-US.msi",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_x64_en-US.msi",
+          "size": 50655232,
+          "sha256": "962613f2c515e361c1e6ea9bf7b6073a3cdfa44c88d1c8c60e35cc3af7cc1f05"
         }
       ],
       "platforms": {
         "darwin-aarch64": {
-          "name": "Mirror_0.5.1_universal.app.tar.gz",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_universal.app.tar.gz",
-          "size": 17695198,
-          "sha256": "177777bb081f1df7c37544c181137a0c7630057a7e5567b64ea39355e8471726"
+          "name": "Mirror_0.5.2_universal.app.tar.gz",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_universal.app.tar.gz",
+          "size": 17723757,
+          "sha256": "06e79908bf4d1b6fbb35c1463504c3bb4fb6259b5cf64b0dd1f396ddcd1f55f6"
         },
         "darwin-x86_64": {
-          "name": "Mirror_0.5.1_universal.app.tar.gz",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_universal.app.tar.gz",
-          "size": 17695198,
-          "sha256": "177777bb081f1df7c37544c181137a0c7630057a7e5567b64ea39355e8471726"
+          "name": "Mirror_0.5.2_universal.app.tar.gz",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_universal.app.tar.gz",
+          "size": 17723757,
+          "sha256": "06e79908bf4d1b6fbb35c1463504c3bb4fb6259b5cf64b0dd1f396ddcd1f55f6"
         },
         "darwin-universal": {
-          "name": "Mirror_0.5.1_universal.app.tar.gz",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_universal.app.tar.gz",
-          "size": 17695198,
-          "sha256": "177777bb081f1df7c37544c181137a0c7630057a7e5567b64ea39355e8471726"
+          "name": "Mirror_0.5.2_universal.app.tar.gz",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_universal.app.tar.gz",
+          "size": 17723757,
+          "sha256": "06e79908bf4d1b6fbb35c1463504c3bb4fb6259b5cf64b0dd1f396ddcd1f55f6"
         }
       }
     },
     "android": {
-      "version": "0.5.1",
-      "tag": "v0.5.1",
-      "releaseName": "Mirror v0.5.1",
-      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.3.3...v0.5.1",
-      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.1",
-      "publishedAt": "2026-12-19T14:45:35Z",
+      "version": "0.5.2",
+      "tag": "v0.5.2",
+      "releaseName": "Mirror v0.5.2",
+      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.1...v0.5.2",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.2",
+      "publishedAt": "2026-12-20T13:44:12Z",
       "assets": [
         {
-          "name": "Mirror-v0.5.1-android.apk",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror-v0.5.1-android.apk",
-          "size": 17261685,
-          "sha256": "5514038111d84872a11a5cc4349e6761f05591654d71b0477f065f8bb6502554"
+          "name": "Mirror-v0.5.2-android.apk",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror-v0.5.2-android.apk",
+          "size": 17327278,
+          "sha256": "1642845333a368ca82dd7fd8fcb3103c3d59c59c116be965d68534c8e80cc743"
         }
       ]
     },
     "tv": {
-      "version": "0.5.1",
-      "tag": "v0.5.1",
-      "releaseName": "Mirror v0.5.1",
-      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.3.3...v0.5.1",
-      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.1",
-      "publishedAt": "2026-12-19T14:45:35Z",
+      "version": "0.5.2",
+      "tag": "v0.5.2",
+      "releaseName": "Mirror v0.5.2",
+      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.1...v0.5.2",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.2",
+      "publishedAt": "2026-12-20T13:44:12Z",
       "assets": [
         {
-          "name": "Mirror-v0.5.1-tv.apk",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror-v0.5.1-tv.apk",
-          "size": 2709139,
-          "sha256": "c310b22505c304b170eef1191dc782366dc08214988272ba10b4fe6be2c93c0c"
+          "name": "Mirror-v0.5.2-tv.apk",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror-v0.5.2-tv.apk",
+          "size": 2741964,
+          "sha256": "b59f1268b6be9d31093ce441b632548bccaa2b71b2ffc1b559c3458ba5b9ff83"
         }
       ]
     },
     "ios": {
-      "version": "0.5.1",
-      "tag": "v0.5.1",
-      "releaseName": "Mirror v0.5.1",
-      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.3.3...v0.5.1",
-      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.1",
-      "publishedAt": "2026-12-19T14:45:35Z",
+      "version": "0.5.2",
+      "tag": "v0.5.2",
+      "releaseName": "Mirror v0.5.2",
+      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.1...v0.5.2",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.2",
+      "publishedAt": "2026-12-20T13:44:12Z",
       "assets": [
         {
-          "name": "Mirror-v0.5.1-ios-unsigned.ipa",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror-v0.5.1-ios-unsigned.ipa",
-          "size": 7480942,
-          "sha256": "a848e89ae29dd383faf9df7411129590519a3e3deacee60e1024d0cb25a980d4"
+          "name": "Mirror-v0.5.2-ios-unsigned.ipa",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror-v0.5.2-ios-unsigned.ipa",
+          "size": 7493497,
+          "sha256": "b4e10ad3c42ce913650d65379e2bfb57d865aa51fe8cfd573576edcea818fd90"
         }
       ]
     }
