@@ -7,6 +7,7 @@ import android.net.Uri
  * Update [DISCORD_INVITE_URL] here to rotate or disable the Discord invitation across the app.
  */
 object CommunityConfig {
+    const val TELEGRAM_URL = "https://t.me/getmirror"
     const val DISCORD_INVITE_URL: String = "https://discord.gg/mx65pdSwA"
 
     fun validDiscordInviteUrl(raw: String = DISCORD_INVITE_URL): String? {

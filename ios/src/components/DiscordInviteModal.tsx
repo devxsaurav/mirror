@@ -1,11 +1,11 @@
+import { api } from "../api";
+import { TELEGRAM_URL } from "../community";
 import { useEffect, useRef, useState } from "react";
 import {
-  Bug,
+  Send,
   Copy,
   ExternalLink,
   MessageSquare,
-  Sparkles,
-  Download,
   X,
 } from "lucide-react";
 
@@ -30,13 +30,6 @@ export function DiscordMark({ className = "h-5 w-5" }: { className?: string }) {
   );
 }
 
-const HIGHLIGHTS = [
-  { icon: Download, title: "App Updates", subtitle: "Releases & changelogs" },
-  { icon: Sparkles, title: "Recommendations", subtitle: "Hidden gems & picks" },
-  { icon: MessageSquare, title: "Movie Talks", subtitle: "Films & series chat" },
-  { icon: Bug, title: "Bug Reports", subtitle: "Share issues directly" },
-] as const;
-
 const FOCUS_RING =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60";
 
@@ -47,13 +40,13 @@ export function DiscordInviteModal({
   onDismiss,
   onToast,
 }: DiscordInviteModalProps) {
-  const [opening, setOpening] = useState(false);
+  const [opening, setOpening] = useState<"discord" | "telegram" | null>(null);
   const [openFailed, setOpenFailed] = useState(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) {
-      setOpening(false);
+      setOpening(null);
       setOpenFailed(false);
       return;
     }
@@ -99,7 +92,7 @@ export function DiscordInviteModal({
 
   const handleJoin = async () => {
     if (!inviteUrl || opening) return;
-    setOpening(true);
+    setOpening("discord");
     setOpenFailed(false);
     try {
       const ok = await onJoinDiscord(inviteUrl);
@@ -109,7 +102,7 @@ export function DiscordInviteModal({
         setOpenFailed(true);
       }
     } finally {
-      setOpening(false);
+      setOpening(null);
     }
   };
 
@@ -137,22 +130,22 @@ export function DiscordInviteModal({
         aria-modal="true"
         aria-labelledby="ios-discord-invite-title"
         aria-describedby="ios-discord-invite-desc"
-        className="surface-popover animate-modal w-full max-w-[404px] rounded-2xl p-5 space-y-4 outline-none"
+        className="surface-popover animate-modal max-h-full overflow-y-auto w-full max-w-[404px] rounded-2xl p-5 space-y-4 outline-none"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="h-11 w-11 rounded-xl bg-[#5865F2]/15 border border-[#7B86FF]/35 text-[#A5AEFF] flex items-center justify-center shrink-0">
-              <DiscordMark className="h-5 w-5" />
+              <MessageSquare className="h-5 w-5" />
             </div>
             <div className="min-w-0">
               <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#e5a93b]">
-                Community
+                Stay connected
               </div>
               <h2
                 id="ios-discord-invite-title"
                 className="font-display text-[19px] font-semibold text-[#f4f4f6] leading-tight"
               >
-                Join the Mirror Discord
+                Mirror community
               </h2>
             </div>
           </div>
@@ -160,7 +153,7 @@ export function DiscordInviteModal({
           <button
             type="button"
             onClick={onDismiss}
-            aria-label="Dismiss Discord invitation"
+            aria-label="Dismiss community invitation"
             className={`btn-press min-h-[44px] min-w-[44px] -mr-2 -mt-2 rounded-xl text-[#9b9ba8] active:bg-white/[0.08] flex items-center justify-center shrink-0 cursor-pointer ${FOCUS_RING}`}
           >
             <X className="h-4.5 w-4.5" aria-hidden="true" />
@@ -171,23 +164,8 @@ export function DiscordInviteModal({
           id="ios-discord-invite-desc"
           className="text-[13.5px] leading-[1.5] text-[#9b9ba8]"
         >
-          Join us for releases, recommendations, movie chat, and bug reports. If the app or GitHub repository goes down, you can still find backup downloads and updates here.
+          Chat about movies and report bugs on Discord. Join Telegram for release notes and direct downloads.
         </p>
-
-        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2">
-          {HIGHLIGHTS.map(({ icon: Icon, title, subtitle }) => (
-            <div
-              key={title}
-              className="rounded-xl bg-[#17171d] border border-white/[0.08] p-3 space-y-1 min-w-0"
-            >
-              <Icon className="h-4 w-4 text-[#e5a93b]" aria-hidden="true" />
-              <div className="text-[13px] font-semibold text-[#f4f4f6] leading-snug break-words">
-                {title}
-              </div>
-              <div className="text-[11.5px] text-[#9b9ba8] leading-snug">{subtitle}</div>
-            </div>
-          ))}
-        </div>
 
         {inviteUrl === null && (
           <div
@@ -224,18 +202,40 @@ export function DiscordInviteModal({
         <div className="space-y-1.5 pt-0.5">
           <button
             type="button"
-            disabled={!inviteUrl || opening}
+            disabled={!inviteUrl || !!opening}
             onClick={() => void handleJoin()}
             className={`btn-press w-full min-h-[48px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${FOCUS_RING}`}
           >
+            <DiscordMark />
             <span>
               {!inviteUrl
                 ? "Invite Link Unavailable"
-                : opening
+                : opening === "discord"
                   ? "Opening Discord…"
                   : "Join Discord"}
             </span>
             {inviteUrl && !opening && <ExternalLink className="h-4 w-4" aria-hidden="true" />}
+          </button>
+
+          <button
+            type="button"
+            disabled={!!opening}
+            onClick={async () => {
+              setOpening("telegram");
+              setOpenFailed(false);
+              try {
+                await api.openExternalUrl(TELEGRAM_URL);
+                onDismiss();
+              } catch {
+                onToast("Open t.me/getmirror in your browser");
+              } finally {
+                setOpening(null);
+              }
+            }}
+            className={`btn-press w-full min-h-[48px] px-4 rounded-xl bg-[#12354a] text-[#95dbff] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 ${FOCUS_RING}`}
+          >
+            <Send className="h-4.5 w-4.5" aria-hidden="true" />
+            Join Telegram
           </button>
 
           <button

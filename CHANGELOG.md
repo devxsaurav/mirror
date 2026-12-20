@@ -2,6 +2,25 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, Android TV, and iOS / iPadOS) are documented in this file.
 
+## [v0.5.2] - 2026-12-20
+
+### shared
+- See cast members on title details pages.
+- Browse search results as each provider responds, with placeholders for results still loading.
+
+### desktop
+- Adjust subtitle appearance in the player and settings.
+
+### android
+- Customize subtitle appearance and preview changes.
+- Join Mirror on Telegram from Settings or the community invitation for release notes and downloads.
+
+### tv
+- Customize subtitle appearance and preview changes on your TV.
+
+### ios
+- Open the Mirror Telegram channel from Settings or the community invitation for release notes and downloads.
+
 ## [v0.5.1] - 2026-12-19
 
 ### shared

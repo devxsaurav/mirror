@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   Download,
   ExternalLink,
+  Send,
   KeyRound,
   Loader2,
   Plus,
@@ -36,6 +37,7 @@ import {
   buildSideStoreInstallUrl,
   buildSideStoreSourceUrl,
 } from "../updates";
+import { TELEGRAM_URL } from "../community";
 import { DiscordMark } from "./DiscordInviteModal";
 
 interface SettingsViewProps {
@@ -701,6 +703,28 @@ export function SettingsView({
                 className={`btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${FOCUS_RING}`}
               >
                 <span>{discordInviteAvailable ? "Join" : "Details"}</span>
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="border-t border-white/[0.075] px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="h-9 w-9 rounded-xl bg-[#12354a] border border-[#65c7fa]/25 text-[#95dbff] flex items-center justify-center shrink-0">
+                  <Send aria-hidden="true" className="h-4.5 w-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[#f4f4f6]">Mirror Telegram</div>
+                  <div className="text-[12px] text-[#838391] leading-snug">
+                    Release notes and direct downloads
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Join Mirror on Telegram"
+                onClick={() => void api.openExternalUrl(TELEGRAM_URL).catch(() => onToast("Open t.me/getmirror in your browser"))}
+                className={`btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${FOCUS_RING}`}
+              >
+                <span>Join</span>
                 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>

@@ -19,13 +19,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Forum
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -126,6 +124,7 @@ val DiscordMarkIcon: ImageVector by lazy {
 @Composable
 fun DiscordInviteBottomSheet(
     inviteUrl: String?,
+    onJoinTelegram: () -> Boolean,
     onJoinDiscord: (String) -> Boolean,
     onCopyInviteLink: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -172,7 +171,7 @@ fun DiscordInviteBottomSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = DiscordMarkIcon,
+                            imageVector = Icons.Rounded.Forum,
                             contentDescription = null,
                             tint = DiscordIconTint,
                             modifier = Modifier.size(22.dp),
@@ -180,7 +179,7 @@ fun DiscordInviteBottomSheet(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "COMMUNITY",
+                            text = "STAY CONNECTED",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 color = MirrorColors.Accent,
                                 fontWeight = FontWeight.SemiBold,
@@ -188,7 +187,7 @@ fun DiscordInviteBottomSheet(
                             ),
                         )
                         Text(
-                            text = "Join the Mirror Discord",
+                            text = "Mirror community",
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.semantics { heading() },
                         )
@@ -203,7 +202,7 @@ fun DiscordInviteBottomSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Dismiss Discord invitation",
+                        contentDescription = "Dismiss community invitation",
                         tint = MirrorColors.TextSecondary,
                         modifier = Modifier.size(20.dp),
                     )
@@ -211,46 +210,9 @@ fun DiscordInviteBottomSheet(
             }
 
             Text(
-                text = "Join us for releases, recommendations, movie chat, and bug reports. If the app or GitHub repository goes down, you can still find backup downloads and updates here.",
+                text = "Chat about movies and report bugs on Discord. Join Telegram for release notes and direct downloads.",
                 style = MaterialTheme.typography.bodyMedium.copy(color = MirrorColors.TextSecondary),
             )
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CommunityHighlightTile(
-                        icon = Icons.Rounded.SystemUpdate,
-                        title = "App Updates",
-                        subtitle = "Releases & changelogs",
-                        modifier = Modifier.weight(1f),
-                    )
-                    CommunityHighlightTile(
-                        icon = Icons.Rounded.AutoAwesome,
-                        title = "Recommendations",
-                        subtitle = "Hidden gems & picks",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CommunityHighlightTile(
-                        icon = Icons.Rounded.Forum,
-                        title = "Movie Talks",
-                        subtitle = "Films & series chat",
-                        modifier = Modifier.weight(1f),
-                    )
-                    CommunityHighlightTile(
-                        icon = Icons.Rounded.BugReport,
-                        title = "Bug Reports",
-                        subtitle = "Share issues directly",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
 
             if (inviteUrl == null) {
                 Box(
@@ -330,6 +292,8 @@ fun DiscordInviteBottomSheet(
                         .fillMaxWidth()
                         .height(48.dp),
                 ) {
+                    Icon(DiscordMarkIcon, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (inviteUrl != null) "Join Discord" else "Invite Link Unavailable",
                         style = MaterialTheme.typography.labelLarge.copy(
@@ -346,6 +310,20 @@ fun DiscordInviteBottomSheet(
                     }
                 }
 
+                Button(
+                    onClick = { if (onJoinTelegram()) onDismiss() },
+                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF12354A),
+                        contentColor = Color(0xFF95DBFF),
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Join Telegram")
+                }
+
                 TextButton(
                     onClick = onDismiss,
                     modifier = Modifier
@@ -359,44 +337,5 @@ fun DiscordInviteBottomSheet(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun CommunityHighlightTile(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(MirrorColors.Surface2)
-            .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MirrorColors.Accent,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge.copy(
-                color = MirrorColors.TextPrimary,
-                fontSize = 13.sp,
-            ),
-            maxLines = 1,
-        )
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.labelSmall.copy(
-                color = MirrorColors.TextSecondary,
-            ),
-            maxLines = 1,
-        )
     }
 }

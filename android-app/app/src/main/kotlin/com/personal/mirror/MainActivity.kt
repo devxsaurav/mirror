@@ -405,8 +405,8 @@ private fun MirrorRoot(
         }
     }
 
-    fun openDiscordInvite(url: String): Boolean {
-        val valid = CommunityConfig.validDiscordInviteUrl(url) ?: return false
+    fun openCommunityLink(url: String): Boolean {
+        val valid = if (url == CommunityConfig.TELEGRAM_URL) url else CommunityConfig.validDiscordInviteUrl(url) ?: return false
         return runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(valid)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -414,6 +414,12 @@ private fun MirrorRoot(
             context.startActivity(intent)
             true
         }.getOrDefault(false)
+    }
+
+    fun openTelegram(): Boolean {
+        val opened = openCommunityLink(CommunityConfig.TELEGRAM_URL)
+        if (!opened) Toast.makeText(context, "Open t.me/getmirror in your browser", Toast.LENGTH_LONG).show()
+        return opened
     }
 
     fun copyDiscordInviteLink(url: String) {
@@ -1295,6 +1301,7 @@ private fun MirrorRoot(
                     contentBottomPadding = innerPadding.calculateBottomPadding(),
                     discordInviteAvailable = discordInviteUrl != null,
                     onOpenDiscord = { showDiscordInvite = true },
+                    onOpenTelegram = { openTelegram() },
                 )
             }
         }
@@ -1604,9 +1611,10 @@ private fun MirrorRoot(
     if (showDiscordInvite && !showOtpSheet && !showCastSheet) {
         DiscordInviteBottomSheet(
             inviteUrl = discordInviteUrl,
+            onJoinTelegram = ::openTelegram,
             onJoinDiscord = { url ->
                 app.prefs.markDiscordInviteSeen(discordVersionKey)
-                openDiscordInvite(url)
+                openCommunityLink(url)
             },
             onCopyInviteLink = { url ->
                 app.prefs.markDiscordInviteSeen(discordVersionKey)

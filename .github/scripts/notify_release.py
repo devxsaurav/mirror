@@ -68,7 +68,7 @@ def payload(entries, test=False):
     }
 
 
-def entries_for(tags, repo, test=False):
+def entries_for(tags, repo, test=False, assets=None):
     entries = {}
     for tag in tags:
         if not re.fullmatch(r"(?:(desktop|android|tv|ios)-)?v\d+\.\d+\.\d+(?:[-+][\w.-]+)?", tag):
@@ -87,6 +87,8 @@ def entries_for(tags, repo, test=False):
         for client in (PLATFORMS if scope == "all" else [scope]):
             if client in entries:
                 raise SystemExit("Supply one version per platform.")
+            if assets is not None:
+                assets[client] = release["assets"]
             entries[client] = version, release["html_url"], changes(tag, client)
     return entries
 

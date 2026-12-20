@@ -3,6 +3,7 @@
  * Update `DISCORD_INVITE_URL` here to rotate or disable the Discord invitation across iOS.
  */
 export const DISCORD_INVITE_URL = "https://discord.gg/mx65pdSwA";
+export const TELEGRAM_URL = "https://t.me/getmirror";
 
 const DISCORD_INVITE_SEEN_VERSION_KEY = "mirror.ios.discordInviteSeenVersion";
 

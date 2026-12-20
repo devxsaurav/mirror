@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -190,6 +191,7 @@ fun SettingsScreen(
     contentBottomPadding: Dp = 0.dp,
     discordInviteAvailable: Boolean = true,
     onOpenDiscord: () -> Unit = {},
+    onOpenTelegram: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -329,6 +331,7 @@ fun SettingsScreen(
                     onOpenReleaseUrl = onOpenReleaseUrl,
                     discordInviteAvailable = discordInviteAvailable,
                     onOpenDiscord = onOpenDiscord,
+                    onOpenTelegram = onOpenTelegram,
                 )
 
                 SettingsRoute.PLAYBACK -> PlaybackSettingsContent(
@@ -438,6 +441,7 @@ fun SettingsScreen(
                     onOpenReleaseUrl = onOpenReleaseUrl,
                     discordInviteAvailable = discordInviteAvailable,
                     onOpenDiscord = onOpenDiscord,
+                    onOpenTelegram = onOpenTelegram,
                 )
             }
         }
@@ -694,6 +698,7 @@ private fun SettingsHubContent(
     onOpenReleaseUrl: (String) -> Unit,
     discordInviteAvailable: Boolean,
     onOpenDiscord: () -> Unit,
+    onOpenTelegram: () -> Unit,
 ) {
     val isCustomEndpoint = remember(apiConfig) { SettingsCatalog.isCustomApiConfig(apiConfig) }
     val hasActionableUpdate = updateState is UpdateState.Available ||
@@ -831,6 +836,14 @@ private fun SettingsHubContent(
                         "Invite link unavailable"
                     },
                     onClick = onOpenDiscord,
+                )
+                SettingsInsetDivider()
+                SettingsNavRow(
+                    icon = Icons.AutoMirrored.Rounded.Send,
+                    iconTint = Color(0xFF65C7FA),
+                    title = "Mirror Telegram",
+                    summary = "Release notes and direct downloads",
+                    onClick = onOpenTelegram,
                 )
             }
         }
@@ -1943,6 +1956,7 @@ private fun UpdatesAboutSettingsContent(
     onOpenReleaseUrl: (String) -> Unit,
     discordInviteAvailable: Boolean,
     onOpenDiscord: () -> Unit,
+    onOpenTelegram: () -> Unit,
 ) {
     var notesExpanded by remember { mutableStateOf(false) }
 
@@ -2276,6 +2290,14 @@ private fun UpdatesAboutSettingsContent(
                         )
                     }
                 }
+                SettingsInsetDivider()
+                SettingsNavRow(
+                    icon = Icons.AutoMirrored.Rounded.Send,
+                    iconTint = Color(0xFF65C7FA),
+                    title = "Mirror Telegram",
+                    summary = "Release notes and direct downloads",
+                    onClick = onOpenTelegram,
+                )
                 SettingsInsetDivider()
                 Text(
                     text = "Mirror is an independent client. All media and catalog APIs are third-party services outside our control.",
