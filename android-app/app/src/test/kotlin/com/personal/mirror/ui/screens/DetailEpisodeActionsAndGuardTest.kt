@@ -87,6 +87,30 @@ class DetailEpisodeActionsAndGuardTest {
         )
         assertEquals(EpisodeScrollTarget(index = 5, expectedKey = "ep_21:sub:1003"), nonAnimeWithoutLoadEarlier)
 
+        val animeWithCastCard = resolveEpisodeScrollTarget(
+            isAnime = true,
+            targetedCardShown = true,
+            episodes = onePiecePage21,
+            targetEpisodeId = "21:sub:1048",
+            isGrid = true,
+            gridColumns = 5,
+            hasLoadEarlierItem = true,
+            hasCastItem = true,
+        )
+        assertEquals(EpisodeScrollTarget(index = 4, expectedKey = "anime_targeted_ep"), animeWithCastCard)
+
+        val nonAnimeWithCastRow = resolveEpisodeScrollTarget(
+            isAnime = false,
+            targetedCardShown = false,
+            episodes = onePiecePage21,
+            targetEpisodeId = "21:sub:1003",
+            isGrid = false,
+            gridColumns = 5,
+            hasLoadEarlierItem = false,
+            hasCastItem = true,
+        )
+        assertEquals(EpisodeScrollTarget(index = 6, expectedKey = "ep_21:sub:1003"), nonAnimeWithCastRow)
+
         assertNull(
             resolveEpisodeScrollTarget(
                 isAnime = false,

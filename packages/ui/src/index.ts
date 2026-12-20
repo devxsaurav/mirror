@@ -8,6 +8,16 @@ export { PosterCard, type PosterCardProps } from "./PosterCard.tsx";
 export { MediaRow, type MediaRowProps } from "./MediaRow.tsx";
 export { HeroSpotlight, type HeroSpotlightProps } from "./HeroSpotlight.tsx";
 export {
+  CastStrip,
+  getCastInitials,
+  normalizeTitleCast,
+  useTitleCast,
+  type CastStripProps,
+  type TitleCastFetcher,
+  type TitleCastLookupTarget,
+  type TitleCastMember,
+} from "./CastStrip.tsx";
+export {
   DetailFacts,
   GenrePills,
   type DetailFactsProps,

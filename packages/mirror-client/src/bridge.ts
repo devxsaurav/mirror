@@ -275,6 +275,10 @@ export function createMirrorApi(transport: MirrorTransport) {
       invoke<DiscoveryMovie[]>("get_discovery_movies", { mode, genre, ...(forceRefresh ? { forceRefresh } : {}) }),
     getMovieImdbRating: (title: string, year: string): Promise<number | null> =>
       invoke<number | null>("get_movie_imdb_rating", { title, year }),
+    getTitleCast: (title: string, year: string, kind: string) =>
+      invoke<Array<{ name: string; photo: string | null; character: string | null }>>(
+        "get_title_cast", { title, year, kind },
+      ),
     getTitleImdbRating: (
       title: string,
       year: string,

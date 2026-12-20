@@ -29,14 +29,23 @@ open class AppPrefs(context: Context) {
     private val _autoUpdate = MutableStateFlow(prefs.getBoolean(KEY_AUTO_UPDATE, true))
     val autoUpdate: StateFlow<Boolean> = _autoUpdate.asStateFlow()
 
+    private val _castStripOpen = MutableStateFlow(prefs.getBoolean(KEY_CAST_STRIP_OPEN, true))
+    val castStripOpen: StateFlow<Boolean> = _castStripOpen.asStateFlow()
+
     fun currentApiConfig(): ApiConfig = _apiConfig.value
     fun currentToken(): String = _userToken.value
     fun currentTrackPrefs(): TrackPrefs = _trackPrefs.value
     fun currentAutoUpdate(): Boolean = _autoUpdate.value
+    fun currentCastStripOpen(): Boolean = _castStripOpen.value
 
     fun setAutoUpdate(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_UPDATE, enabled).apply()
         _autoUpdate.value = enabled
+    }
+
+    fun setCastStripOpen(open: Boolean) {
+        prefs.edit().putBoolean(KEY_CAST_STRIP_OPEN, open).apply()
+        _castStripOpen.value = open
     }
 
     fun saveToken(token: String) {
@@ -66,8 +75,10 @@ open class AppPrefs(context: Context) {
     fun resetApiConfig() = updateApiConfig(ApiConfig())
 
     fun updateTrackPrefs(update: (TrackPrefs) -> TrackPrefs) {
-        val next = update(_trackPrefs.value)
-        prefs.edit()
+        val raw = update(_trackPrefs.value)
+        val validCustomColor = raw.customSubtitleColor?.takeIf { (it ushr 24) == 0xFFL }
+        val next = if (validCustomColor == raw.customSubtitleColor) raw else raw.copy(customSubtitleColor = validCustomColor)
+        val editor = prefs.edit()
             .putString(KEY_AUDIO_LANG, next.audioLang)
             .putString(KEY_SUB_LANG, next.subtitleLang)
             .putInt(KEY_MAX_HEIGHT, next.maxHeight)
@@ -81,7 +92,15 @@ open class AppPrefs(context: Context) {
             .putString(KEY_SUB_FONT, next.subtitleFont.code)
             .putString(KEY_INTRO_SKIP_MODE, next.introSkipMode.code)
             .putString(KEY_OUTRO_SKIP_MODE, next.outroSkipMode.code)
-            .apply()
+        next.customSubtitleSizeSp?.let { editor.putFloat(KEY_SUB_SIZE_SP, it) } ?: editor.remove(KEY_SUB_SIZE_SP)
+        next.customSubtitleHeightPercent?.let { editor.putInt(KEY_SUB_HEIGHT, it) } ?: editor.remove(KEY_SUB_HEIGHT)
+        next.customSubtitleWeight?.let { editor.putInt(KEY_SUB_WEIGHT_VALUE, it) } ?: editor.remove(KEY_SUB_WEIGHT_VALUE)
+        if (validCustomColor != null) {
+            editor.putLong(KEY_SUB_CUSTOM_COLOR, validCustomColor)
+        } else {
+            editor.remove(KEY_SUB_CUSTOM_COLOR)
+        }
+        editor.apply()
         _trackPrefs.value = next
     }
 
@@ -110,6 +129,14 @@ open class AppPrefs(context: Context) {
         subtitleWeight = SubtitleWeight.fromCode(prefs.getString(KEY_SUB_WEIGHT, null)),
         subtitleColor = SubtitleColor.fromCode(prefs.getString(KEY_SUB_COLOR, null)),
         subtitleFont = SubtitleFont.fromCode(prefs.getString(KEY_SUB_FONT, null)),
+        customSubtitleSizeSp = prefs.getFloat(KEY_SUB_SIZE_SP, -1f).takeIf { it in 10f..36f },
+        customSubtitleHeightPercent = prefs.getInt(KEY_SUB_HEIGHT, -1).takeIf { it in 0..100 },
+        customSubtitleWeight = prefs.getInt(KEY_SUB_WEIGHT_VALUE, -1).takeIf { it in 100..900 },
+        customSubtitleColor = if (prefs.contains(KEY_SUB_CUSTOM_COLOR)) {
+            prefs.getLong(KEY_SUB_CUSTOM_COLOR, 0L).takeIf { (it ushr 24) == 0xFFL }
+        } else {
+            null
+        },
     )
 
     companion object {
@@ -124,14 +151,19 @@ open class AppPrefs(context: Context) {
         private const val KEY_MAX_HEIGHT = "pref_max_height"
         private const val KEY_SPEED = "pref_speed"
         private const val KEY_AUTO_NEXT = "pref_auto_next"
+        private const val KEY_SUB_SIZE_SP = "pref_sub_size_sp"
+        private const val KEY_SUB_HEIGHT = "pref_sub_height_percent"
+        private const val KEY_SUB_WEIGHT_VALUE = "pref_sub_weight_value"
         private const val KEY_SUB_SIZE = "pref_sub_size"
         private const val KEY_SUB_STYLE = "pref_sub_style"
         private const val KEY_SUB_POSITION = "pref_sub_position"
         private const val KEY_SUB_WEIGHT = "pref_sub_weight"
         private const val KEY_SUB_COLOR = "pref_sub_color"
+        private const val KEY_SUB_CUSTOM_COLOR = "pref_sub_custom_color"
         private const val KEY_SUB_FONT = "pref_sub_font"
         private const val KEY_INTRO_SKIP_MODE = "pref_intro_skip_mode"
         private const val KEY_OUTRO_SKIP_MODE = "pref_outro_skip_mode"
         private const val KEY_AUTO_UPDATE = "pref_auto_update"
+        private const val KEY_CAST_STRIP_OPEN = "pref_cast_strip_open"
     }
 }

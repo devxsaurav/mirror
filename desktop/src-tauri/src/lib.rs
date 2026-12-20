@@ -591,6 +591,19 @@ async fn get_movie_imdb_rating(
 }
 
 #[tauri::command]
+async fn get_title_cast(
+    state: State<'_, AppState>,
+    title: String,
+    year: String,
+    kind: String,
+) -> Result<Vec<mirror_core::discovery::CastMember>, String> {
+    let Some(kind) = ImdbTitleKind::from_str_opt(&kind) else {
+        return Ok(vec![]);
+    };
+    Ok(state.discovery.title_cast(&title, &year, kind).await)
+}
+
+#[tauri::command]
 async fn get_title_imdb_rating(
     state: State<'_, AppState>,
     title: String,
@@ -1527,6 +1540,7 @@ pub fn run() {
             get_enriched_metadata,
             get_discovery_movies,
             get_movie_imdb_rating,
+            get_title_cast,
             get_title_imdb_rating,
             resolve_playback,
             list_anime_providers,

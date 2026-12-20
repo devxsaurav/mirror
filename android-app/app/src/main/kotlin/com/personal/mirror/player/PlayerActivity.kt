@@ -1771,14 +1771,8 @@ class PlayerActivity : ComponentActivity() {
                         .align(trackPrefs.subtitleAlignment())
                         .padding(horizontal = 48.dp)
                         .padding(
-                            top = if (trackPrefs.subtitlePosition == SubtitlePosition.TOP) {
-                                if (controlsVisible && !locked && openPanel == SidePanel.NONE) 80.dp else 26.dp
-                            } else 0.dp,
-                            bottom = when (trackPrefs.subtitlePosition) {
-                                SubtitlePosition.BOTTOM -> subBottomPadding
-                                SubtitlePosition.LOWER -> subBottomPadding - 26.dp
-                                else -> 0.dp
-                            },
+                            top = if (controlsVisible && !locked && openPanel == SidePanel.NONE) 80.dp else 26.dp,
+                            bottom = subBottomPadding,
                         ),
                 )
             }
@@ -2997,7 +2991,7 @@ class PlayerActivity : ComponentActivity() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Tracks & Subtitles", style = MaterialTheme.typography.titleMedium)
+                Text("Tracks & Subtitles", color = MirrorColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
                 IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -3094,9 +3088,7 @@ class PlayerActivity : ComponentActivity() {
 
                     1 -> {
                         item {
-                            SidePanelOptionRow("Subtitle appearance", false, "Position, text and background") {
-                                onTabChange(3)
-                            }
+                            SubtitleAppearanceButton { onTabChange(3) }
                         }
                         item {
                             SidePanelOptionRow("Off", selectedSub == null) { onSelectSubtitle(null) }
@@ -3105,6 +3097,7 @@ class PlayerActivity : ComponentActivity() {
                             item {
                                 Text(
                                     "No subtitle tracks in this stream",
+                                    color = MirrorColors.TextSecondary,
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 )
@@ -3126,7 +3119,7 @@ class PlayerActivity : ComponentActivity() {
                                 seconds > 0 -> "$offset s later"
                                 else -> "In sync"
                             }
-                            Text("Subtitle timing · $timing", style = MaterialTheme.typography.labelLarge)
+                            Text("Subtitle timing · $timing", color = MirrorColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
                             Spacer(Modifier.height(6.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf("Earlier" to -500L, "Reset" to 0L, "Later" to 500L).forEach { (label, delta) ->

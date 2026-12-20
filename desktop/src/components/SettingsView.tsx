@@ -762,7 +762,7 @@ export function SettingsView({
           {/* Column 2: Audio & Subtitles + Storage/Session */}
           <div className="space-y-6">
             <section className="space-y-2">
-              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
+              <h2 className="text-[12.5px] font-medium text-[#b8b8c4]">
                 Audio & Subtitles
               </h2>
               <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
@@ -771,17 +771,15 @@ export function SettingsView({
                   <div
                     className="px-3.5 py-1.5 rounded-lg text-center leading-[1.38] transition-[margin] duration-150"
                     style={{
-                      marginBottom: `${Math.round(
-                        Math.max(10, Math.min(54, subDraft.bottomOffset * 0.34)),
-                      )}px`,
-                      fontSize: `${Math.min(28, subDraft.fontSize)}px`,
+                      marginBottom: `${subDraft.bottomOffset * 0.3}px`,
+                      fontSize: `${subDraft.fontSize * 0.75}px`,
                       color: subDraft.color,
                       backgroundColor: `rgba(8, 8, 10, ${subDraft.bgOpacity})`,
                       textShadow:
                         "0 2px 6px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 0.95)",
                     }}
                   >
-                    We used to look up at the sky and wonder.
+                    Subtitle preview
                   </div>
                   <div className="absolute bottom-0 inset-x-0 h-[2px] bg-white/[0.08]" />
                 </div>
@@ -791,7 +789,7 @@ export function SettingsView({
                     <div className="text-[13.5px] font-medium text-[#f4f4f6]">
                       Preferred audio language
                     </div>
-                    <div className="text-[11.5px] text-[#858593]">
+                    <div className="text-[11.5px] text-[#b8b8c4]">
                       Also forwarded when casting to Mirror TV
                     </div>
                   </div>
@@ -809,7 +807,7 @@ export function SettingsView({
                     <div className="text-[13.5px] font-medium text-[#f4f4f6]">
                       Preferred subtitle language
                     </div>
-                    <div className="text-[11.5px] text-[#858593]">
+                    <div className="text-[11.5px] text-[#b8b8c4]">
                       Also forwarded when casting to Mirror TV
                     </div>
                   </div>
@@ -859,14 +857,14 @@ export function SettingsView({
                       aria-label="Subtitle size"
                       min={16}
                       max={40}
-                      step={2}
+                      step={1}
                       value={subDraft.fontSize}
                       onChange={(e) =>
                         patchSubStyle({ fontSize: Number(e.target.value) }, true)
                       }
                       className="player-range w-36"
                     />
-                    <span className="font-mono-num text-[12px] text-[#9b9ba8] w-10 text-right">
+                    <span className="font-mono-num text-[12px] text-[#d4d4dc] w-10 text-right">
                       {subDraft.fontSize}px
                     </span>
                   </div>
@@ -882,14 +880,14 @@ export function SettingsView({
                       aria-label="Subtitle background opacity"
                       min={0}
                       max={1}
-                      step={0.05}
+                      step={0.01}
                       value={subDraft.bgOpacity}
                       onChange={(e) =>
                         patchSubStyle({ bgOpacity: Number(e.target.value) }, true)
                       }
                       className="player-range w-36"
                     />
-                    <span className="font-mono-num text-[12px] text-[#9b9ba8] w-10 text-right">
+                    <span className="font-mono-num text-[12px] text-[#d4d4dc] w-10 text-right">
                       {Math.round(subDraft.bgOpacity * 100)}%
                     </span>
                   </div>
@@ -900,7 +898,7 @@ export function SettingsView({
                     <div className="text-[13.5px] font-medium text-[#f4f4f6]">
                       Subtitle bottom margin
                     </div>
-                    <div className="text-[11.5px] text-[#858593]">
+                    <div className="text-[11.5px] text-[#b8b8c4]">
                       Distance from bottom edge (auto-lifts above controls)
                     </div>
                   </div>
@@ -910,14 +908,14 @@ export function SettingsView({
                       aria-label="Subtitle bottom margin"
                       min={28}
                       max={180}
-                      step={4}
+                      step={1}
                       value={subDraft.bottomOffset}
                       onChange={(e) =>
                         patchSubStyle({ bottomOffset: Number(e.target.value) }, true)
                       }
                       className="player-range w-36"
                     />
-                    <span className="font-mono-num text-[12px] text-[#9b9ba8] w-10 text-right">
+                    <span className="font-mono-num text-[12px] text-[#d4d4dc] w-10 text-right">
                       {subDraft.bottomOffset}px
                     </span>
                   </div>

@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,9 +20,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -54,14 +56,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,8 +69,6 @@ import coil.compose.AsyncImage
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SearchItem
-import com.personal.mirror.data.api.UnifiedSearchResult
-import com.personal.mirror.ui.components.OttDotBadge
 import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.theme.MirrorColors
@@ -96,42 +93,67 @@ fun SearchScreen(
     var query by rememberSaveable { mutableStateOf(initialQuery) }
     var filterOtt by rememberSaveable { mutableStateOf<Ott?>(null) }
     var retryNonce by remember { mutableIntStateOf(0) }
-    var searching by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<UnifiedSearchResult?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var searchState by remember { mutableStateOf(SearchUiState()) }
+    val listState = rememberLazyListState()
     val focusManager = LocalFocusManager.current
+    val availablePlatforms = orderSearchPlatforms(api.searchPlatforms())
+    val trimmedQuery = query.trim()
 
     fun updateQuery(next: String) {
         query = next
         onQueryChanged(next)
     }
 
-    LaunchedEffect(query, retryNonce) {
-        val trimmed = query.trim()
-        if (trimmed.length < 2) {
-            result = null
-            error = null
-            searching = false
+    LaunchedEffect(trimmedQuery, retryNonce) {
+        val nextState = beginSearch(searchState, trimmedQuery)
+        searchState = nextState
+        if (nextState.activeQuery.isEmpty()) {
             filterOtt = null
             return@LaunchedEffect
         }
-        searching = true
-        error = null
-        result = null
+        val requestId = nextState.activeRequestId
+        val requestQuery = nextState.activeQuery
         delay(380L)
-        val res = api.unifiedSearch(trimmed) { partial ->
-            if (filterOtt != null && filterOtt !in partial.pendingOtts && (partial.countsByOtt[filterOtt] ?: 0) == 0) {
-                filterOtt = null
+        val finalResult = api.unifiedSearch(requestQuery) { partial ->
+            if (isCurrentSearchUpdate(searchState, requestId, requestQuery, partial)) {
+                filterOtt = resolveFilterAfterSearchUpdate(filterOtt, partial)
+                searchState = applySearchUpdate(
+                    state = searchState,
+                    requestId = requestId,
+                    query = requestQuery,
+                    snapshot = partial,
+                    isFinal = false,
+                )
             }
-            result = partial
         }
-        result = res
-        if (res.items.isEmpty() && res.failedOtts.isNotEmpty()) {
-            error = "Couldn't check ${res.failedOtts.joinToString { it.displayName }}. Please try again."
+        if (isCurrentSearchUpdate(searchState, requestId, requestQuery, finalResult)) {
+            filterOtt = resolveFilterAfterSearchUpdate(filterOtt, finalResult)
         }
-        if (res.items.isNotEmpty()) onRecordSearch(trimmed)
-        searching = false
+        val updatedState = applySearchUpdate(
+            state = searchState,
+            requestId = requestId,
+            query = requestQuery,
+            snapshot = finalResult,
+            isFinal = true,
+        )
+        searchState = updatedState
+        if (shouldRecordSearch(updatedState, requestId, requestQuery, finalResult)) {
+            onRecordSearch(requestQuery)
+        }
     }
+
+    val result = searchState.result
+    val searching = searchState.searching
+    val error = searchState.error
+    val providerRows = remember(availablePlatforms, result, searching, filterOtt) {
+        buildSearchProviderRows(
+            platforms = availablePlatforms,
+            result = result,
+            searching = searching,
+            filterOtt = filterOtt,
+        )
+    }
+    val onlyFailedRows = providerRows.isNotEmpty() && providerRows.all { it.status == SearchRowStatus.FAILED }
 
     Column(
         modifier = Modifier
@@ -210,7 +232,7 @@ fun SearchScreen(
                 keyboardActions = KeyboardActions(
                     onSearch = {
                         focusManager.clearFocus()
-                        if (query.trim().length >= 2) onRecordSearch(query.trim())
+                        if (trimmedQuery.length >= MIN_SEARCH_QUERY_LENGTH) onRecordSearch(trimmedQuery)
                     },
                 ),
                 shape = RoundedCornerShape(12.dp),
@@ -226,9 +248,9 @@ fun SearchScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // Platform filter chips (shown once query has results)
+            // Platform filter chips ordered Netflix -> Prime Video -> others.
             val counts = result?.countsByOtt.orEmpty()
-            if (result != null && result!!.items.isNotEmpty()) {
+            if (result != null && result.items.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -239,13 +261,13 @@ fun SearchScreen(
                 ) {
                     FilterChipItem(
                         label = "All",
-                        count = result!!.items.size,
+                        count = result.items.size,
                         selected = filterOtt == null,
                         onClick = { filterOtt = null },
                     )
-                    Ott.entries.forEach { ott ->
+                    availablePlatforms.forEach { ott ->
                         val count = counts[ott] ?: 0
-                        if (count > 0) {
+                        if (count > 0 || filterOtt == ott) {
                             FilterChipItem(
                                 label = ott.displayName.substringBefore(" "),
                                 count = count,
@@ -258,16 +280,8 @@ fun SearchScreen(
             }
         }
 
-        val pendingProviders = if (searching) {
-            (result?.pendingOtts ?: Ott.entries).filter { filterOtt == null || it == filterOtt }
-        } else emptyList()
-        val filteredItems = remember(result, filterOtt) {
-            val all = result?.items.orEmpty()
-            if (filterOtt == null) all else all.filter { it.ott == filterOtt }
-        }
-
         when {
-            query.trim().length < 2 -> {
+            trimmedQuery.length < MIN_SEARCH_QUERY_LENGTH -> {
                 if (recentSearches.isEmpty()) {
                     StateMessageBlock(
                         title = "One search for all four catalogs",
@@ -342,15 +356,25 @@ fun SearchScreen(
             error != null -> {
                 StateMessageBlock(
                     title = "Search failed",
-                    subtitle = error ?: "Check your connection and try again.",
+                    subtitle = error,
                     actionLabel = "Retry",
                     onAction = { retryNonce++ },
                 )
             }
 
-            !searching && result != null && filteredItems.isEmpty() -> {
+            onlyFailedRows -> {
+                val failedOtts = providerRows.map { it.ott }
                 StateMessageBlock(
-                    title = "No matches for \"${result!!.query}\"",
+                    title = "Search failed",
+                    subtitle = formatFailedProvidersMessage(failedOtts),
+                    actionLabel = "Retry",
+                    onAction = { retryNonce++ },
+                )
+            }
+
+            !searching && result != null && providerRows.isEmpty() -> {
+                StateMessageBlock(
+                    title = "No matches for \"${result.query}\"",
                     subtitle = if (filterOtt != null) {
                         "Try switching the filter back to All platforms."
                     } else {
@@ -362,47 +386,31 @@ fun SearchScreen(
             }
 
             else -> {
-                val allPortrait = filteredItems.isNotEmpty() && filteredItems.all { it.isPortrait } &&
-                pendingProviders.none { it == Ott.NF || it == Ott.PV }
-                val config = LocalConfiguration.current
-                val fontScale = LocalDensity.current.fontScale
-                val portraitColumns = if (config.screenWidthDp < 360 || fontScale >= 1.35f) 2 else 3
-                val gridColumns = if (allPortrait) portraitColumns else 2
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(gridColumns),
+                LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(
-                        start = MirrorDimens.ScreenHorizontal,
-                        end = MirrorDimens.ScreenHorizontal,
                         top = 6.dp,
                         bottom = contentPadding.calculateBottomPadding() + 24.dp,
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(
-                        items = filteredItems,
-                        key = { "${it.ott.code}:${it.id}" },
-                    ) { item ->
-                        SearchResultCard(
-                            item = item,
-                            usePortraitLayout = allPortrait,
-                            showOttBadge = filterOtt == null,
-                            onClick = { onOpenTitle(item.ott, item.id) },
+                        items = providerRows,
+                        key = { "provider_${it.ott.code}" },
+                    ) { row ->
+                        SearchProviderRowSection(
+                            row = row,
+                            onOpenTitle = { item ->
+                                if (searchState.activeQuery.length >= MIN_SEARCH_QUERY_LENGTH &&
+                                    searchState.activeQuery == trimmedQuery
+                                ) {
+                                    onRecordSearch(searchState.activeQuery)
+                                }
+                                onOpenTitle(item.ott, item.id)
+                            },
+                            onRetry = { retryNonce++ },
                         )
-                    }
-                    items(pendingProviders, key = { "pending-${it.code}" }) { ott ->
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ShimmerBox(
-                                modifier = Modifier.fillMaxWidth()
-                                    .aspectRatio(if (allPortrait) 2f / 3f else 16f / 10f),
-                            )
-                            Text(
-                                "Searching ${ott.displayName}…",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MirrorColors.TextSecondary,
-                            )
-                        }
                     }
                 }
             }
@@ -436,7 +444,7 @@ private fun FilterChipItem(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "$label · $count",
+            text = if (count > 0) "$label · $count" else label,
             style = MaterialTheme.typography.labelMedium.merge(TabularNumberStyle).copy(
                 color = if (selected) MirrorColors.TextPrimary else MirrorColors.TextSecondary,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -448,28 +456,186 @@ private fun FilterChipItem(
 }
 
 @Composable
-private fun SearchResultCard(
+private fun SearchProviderRowSection(
+    row: SearchProviderRow,
+    onOpenTitle: (SearchItem) -> Unit,
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MirrorDimens.ScreenHorizontal),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f, fill = false),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(MirrorColors.ottDot(row.ott)),
+                )
+                Text(
+                    text = row.ott.displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
+                )
+            }
+            when (row.status) {
+                SearchRowStatus.LOADED -> Text(
+                    text = "${row.items.size}",
+                    style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
+                        color = MirrorColors.TextTertiary,
+                    ),
+                    maxLines = 1,
+                )
+                SearchRowStatus.LOADING -> Text(
+                    text = "Searching…",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = MirrorColors.TextTertiary,
+                    ),
+                    maxLines = 1,
+                )
+                SearchRowStatus.FAILED -> Text(
+                    text = "Unavailable",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = MirrorColors.Danger,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+
+        when (row.status) {
+            SearchRowStatus.LOADED -> {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = MirrorDimens.ScreenHorizontal),
+                    horizontalArrangement = Arrangement.spacedBy(MirrorDimens.CardGap),
+                ) {
+                    items(
+                        items = row.items,
+                        key = { "${it.ott.code}:${it.id}" },
+                    ) { item ->
+                        SearchProviderCard(
+                            item = item,
+                            usePortraitLayout = row.isPortrait,
+                            onClick = { onOpenTitle(item) },
+                        )
+                    }
+                }
+            }
+            SearchRowStatus.LOADING -> {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = MirrorDimens.ScreenHorizontal),
+                    horizontalArrangement = Arrangement.spacedBy(MirrorDimens.CardGap),
+                ) {
+                    items(
+                        count = row.skeletonCount,
+                        key = { idx -> "skeleton_${row.ott.code}_$idx" },
+                    ) {
+                        SearchSkeletonCard(isPortrait = row.isPortrait)
+                    }
+                }
+            }
+            SearchRowStatus.FAILED -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MirrorDimens.ScreenHorizontal)
+                        .clip(RoundedCornerShape(MirrorDimens.ControlRadius))
+                        .background(MirrorColors.Surface1)
+                        .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(MirrorDimens.ControlRadius))
+                        .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Couldn't load ${row.ott.displayName}.",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = MirrorColors.TextSecondary,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = onRetry,
+                        modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    ) {
+                        Text(
+                            text = "Retry",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                color = MirrorColors.Accent,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSkeletonCard(isPortrait: Boolean) {
+    val cardWidth = if (isPortrait) MirrorDimens.PortraitPosterWidth else MirrorDimens.LandscapePosterWidth
+    val cardHeight = if (isPortrait) MirrorDimens.PortraitPosterHeight else MirrorDimens.LandscapePosterHeight
+    Column(modifier = Modifier.width(cardWidth)) {
+        ShimmerBox(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(cardHeight),
+            cornerRadius = MirrorDimens.PosterRadius,
+        )
+        Spacer(Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(16.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            ShimmerBox(
+                modifier = Modifier
+                    .fillMaxWidth(0.72f)
+                    .height(12.dp),
+                cornerRadius = 4.dp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchProviderCard(
     item: SearchItem,
     usePortraitLayout: Boolean,
-    showOttBadge: Boolean,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(MirrorDimens.PosterRadius)
+    val cardWidth = if (usePortraitLayout) MirrorDimens.PortraitPosterWidth else MirrorDimens.LandscapePosterWidth
+    val cardHeight = if (usePortraitLayout) MirrorDimens.PortraitPosterHeight else MirrorDimens.LandscapePosterHeight
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            .width(cardWidth)
             .clip(shape)
             .clickable(role = Role.Button, onClick = onClick),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(if (usePortraitLayout) 2f / 3f else 16f / 10f)
+                .height(cardHeight)
                 .clip(shape)
                 .background(MirrorColors.Surface2),
         ) {
             if (!usePortraitLayout && item.isPortrait) {
-                // Keep full portrait cover artwork visible inside mixed 16:10 grids (e.g. Anime in "All").
                 AsyncImage(
                     model = item.poster,
                     contentDescription = null,
@@ -494,15 +660,6 @@ private fun SearchResultCard(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            if (showOttBadge) {
-                OttDotBadge(
-                    ott = item.ott,
-                    compact = true,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp),
-                )
-            }
         }
         Spacer(Modifier.height(6.dp))
         Text(
@@ -511,7 +668,7 @@ private fun SearchResultCard(
                 color = MirrorColors.TextPrimary,
                 fontWeight = FontWeight.Medium,
             ),
-            maxLines = if (usePortraitLayout) 2 else 1,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }

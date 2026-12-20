@@ -124,7 +124,7 @@ object SettingsCatalog {
         val sub = if (prefs.subtitlesOff) {
             "Off"
         } else {
-            "${subtitleLanguageLabel(prefs.subtitleLang)} (${prefs.subtitleSize.label})"
+            "${subtitleLanguageLabel(prefs.subtitleLang)} (${prefs.customSubtitleSizeSp?.let { "$it sp" } ?: prefs.subtitleSize.label})"
         }
         return "Audio: $audio · Subs: $sub"
     }

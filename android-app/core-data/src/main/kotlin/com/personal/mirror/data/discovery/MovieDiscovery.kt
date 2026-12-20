@@ -42,6 +42,12 @@ data class DiscoveryMovie(
     val overview: String,
 )
 
+data class CastMember(
+    val name: String,
+    val photo: String?,
+    val character: String?,
+)
+
 enum class DiscoveryMode {
     TRENDING,
     TOP_RATED,
@@ -53,6 +59,14 @@ enum class DiscoveryMode {
  * discovery and rating enrichment remain independent of NetMirror catalog loading and auth state.
  */
 object MovieDiscovery {
+    // Commons rejects generic HTTP library user agents, including OkHttp's default.
+    fun portraitRequest(request: okhttp3.Request): okhttp3.Request {
+        if (request.url.host != "commons.wikimedia.org") return request
+        return request.newBuilder()
+            .header("User-Agent", MovieDiscoveryClient.WIKIDATA_USER_AGENT)
+            .build()
+    }
+
     val genres: List<String> = listOf(
         "Action",
         "Adventure",
@@ -97,6 +111,9 @@ object MovieDiscovery {
     suspend fun imdbRating(detail: TitleDetail): Double? =
         client().imdbRating(detail)
 
+    suspend fun cast(detail: TitleDetail): List<CastMember> =
+        client().cast(detail)
+
     fun clearCache() {
         client().clearCache()
     }
@@ -115,8 +132,10 @@ internal class MovieDiscoveryClient(
     baseUrl: String = DEFAULT_BASE_URL,
     private val httpClient: OkHttpClient = defaultHttpClient(),
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    wikidataUrl: String = DEFAULT_WIKIDATA_SPARQL_URL,
 ) {
     private val normalizedBaseUrl: String = baseUrl.trim().trimEnd('/')
+    private val normalizedWikidataUrl: String = wikidataUrl.trim()
 
     private data class MoviesCacheKey(
         val mode: DiscoveryMode,
@@ -129,7 +148,7 @@ internal class MovieDiscoveryClient(
         val skip: Int,
     )
 
-    private data class RatingCacheKey(
+    private data class LookupCacheKey(
         val mediaType: String,
         val normalizedTitle: String,
         val year: Int,
@@ -139,6 +158,16 @@ internal class MovieDiscoveryClient(
         val value: T,
         val fetchedAtMs: Long,
         val expiresAtMs: Long,
+    )
+
+    private data class ResolvedCandidate(
+        val candidate: SearchCandidate,
+        val metaFetched: Boolean,
+    )
+
+    private data class ResolvedRating(
+        val imdbId: String?,
+        val imdbRating: Double?,
     )
 
     private data class SearchCandidate(
@@ -159,12 +188,16 @@ internal class MovieDiscoveryClient(
 
     private val moviesCache = ConcurrentHashMap<MoviesCacheKey, CachedEntry<List<DiscoveryMovie>>>()
     private val feedCache = ConcurrentHashMap<FeedCacheKey, CachedEntry<List<DiscoveryMovie>>>()
-    private val ratingCache = ConcurrentHashMap<RatingCacheKey, CachedEntry<Double?>>()
+    private val ratingCache = ConcurrentHashMap<LookupCacheKey, CachedEntry<Double?>>()
+    private val imdbIdCache = ConcurrentHashMap<LookupCacheKey, CachedEntry<String?>>()
+    private val castCache = ConcurrentHashMap<LookupCacheKey, CachedEntry<List<CastMember>>>()
 
     fun clearCache() {
         moviesCache.clear()
         feedCache.clear()
         ratingCache.clear()
+        imdbIdCache.clear()
+        castCache.clear()
     }
 
     suspend fun movies(
@@ -221,7 +254,7 @@ internal class MovieDiscoveryClient(
         val now = clockMs()
         if (targetYear > currentUtcYmd(now).first) return null
 
-        val cached = ratingCache[RatingCacheKey(mediaType = mediaType, normalizedTitle = normTitle, year = targetYear)]
+        val cached = ratingCache[LookupCacheKey(mediaType = mediaType, normalizedTitle = normTitle, year = targetYear)]
         return if (cached != null && now < cached.expiresAtMs) cached.value else null
     }
 
@@ -243,7 +276,7 @@ internal class MovieDiscoveryClient(
         val nowYmd = currentUtcYmd(now)
         if (targetYear > nowYmd.first) return null
 
-        val cacheKey = RatingCacheKey(mediaType = mediaType, normalizedTitle = normTitle, year = targetYear)
+        val cacheKey = LookupCacheKey(mediaType = mediaType, normalizedTitle = normTitle, year = targetYear)
         val cached = ratingCache[cacheKey]
         if (cached != null && now < cached.expiresAtMs) {
             return cached.value
@@ -258,19 +291,31 @@ internal class MovieDiscoveryClient(
                 targetYear = targetYear,
                 nowYmd = nowYmd,
             )
-            val ttl = if (resolved != null) RATING_HIT_TTL_MS else RATING_MISS_TTL_MS
+            val idTtl = if (resolved.imdbId != null) RATING_HIT_TTL_MS else RATING_MISS_TTL_MS
+            putBounded(
+                cache = imdbIdCache,
+                key = cacheKey,
+                entry = CachedEntry(
+                    value = resolved.imdbId,
+                    fetchedAtMs = now,
+                    expiresAtMs = now + idTtl,
+                ),
+                maxEntries = MAX_RATING_CACHE_ENTRIES,
+                nowMs = now,
+            )
+            val ttl = if (resolved.imdbRating != null) RATING_HIT_TTL_MS else RATING_MISS_TTL_MS
             putBounded(
                 cache = ratingCache,
                 key = cacheKey,
                 entry = CachedEntry(
-                    value = resolved,
+                    value = resolved.imdbRating,
                     fetchedAtMs = now,
                     expiresAtMs = now + ttl,
                 ),
                 maxEntries = MAX_RATING_CACHE_ENTRIES,
                 nowMs = now,
             )
-            resolved
+            resolved.imdbRating
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
@@ -278,13 +323,102 @@ internal class MovieDiscoveryClient(
         }
     }
 
-    private suspend fun resolveImdbRatingFromSearch(
+    suspend fun cast(detail: TitleDetail): List<CastMember> {
+        if (detail.ott == Ott.ANIME) return emptyList()
+
+        val mediaType = mediaTypeFor(detail)
+        val normTitle = normalizeTitle(detail.title)
+        if (normTitle.isEmpty()) return emptyList()
+        val targetYear = parseYearInt(detail.year, allowRange = detail.isSeries) ?: return emptyList()
+
+        val now = clockMs()
+        val nowYmd = currentUtcYmd(now)
+        if (targetYear > nowYmd.first) return emptyList()
+
+        val cacheKey = LookupCacheKey(mediaType = mediaType, normalizedTitle = normTitle, year = targetYear)
+        val cached = castCache[cacheKey]
+        if (cached != null && now < cached.expiresAtMs) {
+            return cached.value
+        }
+
+        return try {
+            val imdbId = resolveUniqueImdbId(
+                detail = detail,
+                cacheKey = cacheKey,
+                now = now,
+                nowYmd = nowYmd,
+            )
+            val members = if (imdbId != null && imdbIdRe.matches(imdbId)) {
+                val json = getJsonObject(
+                    url = wikidataCastUrl(imdbId),
+                    userAgent = WIKIDATA_USER_AGENT,
+                    accept = SPARQL_JSON_ACCEPT,
+                    label = "Wikidata",
+                )
+                parseCastBindings(json)
+            } else {
+                emptyList()
+            }
+            val ttl = if (members.isNotEmpty()) CAST_HIT_TTL_MS else CAST_MISS_TTL_MS
+            putBounded(
+                cache = castCache,
+                key = cacheKey,
+                entry = CachedEntry(
+                    value = members,
+                    fetchedAtMs = now,
+                    expiresAtMs = now + ttl,
+                ),
+                maxEntries = MAX_CAST_CACHE_ENTRIES,
+                nowMs = now,
+            )
+            members
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            cached?.value ?: emptyList()
+        }
+    }
+
+    private suspend fun resolveUniqueImdbId(
+        detail: TitleDetail,
+        cacheKey: LookupCacheKey,
+        now: Long,
+        nowYmd: Triple<Int, Int, Int>,
+    ): String? {
+        val cachedId = imdbIdCache[cacheKey]
+        if (cachedId != null && now < cachedId.expiresAtMs) {
+            return cachedId.value
+        }
+        val json = getJsonObject(searchUrl(detail.title, cacheKey.mediaType))
+        val resolved = resolveUniqueCandidateFromSearch(
+            metas = json.optJSONArray("metas"),
+            mediaType = cacheKey.mediaType,
+            targetNormalizedTitle = cacheKey.normalizedTitle,
+            targetYear = cacheKey.year,
+            nowYmd = nowYmd,
+        )?.candidate?.imdbId
+        val ttl = if (resolved != null) RATING_HIT_TTL_MS else RATING_MISS_TTL_MS
+        putBounded(
+            cache = imdbIdCache,
+            key = cacheKey,
+            entry = CachedEntry(
+                value = resolved,
+                fetchedAtMs = now,
+                expiresAtMs = now + ttl,
+            ),
+            maxEntries = MAX_RATING_CACHE_ENTRIES,
+            nowMs = now,
+        )
+        return resolved
+    }
+
+    private suspend fun resolveUniqueCandidateFromSearch(
         metas: JSONArray?,
         mediaType: String,
         targetNormalizedTitle: String,
         targetYear: Int,
         nowYmd: Triple<Int, Int, Int>,
-    ): Double? {
+    ): ResolvedCandidate? {
         val candidates = collectTitleTypeCandidates(
             metas = metas,
             mediaType = mediaType,
@@ -344,12 +478,37 @@ internal class MovieDiscoveryClient(
         if (verifiedById.size != 1) return null
         val single = verifiedById.values.first()
         if (single.isAdult) return null
-        if (single.imdbRating != null) return single.imdbRating
+        return ResolvedCandidate(
+            candidate = single,
+            metaFetched = single.imdbId.lowercase(Locale.ROOT) in metaFetchedIds,
+        )
+    }
+
+    private suspend fun resolveImdbRatingFromSearch(
+        metas: JSONArray?,
+        mediaType: String,
+        targetNormalizedTitle: String,
+        targetYear: Int,
+        nowYmd: Triple<Int, Int, Int>,
+    ): ResolvedRating {
+        val resolved = resolveUniqueCandidateFromSearch(
+            metas = metas,
+            mediaType = mediaType,
+            targetNormalizedTitle = targetNormalizedTitle,
+            targetYear = targetYear,
+            nowYmd = nowYmd,
+        ) ?: return ResolvedRating(imdbId = null, imdbRating = null)
+        val single = resolved.candidate
+        if (single.imdbRating != null) {
+            return ResolvedRating(imdbId = single.imdbId, imdbRating = single.imdbRating)
+        }
 
         // Cinemeta search often returns only identity/releaseInfo without imdbRating.
-        val singleKey = single.imdbId.lowercase(Locale.ROOT)
-        if (singleKey in metaFetchedIds) return null
-        val meta = getJsonObject(metaUrl(single.imdbId, mediaType)).optJSONObject("meta") ?: return null
+        if (resolved.metaFetched) {
+            return ResolvedRating(imdbId = single.imdbId, imdbRating = null)
+        }
+        val meta = getJsonObject(metaUrl(single.imdbId, mediaType)).optJSONObject("meta")
+            ?: return ResolvedRating(imdbId = null, imdbRating = null)
         return when (
             val outcome = evaluateMetaCandidate(
                 meta = meta,
@@ -361,9 +520,18 @@ internal class MovieDiscoveryClient(
             )
         ) {
             is MetaVerification.Matched -> {
-                if (single.isAdult || outcome.candidate.isAdult) null else outcome.candidate.imdbRating
+                if (single.isAdult || outcome.candidate.isAdult) {
+                    ResolvedRating(imdbId = null, imdbRating = null)
+                } else {
+                    ResolvedRating(
+                        imdbId = outcome.candidate.imdbId,
+                        imdbRating = outcome.candidate.imdbRating,
+                    )
+                }
             }
-            MetaVerification.RuledOut, MetaVerification.Uncertain -> null
+            MetaVerification.RuledOut, MetaVerification.Uncertain -> {
+                ResolvedRating(imdbId = null, imdbRating = null)
+            }
         }
     }
 
@@ -480,11 +648,27 @@ internal class MovieDiscoveryClient(
     internal fun metaUrl(imdbId: String, mediaType: String = MEDIA_TYPE_MOVIE): String =
         "$normalizedBaseUrl/meta/$mediaType/$imdbId.json"
 
-    private suspend fun getJsonObject(url: String): JSONObject = withContext(Dispatchers.IO) {
+    internal fun wikidataCastUrl(imdbId: String): String {
+        val query = buildCastSparqlQuery(imdbId)
+        val base = normalizedWikidataUrl.toHttpUrlOrNull()
+            ?: throw IOException("Invalid Wikidata SPARQL endpoint URL")
+        return base.newBuilder()
+            .addQueryParameter("format", "json")
+            .addQueryParameter("query", query)
+            .build()
+            .toString()
+    }
+
+    private suspend fun getJsonObject(
+        url: String,
+        userAgent: String = USER_AGENT,
+        accept: String = "application/json",
+        label: String = "Cinemeta",
+    ): JSONObject = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(url)
-            .header("Accept", "application/json")
-            .header("User-Agent", USER_AGENT)
+            .header("Accept", accept)
+            .header("User-Agent", userAgent)
             .get()
             .build()
         val call = httpClient.newCall(request)
@@ -492,22 +676,22 @@ internal class MovieDiscoveryClient(
             if (!response.isSuccessful) {
                 throw NetMirrorException.Upstream(
                     response.code,
-                    "Cinemeta request failed with HTTP ${response.code}",
+                    "$label request failed with HTTP ${response.code}",
                 )
             }
-            val text = readBoundedBody(response).trim()
+            val text = readBoundedBody(response, label).trim()
             if (!text.startsWith("{")) {
-                throw IOException("Cinemeta returned non-JSON payload")
+                throw IOException("$label returned non-JSON payload")
             }
             try {
                 JSONObject(text)
             } catch (e: JSONException) {
-                throw IOException("Cinemeta returned invalid JSON", e)
+                throw IOException("$label returned invalid JSON", e)
             }
         }
     }
 
-    private fun readBoundedBody(response: Response): String {
+    private fun readBoundedBody(response: Response, label: String = "Cinemeta"): String {
         val body = response.body ?: return ""
         val input = body.byteStream()
         val out = ByteArrayOutputStream()
@@ -518,7 +702,7 @@ internal class MovieDiscoveryClient(
             if (n < 0) break
             total += n
             if (total > MAX_RESPONSE_BYTES) {
-                throw IOException("Cinemeta response exceeded ${MAX_RESPONSE_BYTES / (1024 * 1024)} MiB limit")
+                throw IOException("$label response exceeded ${MAX_RESPONSE_BYTES / (1024 * 1024)} MiB limit")
             }
             out.write(buf, 0, n)
         }
@@ -551,6 +735,13 @@ internal class MovieDiscoveryClient(
 
     companion object {
         const val DEFAULT_BASE_URL = "https://v3-cinemeta.strem.io"
+        const val DEFAULT_WIKIDATA_SPARQL_URL = "https://query.wikidata.org/sparql"
+
+        private const val CAST_SPARQL_RESOURCE = "cast.sparql"
+        private const val IMDB_ID_PLACEHOLDER = "IMDB_ID"
+        private const val WIKIDATA_PHOTO_WIDTH = "250"
+        private const val SPARQL_JSON_ACCEPT = "application/sparql-results+json"
+        internal const val WIKIDATA_USER_AGENT = "Miraal/1.0 (https://github.com/devxsaurav/mirror; Android)"
 
         private const val CATALOG_TOP = "top"
         private const val CATALOG_IMDB_RATING = "imdbRating"
@@ -566,13 +757,23 @@ internal class MovieDiscoveryClient(
         internal const val DISCOVERY_TTL_MS = 30 * 60 * 1000L
         internal const val RATING_HIT_TTL_MS = 6 * 60 * 60 * 1000L
         internal const val RATING_MISS_TTL_MS = 30 * 60 * 1000L
+        internal const val CAST_HIT_TTL_MS = 6 * 60 * 60 * 1000L
+        internal const val CAST_MISS_TTL_MS = 30 * 60 * 1000L
 
         private const val MAX_MOVIES_CACHE_ENTRIES = 64
         private const val MAX_FEED_CACHE_ENTRIES = 128
         private const val MAX_RATING_CACHE_ENTRIES = 256
+        private const val MAX_CAST_CACHE_ENTRIES = 256
         private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
         private const val USER_AGENT = "MirrorDiscovery/1.0"
+
+        private val castSparqlTemplate: String by lazy {
+            val stream = MovieDiscoveryClient::class.java.classLoader?.getResourceAsStream(CAST_SPARQL_RESOURCE)
+                ?: MovieDiscoveryClient::class.java.getResourceAsStream("/$CAST_SPARQL_RESOURCE")
+                ?: throw IOException("Missing $CAST_SPARQL_RESOURCE resource")
+            stream.use { it.readBytes().toString(Charsets.UTF_8) }
+        }
 
         private val imdbIdRe = Regex("""tt[0-9]{7,12}""")
         private val strictRatingRe = Regex(
@@ -975,6 +1176,61 @@ internal class MovieDiscoveryClient(
                 }
             }
             return result
+        }
+
+        internal fun buildCastSparqlQuery(
+            imdbId: String,
+            template: String = castSparqlTemplate,
+        ): String {
+            require(imdbIdRe.matches(imdbId)) { "Invalid IMDb id" }
+            return template.replace(IMDB_ID_PLACEHOLDER, imdbId)
+        }
+
+        internal fun normalizeWikimediaPhotoUrl(raw: String?): String? {
+            val sanitized = sanitizeHttpUrl(raw.orEmpty())
+            if (sanitized.isEmpty()) return null
+            val parsed = sanitized.toHttpUrlOrNull() ?: return null
+            val isCommonsFilePath = parsed.host.equals("commons.wikimedia.org", ignoreCase = true) &&
+                parsed.encodedPath.startsWith("/wiki/Special:FilePath/", ignoreCase = true)
+            if (!isCommonsFilePath) return null
+            val builder = parsed.newBuilder().scheme("https")
+            if (parsed.queryParameter("width") == null) {
+                builder.addQueryParameter("width", WIKIDATA_PHOTO_WIDTH)
+            }
+            return builder.build().toString()
+        }
+
+        internal fun parseCastBindings(json: JSONObject): List<CastMember> {
+            val bindings = json.optJSONObject("results")?.optJSONArray("bindings")
+                ?: return emptyList()
+            val byActor = LinkedHashMap<String, CastMember>(bindings.length())
+            for (i in 0 until bindings.length()) {
+                val row = bindings.optJSONObject(i) ?: continue
+                val actorUri = sparqlBindingValue(row, "actor") ?: continue
+                val name = sparqlBindingValue(row, "actorLabel") ?: continue
+                if (name == actorUri.substringAfterLast("/")) continue
+                val photo = normalizeWikimediaPhotoUrl(sparqlBindingValue(row, "photo"))
+                val character = sparqlBindingValue(row, "role")
+                val existing = byActor[actorUri]
+                if (existing == null) {
+                    byActor[actorUri] = CastMember(
+                        name = name,
+                        photo = photo,
+                        character = character,
+                    )
+                } else if (existing.photo == null && photo != null || existing.character == null && character != null) {
+                    byActor[actorUri] = existing.copy(
+                        photo = existing.photo ?: photo,
+                        character = existing.character ?: character,
+                    )
+                }
+            }
+            return byActor.values.toList()
+        }
+
+        private fun sparqlBindingValue(obj: JSONObject, key: String): String? {
+            val value = obj.optJSONObject(key)?.let { looseString(it, "value") }.orEmpty()
+            return value.ifEmpty { null }
         }
 
         private fun sanitizeHttpUrl(raw: String): String {

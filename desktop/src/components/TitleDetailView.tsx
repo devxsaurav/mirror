@@ -48,6 +48,7 @@ import {
   type SeriesPrimaryCta,
 } from "@mirror/client";
 import {
+  CastStrip,
   DetailFacts,
   filterNonImdbDetailFacts,
   GenrePills,
@@ -55,7 +56,9 @@ import {
   OttBadge,
   resolveTitleScoreBadge,
   Select,
+  useTitleCast,
   useTitleImdbRating,
+  type TitleCastMember,
 } from "@mirror/ui";
 import { isCastStatusActive } from "./CastMiniBar";
 import { MoreLikeThisSection } from "./MoreLikeThisSection";
@@ -161,6 +164,7 @@ export function TitleDetailView({
   const preferredAnimeAudio = resolveAnimePreferences(settings).audioEdition;
   const prevPreferredAudioRef = useRef<AnimeAudioEdition>(preferredAnimeAudio);
   const fetchedTitleImdb = useTitleImdbRating(bundle?.detail ?? null, api.getTitleImdbRating);
+  const fetchedCast = useTitleCast(bundle?.detail ?? null, api.getTitleCast);
 
   useEffect(() => {
     if (prevPreferredAudioRef.current === preferredAnimeAudio) return;
@@ -829,6 +833,16 @@ export function TitleDetailView({
   const meta = metaState && metaState.key === currentDetailKey ? metaState.data : null;
   const displayGenres = meta?.genres.length ? meta.genres : detail.genres;
   const displayMoreDetails = filterNonImdbDetailFacts(detail.moreDetails);
+  const displayCast: TitleCastMember[] =
+    fetchedCast.length > 0
+      ? fetchedCast
+      : meta && meta.cast.length > 0
+        ? meta.cast.map((c) => ({
+            name: c.name,
+            photo: c.profile,
+            character: c.character || null,
+          }))
+        : [];
   const scoreBadge = resolveTitleScoreBadge({
     type: detail.type,
     ott: detail.ott,
@@ -1209,6 +1223,8 @@ export function TitleDetailView({
 
       {/* Body sections */}
       <div className="px-6 sm:px-8 pt-4 space-y-10">
+        <CastStrip cast={displayCast} proxyBaseUrl={proxyBaseUrl} />
+
         {detail.type === "series" && (
           <section className="space-y-4">
             <div className="space-y-2 border-b border-white/[0.065] pb-3">
@@ -1644,41 +1660,6 @@ export function TitleDetailView({
                 </button>
               </div>
             )}
-          </section>
-        )}
-
-        {meta && meta.cast.length > 0 && (
-          <section className="space-y-3">
-            <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
-              Cast
-            </h2>
-            <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-1">
-              {meta.cast.map((c) => (
-                <div key={c.name} className="w-[124px] shrink-0 space-y-1.5">
-                  <div className="w-[124px] h-[154px] rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07]">
-                    {c.profile ? (
-                      <MediaImage
-                        proxyBaseUrl={proxyBaseUrl}
-                        src={c.profile}
-                        alt={c.name}
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-[20px] font-display text-[#858593]">
-                        {c.name.slice(0, 1)}
-                      </div>
-                    )}
-                  </div>
-                  <p className="text-[12.5px] font-medium text-[#e4e4ec] truncate">
-                    {c.name}
-                  </p>
-                  {c.character && (
-                    <p className="text-[11px] text-[#858593] truncate">
-                      {c.character}
-                    </p>
-                  )}
-                </div>
-              ))}
-            </div>
           </section>
         )}
 

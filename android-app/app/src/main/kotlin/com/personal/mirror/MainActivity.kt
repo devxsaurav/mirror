@@ -873,6 +873,7 @@ private fun MirrorRoot(
                     titleId = topDetail.id,
                     api = app.api,
                     local = app.local,
+                    prefs = app.prefs,
                     isBookmarked = isBookmarked,
                     historyEntry = hist,
                     downloadsByKey = downloadsByKey,

@@ -175,6 +175,8 @@ class TrackLogicTest {
         assertEquals(SubtitleWeight.MEDIUM, defaults.subtitleWeight)
         assertEquals(SubtitleColor.WHITE, defaults.subtitleColor)
         assertEquals(SubtitleFont.SANS, defaults.subtitleFont)
+        assertNull(defaults.customSubtitleColor)
+        assertEquals(SubtitleColor.WHITE.argb, defaults.subtitleArgb)
 
         val custom = TrackPrefs(
             audioLang = "hi",
@@ -190,6 +192,7 @@ class TrackLogicTest {
             subtitleWeight = SubtitleWeight.BOLD,
             subtitleColor = SubtitleColor.YELLOW,
             subtitleFont = SubtitleFont.MONO,
+            customSubtitleColor = 0xFFFF8800L,
         )
 
         val reset = custom.resetSubtitleAppearance()
@@ -207,5 +210,39 @@ class TrackLogicTest {
         assertEquals(SubtitleWeight.MEDIUM, reset.subtitleWeight)
         assertEquals(SubtitleColor.WHITE, reset.subtitleColor)
         assertEquals(SubtitleFont.SANS, reset.subtitleFont)
+        assertNull(reset.customSubtitleColor)
+        assertEquals(SubtitleColor.WHITE.argb, reset.subtitleArgb)
+    }
+
+    @Test
+    fun subtitleArgbPrefersOpaqueCustomColorAndFallsBackToPreset() {
+        assertEquals(
+            SubtitleColor.CYAN.argb,
+            TrackPrefs(subtitleColor = SubtitleColor.CYAN, customSubtitleColor = null).subtitleArgb,
+        )
+        assertEquals(
+            0xFFFF6D00L,
+            TrackPrefs(subtitleColor = SubtitleColor.CYAN, customSubtitleColor = 0xFFFF6D00L).subtitleArgb,
+        )
+        assertEquals(
+            0xFF000000L,
+            TrackPrefs(subtitleColor = SubtitleColor.CYAN, customSubtitleColor = 0xFF000000L).subtitleArgb,
+        )
+        assertEquals(
+            0xFFFFFFFFL,
+            TrackPrefs(subtitleColor = SubtitleColor.CYAN, customSubtitleColor = 0xFFFFFFFFL).subtitleArgb,
+        )
+        assertEquals(
+            SubtitleColor.CYAN.argb,
+            TrackPrefs(subtitleColor = SubtitleColor.CYAN, customSubtitleColor = 0x80FF6D00L).subtitleArgb,
+        )
+        assertEquals(
+            SubtitleColor.CYAN.argb,
+            TrackPrefs(subtitleColor = SubtitleColor.CYAN, customSubtitleColor = 0x00FF6D00L).subtitleArgb,
+        )
+        assertEquals(
+            SubtitleColor.CYAN.argb,
+            TrackPrefs(subtitleColor = SubtitleColor.CYAN, customSubtitleColor = 0x1FFFF6D00L).subtitleArgb,
+        )
     }
 }

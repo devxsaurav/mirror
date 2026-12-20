@@ -80,7 +80,9 @@ import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SeasonInfo
 import com.personal.mirror.data.api.TitleDetail
+import com.personal.mirror.data.discovery.CastMember
 import com.personal.mirror.data.discovery.MovieDiscovery
+import com.personal.mirror.data.local.AppPrefs
 import com.personal.mirror.data.local.EpisodeProgressEntry
 import com.personal.mirror.data.local.LocalRepository
 import com.personal.mirror.data.local.WatchHistoryEntry
@@ -97,6 +99,9 @@ import com.personal.mirror.tv.ui.components.TvFilterChip
 import com.personal.mirror.tv.ui.components.TvFocusableSurface
 import com.personal.mirror.tv.ui.components.TvPosterCard
 import com.personal.mirror.tv.ui.components.TvStateMessage
+import com.personal.mirror.tv.TvMirrorApp
+import com.personal.mirror.tv.ui.components.TvTitleCastRow
+import com.personal.mirror.tv.ui.components.tvSanitizeCastMembers
 import com.personal.mirror.tv.ui.discovery.TvMovieDiscoveryLogic
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
@@ -112,6 +117,7 @@ fun TvDetailScreen(
     titleId: String,
     api: NetMirrorClient,
     local: LocalRepository,
+    prefs: AppPrefs = TvMirrorApp.instance.prefs,
     initialDetail: TitleDetail? = null,
     onDetailLoaded: (TitleDetail) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
@@ -129,6 +135,8 @@ fun TvDetailScreen(
 
     var detail by remember(ott, titleId) { mutableStateOf(initialDetail) }
     var imdbRating by remember(ott, titleId) { mutableStateOf<Double?>(null) }
+    var castMembers by remember(ott, titleId) { mutableStateOf<List<CastMember>>(emptyList()) }
+    val castStripOpen by prefs.castStripOpen.collectAsState()
     var loading by remember(ott, titleId) { mutableStateOf(initialDetail == null) }
     var error by remember(ott, titleId) { mutableStateOf<String?>(null) }
     var retryNonce by remember(ott, titleId) { mutableIntStateOf(0) }
@@ -405,6 +413,21 @@ fun TvDetailScreen(
         }
         if (detail?.ott == current.ott && detail?.id == current.id) {
             imdbRating = resolved
+        }
+    }
+
+    LaunchedEffect(detail?.ott, detail?.id, detail?.isSeries) {
+        val current = detail ?: return@LaunchedEffect
+        castMembers = emptyList()
+        val resolved = try {
+            MovieDiscovery.cast(current)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        if (detail?.ott == current.ott && detail?.id == current.id) {
+            castMembers = tvSanitizeCastMembers(resolved)
         }
     }
 
@@ -814,6 +837,17 @@ fun TvDetailScreen(
                         )
                     }
                 }
+            }
+        }
+
+        // Collapsible Cast row
+        if (castMembers.isNotEmpty()) {
+            item(key = "cast_row") {
+                TvTitleCastRow(
+                    members = castMembers,
+                    open = castStripOpen,
+                    onToggle = { prefs.setCastStripOpen(!prefs.currentCastStripOpen()) },
+                )
             }
         }
 

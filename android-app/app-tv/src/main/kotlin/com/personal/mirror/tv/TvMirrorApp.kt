@@ -137,7 +137,7 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .addInterceptor { chain ->
-                val original = chain.request()
+                val original = com.personal.mirror.data.discovery.MovieDiscovery.portraitRequest(chain.request())
                 val cfg = prefs.currentApiConfig()
                 val req = if (shouldAttachNetMirrorImageReferer(original.url.host, cfg.baseUrl)) {
                     original.newBuilder()

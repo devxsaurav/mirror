@@ -73,6 +73,44 @@ class CollectSearchResultsTest {
     }
 
     @Test
+    fun slowNetflixDoesNotDelayPrimeHotstarOrAnimeUpdates() = runTest {
+        val netflixGate = CompletableDeferred<List<SearchItem>>()
+        val updates = mutableListOf<UnifiedSearchResult>()
+
+        val job = async {
+            collectSearchResults(
+                query = "dune",
+                platforms = listOf(Ott.NF, Ott.PV, Ott.HS, Ott.ANIME),
+                search = { ott ->
+                    when (ott) {
+                        Ott.NF -> netflixGate.await()
+                        Ott.PV -> listOf(item(Ott.PV, "pv1"))
+                        Ott.HS -> listOf(item(Ott.HS, "hs1"))
+                        Ott.ANIME -> listOf(item(Ott.ANIME, "an1"))
+                    }
+                },
+                onUpdate = { updates.add(it) },
+            )
+        }
+
+        advanceUntilIdle()
+
+        assertTrue("expected search to remain active while Netflix is pending", job.isActive)
+        val latest = updates.last()
+        assertEquals(setOf(Ott.NF), latest.pendingOtts)
+        assertEquals(mapOf(Ott.PV to 1, Ott.HS to 1, Ott.ANIME to 1), latest.countsByOtt)
+        assertEquals(listOf("pv1", "hs1", "an1"), latest.items.map { it.id })
+
+        netflixGate.complete(listOf(item(Ott.NF, "nf1")))
+        advanceUntilIdle()
+
+        val final = job.await()
+        assertTrue(final.pendingOtts.isEmpty())
+        assertEquals(listOf("nf1", "pv1", "hs1", "an1"), final.items.map { it.id })
+        assertEquals(mapOf(Ott.NF to 1, Ott.PV to 1, Ott.HS to 1, Ott.ANIME to 1), final.countsByOtt)
+    }
+
+    @Test
     fun finalResultInterleavesDeterministicallyAcrossPlatforms() = runTest {
         val gates = Ott.entries.associateWith { CompletableDeferred<List<SearchItem>>() }
         val updates = mutableListOf<UnifiedSearchResult>()

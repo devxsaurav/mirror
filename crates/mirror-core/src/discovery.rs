@@ -12,6 +12,9 @@ use crate::recommend::sources::{
     map_to_cinemeta_genre, normalize_title, parse_str_array, CINEMETA_BASE, PUBLIC_UA,
 };
 
+mod credits;
+pub use credits::CastMember;
+
 /// Canonical Cinemeta movie genres exposed for discovery filters (excludes `"All"` and adult genres).
 pub const DISCOVERY_GENRES: &[&str] = &[
     "Action",
@@ -614,7 +617,11 @@ impl DiscoveryService {
         let mut resp = self
             .http
             .get(url)
-            .header(USER_AGENT, PUBLIC_UA)
+            .header(USER_AGENT, if url.starts_with("https://query.wikidata.org/") {
+                "Miraal/1.0 (https://github.com/devxsaurav/mirror)"
+            } else {
+                PUBLIC_UA
+            })
             .header(ACCEPT, "application/json")
             .timeout(REQUEST_TIMEOUT)
             .send()

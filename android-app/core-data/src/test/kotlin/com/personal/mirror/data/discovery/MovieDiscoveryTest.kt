@@ -25,15 +25,29 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class MovieDiscoveryTest {
+    @Test
+    fun commonsPortraitRequestsIdentifyMiraalOnlyOnCommons() {
+        val portrait = okhttp3.Request.Builder()
+            .url("https://commons.wikimedia.org/wiki/Special:FilePath/Actor.jpg?width=250").build()
+        assertEquals(MovieDiscoveryClient.WIKIDATA_USER_AGENT,
+            MovieDiscovery.portraitRequest(portrait).header("User-Agent"))
+        val poster = portrait.newBuilder().url("https://cdn.example.org/poster.jpg").build()
+        assertTrue(MovieDiscovery.portraitRequest(poster) === poster)
+    }
+
     private lateinit var server: MockWebServer
     private val requests = CopyOnWriteArrayList<RecordedRequest>()
     private val failAll = AtomicBoolean(false)
+    private val failWikidata = AtomicBoolean(false)
+    private val wikidataBodyOverride = java.util.concurrent.atomic.AtomicReference<String?>(null)
     private val nowMs = AtomicLong(0L)
 
     @Before
     fun setUp() {
         requests.clear()
         failAll.set(false)
+        failWikidata.set(false)
+        wikidataBodyOverride.set(null)
         nowMs.set(utcMillis(2026, Calendar.JUNE, 15))
 
         server = MockWebServer()
@@ -45,6 +59,42 @@ class MovieDiscoveryTest {
                 }
                 val path = request.requestUrl?.encodedPath.orEmpty()
                 when (path) {
+                    "/sparql" -> {
+                        if (failWikidata.get()) {
+                            return MockResponse().setResponseCode(500).setBody("wikidata down")
+                        }
+                        wikidataBodyOverride.get()?.let { return MockResponse().setBody(it) }
+                        val query = request.requestUrl?.queryParameter("query").orEmpty()
+                        return when {
+                            query.contains("\"tt0133093\"") -> MockResponse().setBody(
+                                """{"results":{"bindings":[
+                                    {"actor":{"type":"uri","value":"http://www.wikidata.org/entity/Q43416"},
+                                     "actorLabel":{"type":"literal","value":"Keanu Reeves"},
+                                     "photo":{"type":"uri","value":"http://commons.wikimedia.org/wiki/Special:FilePath/Keanu_Reeves.jpg"}},
+                                    {"actor":{"type":"uri","value":"http://www.wikidata.org/entity/Q43416"},
+                                     "actorLabel":{"type":"literal","value":"Keanu Reeves"},
+                                     "role":{"type":"literal","value":"Neo"}},
+                                    {"actor":{"type":"uri","value":"http://www.wikidata.org/entity/Q173865"},
+                                     "actorLabel":{"type":"literal","value":"Laurence Fishburne"},
+                                     "photo":{"type":"uri","value":"https://commons.wikimedia.org/wiki/Special:FilePath/Laurence%20Fishburne.jpg?width=400"},
+                                     "role":{"type":"literal","value":"Morpheus"}},
+                                    {"actor":{"type":"uri","value":"http://www.wikidata.org/entity/Q230159"},
+                                     "actorLabel":{"type":"literal","value":"Carrie-Anne Moss"}},
+                                    {"actorLabel":{"type":"literal","value":"Missing Actor Uri"}},
+                                    {"actor":{"type":"uri","value":"http://www.wikidata.org/entity/Q999999"}}
+                                ]}}""",
+                            )
+                            query.contains("\"tt0903747\"") -> MockResponse().setBody(
+                                """{"results":{"bindings":[
+                                    {"actor":{"type":"uri","value":"http://www.wikidata.org/entity/Q23547"},
+                                     "actorLabel":{"type":"literal","value":"Bryan Cranston"},
+                                     "photo":{"type":"uri","value":"http://commons.wikimedia.org/wiki/Special:FilePath/Bryan_Cranston.jpg?foo=1"},
+                                     "role":{"type":"literal","value":"Walter White"}}
+                                ]}}""",
+                            )
+                            else -> MockResponse().setBody("""{"results":{"bindings":[]}}""")
+                        }
+                    }
                     "/catalog/movie/top/search=The%20Matrix.json" -> {
                         return MockResponse().setBody("""{"metas":[{"type":"movie","id":"tt0133093","name":"The Matrix","releaseInfo":"1999"}]}""")
                     }
@@ -150,6 +200,7 @@ class MovieDiscoveryTest {
                 baseUrl = server.url("/").toString(),
                 httpClient = OkHttpClient(),
                 clockMs = { nowMs.get() },
+                wikidataUrl = server.url("/sparql").toString(),
             ),
         )
     }
@@ -550,6 +601,151 @@ class MovieDiscoveryTest {
         assertNull(MovieDiscoveryClient.normalizeImdbRating("0.0"))
         assertNull(MovieDiscoveryClient.normalizeImdbRating("10.5"))
         assertNull(MovieDiscoveryClient.normalizeImdbRating("N/A"))
+    }
+
+    @Test
+    fun castResolvesUniqueImdbIdQueriesWikidataUpgradesPhotosDedupsAndCaches() = runTest {
+        val movie = sampleDetail(title = "The Matrix", year = "1999")
+        val cast = MovieDiscovery.cast(movie)
+
+        assertEquals(
+            listOf(
+                CastMember(
+                    name = "Keanu Reeves",
+                    photo = "https://commons.wikimedia.org/wiki/Special:FilePath/Keanu_Reeves.jpg?width=250",
+                    character = "Neo",
+                ),
+                CastMember(
+                    name = "Laurence Fishburne",
+                    photo = "https://commons.wikimedia.org/wiki/Special:FilePath/Laurence%20Fishburne.jpg?width=400",
+                    character = "Morpheus",
+                ),
+                CastMember(
+                    name = "Carrie-Anne Moss",
+                    photo = null,
+                    character = null,
+                ),
+            ),
+            cast,
+        )
+
+        assertEquals(2, requests.size)
+        val searchReq = requests[0]
+        val sparqlReq = requests[1]
+        assertEquals("/catalog/movie/top/search=The%20Matrix.json", searchReq.requestUrl?.encodedPath)
+        assertEquals("/sparql", sparqlReq.requestUrl?.encodedPath)
+        assertEquals("json", sparqlReq.requestUrl?.queryParameter("format"))
+        val sentQuery = sparqlReq.requestUrl?.queryParameter("query").orEmpty()
+        assertTrue(sentQuery.contains("wdt:P345 \"tt0133093\""))
+        assertFalse(sentQuery.contains("IMDB_ID"))
+        val ua = sparqlReq.getHeader("User-Agent").orEmpty()
+        assertTrue(ua.contains("Miraal"))
+        assertEquals("application/sparql-results+json", sparqlReq.getHeader("Accept"))
+        assertNull(sparqlReq.getHeader("x-requested-with"))
+        assertNull(sparqlReq.getHeader("ott"))
+        assertNull(sparqlReq.getHeader("usertoken"))
+
+        // Subsequent call serves from cache without hitting Cinemeta or Wikidata again.
+        assertEquals(cast, MovieDiscovery.cast(movie))
+        assertEquals(2, requests.size)
+
+        // clearCache drops cast and IMDb id caches.
+        MovieDiscovery.clearCache()
+        assertEquals(cast, MovieDiscovery.cast(movie))
+        assertEquals(4, requests.size)
+    }
+
+    @Test
+    fun castReusesCachedImdbIdFromRatingLookupAndSupportsSeries() = runTest {
+        val series = sampleDetail(isSeries = true, title = "Breaking Bad", year = "2008")
+        assertEquals(9.5, MovieDiscovery.imdbRating(series)!!, 0.001)
+        assertEquals(2, requests.size)
+
+        val cast = MovieDiscovery.cast(series)
+        assertEquals(
+            listOf(
+                CastMember(
+                    name = "Bryan Cranston",
+                    photo = "https://commons.wikimedia.org/wiki/Special:FilePath/Bryan_Cranston.jpg?foo=1&width=250",
+                    character = "Walter White",
+                ),
+            ),
+            cast,
+        )
+        assertEquals(3, requests.size)
+        assertEquals("/sparql", requests[2].requestUrl?.encodedPath)
+    }
+
+    @Test
+    fun castSkipsAnimeInvalidAndAmbiguousTitlesWithoutQueryingWikidata() = runTest {
+        val anime = sampleDetail(ott = Ott.ANIME, isSeries = true, title = "Cowboy Bebop", year = "1998")
+        assertTrue(MovieDiscovery.cast(anime).isEmpty())
+        assertTrue(MovieDiscovery.cast(sampleDetail(title = "Dune", year = "")).isEmpty())
+        assertTrue(MovieDiscovery.cast(sampleDetail(title = "Dune", year = "2099")).isEmpty())
+        assertEquals(0, requests.size)
+
+        assertTrue(MovieDiscovery.cast(sampleDetail(title = "The Killer", year = "2023")).isEmpty())
+        assertEquals(1, requests.size)
+        assertEquals("/catalog/movie/top/search=The%20Killer.json", requests.single().requestUrl?.encodedPath)
+    }
+
+    @Test
+    fun castFailsSoftOnUpstreamErrorsAndReturnsStaleCacheAfterTtl() = runTest {
+        val movie = sampleDetail(title = "The Matrix", year = "1999")
+
+        // Cold Wikidata outage fails soft and does not poison cache.
+        failWikidata.set(true)
+        assertTrue(MovieDiscovery.cast(movie).isEmpty())
+
+        // Once Wikidata recovers, retry succeeds (reusing cached IMDb id from Cinemeta).
+        failWikidata.set(false)
+        val loaded = MovieDiscovery.cast(movie)
+        assertEquals(3, loaded.size)
+        assertEquals(1, requests.count { it.requestUrl?.encodedPath == "/catalog/movie/top/search=The%20Matrix.json" })
+
+        // Post-TTL outage falls back to stale cached cast list.
+        nowMs.addAndGet(MovieDiscoveryClient.CAST_HIT_TTL_MS + 1_000L)
+        failWikidata.set(true)
+        assertEquals(loaded, MovieDiscovery.cast(movie))
+
+        // Non-JSON payload fails soft to empty list on cold entry.
+        MovieDiscovery.clearCache()
+        failWikidata.set(false)
+        wikidataBodyOverride.set("<html>error</html>")
+        assertTrue(MovieDiscovery.cast(movie).isEmpty())
+    }
+
+    @Test
+    fun castHelpersValidateImdbIdAndNormalizeWikimediaUrls() {
+        val query = MovieDiscoveryClient.buildCastSparqlQuery("tt0133093")
+        assertTrue(query.contains("wdt:P345 \"tt0133093\""))
+        assertFalse(query.contains("IMDB_ID"))
+
+        for (bad in listOf("", "nm0000206", "TT0133093", "tt123456", "tt0133093\"; }")) {
+            val failed = runCatching { MovieDiscoveryClient.buildCastSparqlQuery(bad) }
+            assertNotNull("Expected failure for $bad", failed.exceptionOrNull())
+        }
+
+        assertEquals(
+            "https://commons.wikimedia.org/wiki/Special:FilePath/Actor.jpg?width=250",
+            MovieDiscoveryClient.normalizeWikimediaPhotoUrl("http://commons.wikimedia.org/wiki/Special:FilePath/Actor.jpg"),
+        )
+        assertEquals(
+            "https://commons.wikimedia.org/wiki/Special:FilePath/Actor.jpg?width=250",
+            MovieDiscoveryClient.normalizeWikimediaPhotoUrl("https://commons.wikimedia.org/wiki/Special:FilePath/Actor.jpg"),
+        )
+        assertEquals(
+            "https://commons.wikimedia.org/wiki/Special:FilePath/Actor.jpg?lang=en&width=250",
+            MovieDiscoveryClient.normalizeWikimediaPhotoUrl("http://commons.wikimedia.org/wiki/Special:FilePath/Actor.jpg?lang=en"),
+        )
+        assertEquals(
+            "https://commons.wikimedia.org/wiki/Special:FilePath/Actor.jpg?width=300",
+            MovieDiscoveryClient.normalizeWikimediaPhotoUrl("http://commons.wikimedia.org/wiki/Special:FilePath/Actor.jpg?width=300"),
+        )
+        assertNull(MovieDiscoveryClient.normalizeWikimediaPhotoUrl("https://cdn.example.com/actor.jpg"))
+        assertNull(MovieDiscoveryClient.normalizeWikimediaPhotoUrl("javascript:alert(1)"))
+        assertNull(MovieDiscoveryClient.normalizeWikimediaPhotoUrl(""))
+        assertNull(MovieDiscoveryClient.normalizeWikimediaPhotoUrl(null))
     }
 
     @Test

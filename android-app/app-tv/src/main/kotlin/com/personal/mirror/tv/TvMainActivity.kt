@@ -899,6 +899,7 @@ private fun TvRoot() {
                     titleId = topDetail.id,
                     api = app.api,
                     local = app.local,
+                    prefs = app.prefs,
                     initialDetail = detailCache[routeKey],
                     onDetailLoaded = { loaded -> detailCache[routeKey] = loaded },
                     listState = detailListState,

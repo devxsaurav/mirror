@@ -1,0 +1,10 @@
+SELECT ?actor ?actorLabel ?photo ?role WHERE {
+  ?title wdt:P345 "IMDB_ID"; p:P161 ?credit.
+  ?credit ps:P161 ?actor.
+  OPTIONAL { ?credit pq:P1545 ?position. }
+  OPTIONAL { ?credit pq:P4633 ?role. }
+  OPTIONAL { ?actor wdt:P18 ?photo. }
+  OPTIONAL { ?actor wikibase:sitelinks ?popularity. }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul". }
+}
+ORDER BY COALESCE(xsd:integer(?position), 99999) DESC(BOUND(?photo)) DESC(?popularity) ?actor

@@ -52,6 +52,7 @@ import {
   type WatchProgress,
 } from "@mirror/client";
 import {
+  CastStrip,
   DetailFacts,
   filterNonImdbDetailFacts,
   GenrePills,
@@ -60,6 +61,7 @@ import {
   PosterCard,
   resolveTitleScoreBadge,
   Select,
+  useTitleCast,
   useTitleImdbRating,
 } from "@mirror/ui";
 import { api } from "../api";
@@ -165,6 +167,7 @@ export function TitleDetailView({
   const prevPreferredAudioRef = useRef<AnimeAudioEdition>(preferredAnimeAudio);
   const activeAudioRef = useRef<AnimeAudioEdition>(preferredAnimeAudio);
   const fetchedTitleImdb = useTitleImdbRating(bundle?.detail ?? null, api.getTitleImdbRating);
+  const cast = useTitleCast(bundle?.detail ?? null, api.getTitleCast);
 
   const beginSeasonRequest = (kind: SeasonRequestKind): number => {
     const reqId = startSeasonRequest(seasonTrackerRef.current, kind);
@@ -1142,6 +1145,8 @@ export function TitleDetailView({
           )}
 
           {detail.genres.length > 0 && <GenrePills genres={detail.genres} />}
+
+          <CastStrip cast={cast} proxyBaseUrl={proxyBaseUrl} className="pt-1" />
 
           {detail.type === "series" && (
             <section className="space-y-3 pt-1">

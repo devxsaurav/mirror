@@ -110,11 +110,14 @@ import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SeasonInfo
 import com.personal.mirror.data.api.TitleDetail
+import com.personal.mirror.data.discovery.CastMember
 import com.personal.mirror.data.discovery.MovieDiscovery
 import com.personal.mirror.data.download.DownloadEntry
 import com.personal.mirror.data.download.DownloadFormatters
 import com.personal.mirror.data.download.DownloadStatus
 import com.personal.mirror.data.download.LiveDownloadMetrics
+import com.personal.mirror.MirrorApp
+import com.personal.mirror.data.local.AppPrefs
 import com.personal.mirror.data.local.EpisodeProgressEntry
 import com.personal.mirror.data.local.LocalRepository
 import com.personal.mirror.data.local.NextEpisodeRef
@@ -143,7 +146,9 @@ import com.personal.mirror.ui.components.PosterCard
 import com.personal.mirror.ui.components.SessionExpiredDownloadBanner
 import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
+import com.personal.mirror.ui.components.TitleCastRow
 import com.personal.mirror.ui.components.downloadStatusInlineSummary
+import com.personal.mirror.ui.components.sanitizeCastMembers
 import com.personal.mirror.ui.discovery.MovieDiscoveryLogic
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
@@ -307,14 +312,16 @@ internal fun resolveEpisodeScrollTarget(
     isGrid: Boolean,
     gridColumns: Int,
     hasLoadEarlierItem: Boolean,
+    hasCastItem: Boolean = false,
 ): EpisodeScrollTarget? {
+    val castOffset = if (hasCastItem) 1 else 0
     if (isAnime && targetedCardShown) {
         return EpisodeScrollTarget(
-            index = 3,
+            index = 3 + castOffset,
             expectedKey = "anime_targeted_ep",
         )
     }
-    val headerItems = 3 + (if (isAnime && targetedCardShown) 1 else 0) + (if (!isAnime && hasLoadEarlierItem) 1 else 0)
+    val headerItems = 3 + castOffset + (if (isAnime && targetedCardShown) 1 else 0) + (if (!isAnime && hasLoadEarlierItem) 1 else 0)
     val idx = AnimeEpisodeUxLogic.episodeLazyListIndex(
         headerItemCount = headerItems,
         episodes = episodes,
@@ -344,6 +351,7 @@ fun DetailScreen(
     titleId: String,
     api: NetMirrorClient,
     local: LocalRepository,
+    prefs: AppPrefs = MirrorApp.instance.prefs,
     isBookmarked: Boolean,
     historyEntry: WatchHistoryEntry?,
     downloadsByKey: Map<String, DownloadEntry> = emptyMap(),
@@ -370,6 +378,8 @@ fun DetailScreen(
 
     var detail by remember(ott, titleId) { mutableStateOf<TitleDetail?>(null) }
     var imdbRating by remember(ott, titleId) { mutableStateOf<Double?>(null) }
+    var castMembers by remember(ott, titleId) { mutableStateOf<List<CastMember>>(emptyList()) }
+    val castStripOpen by prefs.castStripOpen.collectAsState()
     var loading by remember(ott, titleId) { mutableStateOf(true) }
     var error by remember(ott, titleId) { mutableStateOf<String?>(null) }
 
@@ -634,6 +644,21 @@ fun DetailScreen(
         }
         if (detail?.ott == current.ott && detail?.id == current.id) {
             imdbRating = resolved
+        }
+    }
+
+    LaunchedEffect(detail?.ott, detail?.id, detail?.isSeries) {
+        val current = detail ?: return@LaunchedEffect
+        castMembers = emptyList()
+        val resolved = try {
+            MovieDiscovery.cast(current)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        if (detail?.ott == current.ott && detail?.id == current.id) {
+            castMembers = sanitizeCastMembers(resolved)
         }
     }
 
@@ -1082,6 +1107,7 @@ fun DetailScreen(
         animeGridColumns,
         fallbackOverlayPx,
         scrollBreathingRoomPx,
+        castMembers.isNotEmpty(),
     ) {
         val targetId = pendingScrollEpisodeId ?: return@LaunchedEffect
         val targetedShown = isAnimeGridActive && highlightedEpisodeId != null && episodes.any { it.id == highlightedEpisodeId }
@@ -1094,6 +1120,7 @@ fun DetailScreen(
             isGrid = isAnimeGridActive,
             gridColumns = animeGridColumns,
             hasLoadEarlierItem = firstLoadedPage > 1,
+            hasCastItem = castMembers.isNotEmpty(),
         )
         if (target != null) {
             withFrameNanos { }
@@ -1716,6 +1743,18 @@ fun DetailScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // Collapsible Cast row
+                    if (castMembers.isNotEmpty()) {
+                        item(key = "cast_row") {
+                            TitleCastRow(
+                                members = castMembers,
+                                open = castStripOpen,
+                                onToggle = { prefs.setCastStripOpen(!prefs.currentCastStripOpen()) },
+                                modifier = Modifier.padding(top = 20.dp),
+                            )
                         }
                     }
 

@@ -124,7 +124,7 @@ class MirrorApp : Application(), ImageLoaderFactory {
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .addInterceptor { chain ->
-                val original = chain.request()
+                val original = com.personal.mirror.data.discovery.MovieDiscovery.portraitRequest(chain.request())
                 val cfg = prefs.currentApiConfig()
                 val req = if (shouldAttachNetMirrorReferer(original.url.host, cfg.baseUrl)) {
                     original.newBuilder()

@@ -11,6 +11,8 @@ import com.personal.mirror.player.SubtitleStyle
 import com.personal.mirror.player.SubtitleWeight
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppPrefsTest {
@@ -137,12 +139,15 @@ class AppPrefsTest {
         assertEquals(SubtitleWeight.MEDIUM, emptyPrefs.subtitleWeight)
         assertEquals(SubtitleColor.WHITE, emptyPrefs.subtitleColor)
         assertEquals(SubtitleFont.SANS, emptyPrefs.subtitleFont)
+        assertNull(emptyPrefs.customSubtitleColor)
+        assertEquals(SubtitleColor.WHITE.argb, emptyPrefs.subtitleArgb)
 
         store.edit()
             .putString("pref_sub_position", "bogus")
             .putString("pref_sub_weight", "bogus")
             .putString("pref_sub_color", "bogus")
             .putString("pref_sub_font", "bogus")
+            .putLong("pref_sub_custom_color", 0x80FF6D00L)
             .apply()
 
         val fallbackPrefs = AppPrefs(fakeContext(store)).currentTrackPrefs()
@@ -150,6 +155,30 @@ class AppPrefsTest {
         assertEquals(SubtitleWeight.MEDIUM, fallbackPrefs.subtitleWeight)
         assertEquals(SubtitleColor.WHITE, fallbackPrefs.subtitleColor)
         assertEquals(SubtitleFont.SANS, fallbackPrefs.subtitleFont)
+        assertNull(fallbackPrefs.customSubtitleColor)
+        assertEquals(SubtitleColor.WHITE.argb, fallbackPrefs.subtitleArgb)
+    }
+
+    @Test
+    fun fineSubtitleAdjustmentsSurviveReloadAndResetToPresets() {
+        val store = InMemorySharedPreferences()
+        fun load() = AppPrefs(fakeContext(store))
+        load().updateTrackPrefs { it.copy(subtitlePosition = SubtitlePosition.LOWER, subtitleSize = SubtitleSize.LARGE) }
+        val legacy = load().currentTrackPrefs()
+        assertEquals(25, legacy.subtitleHeightPercent)
+        assertEquals(22.5f, legacy.subtitleSizeSp, 0f)
+        load().updateTrackPrefs {
+            it.copy(customSubtitleHeightPercent = 37, customSubtitleSizeSp = 19.5f, customSubtitleWeight = 525)
+        }
+        val adjusted = load().currentTrackPrefs()
+        assertEquals(37, adjusted.subtitleHeightPercent)
+        assertEquals(19.5f, adjusted.subtitleSizeSp, 0f)
+        assertEquals(525, adjusted.subtitleWeightValue)
+        load().updateTrackPrefs { it.resetSubtitleAppearance() }
+        val reset = load().currentTrackPrefs()
+        assertEquals(0, reset.subtitleHeightPercent)
+        assertEquals(18.5f, reset.subtitleSizeSp, 0f)
+        assertEquals(500, reset.subtitleWeightValue)
     }
 
     @Test
@@ -172,6 +201,7 @@ class AppPrefsTest {
                 subtitleWeight = SubtitleWeight.LIGHT,
                 subtitleColor = SubtitleColor.GREEN,
                 subtitleFont = SubtitleFont.SERIF,
+                customSubtitleColor = 0xFFFF8844L,
             )
         }
 
@@ -189,6 +219,8 @@ class AppPrefsTest {
         assertEquals(SubtitleWeight.LIGHT, reloaded.subtitleWeight)
         assertEquals(SubtitleColor.GREEN, reloaded.subtitleColor)
         assertEquals(SubtitleFont.SERIF, reloaded.subtitleFont)
+        assertEquals(0xFFFF8844L, reloaded.customSubtitleColor)
+        assertEquals(0xFFFF8844L, reloaded.subtitleArgb)
 
         prefs.updateTrackPrefs { it.resetSubtitleAppearance() }
 
@@ -206,6 +238,35 @@ class AppPrefsTest {
         assertEquals(SubtitleWeight.MEDIUM, afterReset.subtitleWeight)
         assertEquals(SubtitleColor.WHITE, afterReset.subtitleColor)
         assertEquals(SubtitleFont.SANS, afterReset.subtitleFont)
+        assertNull(afterReset.customSubtitleColor)
+        assertEquals(SubtitleColor.WHITE.argb, afterReset.subtitleArgb)
+        assertFalse(store.contains("pref_sub_custom_color"))
+    }
+
+    @Test
+    fun rejectsNonOpaqueAndClearsNullCustomSubtitleColorInPrefs() {
+        val store = InMemorySharedPreferences()
+        val prefs = AppPrefs(fakeContext(store))
+
+        prefs.updateTrackPrefs {
+            it.copy(subtitleColor = SubtitleColor.CYAN, customSubtitleColor = 0xFF11AA22L)
+        }
+        assertTrue(store.contains("pref_sub_custom_color"))
+        assertEquals(0xFF11AA22L, AppPrefs(fakeContext(store)).currentTrackPrefs().customSubtitleColor)
+
+        prefs.updateTrackPrefs { it.copy(customSubtitleColor = 0x8011AA22L) }
+        assertNull(prefs.currentTrackPrefs().customSubtitleColor)
+        assertEquals(SubtitleColor.CYAN.argb, prefs.currentTrackPrefs().subtitleArgb)
+        assertFalse(store.contains("pref_sub_custom_color"))
+
+        store.edit().putLong("pref_sub_custom_color", -1L).apply()
+        assertNull(AppPrefs(fakeContext(store)).currentTrackPrefs().customSubtitleColor)
+
+        store.edit().putLong("pref_sub_custom_color", 0xFF334455L).apply()
+        assertEquals(0xFF334455L, AppPrefs(fakeContext(store)).currentTrackPrefs().customSubtitleColor)
+        prefs.updateTrackPrefs { it.copy(customSubtitleColor = null) }
+        assertNull(prefs.currentTrackPrefs().customSubtitleColor)
+        assertFalse(store.contains("pref_sub_custom_color"))
     }
 
     @Test
@@ -223,5 +284,21 @@ class AppPrefsTest {
         assertEquals(SubtitleWeight.REGULAR, loaded.subtitleWeight)
         assertEquals(SubtitleColor.CYAN, loaded.subtitleColor)
         assertEquals(SubtitleFont.MONO, loaded.subtitleFont)
+    }
+
+    @Test
+    fun castStripOpenDefaultsTrueAndPersistsAcrossReload() {
+        val store = InMemorySharedPreferences()
+        val prefs = AppPrefs(fakeContext(store))
+        assertTrue(prefs.currentCastStripOpen())
+        assertTrue(prefs.castStripOpen.value)
+
+        prefs.setCastStripOpen(false)
+        assertFalse(prefs.currentCastStripOpen())
+        assertFalse(prefs.castStripOpen.value)
+        assertFalse(AppPrefs(fakeContext(store)).currentCastStripOpen())
+
+        prefs.setCastStripOpen(true)
+        assertTrue(AppPrefs(fakeContext(store)).currentCastStripOpen())
     }
 }

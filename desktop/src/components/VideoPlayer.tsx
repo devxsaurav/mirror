@@ -3296,7 +3296,7 @@ export function VideoPlayer({
 
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between text-[12px]">
-                            <span className="text-[#9b9ba8]">Subtitle position</span>
+                            <span className="text-[#d4d4dc]">Subtitle position</span>
                             <span className="font-mono-num text-[#f4f4f6]">
                               {settings.subtitleStyle.bottomOffset}px
                             </span>
@@ -3308,7 +3308,7 @@ export function VideoPlayer({
                                 onUpdateSubtitleStyle({
                                   bottomOffset: Math.max(
                                     28,
-                                    settings.subtitleStyle.bottomOffset - 12,
+                                    settings.subtitleStyle.bottomOffset - 1,
                                   ),
                                 })
                               }
@@ -3331,7 +3331,7 @@ export function VideoPlayer({
                                 onUpdateSubtitleStyle({
                                   bottomOffset: Math.min(
                                     180,
-                                    settings.subtitleStyle.bottomOffset + 12,
+                                    settings.subtitleStyle.bottomOffset + 1,
                                   ),
                                 })
                               }
@@ -3344,7 +3344,7 @@ export function VideoPlayer({
 
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between text-[12px]">
-                            <span className="text-[#9b9ba8]">Subtitle size</span>
+                            <span className="text-[#d4d4dc]">Subtitle size</span>
                             <span className="font-mono-num text-[#f4f4f6]">
                               {settings.subtitleStyle.fontSize}px
                             </span>
@@ -3356,13 +3356,13 @@ export function VideoPlayer({
                                 onUpdateSubtitleStyle({
                                   fontSize: Math.max(
                                     16,
-                                    settings.subtitleStyle.fontSize - 2,
+                                    settings.subtitleStyle.fontSize - 1,
                                   ),
                                 })
                               }
                               className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] font-mono-num text-[11px] cursor-pointer"
                             >
-                              −2px
+                              −1px
                             </button>
                             <button
                               type="button"
@@ -3377,13 +3377,13 @@ export function VideoPlayer({
                                 onUpdateSubtitleStyle({
                                   fontSize: Math.min(
                                     40,
-                                    settings.subtitleStyle.fontSize + 2,
+                                    settings.subtitleStyle.fontSize + 1,
                                   ),
                                 })
                               }
                               className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] font-mono-num text-[11px] cursor-pointer"
                             >
-                              +2px
+                              +1px
                             </button>
                           </div>
                         </div>

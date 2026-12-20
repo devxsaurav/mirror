@@ -96,12 +96,31 @@ data class TrackPrefs(
     val subtitleWeight: SubtitleWeight = SubtitleWeight.MEDIUM,
     val subtitleColor: SubtitleColor = SubtitleColor.WHITE,
     val subtitleFont: SubtitleFont = SubtitleFont.SANS,
+    val customSubtitleColor: Long? = null,
+    val customSubtitleSizeSp: Float? = null,
+    val customSubtitleHeightPercent: Int? = null,
+    val customSubtitleWeight: Int? = null,
 ) {
     val preferredAudio: String? get() = audioLang.trim().takeIf { it.isNotEmpty() }
     val subtitlesOff: Boolean get() = subtitleLang.equals("off", ignoreCase = true)
     val preferredSubtitle: String?
         get() = subtitleLang.trim().takeIf { it.isNotEmpty() && !it.equals("off", ignoreCase = true) }
     val fixedHeight: Int? get() = maxHeight.takeIf { it > 0 }
+    // Older installs store named presets. Keep those as the fallback until adjusted.
+    val subtitleSizeSp: Float
+        get() = customSubtitleSizeSp?.takeIf { it in 10f..36f } ?: subtitleSize.fontSp
+    val subtitleHeightPercent: Int
+        get() = customSubtitleHeightPercent?.takeIf { it in 0..100 } ?: when (subtitlePosition) {
+            SubtitlePosition.BOTTOM -> 0
+            SubtitlePosition.LOWER -> 25
+            SubtitlePosition.CENTER -> 50
+            SubtitlePosition.TOP -> 100
+        }
+    val subtitleWeightValue: Int
+        get() = customSubtitleWeight?.takeIf { it in 100..900 } ?: subtitleWeight.value
+
+    val subtitleArgb: Long
+        get() = customSubtitleColor?.takeIf { (it ushr 24) == 0xFFL } ?: subtitleColor.argb
 
     fun resetSubtitleAppearance(): TrackPrefs = copy(
         subtitleSize = SubtitleSize.MEDIUM,
@@ -110,6 +129,10 @@ data class TrackPrefs(
         subtitleWeight = SubtitleWeight.MEDIUM,
         subtitleColor = SubtitleColor.WHITE,
         subtitleFont = SubtitleFont.SANS,
+        customSubtitleColor = null,
+        customSubtitleSizeSp = null,
+        customSubtitleHeightPercent = null,
+        customSubtitleWeight = null,
     )
 }
 
