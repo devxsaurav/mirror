@@ -29,6 +29,7 @@ import type {
   UpdateInfo,
 } from "../types";
 import { Select, SelectOption } from "./Select";
+import { DiscordSettings, DiscordShortcut } from "./DiscordSettings";
 import { MirrorLogo } from "./MirrorLogo";
 import { getManualUpdateOpenLabel } from "./UpdateBanners";
 
@@ -484,6 +485,7 @@ export function SettingsView({
                     </button>
                   </div>
                 </div>
+                <DiscordShortcut />
               </div>
             </section>
 
@@ -1386,6 +1388,9 @@ export function SettingsView({
             </section>
           </div>
         </div>
+
+        {/* Discord Rich Presence */}
+        <DiscordSettings onToast={onToast} />
 
         {/* Advanced / API Overrides */}
         <section className="space-y-2">

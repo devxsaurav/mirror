@@ -1,6 +1,8 @@
 #[cfg(desktop)]
 pub mod deps;
 pub mod device_name;
+#[cfg(desktop)]
+pub mod discord;
 pub mod events_tauri;
 #[cfg(desktop)]
 pub mod media_controls;
@@ -60,6 +62,8 @@ use crate::events_tauri::TauriEventSink;
 #[cfg(desktop)]
 use crate::deps::{inspect_dependencies, DependencyStatus};
 #[cfg(desktop)]
+use crate::discord::DiscordManager;
+#[cfg(desktop)]
 use crate::media_controls::OsMediaControls;
 #[cfg(desktop)]
 use crate::player_mpv::{MpvLaunchRequest, MpvManager};
@@ -114,6 +118,8 @@ pub struct AppState {
     pub downloader: Arc<DownloadManager>,
     #[cfg(desktop)]
     pub media_controls: Arc<OsMediaControls>,
+    #[cfg(desktop)]
+    pub discord: Arc<DiscordManager>,
     pub recommender: Arc<Recommender>,
     pub discovery: Arc<DiscoveryService>,
     pub pending_update: Arc<updater::PendingUpdateState>,
@@ -915,6 +921,24 @@ async fn clear_os_media(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn discord_sync(
+    state: State<'_, AppState>,
+    activity: Option<serde_json::Value>,
+    enabled: bool,
+    client_id: Option<String>,
+) -> Result<String, String> {
+    #[cfg(desktop)]
+    {
+        state.discord.sync(activity, enabled, client_id)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (state, activity, enabled, client_id);
+        Ok("disabled".to_string())
+    }
+}
+
+#[tauri::command]
 async fn list_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadRecord>, String> {
     state.db.list_downloads().map_err(|e| e.to_string())
 }
@@ -1465,6 +1489,8 @@ pub fn run() {
         let mpv = Arc::new(MpvManager::new());
         #[cfg(desktop)]
         let media_controls = Arc::new(OsMediaControls::init(app.handle().clone()));
+        #[cfg(desktop)]
+        let discord = Arc::new(DiscordManager::init(app.handle().clone()));
 
         // Warm image cache stats & prune expired SQLite cache rows off the startup critical path
         let images_warm = Arc::clone(&images);
@@ -1490,6 +1516,8 @@ pub fn run() {
             downloader,
             #[cfg(desktop)]
             media_controls,
+            #[cfg(desktop)]
+            discord,
             recommender,
             discovery,
             pending_update,
@@ -1564,6 +1592,7 @@ pub fn run() {
             stop_mpv,
             update_os_media,
             clear_os_media,
+            discord_sync,
             list_downloads,
             enqueue_download,
             enqueue_downloads_batch,
@@ -1638,6 +1667,8 @@ pub fn run() {
                     state.cast.stop_discovery();
                     #[cfg(desktop)]
                     tauri::async_runtime::block_on(state.mpv.stop());
+                    #[cfg(desktop)]
+                    tauri::async_runtime::block_on(state.discord.shutdown());
                     updater::apply_pending_on_exit(&state.pending_update);
                 }
             }

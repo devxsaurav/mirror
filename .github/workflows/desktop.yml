@@ -28,6 +28,9 @@ on:
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
 
+env:
+  MIRROR_DISCORD_CLIENT_ID: ${{ vars.MIRROR_DISCORD_CLIENT_ID }}
+
 jobs:
   build:
     strategy:
