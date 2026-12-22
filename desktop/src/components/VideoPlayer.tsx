@@ -38,6 +38,7 @@ import {
   Captions,
   Cast,
   Check,
+  EyeOff,
   FastForward,
   Gauge,
   Keyboard,
@@ -63,6 +64,8 @@ import {
   VolumeX,
 } from "lucide-react";
 import { api, formatTime } from "../api";
+import { useDiscord } from "../discord";
+import { useEmbeddedPlaybackReporter } from "../hooks/useEmbeddedPlaybackReporter";
 import {
   EXTERNAL_SUBTITLE_TRACK_LABEL,
   usePlaybackEngine,
@@ -332,6 +335,15 @@ export function VideoPlayer({
     ? getAnimeAudioFromIds(target.contentId, target.seasonId) ??
       resolveAnimePreferences(settings).audioEdition
     : null;
+  const discord = useDiscord();
+
+  useEmbeddedPlaybackReporter({
+    videoRef,
+    target,
+    sessionId: session?.sessionId ?? null,
+    animeAudio,
+    streamError,
+  });
   const animePrefs = resolveAnimePreferences(settings);
   const useSessionSidecarTracks =
     !target.offlineDownloadId &&
@@ -2639,6 +2651,39 @@ export function VideoPlayer({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {!miniMode && discord.settings.enabled && (
+              <button
+                type="button"
+                aria-pressed={discord.privateSession}
+                aria-label={
+                  discord.privateSession
+                    ? "Disable private session"
+                    : "Enable private session"
+                }
+                title={
+                  discord.privateSession
+                    ? "Private session on — Discord activity hidden"
+                    : "Hide activity from Discord for this session"
+                }
+                onClick={() => {
+                  const next = !discord.privateSession;
+                  discord.setPrivateSession(next);
+                  flashTextHud(
+                    next ? "Private session on" : "Discord sharing on",
+                    undefined,
+                    900,
+                  );
+                }}
+                className={`btn-press h-8 px-2.5 rounded-lg border text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
+                  discord.privateSession
+                    ? "bg-[#f4f4f6] border-[#f4f4f6] text-[#08080a] font-semibold"
+                    : "bg-[#14141a]/90 hover:bg-[#1f1f28] border-white/[0.1] text-[#d4d4dc]"
+                }`}
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Private</span>
+              </button>
+            )}
             {!miniMode && (
               <button
                 type="button"

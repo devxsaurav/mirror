@@ -14,17 +14,14 @@ import {
   WifiOff,
 } from "lucide-react";
 import { formatTime } from "../api";
+import type { Playback } from "../discord";
 import type { SavedTvDevice } from "../types";
 import { MirrorLogo } from "./MirrorLogo";
 
 export type NavTab = "discover" | "explore" | "watchlist" | "downloads" | "search" | "settings";
 
-export interface MpvLiveStatus {
+export interface MpvLiveStatus extends Playback {
   running: boolean;
-  title: string;
-  positionSec: number;
-  durationSec: number;
-  paused: boolean;
 }
 
 interface SidebarProps {

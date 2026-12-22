@@ -10,7 +10,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use mirror_core::anime::{AnimeService, ExternalSubtitleTrack};
+use mirror_core::anime::{parse_episode_id, parse_season_id, AnimeService, ExternalSubtitleTrack};
 use mirror_core::db::{AppDb, WatchProgress};
 use mirror_core::events::EventSink;
 use mirror_core::netmirror::NetMirrorClient;
@@ -46,9 +46,16 @@ pub struct MpvStatusEvent {
     pub running: bool,
     pub content_id: String,
     pub title: String,
+    pub ep_label: String,
+    pub ep_title: String,
+    pub poster: String,
     pub position_sec: f64,
     pub duration_sec: f64,
+    pub speed: f64,
     pub paused: bool,
+    pub buffering: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anime_audio: Option<String>,
 }
 
 struct ActiveMpv {
@@ -218,9 +225,12 @@ impl MpvManager {
 
         let ipc_clone = ipc_path.clone();
         let req_clone = req.clone();
+        let anime_audio =
+            resolve_anime_audio(&req_clone.ott, &req_clone.content_id, &req_clone.season_id);
         tokio::spawn(async move {
             let mut last_pos = req_clone.start_sec;
             let mut last_dur = 0.0f64;
+            let mut last_speed = 1.0f64;
             let mut last_saved_pos = req_clone.start_sec;
             let mut was_paused = false;
 
@@ -270,27 +280,37 @@ impl MpvManager {
                     Err(_) => break,
                 }
 
-                if let Some((pos, dur, paused)) = query_mpv_state(&ipc_clone).await {
-                    last_pos = pos;
-                    if dur > 0.0 {
-                        last_dur = dur;
+                if let Some(state) = query_mpv_state(&ipc_clone).await {
+                    if state.position_sec.is_finite() && state.position_sec >= 0.0 {
+                        last_pos = state.position_sec;
                     }
-                    let moved_enough = !paused && (pos - last_saved_pos).abs() >= 3.0;
-                    let just_paused = paused && !was_paused && (pos - last_saved_pos).abs() >= 1.0;
+                    if state.duration_sec > 0.0 {
+                        last_dur = state.duration_sec;
+                    }
+                    last_speed = state.speed;
+                    let moved_enough = !state.paused && (last_pos - last_saved_pos).abs() >= 3.0;
+                    let just_paused =
+                        state.paused && !was_paused && (last_pos - last_saved_pos).abs() >= 1.0;
                     if moved_enough || just_paused {
                         persist_mpv(last_pos, last_dur);
                         last_saved_pos = last_pos;
                     }
-                    was_paused = paused;
+                    was_paused = state.paused;
                     let _ = app.emit(
                         "mpv-status",
                         MpvStatusEvent {
                             running: true,
                             content_id: req_clone.content_id.clone(),
                             title: req_clone.title.clone(),
+                            ep_label: req_clone.ep_label.clone(),
+                            ep_title: req_clone.ep_title.clone(),
+                            poster: req_clone.poster.clone(),
                             position_sec: last_pos,
                             duration_sec: last_dur,
-                            paused,
+                            speed: last_speed,
+                            paused: state.paused,
+                            buffering: state.buffering,
+                            anime_audio: anime_audio.clone(),
                         },
                     );
                 }
@@ -311,9 +331,15 @@ impl MpvManager {
                     running: false,
                     content_id: req_clone.content_id,
                     title: req_clone.title,
+                    ep_label: req_clone.ep_label,
+                    ep_title: req_clone.ep_title,
+                    poster: req_clone.poster,
                     position_sec: last_pos,
                     duration_sec: last_dur,
+                    speed: last_speed,
                     paused: false,
+                    buffering: false,
+                    anime_audio,
                 },
             );
             #[cfg(unix)]
@@ -326,24 +352,86 @@ impl MpvManager {
     }
 }
 
-async fn query_mpv_state(ipc_path: &str) -> Option<(f64, f64, bool)> {
-    let pos_resp = send_ipc_command(ipc_path, r#"{"command":["get_property","time-pos"]}"#).await?;
-    let dur_resp = send_ipc_command(ipc_path, r#"{"command":["get_property","duration"]}"#).await?;
-    let pause_resp = send_ipc_command(ipc_path, r#"{"command":["get_property","pause"]}"#).await?;
+#[derive(Debug, Clone, PartialEq)]
+struct MpvIpcState {
+    position_sec: f64,
+    duration_sec: f64,
+    paused: bool,
+    speed: f64,
+    buffering: bool,
+}
 
-    let pos = serde_json::from_str::<serde_json::Value>(&pos_resp)
+fn resolve_anime_audio(ott: &str, content_id: &str, season_id: &str) -> Option<String> {
+    if !ott.eq_ignore_ascii_case("anime") {
+        return None;
+    }
+    parse_episode_id(content_id)
+        .map(|(_, audio, _)| audio.as_str().to_string())
+        .ok()
+        .or_else(|| {
+            parse_season_id(season_id)
+                .map(|(_, audio)| audio.as_str().to_string())
+                .ok()
+        })
+}
+
+fn parse_mpv_ipc_state(
+    pos_resp: &str,
+    dur_resp: Option<&str>,
+    pause_resp: Option<&str>,
+    speed_resp: Option<&str>,
+    buf_resp: Option<&str>,
+) -> Option<MpvIpcState> {
+    let position_sec = serde_json::from_str::<serde_json::Value>(pos_resp)
         .ok()?
         .get("data")?
         .as_f64()?;
-    let dur = serde_json::from_str::<serde_json::Value>(&dur_resp)
-        .ok()
+    let duration_sec = dur_resp
+        .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
         .and_then(|v| v.get("data")?.as_f64())
+        .filter(|d| d.is_finite() && *d >= 0.0)
         .unwrap_or(0.0);
-    let paused = serde_json::from_str::<serde_json::Value>(&pause_resp)
-        .ok()
+    let paused = pause_resp
+        .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
         .and_then(|v| v.get("data")?.as_bool())
         .unwrap_or(false);
-    Some((pos, dur, paused))
+    let speed = speed_resp
+        .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+        .and_then(|v| v.get("data")?.as_f64())
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(1.0);
+    let buffering = buf_resp
+        .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+        .and_then(|v| v.get("data")?.as_bool())
+        .unwrap_or(false);
+
+    Some(MpvIpcState {
+        position_sec,
+        duration_sec,
+        paused,
+        speed,
+        buffering,
+    })
+}
+
+async fn query_mpv_state(ipc_path: &str) -> Option<MpvIpcState> {
+    let pos_resp = send_ipc_command(ipc_path, r#"{"command":["get_property","time-pos"]}"#).await?;
+    let dur_resp = send_ipc_command(ipc_path, r#"{"command":["get_property","duration"]}"#).await;
+    let pause_resp = send_ipc_command(ipc_path, r#"{"command":["get_property","pause"]}"#).await;
+    let speed_resp = send_ipc_command(ipc_path, r#"{"command":["get_property","speed"]}"#).await;
+    let buf_resp = send_ipc_command(
+        ipc_path,
+        r#"{"command":["get_property","paused-for-cache"]}"#,
+    )
+    .await;
+
+    parse_mpv_ipc_state(
+        &pos_resp,
+        dur_resp.as_deref(),
+        pause_resp.as_deref(),
+        speed_resp.as_deref(),
+        buf_resp.as_deref(),
+    )
 }
 
 #[cfg(unix)]
@@ -392,4 +480,105 @@ async fn send_ipc_command(ipc_path: &str, json_line: &str) -> Option<String> {
         .ok()?
         .ok()?;
     Some(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_anime_audio_from_episode_or_season_ids() {
+        assert_eq!(
+            resolve_anime_audio("anime", "101921:sub:4", "101921:sub"),
+            Some("sub".to_string())
+        );
+        assert_eq!(
+            resolve_anime_audio("ANIME", "101921:dub:12", ""),
+            Some("dub".to_string())
+        );
+        assert_eq!(
+            resolve_anime_audio("anime", "legacy-id", "101921:dub"),
+            Some("dub".to_string())
+        );
+        assert_eq!(
+            resolve_anime_audio("nf", "101921:dub:4", "101921:dub"),
+            None
+        );
+        assert_eq!(resolve_anime_audio("anime", "invalid", "invalid"), None);
+    }
+
+    #[test]
+    fn parses_mpv_ipc_state_with_speed_and_buffering_and_safe_defaults() {
+        let parsed = parse_mpv_ipc_state(
+            r#"{"data":42.5,"error":"success"}"#,
+            Some(r#"{"data":1440.0,"error":"success"}"#),
+            Some(r#"{"data":false,"error":"success"}"#),
+            Some(r#"{"data":1.5,"error":"success"}"#),
+            Some(r#"{"data":true,"error":"success"}"#),
+        )
+        .expect("should parse valid state");
+        assert_eq!(
+            parsed,
+            MpvIpcState {
+                position_sec: 42.5,
+                duration_sec: 1440.0,
+                paused: false,
+                speed: 1.5,
+                buffering: true,
+            }
+        );
+
+        let fallback = parse_mpv_ipc_state(
+            r#"{"data":10.0,"error":"success"}"#,
+            None,
+            None,
+            Some(r#"{"data":-2.0,"error":"success"}"#),
+            None,
+        )
+        .expect("should fall back cleanly when optional properties fail");
+        assert_eq!(
+            fallback,
+            MpvIpcState {
+                position_sec: 10.0,
+                duration_sec: 0.0,
+                paused: false,
+                speed: 1.0,
+                buffering: false,
+            }
+        );
+    }
+
+    #[test]
+    fn serializes_mpv_status_event_preserving_running_and_omitting_missing_anime_audio() {
+        let non_anime = MpvStatusEvent {
+            running: true,
+            content_id: "nf-1".to_string(),
+            title: "Show".to_string(),
+            ep_label: "S1 E1".to_string(),
+            ep_title: "Pilot".to_string(),
+            poster: "https://img/p.jpg".to_string(),
+            position_sec: 12.0,
+            duration_sec: 1200.0,
+            speed: 1.25,
+            paused: false,
+            buffering: true,
+            anime_audio: None,
+        };
+        let json = serde_json::to_value(&non_anime).expect("serialize");
+        assert_eq!(json["running"], true);
+        assert_eq!(json["contentId"], "nf-1");
+        assert_eq!(json["epLabel"], "S1 E1");
+        assert_eq!(json["epTitle"], "Pilot");
+        assert_eq!(json["poster"], "https://img/p.jpg");
+        assert_eq!(json["speed"], 1.25);
+        assert_eq!(json["buffering"], true);
+        assert!(json.get("animeAudio").is_none());
+
+        let anime = MpvStatusEvent {
+            anime_audio: Some("dub".to_string()),
+            ..non_anime
+        };
+        let anime_json = serde_json::to_value(&anime).expect("serialize");
+        assert_eq!(anime_json["animeAudio"], "dub");
+    }
 }

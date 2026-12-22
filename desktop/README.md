@@ -22,6 +22,22 @@ Cross-platform (**Linux, Windows & macOS**) Rust + Tauri v2 desktop streaming cl
 
 > **Third-Party API Notice:** This directory contains only the UI frontend and Rust desktop client. All catalog and media APIs are third-party services outside our control; we are not responsible for their availability or content.
 
+## Discord Rich Presence
+
+Open **Settings → Playback → Discord Rich Presence** and turn on sharing. Discord desktop must be running. Mirror reconnects when Discord restarts. The sample preview stays inside Mirror.
+
+- **Minimal** shows only Mirror. **Full** can include the title, episode, artwork, progress, anime audio edition, a TMDB search link and a Mirror download link. Spoiler-free mode hides episode names.
+- **Private session** clears the current activity until you switch it off or restart Mirror. You can also toggle it in the embedded player. Discord controls who can see shared activity and may retain recent activity.
+- The embedded player, downloaded titles and mpv report playback. Browsing and paired TV activity stay private. Pausing clears the timer, then clears the activity after five minutes. Turn off **Show while paused** to clear it right away.
+
+### Configuring a build
+
+Mirror includes its public Discord Application ID (`1585021274332201125`) and uses the registered Discord asset `mirror` for the logo and fallback artwork. Custom application IDs use the public Discord CDN image instead. Users can enable sharing without entering an ID.
+
+For a custom build, set the GitHub Actions repository variable `MIRROR_DISCORD_CLIENT_ID` or export it before building or launching locally. A saved ID in the Discord settings section overrides the environment and build defaults. Never enter a client secret or bot token.
+
+To check visibility, play a title with Discord activity sharing enabled and view the profile from another account. Discord hides activity buttons from their owner.
+
 ## Installing on macOS
 
 Mirror distributes a **Universal** (Apple Silicon + Intel) `.dmg` targeting **macOS 11+**. Releases are **ad-hoc signed** (no Apple Developer ID / notarization):

@@ -1,3 +1,4 @@
+import { useDiscordPresence } from "./discord";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import {
@@ -151,6 +152,7 @@ export function App() {
   const [nav, setNav] = useState<NavTab>("discover");
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSavedSidebarCollapsed);
   const [mpvStatus, setMpvStatus] = useState<MpvLiveStatus | null>(null);
+  useDiscordPresence(mpvStatus);
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );
