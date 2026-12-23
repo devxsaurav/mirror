@@ -59,6 +59,7 @@ import com.personal.mirror.data.discovery.ExploreDiscoveryLogic
 import com.personal.mirror.data.discovery.ExploreShelfKind
 import com.personal.mirror.data.discovery.ExploreShelfSpec
 import com.personal.mirror.data.discovery.MovieDiscovery
+import com.personal.mirror.tv.friendlyTvError
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvDiscoveryInlineCard
 import com.personal.mirror.tv.ui.components.TvDiscoveryLoadingRail
@@ -167,15 +168,15 @@ fun TvExploreScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Text(
-                        text = "Explore",
+                        text = "Movies",
                         style = MaterialTheme.typography.headlineMedium,
                         modifier = Modifier.semantics { heading() },
                     )
                     Text(
                         text = if (normalizedGenre == null) {
-                            "Worldwide movies"
+                            "Worldwide"
                         } else {
-                            "$normalizedGenre · Worldwide movies"
+                            "$normalizedGenre · Worldwide"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = TvColors.TextTertiary,
@@ -200,13 +201,13 @@ fun TvExploreScreen(
                                 .then(leftToRail),
                             shape = RoundedCornerShape(9.dp),
                             backgroundColor = TvColors.Surface2,
-                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                            focusedBackgroundColor = TvColors.Surface3,
                             borderColor = TvColors.Hairline,
                             focusedBorderColor = TvColors.FocusRing,
                             scaleOnFocus = 1.03f,
                             role = Role.Button,
                             contentDescription = clearDescription,
-                        ) { focused ->
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxHeight()
@@ -217,13 +218,13 @@ fun TvExploreScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = null,
-                                    tint = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                                    tint = TvColors.TextPrimary,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
                                     text = ExploreDiscoveryLogic.CLEAR_GENRE_FILTER_LABEL,
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                    color = TvColors.TextPrimary,
                                     maxLines = 1,
                                     modifier = Modifier.clearAndSetSemantics {},
                                 )
@@ -238,17 +239,17 @@ fun TvExploreScreen(
                             .then(if (normalizedGenre == null) leftToRail else Modifier),
                         shape = CircleShape,
                         backgroundColor = TvColors.GlassBg,
-                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        focusedBackgroundColor = TvColors.Surface3,
                         borderColor = TvColors.Hairline,
                         focusedBorderColor = TvColors.FocusRing,
                         scaleOnFocus = 1.05f,
                         role = Role.Button,
-                        contentDescription = "Refresh Explore",
+                        contentDescription = "Refresh Movies",
                     ) { focused ->
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = null,
-                            tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
+                            tint = if (focused) TvColors.TextPrimary else TvColors.TextSecondary,
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .size(18.dp),
@@ -447,7 +448,7 @@ private fun TvExploreShelfSection(
                     val msg = if (offlineLike) {
                         "Connect to browse movie picks."
                     } else {
-                        err.message?.takeIf { it.isNotBlank() } ?: "Couldn't load ${shelf.title.lowercase()}."
+                        friendlyTvError(err, "Couldn't load ${shelf.title.lowercase()}.")
                     }
                     errorState = msg to offlineLike
                 }

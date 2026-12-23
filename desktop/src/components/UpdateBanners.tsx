@@ -69,7 +69,7 @@ export function UpdateBanners({
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[13.5px] font-semibold text-[#f4f4f6]">
+                <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
                   {updateProgress?.stage === "installing"
                     ? `Installing Mirror v${updateInfo.latestVersion}…`
                     : updateProgress
@@ -77,7 +77,7 @@ export function UpdateBanners({
                       : `Mirror v${updateInfo.latestVersion} available`}
                 </div>
                 <div
-                  className={`font-mono-num text-[11px] text-[#8a8a98] mt-0.5 ${
+                  className={`tabular-nums text-[11px] text-[var(--ink-secondary)] mt-0.5 ${
                     installedUpdate
                       ? "line-clamp-3 leading-relaxed break-words"
                       : "truncate"
@@ -99,7 +99,7 @@ export function UpdateBanners({
                   type="button"
                   aria-label="Dismiss update notice"
                   onClick={onDismissBanner}
-                  className="p-1 rounded-md text-[#858593] hover:text-[#f4f4f6] hover:bg-white/[0.06] cursor-pointer"
+                  className="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-white/[0.06] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -109,7 +109,7 @@ export function UpdateBanners({
             {updateError && (
               <p
                 role="alert"
-                className="text-[11.5px] leading-relaxed text-rose-200 bg-rose-500/10 border border-rose-400/20 rounded-lg px-2.5 py-2 break-words"
+                className="text-[12px] leading-relaxed text-rose-200 bg-rose-500/10 border border-rose-400/20 rounded-lg px-2.5 py-2 break-words"
               >
                 {updateError}
               </p>
@@ -119,19 +119,15 @@ export function UpdateBanners({
               <div className="space-y-1.5">
                 <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
                   <div
-                    className={`h-full bg-[#f4f4f6] transition-[width] duration-150 ${
+                    className={`h-full bg-[var(--ink-primary)] origin-left transition-transform motion-reduce:transition-none duration-150 ${
                       updateProgress.stage === "installing" ? "animate-pulse" : ""
                     }`}
                     style={{
-                      width: `${
-                        updateProgress.stage === "installing"
-                          ? 100
-                          : Math.max(4, updateProgress.progress)
-                      }%`,
+                      transform: `scaleX(${updateProgress.stage === "installing" ? 1 : Math.max(4, updateProgress.progress) / 100})`,
                     }}
                   />
                 </div>
-                <div className="flex items-center justify-between font-mono-num text-[10.5px] text-[#8a8a98]">
+                <div className="flex items-center justify-between tabular-nums text-[11px] text-[var(--ink-secondary)]">
                   <span>
                     {updateProgress.stage === "installing"
                       ? "Applying update…"
@@ -154,7 +150,7 @@ export function UpdateBanners({
                   <button
                     type="button"
                     onClick={() => onOpenUpdate(false)}
-                    className="btn-press flex-1 min-w-[140px] h-8.5 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="btn-press flex-1 min-w-[140px] h-8.5 px-3 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Download className="h-3.5 w-3.5 shrink-0" />
                     <span>{getManualUpdateOpenLabel(installedUpdate.filePath)}</span>
@@ -162,7 +158,7 @@ export function UpdateBanners({
                   <button
                     type="button"
                     onClick={() => onOpenUpdate(true)}
-                    className="btn-press h-8.5 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                    className="btn-press h-8.5 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[var(--ink-primary)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
                     title="Open folder"
                     aria-label="Open update folder"
                   >
@@ -187,7 +183,7 @@ export function UpdateBanners({
                   type="button"
                   disabled={updateProgress !== null}
                   onClick={onDownloadUpdate}
-                  className="btn-press flex-1 h-8.5 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="btn-press flex-1 h-8.5 px-3 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {updateProgress ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -236,10 +232,10 @@ export function UpdateBanners({
               <CheckCircle2 className="h-4 w-4 text-emerald-300" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-[13.5px] font-semibold text-[#f4f4f6]">
+              <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
                 Mirror v{installedUpdate.version} is ready
               </div>
-              <p className="text-[12px] text-[#9b9ba8] leading-relaxed mt-0.5">
+              <p className="text-[12px] text-[var(--ink-secondary)] leading-relaxed mt-0.5">
                 {installedUpdate.mode === "installed"
                   ? isMac
                     ? "Installed in the background. Restart now to switch, or press ⌘Q to quit and reopen later (closing the window only hides Mirror in the Dock)."
@@ -251,7 +247,7 @@ export function UpdateBanners({
           {updateError && (
             <p
               role="alert"
-              className="text-[11.5px] leading-relaxed text-rose-200 bg-rose-500/10 border border-rose-400/20 rounded-lg px-2.5 py-2 break-words"
+              className="text-[12px] leading-relaxed text-rose-200 bg-rose-500/10 border border-rose-400/20 rounded-lg px-2.5 py-2 break-words"
             >
               {updateError}
             </p>
@@ -269,7 +265,7 @@ export function UpdateBanners({
               type="button"
               disabled={restartingForUpdate}
               onClick={onRestartForUpdate}
-              className="btn-press h-8.5 px-3.5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              className="btn-press h-8.5 px-3.5 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
               {restartingForUpdate ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

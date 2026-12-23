@@ -83,6 +83,8 @@ import androidx.compose.ui.unit.sp
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.UnifiedSearchResult
+import com.personal.mirror.tv.partialSearchFailureMessage
+import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvFilterChip
 import com.personal.mirror.tv.ui.components.TvFocusableSurface
 import com.personal.mirror.tv.ui.components.TvPosterCard
@@ -193,7 +195,7 @@ fun TvSearchScreen(
         }
         result = res
         if (res.items.isEmpty() && res.failedOtts.isNotEmpty()) {
-            error = "Couldn't check ${res.failedOtts.joinToString { it.displayName }}. Please try again."
+            error = "${partialSearchFailureMessage(res.failedOtts) ?: "Couldn't search catalogs."} Please try again."
         }
         if (res.items.isNotEmpty()) onRecordSearch(clean)
         searching = false
@@ -304,8 +306,8 @@ fun TvSearchScreen(
                             Text(
                                 text = when {
                                     isEditingText -> "Type a movie or show… (Back to close)"
-                                    searchBarFocused -> "Press ▼ for QWERTY keyboard, or OK to type…"
-                                    else -> "Search movies, shows & anime across all catalogs…"
+                                    searchBarFocused -> "Press Down for the keyboard"
+                                    else -> "Search movies, shows, and anime"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TvColors.TextTertiary,
@@ -431,15 +433,15 @@ fun TvSearchScreen(
                         modifier = Modifier.size(46.dp),
                         shape = RoundedCornerShape(12.dp),
                         backgroundColor = TvColors.Surface1,
-                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        focusedBackgroundColor = TvColors.Surface3,
                         scaleOnFocus = 1.03f,
                         role = Role.Button,
                         contentDescription = "Clear search",
-                    ) { focused ->
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = null,
-                            tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                            tint = TvColors.TextPrimary,
                             modifier = Modifier.align(Alignment.Center),
                         )
                     }
@@ -482,17 +484,17 @@ fun TvSearchScreen(
                             .height(38.dp),
                         shape = RoundedCornerShape(8.dp),
                         backgroundColor = TvColors.Surface2,
-                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        focusedBackgroundColor = TvColors.Surface3,
                         borderColor = TvColors.HairlineSubtle,
                         focusedBorderColor = TvColors.FocusRing,
                         scaleOnFocus = 1.04f,
                         role = Role.Button,
                         contentDescription = "Backspace",
-                    ) { focused ->
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Backspace,
                             contentDescription = null,
-                            tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                            tint = TvColors.TextPrimary,
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .size(18.dp),
@@ -524,7 +526,7 @@ fun TvSearchScreen(
                             .height(38.dp),
                         shape = RoundedCornerShape(8.dp),
                         backgroundColor = TvColors.Surface2,
-                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        focusedBackgroundColor = TvColors.Surface3,
                         borderColor = TvColors.HairlineSubtle,
                         focusedBorderColor = TvColors.FocusRing,
                         scaleOnFocus = 1.04f,
@@ -534,7 +536,7 @@ fun TvSearchScreen(
                         Text(
                             text = "Clear",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
+                            color = if (focused) TvColors.TextPrimary else TvColors.TextSecondary,
                             modifier = Modifier.align(Alignment.Center),
                         )
                     }
@@ -553,17 +555,17 @@ fun TvSearchScreen(
                             .then(leftToRail),
                         shape = RoundedCornerShape(8.dp),
                         backgroundColor = TvColors.Surface2,
-                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        focusedBackgroundColor = TvColors.Surface3,
                         borderColor = TvColors.HairlineSubtle,
                         focusedBorderColor = TvColors.FocusRing,
                         scaleOnFocus = 1.04f,
                         role = Role.Button,
                         contentDescription = if (numberMode) "Switch to letters" else "Switch to numbers and symbols",
-                    ) { focused ->
+                    ) {
                         Text(
                             text = if (numberMode) "ABC" else "123",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                            color = TvColors.TextPrimary,
                             modifier = Modifier.align(Alignment.Center),
                         )
                     }
@@ -582,7 +584,7 @@ fun TvSearchScreen(
                             .height(38.dp),
                         shape = RoundedCornerShape(8.dp),
                         backgroundColor = TvColors.Surface2,
-                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        focusedBackgroundColor = TvColors.Surface3,
                         borderColor = TvColors.HairlineSubtle,
                         focusedBorderColor = TvColors.FocusRing,
                         scaleOnFocus = 1.03f,
@@ -597,13 +599,13 @@ fun TvSearchScreen(
                             Icon(
                                 imageVector = Icons.Rounded.SpaceBar,
                                 contentDescription = null,
-                                tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                tint = TvColors.TextPrimary,
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
                                 text = "Space",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
+                                color = if (focused) TvColors.TextPrimary else TvColors.TextSecondary,
                             )
                         }
                     }
@@ -681,7 +683,7 @@ fun TvSearchScreen(
                                     .then(if (idx == 0) leftToRail else Modifier),
                                 shape = RoundedCornerShape(9.dp),
                                 backgroundColor = TvColors.Surface1,
-                                focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                                focusedBackgroundColor = TvColors.Surface3,
                                 scaleOnFocus = 1.02f,
                                 role = Role.Button,
                             ) { focused ->
@@ -695,13 +697,13 @@ fun TvSearchScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.History,
                                         contentDescription = null,
-                                        tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
+                                        tint = if (focused) TvColors.TextPrimary else TvColors.TextSecondary,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Text(
                                         text = recent,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                        color = TvColors.TextPrimary,
                                     )
                                 }
                             }
@@ -711,11 +713,43 @@ fun TvSearchScreen(
             }
         }
 
+        // T3: Surface partial platform failures above results with a direct Retry action.
+        if (currentResult != null && currentResult.items.isNotEmpty() && currentResult.failedOtts.isNotEmpty()) {
+            val failureText = partialSearchFailureMessage(currentResult.failedOtts)
+            if (failureText != null) {
+                item(key = "partial_failure_banner", span = { GridItemSpan(maxLineSpan) }) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite }
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(TvColors.Surface1)
+                            .border(1.dp, TvColors.Hairline, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = failureText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TvColors.TextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TvActionButton(
+                            label = "Retry",
+                            onClick = { retryNonce++ },
+                            modifier = leftToRail,
+                        )
+                    }
+                }
+            }
+        }
+
         // 4. Search Results Grid (16:9 landscape for Netflix/Prime, portrait when Hotstar-only; never clipped!)
         when {
             error != null -> item(key = "state_error", span = { GridItemSpan(maxLineSpan) }) {
                 TvStateMessage(
-                    title = "Search error",
+                    title = "Couldn't complete search",
                     subtitle = error.orEmpty(),
                     actionLabel = "Retry",
                     onAction = { retryNonce++ },
@@ -724,7 +758,7 @@ fun TvSearchScreen(
             }
             !searching && result != null && filteredItems.isEmpty() -> item(key = "state_empty", span = { GridItemSpan(maxLineSpan) }) {
                 TvStateMessage(
-                    title = "No results found",
+                    title = "No results",
                     subtitle = "Try a different keyword or switch platform filter.",
                     liveAnnounce = true,
                 )
@@ -790,18 +824,18 @@ private fun TvQwertyKey(
         modifier = modifier.height(38.dp),
         shape = RoundedCornerShape(8.dp),
         backgroundColor = TvColors.Surface2,
-        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+        focusedBackgroundColor = TvColors.Surface3,
         borderColor = TvColors.HairlineSubtle,
         focusedBorderColor = TvColors.FocusRing,
         scaleOnFocus = 1.06f,
         role = Role.Button,
         contentDescription = contentDescription,
-    ) { focused ->
+    ) {
         Text(
             text = label,
-            fontSize = 15.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+            color = TvColors.TextPrimary,
             modifier = Modifier.align(Alignment.Center),
         )
     }

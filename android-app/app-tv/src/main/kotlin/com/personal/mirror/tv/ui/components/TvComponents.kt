@@ -1,12 +1,24 @@
 package com.personal.mirror.tv.ui.components
 
+import android.provider.Settings
 import android.view.KeyEvent
+import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -40,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -59,14 +74,20 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -84,6 +105,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
@@ -95,6 +117,7 @@ import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.tv.TvMirrorApp
+import com.personal.mirror.tv.TvMotion
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
 import com.personal.mirror.tv.ui.theme.TvTabularStyle
@@ -211,9 +234,51 @@ fun TvQrCodeBox(
 }
 
 /**
+ * Unified 10-foot TV focus modifier: draws the 2.5dp focus ring strictly outside layout bounds
+ * so cards, artwork, and buttons never shrink or shift when focus moves.
+ */
+fun Modifier.tvFocusRing(
+    focused: Boolean,
+    shape: Shape,
+    color: Color = TvColors.FocusRing,
+    doubleRing: Boolean = false,
+): Modifier = drawWithContent {
+    drawContent()
+    if (!focused) return@drawWithContent
+    val ringPx = TvDimens.FocusBorderWidth.toPx()
+    if (doubleRing) {
+        val gapPx = 2.dp.toPx()
+        inset(horizontal = -gapPx / 2f, vertical = -gapPx / 2f) {
+            drawOutline(
+                outline = shape.createOutline(size, layoutDirection, this),
+                color = TvColors.Canvas,
+                style = Stroke(width = gapPx),
+            )
+        }
+        val outset = gapPx + ringPx / 2f
+        inset(horizontal = -outset, vertical = -outset) {
+            drawOutline(
+                outline = shape.createOutline(size, layoutDirection, this),
+                color = color,
+                style = Stroke(width = ringPx),
+            )
+        }
+    } else {
+        val outset = ringPx / 2f
+        inset(horizontal = -outset, vertical = -outset) {
+            drawOutline(
+                outline = shape.createOutline(size, layoutDirection, this),
+                color = color,
+                style = Stroke(width = ringPx),
+            )
+        }
+    }
+}
+
+/**
  * Low-overhead D-pad focusable container.
- * Uses pure alabaster focus ring (with optional double-ring dark inset for primary buttons and
- * bright movie posters so focus stays unmistakable even when GPU scaling is disabled on low-RAM TVs).
+ * Enforces the single TV focus rule: 2.5dp white ring outside layout bounds + slight scale,
+ * with zero padding shift so artwork never shrinks as focus moves.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -240,14 +305,10 @@ fun TvFocusableSurface(
     val focused by interactionSource.collectIsFocusedAsState()
     val lowRam = remember { TvMirrorApp.instance.isLowRamTv }
 
-    val borderModifier = when {
-        focused && doubleRingOnFocus -> Modifier
-            .border(TvDimens.FocusBorderWidth, focusedBorderColor, shape)
-            .padding(TvDimens.FocusBorderWidth)
-            .border(2.dp, TvColors.Canvas, shape)
-        focused -> Modifier.border(TvDimens.FocusBorderWidth, focusedBorderColor, shape)
-        borderColor != Color.Transparent -> Modifier.border(1.dp, borderColor, shape)
-        else -> Modifier
+    val unfocusedBorderModifier = if (!focused && borderColor != Color.Transparent) {
+        Modifier.border(1.dp, borderColor, shape)
+    } else {
+        Modifier
     }
 
     val keyModifier = if (onLongClick != null && enabled) {
@@ -301,9 +362,15 @@ fun TvFocusableSurface(
                     this.stateDescription = stateDescription
                 }
             }
+            .tvFocusRing(
+                focused = focused,
+                shape = shape,
+                color = focusedBorderColor,
+                doubleRing = doubleRingOnFocus,
+            )
             .clip(shape)
             .background(if (focused) focusedBackgroundColor else backgroundColor)
-            .then(borderModifier)
+            .then(unfocusedBorderModifier)
             .onFocusChanged { if (it.isFocused) onFocused?.invoke() }
             .then(keyModifier)
             .then(clickModifier),
@@ -313,10 +380,9 @@ fun TvFocusableSurface(
 
 /**
  * Cinema-grade TV action button:
- * - Primary: alabaster surface that gets an unmistakable double-ring focus halo (works even when
- *   scale animations are disabled on low-RAM TV sticks)
- * - Secondary: translucent dark glass that flips to bright alabaster on D-pad focus (Apple TV style)
- * - Danger: darkened focused red fill ensuring >= 5.2:1 WCAG AA contrast with white label
+ * - Primary: white fill, no ring until focused; on focus gains 2.5dp white outer ring + slight scale
+ * - Secondary: dark surface, gains 2.5dp white ring + slight scale on focus (never mimics primary)
+ * - Danger: muted red fill unfocused; darkened focused red fill + 2.5dp white ring on focus
  */
 @Composable
 fun TvActionButton(
@@ -338,8 +404,9 @@ fun TvActionButton(
     }
     val bgFocused = when {
         !enabled -> TvColors.Surface2
+        primary -> TvColors.ActionPrimaryBg
         danger -> TvColors.DangerFocusedBg
-        else -> TvColors.ActionPrimaryBg
+        else -> TvColors.Surface3
     }
     TvFocusableSurface(
         onClick = onClick,
@@ -353,7 +420,7 @@ fun TvActionButton(
             danger -> TvColors.Danger.copy(alpha = 0.45f)
             else -> TvColors.Hairline
         },
-        focusedBorderColor = if (primary) TvColors.Accent else TvColors.FocusRing,
+        focusedBorderColor = TvColors.FocusRing,
         doubleRingOnFocus = primary,
         scaleOnFocus = 1.04f,
         enabled = enabled,
@@ -365,7 +432,7 @@ fun TvActionButton(
             !enabled -> TvColors.TextMuted
             danger && focused -> TvColors.TextPrimary
             danger -> TvColors.Danger
-            primary || focused -> TvColors.ActionPrimaryFg
+            primary -> TvColors.ActionPrimaryFg
             else -> TvColors.TextPrimary
         }
         Row(
@@ -402,8 +469,7 @@ fun TvActionButton(
 
 /**
  * Clean choice chip for filters, seasons, and settings.
- * Selected state uses subtle tonal lift (never an amber focus-looking outline);
- * D-pad focus flips to high-contrast alabaster so cursor position is unmistakable.
+ * Selected = grey fill + check. Focused = 2.5dp white ring + slight scale (never mimics selected or primary).
  */
 @Composable
 fun TvFilterChip(
@@ -417,29 +483,35 @@ fun TvFilterChip(
         modifier = modifier.height(38.dp),
         shape = RoundedCornerShape(9.dp),
         backgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface1,
-        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+        focusedBackgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
         borderColor = if (selected) Color(0x33FFFFFF) else TvColors.HairlineSubtle,
         focusedBorderColor = TvColors.FocusRing,
         scaleOnFocus = 1.03f,
         role = Role.RadioButton,
         selected = selected,
     ) { focused ->
-        Box(
+        val contentColor = if (selected || focused) TvColors.TextPrimary else TvColors.TextSecondary
+        Row(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(horizontal = 15.dp),
-            contentAlignment = Alignment.Center,
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
                 ),
-                color = when {
-                    focused -> TvColors.ActionPrimaryFg
-                    selected -> TvColors.TextPrimary
-                    else -> TvColors.TextSecondary
-                },
+                color = contentColor,
                 maxLines = 1,
             )
         }
@@ -447,8 +519,8 @@ fun TvFilterChip(
 }
 
 /**
- * Unified dark-glass OTT segmented switcher (matching Mirror Mobile's cinema header).
- * Eliminates the "vibe-coded floating wire pills" look and keeps selected vs focused distinct.
+ * Unified dark-glass OTT segmented switcher.
+ * Selected = grey fill + check. Focused = 2.5dp white ring + slight scale (never solid white fill).
  */
 @Composable
 fun TvOttSegmentedBar(
@@ -462,9 +534,9 @@ fun TvOttSegmentedBar(
             .clip(RoundedCornerShape(12.dp))
             .background(TvColors.GlassBg)
             .border(1.dp, TvColors.Hairline, RoundedCornerShape(12.dp))
-            .padding(4.dp),
+            .padding(5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Ott.entries.forEach { ott ->
             val selected = selectedOtt == ott
@@ -481,30 +553,36 @@ fun TvOttSegmentedBar(
                 onClick = { onSelectOtt(ott) },
                 modifier = itemMod,
                 shape = RoundedCornerShape(9.dp),
-                backgroundColor = if (selected) Color(0x2EFFFFFF) else Color.Transparent,
-                focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                backgroundColor = if (selected) TvColors.Surface3 else Color.Transparent,
+                focusedBackgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
                 borderColor = Color.Transparent,
                 focusedBorderColor = TvColors.FocusRing,
-                scaleOnFocus = 1.0f,
+                scaleOnFocus = 1.02f,
                 role = Role.Tab,
                 selected = selected,
             ) { focused ->
-                Box(
+                val contentColor = if (selected || focused) TvColors.TextPrimary else TvColors.TextSecondary
+                Row(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center,
+                        .padding(horizontal = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                     Text(
                         text = ott.displayName,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
                         ),
-                        color = when {
-                            focused -> TvColors.ActionPrimaryFg
-                            selected -> TvColors.TextPrimary
-                            else -> TvColors.TextSecondary
-                        },
+                        color = contentColor,
                         maxLines = 1,
                     )
                 }
@@ -618,11 +696,11 @@ fun TvContinueWatchingCard(
         entry.isSeries && completed && entry.nextContentId.isNotEmpty() ->
             "Up Next · S${entry.nextSeasonNum} E${entry.nextEpisodeNum}"
         entry.isSeries && entry.lastEpisodeNum > 0 ->
-            "S${entry.lastSeasonNum} · E${entry.lastEpisodeNum}"
-        entry.durationMs > 0L && !completed -> {
-            val minsLeft = ((entry.durationMs - entry.positionMs) / 60_000L).coerceAtLeast(1L)
-            "${minsLeft}m left"
-        }
+            listOfNotNull(
+                "S${entry.lastSeasonNum} · E${entry.lastEpisodeNum}",
+                TrackLogic.remainingLabel(entry.positionMs, entry.durationMs).takeIf { !completed && it.isNotEmpty() },
+            ).joinToString(" · ")
+        entry.durationMs > 0L && !completed -> TrackLogic.remainingLabel(entry.positionMs, entry.durationMs)
         completed -> "Watched"
         else -> if (entry.isSeries) "Series" else "Movie"
     }
@@ -710,8 +788,11 @@ fun TvContinueWatchingCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(progress)
-                            .height(3.5.dp)
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                scaleX = progress
+                            }
                             .background(TvColors.Accent),
                     )
                 }
@@ -777,6 +858,147 @@ fun TvStateMessage(
 }
 
 /**
+ * Returns false on low-RAM Android TV devices or when system Animator duration scale is turned off.
+ */
+@Composable
+fun rememberTvAnimationsEnabled(): Boolean {
+    val context = LocalContext.current
+    val lowRam = remember { TvMirrorApp.instance.isLowRamTv }
+    val systemScaleEnabled = remember(context) {
+        val scale = runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            )
+        }.getOrDefault(1f)
+        scale > 0f
+    }
+    return systemScaleEnabled && !lowRam
+}
+
+/**
+ * Dialog host that keeps the Compose [Dialog] window alive through a smooth 180ms enter /
+ * 130ms exit transition instead of vanishing immediately on close.
+ * Clears platform window dim and renders a fading scrim so there is no dim pop at unmount.
+ * Under reduced motion / low-RAM mode, mounts and unmounts instantaneously.
+ */
+@Composable
+fun TvAnimatedDialog(
+    visible: Boolean,
+    onDismissRequest: () -> Unit,
+    onAfterExit: (() -> Unit)? = null,
+    content: @Composable (isClosing: Boolean) -> Unit,
+) {
+    val animationsEnabled = rememberTvAnimationsEnabled()
+    val transitionState = remember { MutableTransitionState(false) }
+    var wasShown by remember { mutableStateOf(false) }
+
+    if (visible) {
+        wasShown = true
+    }
+    transitionState.targetState = visible
+
+    val shouldShowWindow = if (animationsEnabled) {
+        visible || transitionState.currentState || !transitionState.isIdle
+    } else {
+        visible
+    }
+
+    LaunchedEffect(shouldShowWindow, visible) {
+        if (!shouldShowWindow && !visible && wasShown) {
+            wasShown = false
+            onAfterExit?.invoke()
+        }
+    }
+
+    if (!shouldShowWindow) return
+
+    Dialog(
+        onDismissRequest = {
+            if (visible) onDismissRequest()
+        },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        }
+
+        val contentModifier = if (!visible) {
+            Modifier
+                .focusProperties { canFocus = false }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                        }
+                    }
+                }
+        } else {
+            Modifier
+        }
+
+        if (!animationsEnabled) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xB3000000))
+                        .pointerInput(Unit) {
+                            detectTapGestures {
+                                if (visible) onDismissRequest()
+                            }
+                        },
+                )
+                Box(modifier = contentModifier) {
+                    content(false)
+                }
+            }
+        } else {
+            AnimatedVisibility(
+                visibleState = transitionState,
+                enter = fadeIn(tween(TvMotion.DIALOG_ENTER_MS)),
+                exit = fadeOut(tween(TvMotion.DIALOG_EXIT_MS)),
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xB3000000))
+                            .pointerInput(Unit) {
+                                detectTapGestures {
+                                    if (visible) onDismissRequest()
+                                }
+                            },
+                    )
+                    Box(
+                        modifier = contentModifier.animateEnterExit(
+                            enter = scaleIn(
+                                initialScale = 0.96f,
+                                animationSpec = tween(TvMotion.DIALOG_ENTER_MS),
+                            ),
+                            exit = scaleOut(
+                                targetScale = 0.97f,
+                                animationSpec = tween(TvMotion.DIALOG_EXIT_MS),
+                            ),
+                        ),
+                    ) {
+                        content(!visible)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Dual-path TV Authentication Dialog:
  * - Left: Zero-typing phone sync (shows live 4-digit Pairing PIN & LAN address — auto-unlocks TV the moment phone pairs/syncs!)
  * - Right: On-TV 6-digit OTP keypad (supports both D-pad navigation AND physical remote 0–9/DEL keys)
@@ -795,24 +1017,29 @@ fun TvOtpDialog(
     onRefreshImage: () -> Unit,
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
+    visible: Boolean = true,
+    onAfterExit: (() -> Unit)? = null,
 ) {
     var code by remember { mutableStateOf("") }
     val firstKeyFocus = remember { FocusRequester() }
     val newCodeFocus = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
-        runCatching { firstKeyFocus.requestFocus() }
+    LaunchedEffect(visible) {
+        if (visible) {
+            code = ""
+            runCatching { firstKeyFocus.requestFocus() }
+        }
     }
 
     // Clear wrong 6-digit entry automatically on error so user doesn't have to backspace 6 times
     LaunchedEffect(error) {
-        if (!error.isNullOrBlank() && code.length == 6) {
+        if (visible && !error.isNullOrBlank() && code.length == 6) {
             code = ""
         }
     }
 
     fun appendDigit(digit: String) {
-        if (submitting || code.length >= 6) return
+        if (!visible || submitting || code.length >= 6) return
         val next = code + digit
         code = next
         if (next.length == 6) {
@@ -821,13 +1048,14 @@ fun TvOtpDialog(
     }
 
     fun deleteDigit() {
-        if (submitting || code.isEmpty()) return
+        if (!visible || submitting || code.isEmpty()) return
         code = code.dropLast(1)
     }
 
-    Dialog(
+    TvAnimatedDialog(
+        visible = visible,
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        onAfterExit = onAfterExit,
     ) {
         Row(
             modifier = Modifier
@@ -873,12 +1101,12 @@ fun TvOtpDialog(
                     MirrorLogoMark(size = 28.dp)
                     Column {
                         Text(
-                            text = "Unlock Streaming",
+                            text = "Verify playback",
                             style = MaterialTheme.typography.headlineMedium,
                             modifier = Modifier.semantics { heading() },
                         )
                         Text(
-                            text = "Sync from Mirror Mobile or enter the 6-digit code",
+                            text = "Type the 6 digits in the picture. This keeps streaming unlocked.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TvColors.TextSecondary,
                         )
@@ -916,11 +1144,11 @@ fun TvOtpDialog(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "Fastest · Scan QR with Phone",
+                                text = "Fastest · Scan QR with phone",
                                 style = MaterialTheme.typography.labelLarge,
                             )
                             Text(
-                                text = "Scan with Mirror Mobile or your camera to pair & sync login automatically.",
+                                text = "Scan with Mirror on your phone to verify automatically.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TvColors.TextSecondary,
                                 maxLines = 2,
@@ -955,13 +1183,13 @@ fun TvOtpDialog(
                         )
                         !imageUrl.isNullOrBlank() -> AsyncImage(
                             model = imageUrl,
-                            contentDescription = "Visual 6-digit OTP image. Use Phone Sync above for an accessible alternative.",
+                            contentDescription = "6-digit verification picture. Use your phone above as an alternative.",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(8.dp),
                         )
-                        else -> Text("Could not load OTP image", style = MaterialTheme.typography.bodySmall)
+                        else -> Text("Couldn't load the picture. Try again.", style = MaterialTheme.typography.bodySmall)
                     }
                 }
 
@@ -1062,18 +1290,18 @@ fun TvOtpDialog(
                                 onClick = { appendDigit(d) },
                                 modifier = mod,
                                 backgroundColor = TvColors.Surface2,
-                                focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                                focusedBackgroundColor = TvColors.Surface3,
                                 borderColor = TvColors.HairlineSubtle,
                                 focusedBorderColor = TvColors.FocusRing,
                                 scaleOnFocus = 1.04f,
                                 role = Role.Button,
                                 contentDescription = "Digit $d",
-                            ) { focused ->
+                            ) {
                                 Text(
                                     text = d,
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                    color = TvColors.TextPrimary,
                                     modifier = Modifier.align(Alignment.Center),
                                 )
                             }
@@ -1091,7 +1319,7 @@ fun TvOtpDialog(
                             .height(54.dp)
                             .then(leftToNewCode),
                         backgroundColor = TvColors.Surface2,
-                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        focusedBackgroundColor = TvColors.Surface3,
                         borderColor = TvColors.HairlineSubtle,
                         focusedBorderColor = TvColors.FocusRing,
                         scaleOnFocus = 1.04f,
@@ -1100,7 +1328,7 @@ fun TvOtpDialog(
                         Text(
                             text = "Cancel",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
+                            color = if (focused) TvColors.TextPrimary else TvColors.TextSecondary,
                             modifier = Modifier.align(Alignment.Center),
                         )
                     }
@@ -1110,18 +1338,18 @@ fun TvOtpDialog(
                             .weight(1f)
                             .height(54.dp),
                         backgroundColor = TvColors.Surface2,
-                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        focusedBackgroundColor = TvColors.Surface3,
                         borderColor = TvColors.HairlineSubtle,
                         focusedBorderColor = TvColors.FocusRing,
                         scaleOnFocus = 1.04f,
                         role = Role.Button,
                         contentDescription = "Digit 0",
-                    ) { focused ->
+                    ) {
                         Text(
                             text = "0",
                             fontSize = 20.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                            color = TvColors.TextPrimary,
                             modifier = Modifier.align(Alignment.Center),
                         )
                     }
@@ -1131,17 +1359,17 @@ fun TvOtpDialog(
                             .weight(1f)
                             .height(54.dp),
                         backgroundColor = TvColors.Surface2,
-                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        focusedBackgroundColor = TvColors.Surface3,
                         borderColor = TvColors.HairlineSubtle,
                         focusedBorderColor = TvColors.FocusRing,
                         scaleOnFocus = 1.04f,
                         role = Role.Button,
                         contentDescription = "Backspace",
-                    ) { focused ->
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Backspace,
                             contentDescription = null,
-                            tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                            tint = TvColors.TextPrimary,
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .size(21.dp),
@@ -1166,7 +1394,7 @@ fun TvStatusBanner(
             .semantics { liveRegion = LiveRegionMode.Polite }
             .clip(RoundedCornerShape(12.dp))
             .background(Color(0xEE181820))
-            .border(1.dp, TvColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+            .border(1.dp, TvColors.Hairline, RoundedCornerShape(12.dp))
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
         Text(
@@ -1190,13 +1418,18 @@ fun TvHistoryActionDialog(
     onViewDetails: () -> Unit,
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
+    visible: Boolean = true,
+    onAfterExit: (() -> Unit)? = null,
 ) {
     val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    LaunchedEffect(visible) {
+        if (visible) runCatching { firstFocus.requestFocus() }
+    }
 
-    Dialog(
+    TvAnimatedDialog(
+        visible = visible,
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        onAfterExit = onAfterExit,
     ) {
         Column(
             modifier = Modifier
@@ -1221,10 +1454,11 @@ fun TvHistoryActionDialog(
             )
             Spacer(Modifier.height(4.dp))
             TvActionButton(
-                label = "Resume Playback",
+                label = "Resume playback",
                 icon = Icons.Rounded.PlayArrow,
                 primary = true,
                 onClick = {
+                    if (!visible) return@TvActionButton
                     onDismiss()
                     onResume()
                 },
@@ -1233,19 +1467,21 @@ fun TvHistoryActionDialog(
                     .focusRequester(firstFocus),
             )
             TvActionButton(
-                label = "View Details & Episodes",
+                label = "View details & episodes",
                 icon = Icons.Rounded.Info,
                 onClick = {
+                    if (!visible) return@TvActionButton
                     onDismiss()
                     onViewDetails()
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
             TvActionButton(
-                label = "Remove from History",
+                label = "Remove from history",
                 icon = Icons.Rounded.DeleteOutline,
                 danger = true,
                 onClick = {
+                    if (!visible) return@TvActionButton
                     onDismiss()
                     onRemove()
                 },
@@ -1253,7 +1489,7 @@ fun TvHistoryActionDialog(
             )
             TvActionButton(
                 label = "Cancel",
-                onClick = onDismiss,
+                onClick = { if (visible) onDismiss() },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -1271,13 +1507,28 @@ fun TvConfirmDialog(
     confirmLabel: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    visible: Boolean = true,
+    onAfterConfirm: (() -> Unit)? = null,
 ) {
     val cancelFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
+    var confirmed by remember { mutableStateOf(false) }
 
-    Dialog(
+    LaunchedEffect(visible) {
+        if (visible) {
+            confirmed = false
+            runCatching { cancelFocus.requestFocus() }
+        }
+    }
+
+    TvAnimatedDialog(
+        visible = visible,
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        onAfterExit = {
+            if (confirmed) {
+                confirmed = false
+                onAfterConfirm?.invoke()
+            }
+        },
     ) {
         Column(
             modifier = Modifier
@@ -1305,13 +1556,15 @@ fun TvConfirmDialog(
             ) {
                 TvActionButton(
                     label = "Cancel",
-                    onClick = onDismiss,
+                    onClick = { if (visible) onDismiss() },
                     modifier = Modifier.focusRequester(cancelFocus),
                 )
                 TvActionButton(
                     label = confirmLabel,
                     danger = true,
                     onClick = {
+                        if (!visible) return@TvActionButton
+                        confirmed = true
                         onConfirm()
                         onDismiss()
                     },
@@ -1334,37 +1587,43 @@ fun TvEpisodeJumpDialog(
     onClearError: () -> Unit,
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
+    visible: Boolean = true,
+    onAfterExit: (() -> Unit)? = null,
 ) {
     var input by remember { mutableStateOf("") }
     val firstKeyFocus = remember { FocusRequester() }
     val goFocus = remember { FocusRequester() }
     val cancelFocus = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
-        runCatching { firstKeyFocus.requestFocus() }
+    LaunchedEffect(visible) {
+        if (visible) {
+            input = ""
+            runCatching { firstKeyFocus.requestFocus() }
+        }
     }
 
     fun appendDigit(d: String) {
-        if (loading || input.length >= 5) return
+        if (!visible || loading || input.length >= 5) return
         if (error != null) onClearError()
         input += d
     }
 
     fun deleteDigit() {
-        if (loading || input.isEmpty()) return
+        if (!visible || loading || input.isEmpty()) return
         if (error != null) onClearError()
         input = input.dropLast(1)
     }
 
     fun clearDigits() {
-        if (loading) return
+        if (!visible || loading) return
         if (error != null) onClearError()
         input = ""
     }
 
-    Dialog(
+    TvAnimatedDialog(
+        visible = visible,
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        onAfterExit = onAfterExit,
     ) {
         Row(
             modifier = Modifier
@@ -1387,7 +1646,7 @@ fun TvEpisodeJumpDialog(
                         KeyEvent.KEYCODE_9, KeyEvent.KEYCODE_NUMPAD_9 -> { appendDigit("9"); true }
                         KeyEvent.KEYCODE_DEL -> { deleteDigit(); true }
                         KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                            if (!loading) onSubmit(input)
+                            if (visible && !loading) onSubmit(input)
                             true
                         }
                         else -> false
@@ -1510,18 +1769,18 @@ fun TvEpisodeJumpDialog(
                                 onClick = { appendDigit(d) },
                                 modifier = mod,
                                 backgroundColor = TvColors.Surface2,
-                                focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                                focusedBackgroundColor = TvColors.Surface3,
                                 borderColor = TvColors.HairlineSubtle,
                                 focusedBorderColor = TvColors.FocusRing,
                                 scaleOnFocus = 1.04f,
                                 role = Role.Button,
                                 contentDescription = "Digit $d",
-                            ) { focused ->
+                            ) {
                                 Text(
                                     text = d,
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                    color = TvColors.TextPrimary,
                                     modifier = Modifier.align(Alignment.Center),
                                 )
                             }
@@ -1539,7 +1798,7 @@ fun TvEpisodeJumpDialog(
                             .height(54.dp)
                             .then(leftToActions),
                         backgroundColor = TvColors.Surface2,
-                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        focusedBackgroundColor = TvColors.Surface3,
                         borderColor = TvColors.HairlineSubtle,
                         focusedBorderColor = TvColors.FocusRing,
                         scaleOnFocus = 1.04f,
@@ -1549,7 +1808,7 @@ fun TvEpisodeJumpDialog(
                         Text(
                             text = "Clear",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
+                            color = if (focused) TvColors.TextPrimary else TvColors.TextSecondary,
                             modifier = Modifier.align(Alignment.Center),
                         )
                     }

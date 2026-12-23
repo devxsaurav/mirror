@@ -114,9 +114,12 @@ fun AnimeEpisodeHeaderRow(
     viewMode: AnimeEpisodeViewMode,
     onViewModeChange: (AnimeEpisodeViewMode) -> Unit,
     modifier: Modifier = Modifier,
+    availableAudioCodes: List<String> = emptyList(),
+    onSelectAudio: ((String) -> Unit)? = null,
 ) {
     val audioBadge = AnimeEpisodeUxLogic.audioShortBadge(activeAudio)
     val audioFull = AnimeEpisodeUxLogic.audioLabel(activeAudio)
+    val canSwitchAudio = onSelectAudio != null && availableAudioCodes.size > 1
 
     Row(
         modifier = modifier
@@ -148,26 +151,63 @@ fun AnimeEpisodeHeaderRow(
                     maxLines = 1,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(MirrorColors.Surface2)
-                    .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(6.dp))
-                    .semantics {
-                        contentDescription = "$audioFull edition. Switch audio inside the player."
+            if (canSwitchAudio) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MirrorColors.Surface1)
+                        .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(8.dp))
+                        .selectableGroup()
+                        .padding(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    availableAudioCodes.forEach { code ->
+                        val selected = code.equals(activeAudio, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (selected) MirrorColors.Surface3 else Color.Transparent)
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = { if (!selected) onSelectAudio(code) },
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = AnimeEpisodeUxLogic.audioShortBadge(code),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = if (selected) MirrorColors.TextPrimary else MirrorColors.TextSecondary,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
                     }
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = audioBadge,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = MirrorColors.OttAnime,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.4.sp,
-                    ),
-                    maxLines = 1,
-                )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MirrorColors.Surface2)
+                        .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(6.dp))
+                        .semantics {
+                            contentDescription = "$audioFull edition."
+                        }
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = audioBadge,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = MirrorColors.TextSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        maxLines = 1,
+                    )
+                }
             }
         }
 
@@ -1087,20 +1127,15 @@ private fun AnimeEpisodeGridTile(
 
         // Bottom progress bar when partially watched
         if (visualState.inProgress && visualState.progressFraction > 0.01f) {
-            Box(
+            ScaleProgressBar(
+                progress = visualState.progressFraction.coerceIn(0.08f, 1f),
+                color = MirrorColors.Accent,
+                trackColor = Color(0x33FFFFFF),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .height(3.dp)
-                    .background(Color(0x33FFFFFF)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(visualState.progressFraction.coerceIn(0.08f, 1f))
-                        .height(3.dp)
-                        .background(MirrorColors.Accent),
-                )
-            }
+                    .height(3.dp),
+            )
         }
     }
 }

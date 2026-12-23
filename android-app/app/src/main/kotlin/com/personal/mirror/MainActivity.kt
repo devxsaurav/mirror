@@ -18,9 +18,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -49,11 +59,20 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,9 +91,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -121,6 +144,8 @@ import com.personal.mirror.ui.components.DownloadOptionsBottomSheet
 import com.personal.mirror.ui.components.MalImportBottomSheet
 import com.personal.mirror.ui.components.OtpBottomSheet
 import com.personal.mirror.ui.components.UpdateBanner
+import com.personal.mirror.ui.components.friendlyErrorMessage
+import com.personal.mirror.ui.components.rememberAnimationsEnabled
 import com.personal.mirror.ui.discovery.DiscoveryQueryKey
 import com.personal.mirror.ui.screens.DetailScreen
 import com.personal.mirror.ui.screens.DownloadsScreen
@@ -132,11 +157,13 @@ import com.personal.mirror.ui.screens.SearchScreen
 import com.personal.mirror.ui.screens.SettingsRoute
 import com.personal.mirror.ui.screens.SettingsScreen
 import com.personal.mirror.ui.theme.MirrorColors
+import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.MirrorTheme
 import com.personal.mirror.widget.WidgetAction
 import com.personal.mirror.widget.WidgetDataFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -144,7 +171,7 @@ import kotlinx.coroutines.withContext
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Rounded.Home),
-    EXPLORE("Explore", Icons.Rounded.Explore),
+    EXPLORE("Movies", Icons.Rounded.Explore),
     DOWNLOADS("Downloads", Icons.Rounded.Download),
     LIBRARY("Library", Icons.Rounded.CollectionsBookmark),
     SETTINGS("Settings", Icons.Rounded.Settings),
@@ -278,15 +305,25 @@ private fun MirrorRoot(
     var exploreGenreStripScrollPosition by remember { mutableStateOf(HomeScrollPosition()) }
     val exploreShelfScrollPositions = remember { mutableStateMapOf<DiscoveryQueryKey, Pair<Int, Int>>() }
 
-    val discordVersionKey = remember {
-        CommunityConfig.discordInviteVersionKey(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
-    }
     val discordInviteUrl = remember { CommunityConfig.validDiscordInviteUrl() }
+    val showCommunityHomeCard by app.prefs.communityPromptVisible.collectAsState()
     var showDiscordInvite by rememberSaveable { mutableStateOf(false) }
-    var discordPromptEvaluated by rememberSaveable { mutableStateOf(false) }
+    var heroLoadingKey by remember { mutableStateOf<String?>(null) }
+    var pendingCancelDownload by remember { mutableStateOf<DownloadEntry?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val animationsEnabled = rememberAnimationsEnabled()
+
+    val pendingRemovedHistoryJobs = remember { mutableStateMapOf<String, Job>() }
+    val pendingRemovedBookmarkJobs = remember { mutableStateMapOf<String, Job>() }
 
     val bookmarks by app.local.bookmarks.collectAsState()
     val watchHistory by app.local.watchHistory.collectAsState()
+    val visibleBookmarks = remember(bookmarks, pendingRemovedBookmarkJobs.keys.toSet()) {
+        bookmarks.filterNot { "${it.ott.code}:${it.titleId}" in pendingRemovedBookmarkJobs }
+    }
+    val visibleWatchHistory = remember(watchHistory, pendingRemovedHistoryJobs.keys.toSet()) {
+        watchHistory.filterNot { "${it.ott.code}:${it.titleId}" in pendingRemovedHistoryJobs }
+    }
     val recentSearches by app.local.recentSearches.collectAsState()
     val malImportController = remember { MalImportRuntime.controller(app) }
     val malImported by malImportController.importRepository.entries.collectAsState()
@@ -432,8 +469,6 @@ private fun MirrorRoot(
         }
     }
 
-    val hasActionableUpdate = updateState is UpdateState.Available || updateState is UpdateState.Downloaded
-
     // Download sheets state
     var pendingDownloadSheet by remember { mutableStateOf<PendingDownloadRequest?>(null) }
     var pendingDownloadAfterOtp by remember { mutableStateOf<PendingDownloadRequest?>(null) }
@@ -471,13 +506,51 @@ private fun MirrorRoot(
         }
     }
 
+    fun scheduleRemoval(
+        pending: MutableMap<String, Job>,
+        key: String,
+        message: String,
+        commit: suspend () -> Unit,
+    ) {
+        pending.remove(key)?.cancel()
+        pending[key] = scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                snackbarHostState.showSnackbar(
+                    message = message,
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Indefinite,
+                )
+            }
+            try {
+                if (result != SnackbarResult.ActionPerformed) commit()
+            } finally {
+                pending.remove(key)
+            }
+        }
+    }
+
+    fun removeHistoryWithUndo(entry: WatchHistoryEntry) {
+        scheduleRemoval(pendingRemovedHistoryJobs, "${entry.ott.code}:${entry.titleId}", "Removed from Continue Watching") {
+            if (app.local.getWatchHistoryEntry(entry.ott, entry.titleId)?.updatedAt == entry.updatedAt) {
+                app.local.removeHistory(entry.ott, entry.titleId)
+            }
+        }
+    }
+
+    fun removeBookmarkWithUndo(ott: Ott, titleId: String, title: String) {
+        scheduleRemoval(pendingRemovedBookmarkJobs, "${ott.code}:$titleId", "Removed \"$title\" from Watchlist") {
+            app.local.removeBookmark(ott, titleId)
+        }
+    }
+
     fun loadOtpImage() {
         otpLoadingImage = true
         otpError = null
         scope.launch {
             runCatching { app.api.loginImage() }
                 .onSuccess { otpImageUrl = it }
-                .onFailure { otpError = it.message ?: "Unable to fetch OTP code" }
+                .onFailure { otpError = friendlyErrorMessage(it.message, "Couldn't load the verification picture. Try again.") }
             otpLoadingImage = false
         }
     }
@@ -538,7 +611,7 @@ private fun MirrorRoot(
                     Toast.makeText(context, "Playing \"${req.title}\" on ${tv.name}", Toast.LENGTH_SHORT).show()
                 }
                 .onFailure { err ->
-                    val msg = err.message ?: "Could not reach ${tv.name}. Select or re-pair TV."
+                    val msg = friendlyErrorMessage(err.message, "Couldn’t reach ${tv.name}. Check your TV and try again.")
                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                     castSheetError = msg
                     pendingCastPlay = req
@@ -827,35 +900,70 @@ private fun MirrorRoot(
         }
     }
 
-    // Show the Discord community invitation once per install/update when Home settles cleanly.
-    LaunchedEffect(
-        discordPromptEvaluated,
-        currentTab,
-        showSearch,
-        detailStack.size,
-        showOtpSheet,
-        showCastSheet,
-    ) {
-        if (
-            !discordPromptEvaluated &&
-            currentTab == MainTab.HOME &&
-            !showSearch &&
-            detailStack.isEmpty() &&
-            !showOtpSheet &&
-            !showCastSheet
-        ) {
-            delay(650L)
-            if (
-                currentTab == MainTab.HOME &&
-                !showSearch &&
-                detailStack.isEmpty() &&
-                !showOtpSheet &&
-                !showCastSheet
-            ) {
-                discordPromptEvaluated = true
-                if (app.prefs.shouldShowDiscordInvite(discordVersionKey)) {
-                    showDiscordInvite = true
+    fun playHeroSlide(slide: com.personal.mirror.data.api.HeroSlide) {
+        val existingHistory = visibleWatchHistory.firstOrNull { it.ott == slide.ott && it.titleId == slide.id }
+        if (existingHistory != null) {
+            resumeHistory(existingHistory)
+            return
+        }
+        val key = "${slide.ott.code}:${slide.id}"
+        if (heroLoadingKey == key) return
+        heroLoadingKey = key
+        scope.launch {
+            try {
+                val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
+                if (detail == null) {
+                    detailStack.add(DetailRoute(slide.ott, slide.id))
+                    return@launch
                 }
+                if (!detail.isSeries) {
+                    launchPlayer(
+                        PlayRequest(
+                            ott = detail.ott,
+                            titleId = detail.id,
+                            title = detail.title,
+                            isSeries = false,
+                            poster = detail.poster,
+                            backdrop = detail.backdrop,
+                            contentId = detail.id,
+                            seasonId = "",
+                            seasonNum = 0,
+                            episodeNum = 0,
+                            episodeTitle = "",
+                            stillUrl = detail.backdrop,
+                            startPositionMs = 0L,
+                        ),
+                    )
+                } else {
+                    val season = detail.seasons.minByOrNull { it.number } ?: detail.seasons.firstOrNull()
+                    val firstEp = detail.episodes?.items?.firstOrNull()
+                        ?: season?.let { s -> runCatching { app.api.season(detail.ott, s.id, page = 1) }.getOrNull()?.items?.firstOrNull() }
+                    if (season != null && firstEp != null) {
+                        val queue = detail.episodes?.items.orEmpty().ifEmpty { listOf(firstEp) }
+                        launchPlayer(
+                            PlayRequest(
+                                ott = detail.ott,
+                                titleId = detail.id,
+                                title = detail.title,
+                                isSeries = true,
+                                poster = detail.poster,
+                                backdrop = detail.backdrop,
+                                contentId = firstEp.id,
+                                seasonId = detail.selectedSeasonId.ifBlank { season.id },
+                                seasonNum = season.number,
+                                episodeNum = firstEp.num,
+                                episodeTitle = firstEp.title,
+                                stillUrl = firstEp.still.ifBlank { detail.backdrop },
+                                startPositionMs = 0L,
+                                queue = queue,
+                            ),
+                        )
+                    } else {
+                        detailStack.add(DetailRoute(slide.ott, slide.id))
+                    }
+                }
+            } finally {
+                if (heroLoadingKey == key) heroLoadingKey = null
             }
         }
     }
@@ -869,127 +977,65 @@ private fun MirrorRoot(
     }
 
     val topDetail = detailStack.lastOrNull()
+    val overlayOpen = topDetail != null || showSearch
+    var lastDetail by remember { mutableStateOf<DetailRoute?>(null) }
     if (topDetail != null) {
-        val isBookmarked = bookmarks.any { it.ott == topDetail.ott && it.titleId == topDetail.id }
-        val hist = watchHistory.firstOrNull { it.ott == topDetail.ott && it.titleId == topDetail.id }
-        Column(modifier = Modifier.fillMaxSize()) {
-            Box(modifier = Modifier.weight(1f)) {
-                DetailScreen(
-                    ott = topDetail.ott,
-                    titleId = topDetail.id,
-                    api = app.api,
-                    local = app.local,
-                    prefs = app.prefs,
-                    isBookmarked = isBookmarked,
-                    historyEntry = hist,
-                    downloadsByKey = downloadsByKey,
-                    liveMetrics = liveMetrics,
-                    onBack = { detailStack.removeAt(detailStack.lastIndex) },
-                    onToggleBookmark = { detail ->
-                        scope.launch { app.local.toggleBookmark(detail) }
-                    },
-                    onPlay = { req -> launchPlayer(req) },
-                    isTvConnected = activeTv != null && tvReachable,
-                    onOpenCast = {
-                        pendingCastPlay = null
-                        showCastSheet = true
-                    },
-                    onCastPlay = { req -> castToTv(req) },
-                    onOpenRelated = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
-                    onDownloadMovie = { detail ->
-                        startDownloadFlow(PendingDownloadRequest.Movie(detail))
-                    },
-                    onDownloadEpisode = { detail, season, ep ->
-                        startDownloadFlow(PendingDownloadRequest.Episode(detail, season, ep))
-                    },
-                    onDownloadSeason = { detail, season, loadedEps ->
-                        startDownloadFlow(PendingDownloadRequest.Season(detail, season, loadedEps))
-                    },
-                    onPauseDownload = { entry -> app.downloads.pause(entry.ott, entry.contentId) },
-                    onResumeDownload = { entry ->
-                        if (entry.needsOtpVerification) {
-                            requestOtp()
-                        } else {
-                            app.downloads.resume(entry.ott, entry.contentId)
-                        }
-                    },
-                    onManageDownload = { entry -> manageDownloadTarget = entry },
-                    onOpenExternalDownload = { entry -> openExternal(entry) },
-                )
-            }
-            if (activeTv != null && (tvStatus.isActive || tvStatus.isError)) {
-                HorizontalDivider(thickness = 0.75.dp, color = MirrorColors.Hairline)
-                CastMiniBar(
-                    tv = activeTv!!,
-                    status = tvStatus,
-                    tokenSyncState = tvTokenSyncState,
-                    onTogglePlayPause = {
-                        scope.launch {
-                            app.cast.sendControl(CastControlAction.TOGGLE_PLAY_PAUSE)
-                                .onFailure { Toast.makeText(context, it.message ?: "TV unreachable", Toast.LENGTH_SHORT).show() }
-                        }
-                    },
-                    onOpenRemote = {
-                        pendingCastPlay = null
-                        castSheetError = null
-                        showCastSheet = true
-                    },
-                    onUnlockTv = { unlockTvFromMiniBar() },
-                    onDismissError = { app.cast.clearErrorStatus() },
-                    modifier = Modifier.navigationBarsPadding(),
-                )
-            }
+        lastDetail = topDetail
+    }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(showSearch, topDetail != null) {
+        if (!showSearch || topDetail != null) {
+            focusManager.clearFocus(force = true)
         }
-    } else if (showSearch) {
-        val showSearchCastMiniBar = activeTv != null && (tvStatus.isActive || tvStatus.isError)
-        Column(modifier = Modifier.fillMaxSize()) {
-            Box(modifier = Modifier.weight(1f)) {
-                SearchScreen(
-                    api = app.api,
-                    recentSearches = recentSearches,
-                    onRecordSearch = { q -> scope.launch { app.local.recordSearch(q) } },
-                    onDeleteSearch = { q -> scope.launch { app.local.deleteSearch(q) } },
-                    onClearSearches = { scope.launch { app.local.clearSearchHistory() } },
-                    onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
-                    onBack = { showSearch = false },
-                    initialQuery = searchQuery,
-                    onQueryChanged = { searchQuery = it },
-                    contentPadding = if (showSearchCastMiniBar) {
-                        PaddingValues()
-                    } else {
-                        WindowInsets.navigationBars.asPaddingValues()
-                    },
-                )
-            }
-            if (showSearchCastMiniBar) {
-                HorizontalDivider(thickness = 0.75.dp, color = MirrorColors.Hairline)
-                CastMiniBar(
-                    tv = activeTv!!,
-                    status = tvStatus,
-                    tokenSyncState = tvTokenSyncState,
-                    onTogglePlayPause = {
-                        scope.launch {
-                            app.cast.sendControl(CastControlAction.TOGGLE_PLAY_PAUSE)
-                                .onFailure { Toast.makeText(context, it.message ?: "TV unreachable", Toast.LENGTH_SHORT).show() }
-                        }
-                    },
-                    onOpenRemote = {
-                        pendingCastPlay = null
-                        castSheetError = null
-                        showCastSheet = true
-                    },
-                    onUnlockTv = { unlockTvFromMiniBar() },
-                    onDismissError = { app.cast.clearErrorStatus() },
-                    modifier = Modifier.navigationBarsPadding(),
-                )
-            }
-        }
-    } else {
+    }
+
+    val navEnterDur = if (animationsEnabled) 180 else 0
+    val navExitDur = if (animationsEnabled) 130 else 0
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MirrorColors.Canvas),
+    ) {
         Scaffold(
+            modifier = if (overlayOpen) {
+                Modifier.semantics { hideFromAccessibility() }
+            } else {
+                Modifier
+            },
             containerColor = MirrorColors.Canvas,
+            snackbarHost = {
+                if (!overlayOpen) SnackbarHost(hostState = snackbarHostState) { data ->
+                    val actionLabel = data.visuals.actionLabel
+                    Snackbar(
+                        containerColor = MirrorColors.Surface2,
+                        contentColor = MirrorColors.TextPrimary,
+                        actionContentColor = MirrorColors.Accent,
+                        shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(MirrorDimens.ControlRadius)),
+                        action = if (actionLabel != null) {
+                            {
+                                TextButton(onClick = { data.performAction() }) {
+                                    Text(actionLabel, color = MirrorColors.Accent, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                    ) {
+                        Text(
+                            text = data.visuals.message,
+                            style = MaterialTheme.typography.bodyMedium.copy(color = MirrorColors.TextPrimary),
+                        )
+                    }
+                }
+            },
             bottomBar = {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    if (!updateBannerDismissed && (
+                    // N5: Update banner shown on Home only (Settings keeps its update card, no duplicate dot).
+                    if (currentTab == MainTab.HOME && !updateBannerDismissed && (
                             updateState is UpdateState.Available ||
                                 updateState is UpdateState.Downloading ||
                                 updateState is UpdateState.Downloaded
@@ -1012,7 +1058,7 @@ private fun MirrorRoot(
                             onTogglePlayPause = {
                                 scope.launch {
                                     app.cast.sendControl(CastControlAction.TOGGLE_PLAY_PAUSE)
-                                        .onFailure { Toast.makeText(context, it.message ?: "TV unreachable", Toast.LENGTH_SHORT).show() }
+                                        .onFailure { Toast.makeText(context, friendlyErrorMessage(it.message, "Couldn’t reach your TV. Try again."), Toast.LENGTH_SHORT).show() }
                                 }
                             },
                             onOpenRemote = {
@@ -1027,13 +1073,25 @@ private fun MirrorRoot(
                     MirrorBottomBar(
                         current = currentTab,
                         activeDownloadCount = activeDownloadCount,
-                        hasUpdateBadge = hasActionableUpdate,
+                        hasUpdateBadge = false,
+                        animationsEnabled = animationsEnabled,
                         onSelect = { currentTab = it },
                     )
                 }
             },
         ) { innerPadding ->
-            when (currentTab) {
+            AnimatedContent(
+                targetState = currentTab,
+                transitionSpec = {
+                    if (navEnterDur == 0 && navExitDur == 0) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        fadeIn(tween(navEnterDur)) togetherWith fadeOut(tween(navExitDur))
+                    }
+                },
+                label = "main_tab_fade",
+            ) { tab ->
+            when (tab) {
                 MainTab.HOME -> {
                     val initialHomePos = homeScrollPositions[selectedOtt] ?: HomeScrollPosition()
                     val homeListState = remember {
@@ -1074,36 +1132,46 @@ private fun MirrorRoot(
                         cachedFeed = homeFeeds[selectedOtt],
                         onFeedLoaded = { ott, loaded -> homeFeeds[ott] = loaded },
                         listState = homeListState,
-                        continueWatching = watchHistory,
-                        bookmarks = bookmarks,
+                        continueWatching = visibleWatchHistory,
+                        bookmarks = visibleBookmarks,
                         downloadedContentKeys = completedKeys,
                         isOnline = isOnline,
                         onOpenDownloads = { currentTab = MainTab.DOWNLOADS },
                         onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                        onPlayHero = ::playHeroSlide,
+                        heroLoadingKey = heroLoadingKey,
                         onResumeHistory = ::resumeHistory,
-                        onRemoveHistory = { entry ->
-                            scope.launch { app.local.removeHistory(entry.ott, entry.titleId) }
-                        },
+                        onRemoveHistory = { entry -> removeHistoryWithUndo(entry) },
                         onResolveNextEpisode = ::resolveNextInBackground,
                         onToggleHeroBookmark = { slide ->
-                            scope.launch {
-                                val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
-                                if (detail != null) {
-                                    app.local.toggleBookmark(detail)
-                                } else {
-                                    app.local.toggleBookmarkSimple(
-                                        ott = slide.ott,
-                                        titleId = slide.id,
-                                        title = "Saved Title",
-                                        isSeries = false,
-                                        poster = slide.img,
-                                        backdrop = slide.img,
-                                        rating = slide.rating,
-                                    )
+                            val existing = visibleBookmarks.firstOrNull { it.ott == slide.ott && it.titleId == slide.id }
+                            val pending = pendingRemovedBookmarkJobs.remove("${slide.ott.code}:${slide.id}")
+                            if (pending != null) {
+                                pending.cancel()
+                            } else if (existing != null) {
+                                removeBookmarkWithUndo(existing.ott, existing.titleId, existing.title)
+                            } else {
+                                scope.launch {
+                                    val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
+                                    if (detail != null) {
+                                        app.local.toggleBookmark(detail)
+                                    } else {
+                                        // N6: Do not save fallback "Saved Title" when lookup fails.
+                                        Toast.makeText(
+                                            context,
+                                            "Couldn't save this. Try again.",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
                                 }
                             }
                         },
                         onOpenSearch = { showSearch = true },
+                        showCommunityCard = showCommunityHomeCard,
+                        communityInviteUrl = discordInviteUrl,
+                        onJoinCommunityDiscord = { url -> openCommunityLink(url) },
+                        onJoinCommunityTelegram = { openTelegram() },
+                        onDismissCommunityCard = { app.prefs.dismissCommunityHomeCard() },
                         contentPadding = innerPadding,
                     )
                 }
@@ -1200,15 +1268,15 @@ private fun MirrorRoot(
                 )
 
                 MainTab.LIBRARY -> LibraryScreen(
-                    bookmarks = bookmarks,
-                    history = watchHistory,
+                    bookmarks = visibleBookmarks,
+                    history = visibleWatchHistory,
                     onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
                     onRemoveBookmark = { entry ->
-                        scope.launch { app.local.removeBookmark(entry.ott, entry.titleId) }
+                        removeBookmarkWithUndo(entry.ott, entry.titleId, entry.title)
                     },
                     onResumeHistory = ::resumeHistory,
                     onRemoveHistory = { entry ->
-                        scope.launch { app.local.removeHistory(entry.ott, entry.titleId) }
+                        removeHistoryWithUndo(entry)
                     },
                     onClearHistory = { scope.launch { app.local.clearHistory() } },
                     onOpenSearch = { showSearch = true },
@@ -1304,6 +1372,216 @@ private fun MirrorRoot(
                     onOpenTelegram = { openTelegram() },
                 )
             }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showSearch,
+            enter = if (animationsEnabled) {
+                fadeIn(tween(navEnterDur)) + slideInVertically(tween(navEnterDur)) { it / 24 }
+            } else {
+                EnterTransition.None
+            },
+            exit = if (animationsEnabled) {
+                fadeOut(tween(navExitDur)) + slideOutVertically(tween(navExitDur)) { it / 24 }
+            } else {
+                ExitTransition.None
+            },
+        ) {
+            val showSearchCastMiniBar = activeTv != null && (tvStatus.isActive || tvStatus.isError)
+            val searchInteractive = showSearch && topDetail == null
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MirrorColors.Canvas)
+                    .then(if (topDetail != null) Modifier.semantics { hideFromAccessibility() } else Modifier)
+                    .then(
+                        if (!searchInteractive) {
+                            Modifier.pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                                    }
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    SearchScreen(
+                        api = app.api,
+                        recentSearches = recentSearches,
+                        onRecordSearch = { q -> scope.launch { app.local.recordSearch(q) } },
+                        onDeleteSearch = { q -> scope.launch { app.local.deleteSearch(q) } },
+                        onClearSearches = { scope.launch { app.local.clearSearchHistory() } },
+                        onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                        onBack = { showSearch = false },
+                        initialQuery = searchQuery,
+                        onQueryChanged = { searchQuery = it },
+                        contentPadding = if (showSearchCastMiniBar) {
+                            PaddingValues()
+                        } else {
+                            WindowInsets.navigationBars.asPaddingValues()
+                        },
+                    )
+                }
+                if (showSearchCastMiniBar) {
+                    HorizontalDivider(thickness = 0.75.dp, color = MirrorColors.Hairline)
+                    CastMiniBar(
+                        tv = activeTv!!,
+                        status = tvStatus,
+                        tokenSyncState = tvTokenSyncState,
+                        onTogglePlayPause = {
+                            scope.launch {
+                                app.cast.sendControl(CastControlAction.TOGGLE_PLAY_PAUSE)
+                                    .onFailure { Toast.makeText(context, friendlyErrorMessage(it.message, "Couldn’t reach your TV. Try again."), Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onOpenRemote = {
+                            pendingCastPlay = null
+                            castSheetError = null
+                            showCastSheet = true
+                        },
+                        onUnlockTv = { unlockTvFromMiniBar() },
+                        onDismissError = { app.cast.clearErrorStatus() },
+                        modifier = Modifier.navigationBarsPadding(),
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = topDetail != null,
+            enter = if (animationsEnabled) {
+                fadeIn(tween(navEnterDur)) + slideInVertically(tween(navEnterDur)) { it / 24 }
+            } else {
+                EnterTransition.None
+            },
+            exit = if (animationsEnabled) {
+                fadeOut(tween(navExitDur)) + slideOutVertically(tween(navExitDur)) { it / 24 }
+            } else {
+                ExitTransition.None
+            },
+        ) {
+            val displayedDetail = topDetail ?: lastDetail ?: return@AnimatedVisibility
+            val detailInteractive = topDetail != null
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MirrorColors.Canvas)
+                    .then(
+                        if (!detailInteractive) {
+                            Modifier.pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                                    }
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    AnimatedContent(
+                        targetState = displayedDetail,
+                        contentKey = { "${it.ott.code}:${it.id}" },
+                        transitionSpec = {
+                            if (navEnterDur == 0 && navExitDur == 0) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                fadeIn(tween(navEnterDur)) togetherWith fadeOut(tween(navExitDur))
+                            }
+                        },
+                        label = "detail_route_fade",
+                    ) { route ->
+                        val isBookmarked = visibleBookmarks.any { it.ott == route.ott && it.titleId == route.id }
+                        val hist = watchHistory.firstOrNull { it.ott == route.ott && it.titleId == route.id }
+                        DetailScreen(
+                            ott = route.ott,
+                            titleId = route.id,
+                            api = app.api,
+                            local = app.local,
+                            prefs = app.prefs,
+                            isBookmarked = isBookmarked,
+                            historyEntry = hist,
+                            downloadsByKey = downloadsByKey,
+                            liveMetrics = liveMetrics,
+                            onBack = {
+                                if (detailStack.isNotEmpty()) {
+                                    detailStack.removeAt(detailStack.lastIndex)
+                                }
+                            },
+                            onToggleBookmark = { detail ->
+                                val pending = pendingRemovedBookmarkJobs.remove("${route.ott.code}:${route.id}")
+                                when {
+                                    pending != null -> pending.cancel()
+                                    isBookmarked -> removeBookmarkWithUndo(route.ott, route.id, detail.title)
+                                    else -> scope.launch { app.local.toggleBookmark(detail) }
+                                }
+                            },
+                            onPlay = { req -> launchPlayer(req) },
+                            isTvConnected = activeTv != null && tvReachable,
+                            onOpenCast = {
+                                pendingCastPlay = null
+                                showCastSheet = true
+                            },
+                            onCastPlay = { req -> castToTv(req) },
+                            onOpenRelated = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                            onDownloadMovie = { detail ->
+                                startDownloadFlow(PendingDownloadRequest.Movie(detail))
+                            },
+                            onDownloadEpisode = { detail, season, ep ->
+                                startDownloadFlow(PendingDownloadRequest.Episode(detail, season, ep))
+                            },
+                            onDownloadSeason = { detail, season, loadedEps ->
+                                startDownloadFlow(PendingDownloadRequest.Season(detail, season, loadedEps))
+                            },
+                            onPauseDownload = { entry -> app.downloads.pause(entry.ott, entry.contentId) },
+                            onResumeDownload = { entry ->
+                                if (entry.needsOtpVerification) {
+                                    requestOtp()
+                                } else {
+                                    app.downloads.resume(entry.ott, entry.contentId)
+                                }
+                            },
+                            onManageDownload = { entry -> manageDownloadTarget = entry },
+                            onOpenExternalDownload = { entry -> openExternal(entry) },
+                        )
+                    }
+                }
+                if (activeTv != null && (tvStatus.isActive || tvStatus.isError)) {
+                    HorizontalDivider(thickness = 0.75.dp, color = MirrorColors.Hairline)
+                    CastMiniBar(
+                        tv = activeTv!!,
+                        status = tvStatus,
+                        tokenSyncState = tvTokenSyncState,
+                        onTogglePlayPause = {
+                            scope.launch {
+                                app.cast.sendControl(CastControlAction.TOGGLE_PLAY_PAUSE)
+                                    .onFailure { Toast.makeText(context, friendlyErrorMessage(it.message, "Couldn’t reach your TV. Try again."), Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onOpenRemote = {
+                            pendingCastPlay = null
+                            castSheetError = null
+                            showCastSheet = true
+                        },
+                        onUnlockTv = { unlockTvFromMiniBar() },
+                        onDismissError = { app.cast.clearErrorStatus() },
+                        modifier = Modifier.navigationBarsPadding(),
+                    )
+                }
+            }
+        }
+        if (overlayOpen) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
+            )
         }
     }
 
@@ -1556,8 +1834,55 @@ private fun MirrorRoot(
                 }
             },
             onVerifyOtp = { requestOtp() },
-            onDelete = { app.downloads.delete(latestTarget.ott, latestTarget.contentId) },
+            onDelete = {
+                if (latestTarget.status != DownloadStatus.COMPLETED && latestTarget.progressFraction > 0.10f) {
+                    pendingCancelDownload = latestTarget
+                } else {
+                    app.downloads.delete(latestTarget.ott, latestTarget.contentId)
+                }
+            },
             onDismiss = { manageDownloadTarget = null },
+        )
+    }
+
+    pendingCancelDownload?.let { entry ->
+        val downloadedText = com.personal.mirror.data.download.DownloadFormatters.formatBytes(entry.downloadedBytes)
+        AlertDialog(
+            onDismissRequest = { pendingCancelDownload = null },
+            containerColor = MirrorColors.Surface1,
+            shape = RoundedCornerShape(MirrorDimens.SheetRadius),
+            title = {
+                Text(
+                    text = "Cancel download?",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Text(
+                    text = "${(entry.progressFraction * 100f).toInt()}% ($downloadedText) of ${entry.title} will be removed.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCancelDownload = null }) {
+                    Text("Keep", color = MirrorColors.TextSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingCancelDownload = null
+                        app.downloads.delete(entry.ott, entry.contentId)
+                    },
+                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MirrorColors.Danger,
+                        contentColor = MirrorColors.DangerFg,
+                    ),
+                ) {
+                    Text("Cancel download", color = MirrorColors.DangerFg)
+                }
+            },
         )
     }
 
@@ -1594,7 +1919,7 @@ private fun MirrorRoot(
                             }
                         }
                         .onFailure { err ->
-                            otpError = err.message ?: "Invalid OTP"
+                            otpError = friendlyErrorMessage(err.message, "That code didn't work. Try again.")
                         }
                     otpSubmitting = false
                 }
@@ -1612,18 +1937,9 @@ private fun MirrorRoot(
         DiscordInviteBottomSheet(
             inviteUrl = discordInviteUrl,
             onJoinTelegram = ::openTelegram,
-            onJoinDiscord = { url ->
-                app.prefs.markDiscordInviteSeen(discordVersionKey)
-                openCommunityLink(url)
-            },
-            onCopyInviteLink = { url ->
-                app.prefs.markDiscordInviteSeen(discordVersionKey)
-                copyDiscordInviteLink(url)
-            },
-            onDismiss = {
-                app.prefs.markDiscordInviteSeen(discordVersionKey)
-                showDiscordInvite = false
-            },
+            onJoinDiscord = { url -> openCommunityLink(url) },
+            onCopyInviteLink = { url -> copyDiscordInviteLink(url) },
+            onDismiss = { showDiscordInvite = false },
         )
     }
 
@@ -1714,8 +2030,10 @@ private fun MirrorBottomBar(
     current: MainTab,
     activeDownloadCount: Int,
     hasUpdateBadge: Boolean,
+    animationsEnabled: Boolean = true,
     onSelect: (MainTab) -> Unit,
 ) {
+    val colorDur = if (animationsEnabled) 160 else 0
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1735,17 +2053,17 @@ private fun MirrorBottomBar(
                 val selected = tab == current
                 val labelColor by animateColorAsState(
                     targetValue = if (selected) MirrorColors.TextPrimary else MirrorColors.TextTertiary,
-                    animationSpec = tween(160),
+                    animationSpec = tween(colorDur),
                     label = "navLabelColor",
                 )
                 val iconColor by animateColorAsState(
                     targetValue = if (selected) MirrorColors.Accent else MirrorColors.TextTertiary,
-                    animationSpec = tween(160),
+                    animationSpec = tween(colorDur),
                     label = "navIconColor",
                 )
                 val pillColor by animateColorAsState(
                     targetValue = if (selected) MirrorColors.AccentMuted else ComposeColor.Transparent,
-                    animationSpec = tween(160),
+                    animationSpec = tween(colorDur),
                     label = "navPillColor",
                 )
                 val tabDescription = when {

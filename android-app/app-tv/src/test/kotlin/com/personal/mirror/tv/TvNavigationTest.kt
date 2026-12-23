@@ -67,9 +67,9 @@ class TvNavigationTest {
         press(Key.DirectionUp)
         rule.onNodeWithContentDescription("Home").assertIsFocused()
 
-        // Traverse down the entire rail cleanly (Explore sits right after Home)
+        // Traverse down the entire rail cleanly (Movies sits right after Home)
         press(Key.DirectionDown)
-        rule.onNodeWithContentDescription("Explore").assertIsFocused()
+        rule.onNodeWithContentDescription("Movies").assertIsFocused()
 
         press(Key.DirectionDown)
         rule.onNodeWithContentDescription("Search").assertIsFocused()
@@ -78,7 +78,7 @@ class TvNavigationTest {
         rule.onNodeWithContentDescription("Library").assertIsFocused()
 
         press(Key.DirectionDown)
-        rule.onNodeWithContentDescription("Phone Remote").assertIsFocused()
+        rule.onNodeWithContentDescription("Phone remote").assertIsFocused()
 
         press(Key.DirectionDown)
         rule.onNodeWithContentDescription("Settings").assertIsFocused()
@@ -97,12 +97,12 @@ class TvNavigationTest {
         rule.waitForIdle()
         rule.onNodeWithContentDescription("Settings").assertIsFocused()
 
-        // Select Settings -> focus hands off directly into Settings content (Sign In / Refresh Session)
+        // Select Settings -> focus hands off directly into Settings content (Verify playback / Verify again)
         press(Key.DirectionCenter)
         val afterSelect = focusedSummary()
         assertTrue(
             "Selecting Settings should focus Settings content, got $afterSelect",
-            afterSelect.any { it.contains("Sign In") || it.contains("Refresh Session") },
+            afterSelect.any { it.contains("Verify playback") || it.contains("Verify again") },
         )
 
         // Move Left back to Settings rail item
@@ -261,19 +261,19 @@ class TvNavigationTest {
         press(Key.DirectionRight)
         assertTrue("Right from Search rail should enter Search content, got ${focusedSummary()}", focusedSummary().isNotEmpty())
 
-        // Phone Remote: select from rail -> button focused -> Left returns to Phone Remote rail -> Right returns to content
-        rule.onNodeWithContentDescription("Phone Remote").requestFocus()
+        // Phone remote: select from rail -> button focused -> Left returns to Phone remote rail -> Right returns to content
+        rule.onNodeWithContentDescription("Phone remote").requestFocus()
         rule.waitForIdle()
         press(Key.DirectionCenter)
         assertTrue("Remote select should focus primary action, got ${focusedSummary()}", focusedSummary().isNotEmpty())
 
         press(Key.DirectionLeft)
-        rule.onNodeWithContentDescription("Phone Remote").assertIsFocused()
+        rule.onNodeWithContentDescription("Phone remote").assertIsFocused()
 
         press(Key.DirectionRight)
         val remoteRight = focusedSummary()
         assertTrue("Right from Remote rail should enter Remote content, got $remoteRight", remoteRight.isNotEmpty())
-        assertEquals(false, remoteRight.any { it.contains("Phone Remote") })
+        assertEquals(false, remoteRight.any { it.contains("Phone remote") })
     }
 
     @Test
@@ -290,7 +290,7 @@ class TvNavigationTest {
         val afterRight = focusedSummary()
         assertTrue(
             "DPAD_RIGHT on highlighted Settings rail item must switch into Settings content, got $afterRight",
-            afterRight.any { it.contains("Sign In") || it.contains("Refresh Session") },
+            afterRight.any { it.contains("Verify playback") || it.contains("Verify again") },
         )
     }
 
@@ -317,8 +317,8 @@ class TvNavigationTest {
     fun remoteNamePickerClosesOnBackAndRestoresFocus() {
         rule.waitForIdle()
 
-        // Open Phone Remote
-        rule.onNodeWithContentDescription("Phone Remote").requestFocus()
+        // Open Phone remote
+        rule.onNodeWithContentDescription("Phone remote").requestFocus()
         rule.waitForIdle()
         press(Key.DirectionCenter)
 
@@ -350,8 +350,8 @@ class TvNavigationTest {
         rule.waitForIdle()
         press(Key.DirectionCenter)
 
-        // Open OTP dialog via Refresh Session
-        rule.onNodeWithText("Refresh Session").requestFocus()
+        // Open OTP dialog via Verify again
+        rule.onNodeWithText("Verify again").requestFocus()
         rule.waitForIdle()
         press(Key.DirectionCenter)
 
@@ -368,20 +368,20 @@ class TvNavigationTest {
         rule.waitForIdle()
         press(Key.DirectionCenter)
 
-        // Confirm Sign Out -> Sign Out button unmounts, focus must land cleanly on Sign In!
-        rule.onNodeWithText("Sign Out").requestFocus()
+        // Confirm Clear verification -> button unmounts, focus must land cleanly on Verify playback!
+        rule.onNodeWithText("Clear verification").requestFocus()
         rule.waitForIdle()
         press(Key.DirectionCenter)
 
-        // Confirm dialog defaults to Cancel -> move Right to Sign Out and press Center
+        // Confirm dialog defaults to Cancel -> move Right to Clear and press Center
         rule.onNodeWithText("Cancel").assertIsFocused()
         press(Key.DirectionRight)
         press(Key.DirectionCenter)
 
         val afterSignOut = focusedSummary()
         assertTrue(
-            "After confirming Sign Out, focus must move to Sign In instead of dropping, got $afterSignOut",
-            afterSignOut.any { it.contains("Sign In") },
+            "After confirming Clear verification, focus must move to Verify playback instead of dropping, got $afterSignOut",
+            afterSignOut.any { it.contains("Verify playback") },
         )
     }
 
@@ -464,23 +464,32 @@ class TvNavigationTest {
         rule.waitForIdle()
         press(Key.DirectionCenter)
 
-        // Traverse down through every row past Clear Cache to Upstream API Endpoint ("Default")
+        // Traverse down through every row past Clear cache to Advanced ("Show") and expand to Custom server ("Default")
         var sawClearCache = false
-        var reachedEndpointAfterCache = false
-        repeat(20) {
+        var reachedAdvancedAfterCache = false
+        repeat(24) {
             val current = focusedSummary()
-            if (current.any { it.contains("Clear Cache") }) {
+            if (current.any { it.contains("Clear cache") }) {
                 sawClearCache = true
-            } else if (sawClearCache && current.any { it.contains("Default") || it.contains("Reset Default") }) {
-                reachedEndpointAfterCache = true
+            } else if (sawClearCache && current.any { it.contains("Show") }) {
+                reachedAdvancedAfterCache = true
                 return@repeat
             }
             press(Key.DirectionDown)
         }
-        assertTrue("Settings D-pad traversal must reach Clear Cache", sawClearCache)
+        assertTrue("Settings D-pad traversal must reach Clear cache", sawClearCache)
         assertTrue(
-            "Settings must scroll past Clear Cache to Upstream API Endpoint, got ${focusedSummary()}",
-            reachedEndpointAfterCache,
+            "Settings must scroll past Clear cache to Advanced toggle, got ${focusedSummary()}",
+            reachedAdvancedAfterCache,
+        )
+
+        // Expanding Advanced reveals Custom server ("Default")
+        press(Key.DirectionCenter)
+        press(Key.DirectionDown)
+        val afterExpand = focusedSummary()
+        assertTrue(
+            "Expanding Advanced must focus Custom server control, got $afterExpand",
+            afterExpand.any { it.contains("Default") || it.contains("Reset default") },
         )
 
         // Left from bottom endpoint row returns cleanly to Settings rail
@@ -503,7 +512,7 @@ class TvNavigationTest {
             press(Key.DirectionCenter)
             assertTrue(
                 "Settings content should be focused, got ${focusedSummary()}",
-                focusedSummary().any { it.contains("Sign In") || it.contains("Refresh Session") },
+                focusedSummary().any { it.contains("Verify playback") || it.contains("Verify again") },
             )
 
             // Back from Settings content -> Settings rail (triggers focusRestorer pin)
@@ -576,10 +585,10 @@ class TvNavigationTest {
         // Home no longer embeds global movie discovery
         rule.onNodeWithText("Discover Movies").assertDoesNotExist()
 
-        // Enter Explore from rail via Center
-        rule.onNodeWithContentDescription("Explore").requestFocus()
+        // Enter Movies from rail via Center
+        rule.onNodeWithContentDescription("Movies").requestFocus()
         rule.waitForIdle()
-        rule.onNodeWithContentDescription("Explore").assertIsFocused()
+        rule.onNodeWithContentDescription("Movies").assertIsFocused()
         press(Key.DirectionCenter)
 
         // All genres is selected by default and both Trending and Highly rated shelves appear together
@@ -608,9 +617,9 @@ class TvNavigationTest {
         rule.onNodeWithText("Trending").assertExists()
         rule.onNodeWithText("Highly rated").assertExists()
 
-        // Left from leftmost genre chip returns cleanly to Explore in the TV rail
+        // Left from leftmost genre chip returns cleanly to Movies in the TV rail
         press(Key.DirectionLeft)
-        rule.onNodeWithContentDescription("Explore").assertIsFocused()
+        rule.onNodeWithContentDescription("Movies").assertIsFocused()
 
         // Back from Explore rail returns to Home rail
         rule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }

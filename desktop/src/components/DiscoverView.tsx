@@ -8,7 +8,6 @@ import {
   Info,
   Play,
   RefreshCw,
-  Search,
   Star,
   WifiOff,
   X,
@@ -21,7 +20,7 @@ import {
   isWatchProgressCompleted,
 } from "@mirror/client";
 import { HeroSpotlight, MediaImage, MediaRow } from "@mirror/ui";
-import { api, formatBytes, formatTime } from "../api";
+import { api, formatBytes } from "../api";
 import type {
   ActivePlaybackTarget,
   DiscoverShelf,
@@ -50,7 +49,6 @@ interface DiscoverViewProps {
   onMarkOffline: () => void;
   onRetryOnline: () => void;
   onOpenDownloads: () => void;
-  onOpenSearch: () => void;
   onPlayOffline: (target: ActivePlaybackTarget) => void;
   onOpenTitle: (ott: Ott, id: string) => void;
   onPlayNow: (ott: Ott, id: string) => Promise<void>;
@@ -89,7 +87,6 @@ export function DiscoverView({
   onMarkOffline,
   onRetryOnline,
   onOpenDownloads,
-  onOpenSearch,
   onPlayOffline,
   onOpenTitle,
   onPlayNow,
@@ -107,6 +104,7 @@ export function DiscoverView({
   const loadHome = async (targetOtt: Ott, force = false) => {
     const reqId = ++homeReqIdRef.current;
     setLoading(true);
+    if (!force) setHome(null);
     setError(null);
     try {
       const data = await api.getHome(targetOtt, force);
@@ -115,7 +113,8 @@ export function DiscoverView({
     } catch (e) {
       if (homeReqIdRef.current !== reqId) return;
       const msg = String(e);
-      setError(msg);
+      setError("Couldn’t load this platform. Try again or choose another.");
+      setHome(null);
       const lower = msg.toLowerCase();
       if (
         lower.includes("network") ||
@@ -205,16 +204,16 @@ export function DiscoverView({
         setScrolled((prev) => (prev === next ? prev : next));
       }}
     >
-      {/* Minimal sticky OTT switcher & search bar — zero backdrop-blur for 60fps WebKitGTK */}
+      {/* Minimal sticky OTT switcher — zero backdrop-blur for 60fps WebKitGTK */}
       <header
         data-tauri-drag-region={isMac && !isWindowFullscreen ? true : undefined}
         className={`sticky top-0 z-30 px-5 sm:px-8 h-16 flex items-center justify-between gap-3 sm:gap-4 transition-colors duration-150 ${
           scrolled
-            ? "surface-bar border-b border-white/[0.065]"
-            : "bg-gradient-to-b from-[#08080a]/85 via-[#08080a]/30 to-transparent border-b border-transparent"
+            ? "surface-bar border-b border-[var(--hairline)]"
+            : "bg-gradient-to-b from-[var(--canvas)]/85 via-[var(--canvas)]/30 to-transparent border-b border-transparent"
         }`}
       >
-        <div className="inline-flex items-center p-1 rounded-lg bg-[#111115]/95 border border-white/[0.07] shrink-0">
+        <div className="inline-flex items-center p-1 rounded-lg bg-[var(--surface-1)]/95 border border-[var(--hairline)] shrink-0">
           {OTT_TABS.map((tab) => {
             const active = tab.id === ott;
             return (
@@ -222,10 +221,10 @@ export function DiscoverView({
                 key={tab.id}
                 type="button"
                 onClick={() => onChangeOtt(tab.id)}
-                className={`btn-press h-7.5 px-2.5 sm:px-3.5 rounded-md text-[12.5px] sm:text-[13px] font-medium cursor-pointer ${
+                className={`btn-press h-7.5 px-2.5 sm:px-3.5 rounded-md text-[13px] sm:text-[13px] font-medium cursor-pointer ${
                   active
-                    ? "bg-[#f4f4f6] text-[#08080a]"
-                    : "text-[#8e8e9c] hover:text-[#f4f4f6]"
+                    ? "bg-[var(--ink-primary)] text-[var(--canvas)]"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 {tab.label}
@@ -234,21 +233,6 @@ export function DiscoverView({
           })}
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenSearch}
-          title={isMac ? "Search titles (⌘K)" : "Search titles (Ctrl+K)"}
-          aria-label="Search movies and shows"
-          className="input-shell btn-press group h-9 min-w-0 flex-1 max-w-[272px] sm:flex-none sm:w-68 px-2.5 sm:px-3 rounded-lg flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer"
-        >
-          <Search className="h-3.5 w-3.5 text-[#858593] group-hover:text-[#d4d4dc] transition-colors duration-150 shrink-0" />
-          <span className="flex-1 min-w-0 text-[12.5px] text-[#858593] group-hover:text-[#c8c8d2] transition-colors duration-150 truncate">
-            Search movies & shows…
-          </span>
-          <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] font-mono-num text-[10px] text-[#858593] shrink-0">
-            {isMac ? "⌘K" : "Ctrl K"}
-          </kbd>
-        </button>
       </header>
 
       {/* Full-bleed Hero Spotlight (isolated state so 9s timer never re-renders rails) */}
@@ -270,16 +254,16 @@ export function DiscoverView({
       {/* Main Content Rails */}
       <div className="px-8 pt-3 space-y-10">
         {isOffline ? (
-          <section className="p-6 rounded-xl bg-[#111115] border border-white/[0.08] flex flex-wrap items-center justify-between gap-5">
+          <section className="p-6 rounded-xl bg-[var(--surface-1)] border border-white/[0.08] flex flex-wrap items-center justify-between gap-5">
             <div className="flex items-center gap-3.5 min-w-0">
               <div className="h-10 w-10 rounded-xl bg-amber-500/12 border border-amber-500/25 flex items-center justify-center shrink-0">
                 <WifiOff className="h-4.5 w-4.5 text-amber-300" />
               </div>
               <div className="min-w-0">
-                <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
+                <h2 className="font-display text-[17px] font-semibold text-[var(--ink-primary)]">
                   You're offline
                 </h2>
-                <p className="text-[13px] text-[#8a8a98]">
+                <p className="text-[13px] text-[var(--ink-secondary)]">
                   {playableDownloads.length > 0
                     ? `${playableDownloads.length} downloaded ${playableDownloads.length === 1 ? "video is" : "videos are"} ready to play locally.`
                     : "Connect to the internet to browse and download titles."}
@@ -290,7 +274,7 @@ export function DiscoverView({
               <button
                 type="button"
                 onClick={onOpenDownloads}
-                className="btn-press h-9 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                className="btn-press h-9 px-4 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span>Open Downloads</span>
@@ -302,7 +286,7 @@ export function DiscoverView({
                   onRetryOnline();
                   loadHome(ott, true);
                 }}
-                className="btn-press h-9 px-3.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[13px] font-medium text-[#e4e4ec] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="btn-press h-9 px-3.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[13px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${checkingOnline ? "animate-spin" : ""}`}
@@ -313,11 +297,11 @@ export function DiscoverView({
           </section>
         ) : error ? (
           <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-center justify-between gap-4">
-            <span className="text-[13.5px] text-rose-200">{error}</span>
+            <span className="text-[14px] text-rose-200">{error}</span>
             <button
               type="button"
               onClick={() => loadHome(ott, true)}
-              className="btn-press px-3.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-[12.5px] font-medium text-rose-100 cursor-pointer"
+              className="btn-press px-3.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-[13px] font-medium text-rose-100 cursor-pointer"
             >
               Retry
             </button>
@@ -329,17 +313,17 @@ export function DiscoverView({
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-baseline gap-2.5">
-                <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
+                <h2 className="font-display text-[17px] font-semibold text-[var(--ink-primary)]">
                   Downloaded & ready to play
                 </h2>
-                <span className="font-mono-num text-[12px] text-[#858593]">
+                <span className="tabular-nums text-[12px] text-[var(--ink-muted)]">
                   {playableDownloads.length}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={onOpenDownloads}
-                className="text-[12.5px] text-[#9b9ba8] hover:text-[#f4f4f6] cursor-pointer"
+                className="text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
                 Manage downloads
               </button>
@@ -372,7 +356,7 @@ export function DiscoverView({
                         offlineDownloadId: d.id,
                       })
                     }
-                    className="card-tile btn-press text-left rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer"
+                    className="card-tile btn-press text-left rounded-xl overflow-hidden bg-[var(--surface-1)] border border-[var(--hairline)] cursor-pointer"
                   >
                     <div className="relative aspect-video overflow-hidden">
                       <MediaImage
@@ -382,30 +366,30 @@ export function DiscoverView({
                         fallbackLabel={d.title}
                       />
                       <div className="absolute top-2 left-2 flex items-center gap-1.5">
-                        <span className="px-1.5 py-0.5 rounded bg-[#08080a]/85 border border-white/[0.12] font-mono-num text-[10px] text-[#d4d4dc] inline-flex items-center gap-1">
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--canvas)]/85 border border-white/[0.12] tabular-nums text-[10px] text-[#d4d4dc] inline-flex items-center gap-1">
                           <HardDrive className="h-2.5 w-2.5" />
                           Offline
                         </span>
                       </div>
                       <div className="card-overlay absolute inset-0 bg-black/40 flex items-center justify-center">
-                        <span className="card-overlay-pill h-10 w-10 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
+                        <span className="card-overlay-pill h-10 w-10 rounded-full bg-[var(--ink-primary)] text-[var(--canvas)] flex items-center justify-center">
                           <Play className="h-4 w-4 fill-current translate-x-[1px]" />
                         </span>
                       </div>
                       {pct > 0 && (
                         <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-white/15">
                           <div
-                            className="h-full bg-[#e5a93b]"
-                            style={{ width: `${pct}%` }}
+                            className="h-full bg-[var(--accent)]"
+                            style={{ transform: `scaleX(${pct / 100})`, transformOrigin: "left" }}
                           />
                         </div>
                       )}
                     </div>
                     <div className="px-3 py-2.5">
-                      <p className="text-[13px] font-medium text-[#f4f4f6] truncate">
+                      <p className="text-[13px] font-medium text-[var(--ink-primary)] truncate">
                         {d.title}
                       </p>
-                      <p className="text-[11.5px] font-mono-num text-[#858593] truncate">
+                      <p className="text-[12px] tabular-nums text-[var(--ink-muted)] truncate">
                         {d.epLabel ? `${d.epLabel} · ` : ""}
                         {formatBytes(d.bytesWritten)}
                       </p>
@@ -421,10 +405,10 @@ export function DiscoverView({
         {continueWatching.length > 0 && (
           <section className="space-y-3">
             <div className="flex items-baseline gap-2.5">
-              <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
+              <h2 className="font-display text-[17px] font-semibold text-[var(--ink-primary)]">
                 Continue watching
               </h2>
-              <span className="font-mono-num text-[12px] text-[#858593]">
+              <span className="tabular-nums text-[12px] text-[var(--ink-muted)]">
                 {continueWatching.length}
               </span>
             </div>
@@ -443,7 +427,7 @@ export function DiscoverView({
                     : 0;
                 const remaining =
                   !isUpNext && item.durationSec > item.positionSec
-                    ? formatTime(item.durationSec - item.positionSec)
+                    ? `${Math.ceil((item.durationSec - item.positionSec) / 60)} min`
                     : "";
                 const cardImage = isUpNext
                   ? item.nextStillUrl || item.backdrop || item.poster
@@ -461,7 +445,7 @@ export function DiscoverView({
                 return (
                   <div
                     key={`${item.ott}:${item.contentId}`}
-                    className={`card-tile group relative w-[272px] shrink-0 rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] ${
+                    className={`card-tile group relative w-[272px] shrink-0 rounded-xl overflow-hidden bg-[var(--surface-1)] border border-[var(--hairline)] ${
                       unavailableOffline ? "opacity-50" : ""
                     }`}
                   >
@@ -479,34 +463,34 @@ export function DiscoverView({
                         />
                         <div className="absolute top-2 left-2 flex items-center gap-1.5">
                           {isDownloaded && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#08080a]/85 border border-white/[0.12] font-mono-num text-[10px] text-[#d4d4dc] inline-flex items-center gap-1">
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--canvas)]/85 border border-white/[0.12] tabular-nums text-[10px] text-[#d4d4dc] inline-flex items-center gap-1">
                               <HardDrive className="h-2.5 w-2.5" />
                               Offline
                             </span>
                           )}
                         </div>
                         <div className="card-overlay absolute inset-0 bg-black/40 flex items-center justify-center">
-                          <span className="card-overlay-pill h-10 w-10 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
+                          <span className="card-overlay-pill h-10 w-10 rounded-full bg-[var(--ink-primary)] text-[var(--canvas)] flex items-center justify-center">
                             <Play className="h-4 w-4 fill-current translate-x-[1px]" />
                           </span>
                         </div>
                         {pct > 0 && (
                           <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-white/15">
                             <div
-                              className="h-full bg-[#e5a93b]"
-                              style={{ width: `${pct}%` }}
+                              className="h-full bg-[var(--accent)]"
+                              style={{ transform: `scaleX(${pct / 100})`, transformOrigin: "left" }}
                             />
                           </div>
                         )}
                       </div>
                       <div className="px-3 py-2.5">
-                        <p className="text-[13px] font-medium text-[#f4f4f6] truncate">
+                        <p className="text-[13px] font-medium text-[var(--ink-primary)] truncate">
                           {item.title}
                         </p>
-                        <p className="text-[11.5px] text-[#858593] truncate">
+                        <p className="text-[12px] text-[var(--ink-muted)] truncate">
                           {subtitleLabel}
                           {remaining ? (
-                            <span className="font-mono-num">
+                            <span className="tabular-nums">
                               {" "}
                               · {remaining} left
                             </span>
@@ -523,10 +507,10 @@ export function DiscoverView({
                           title={activeTv ? `Cast to ${activeTv.name}` : "Cast to Mirror TV"}
                           aria-label={`Cast ${item.title} to TV`}
                           onClick={() => onCastProgress(item)}
-                          className={`h-6 w-6 rounded-full bg-[#08080a]/90 flex items-center justify-center cursor-pointer ${
+                          className={`h-6 w-6 rounded-full bg-[var(--canvas)]/90 flex items-center justify-center cursor-pointer ${
                             activeTv && tvReachable
-                              ? "text-[#e5a93b] hover:text-[#f3ca74]"
-                              : "text-[#9b9ba8] hover:text-white"
+                              ? "text-[var(--accent)] hover:text-[var(--accent)]"
+                              : "text-[var(--ink-secondary)] hover:text-white"
                           }`}
                         >
                           <Cast className="h-3 w-3" />
@@ -537,7 +521,7 @@ export function DiscoverView({
                         title="Open title details"
                         aria-label={`Details for ${item.title}`}
                         onClick={() => onOpenTitle(item.ott, item.titleId)}
-                        className="h-6 w-6 rounded-full bg-[#08080a]/90 text-[#9b9ba8] hover:text-white flex items-center justify-center cursor-pointer"
+                        className="h-6 w-6 rounded-full bg-[var(--canvas)]/90 text-[var(--ink-secondary)] hover:text-white flex items-center justify-center cursor-pointer"
                       >
                         <Info className="h-3 w-3" />
                       </button>
@@ -546,7 +530,7 @@ export function DiscoverView({
                         title="Remove from Continue watching"
                         aria-label={`Remove ${item.title} from Continue watching`}
                         onClick={() => onRemoveContinue(item.ott, item.titleId)}
-                        className="h-6 w-6 rounded-full bg-[#08080a]/90 text-[#9b9ba8] hover:text-white flex items-center justify-center cursor-pointer"
+                        className="h-6 w-6 rounded-full bg-[var(--canvas)]/90 text-[var(--ink-secondary)] hover:text-white flex items-center justify-center cursor-pointer"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -640,11 +624,11 @@ const PersonalizedRail = memo(function PersonalizedRail({
     >
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-baseline gap-2.5 min-w-0">
-          <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6] truncate">
+          <h2 className="font-display text-[17px] font-semibold text-[var(--ink-primary)] truncate">
             {shelf.title}
           </h2>
           {shelf.subtitle && (
-            <span className="text-[12px] text-[#858593] truncate">
+            <span className="text-[12px] text-[var(--ink-muted)] truncate">
               {shelf.subtitle}
             </span>
           )}
@@ -676,7 +660,7 @@ const PersonalizedRail = memo(function PersonalizedRail({
         {shelf.items.map((item) => (
           <div
             key={`${item.ott}-${item.id}`}
-            className="card-tile group relative w-[260px] shrink-0 rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07]"
+            className="card-tile group relative w-[260px] shrink-0 rounded-xl overflow-hidden bg-[var(--surface-1)] border border-[var(--hairline)]"
           >
             <button
               type="button"
@@ -684,7 +668,7 @@ const PersonalizedRail = memo(function PersonalizedRail({
               onClick={() => onOpenItem(item)}
               className="block w-full text-left cursor-pointer"
             >
-              <div className="relative aspect-video overflow-hidden bg-[#0c0c10]">
+              <div className="relative aspect-video overflow-hidden bg-[var(--surface-inset)]">
                 <MediaImage
                   proxyBaseUrl={proxyBaseUrl}
                   src={item.poster}
@@ -693,31 +677,31 @@ const PersonalizedRail = memo(function PersonalizedRail({
                 />
                 <div className="absolute top-2 left-2 flex items-center gap-1.5">
                   {item.imdbRating > 0 && (
-                    <span className="px-1.5 py-0.5 rounded bg-[#08080a]/85 border border-white/[0.1] font-mono-num text-[10px] text-amber-200 inline-flex items-center gap-0.5">
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--canvas)]/85 border border-white/[0.1] tabular-nums text-[10px] text-amber-200 inline-flex items-center gap-0.5">
                       <Star className="h-2.5 w-2.5 fill-amber-300 text-amber-300" />
                       {item.imdbRating.toFixed(1)}
                     </span>
                   )}
                 </div>
                 <div className="card-overlay absolute inset-0 bg-black/35 flex items-end justify-end p-2.5">
-                  <span className="card-overlay-pill h-8 w-8 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
+                  <span className="card-overlay-pill h-8 w-8 rounded-full bg-[var(--ink-primary)] text-[var(--canvas)] flex items-center justify-center">
                     <Play className="h-3.5 w-3.5 fill-current translate-x-[1px]" />
                   </span>
                 </div>
               </div>
               <div className="px-3 py-2.5 space-y-0.5 min-w-0">
                 <div className="flex items-baseline justify-between gap-2">
-                  <p className="text-[13px] font-medium text-[#f4f4f6] truncate">
+                  <p className="text-[13px] font-medium text-[var(--ink-primary)] truncate">
                     {item.title}
                   </p>
                   {item.year && (
-                    <span className="font-mono-num text-[11px] text-[#858593] shrink-0">
+                    <span className="tabular-nums text-[11px] text-[var(--ink-muted)] shrink-0">
                       {item.year.slice(0, 4)}
                     </span>
                   )}
                 </div>
                 {item.reasons.length > 0 && (
-                  <p className="text-[11.5px] text-[#858593] truncate">
+                  <p className="text-[12px] text-[var(--ink-muted)] truncate">
                     {item.reasons.slice(0, 2).join(" · ")}
                   </p>
                 )}
@@ -728,7 +712,7 @@ const PersonalizedRail = memo(function PersonalizedRail({
               title="Not for me"
               aria-label={`Hide ${item.title}`}
               onClick={() => onDismiss(item)}
-              className="card-overlay absolute top-2 right-2 h-6 w-6 rounded-full bg-[#08080a]/90 text-[#9b9ba8] hover:text-white flex items-center justify-center cursor-pointer"
+              className="card-overlay absolute top-2 right-2 h-6 w-6 rounded-full bg-[var(--canvas)]/90 text-[var(--ink-secondary)] hover:text-white flex items-center justify-center cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>

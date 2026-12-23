@@ -63,16 +63,16 @@ Pre-built binaries for **Linux**, **Windows**, **macOS**, **Android**, and **iOS
 | **Mirror Desktop** | [`desktop/`](desktop/) | Tauri v2, Rust (`axum`, `rusqlite`, `reqwest`, `souvlaki`, `mdns-sd`), React 19, TypeScript, Tailwind CSS v4, `hls.js`, optional `mpv`, LAN TV Remote | Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS, MSI), macOS 11+ (Universal DMG & `.app.tar.gz`) |
 | **Mirror Android** | [`android-app/app/`](android-app/app/) | Kotlin, Jetpack Compose (Material 3), Media3 / ExoPlayer, OkHttp, Coil, SQLite, LAN Cast Client | Android 7.0+ (API 24+, Target SDK 36) |
 | **Mirror Android TV** | [`android-app/app-tv/`](android-app/app-tv/) | Kotlin, Compose 10-foot TV UI, Media3 (`SurfaceView` + low-RAM profile), LAN Cast Receiver, R8-minified | Android TV 7.0+ (API 24+, Target SDK 36) |
-| **Mirror iOS / iPadOS** | [`ios/`](ios/) | Tauri v2, Rust (`mirror-core` without cast), React 19, TypeScript, Tailwind CSS v4, native `AVPlayer` (`tauri-plugin-mirror-player`) & WidgetKit (`tauri-plugin-mirror-widgets`) plugins | iOS / iPadOS 15.0+ (unsigned `.ipa` sideload + `altstore-source.json` feed) |
+| **Mirror iOS / iPadOS** | [`ios/`](ios/) | Tauri v2, Rust (`mirror-core` without cast), React 19, TypeScript, Tailwind CSS v4, native `AVPlayer` (`tauri-plugin-mirror-player`) plugin | iOS / iPadOS 15.0+ (single-App-ID unsigned `.ipa` sideload + `altstore-source.json` feed) |
 
 ## Repository Structure
 
 ```text
 mirror/
-├── crates/                # Shared Rust core (`mirror-core`), iOS AVPlayer plugin (`tauri-plugin-mirror-player`), & WidgetKit bridge (`tauri-plugin-mirror-widgets`)
+├── crates/                # Shared Rust core (`mirror-core`) & iOS AVPlayer plugin (`tauri-plugin-mirror-player`)
 ├── packages/              # Shared TypeScript client (`@mirror/client`) & UI (`@mirror/ui`)
 ├── desktop/               # Rust + Tauri v2 desktop app (Linux, Windows & macOS)
-├── ios/                   # Rust + Tauri v2 iOS / iPadOS sideload app (AVPlayer + WidgetKit extension)
+├── ios/                   # Rust + Tauri v2 iOS / iPadOS sideload app (native AVPlayer)
 ├── android-app/           # Native Kotlin + Jetpack Compose Android app
 ├── docs/
 │   ├── architecture.md    # Client architecture, HLS handling, storage, and downloads
@@ -115,7 +115,7 @@ See the [provider guide](docs/anime-backend.md) and [desktop and iOS integration
 | TV Remote & Zero-Cloud LAN Cast | Yes (Controller: mDNS/UDP/subnet, PIN/link, `Ctrl+T`, Mini-Bar, Handoff) | Yes (Controller: QR/deep-link/PIN, mDNS/UDP/subnet, Mini-Remote, Handoff) | Yes (Receiver: `:8787` HTTP + `:8788` UDP, QR/PIN pairing) | — (compiled out in v1) |
 | External native player engine | Optional `mpv` IPC (Unix socket on Linux/macOS / Named Pipe on Windows) | — | — | Native `AVPlayer` |
 | Picture-in-Picture / Mini-Player | Native PiP on macOS + Always-on-top Mini-Player (`P`) | System Picture-in-Picture | — | System PiP + AirPlay + Background Audio |
-| Home screen widgets | — | Continue Watching, Quick Bar & Up Next/Watchlist widgets | — | Continue Watching, Quick Bar & Up Next/Watchlist widgets (WidgetKit + `mirror://` deep links) |
+| Home screen widgets | — | Continue Watching, Quick Bar & Up Next/Watchlist widgets | — | — (omitted to keep sideloading single-App-ID) |
 | Offline downloads | Background queue via `ffmpeg` remux (MP4) | Parallel HLS downloads and direct anime MP4s saved to `Movies/Mirror` | Intentionally omitted (keeps TV APK & storage lean) | Local HLS folders and direct anime MP4s played via the local proxy |
 | Up Next auto-play countdown | Yes | Yes (10s countdown) | Yes | Yes (8s countdown) |
 | OS media controls | Linux MPRIS + Windows SMTC + macOS Now Playing | Android Media3 / system controls | Android TV D-pad & media keys | iOS Control Center / Lock Screen Now Playing |

@@ -59,8 +59,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
@@ -68,6 +66,7 @@ import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SearchItem
 import com.personal.mirror.data.discovery.DiscoveryMovie
+import com.personal.mirror.tv.friendlyTvError
 import com.personal.mirror.tv.ui.discovery.TvDiscoveryMatchCandidate
 import com.personal.mirror.tv.ui.discovery.TvDiscoveryRequestGate
 import com.personal.mirror.tv.ui.discovery.TvDiscoverySearchOutcome
@@ -288,6 +287,8 @@ fun TvDiscoveryMoviePreviewDialog(
     onOpenMirrorTitle: (Ott, String) -> Unit,
     onOpenManualSearch: (String) -> Unit,
     onDismiss: () -> Unit,
+    visible: Boolean = true,
+    onAfterExit: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val searchGate = remember { TvDiscoveryRequestGate() }
@@ -298,7 +299,8 @@ fun TvDiscoveryMoviePreviewDialog(
     val primaryActionFocus = remember(movie.imdbId) { FocusRequester() }
     val closeActionFocus = remember(movie.imdbId) { FocusRequester() }
 
-    LaunchedEffect(movie.imdbId, retryNonce) {
+    LaunchedEffect(movie.imdbId, retryNonce, visible) {
+        if (!visible) return@LaunchedEffect
         val token = searchGate.nextToken()
         if (!TvMovieDiscoveryLogic.isNetworkOnline(context)) {
             searching = false
@@ -332,7 +334,7 @@ fun TvDiscoveryMoviePreviewDialog(
                 message = if (offlineLike) {
                     "Reconnect to check availability on Mirror."
                 } else {
-                    t.message?.takeIf { it.isNotBlank() } ?: "Couldn't search Mirror right now."
+                    friendlyTvError(t, "Couldn't search Mirror right now.")
                 },
                 isOffline = offlineLike,
             )
@@ -343,7 +345,8 @@ fun TvDiscoveryMoviePreviewDialog(
         searching = false
     }
 
-    LaunchedEffect(searching, outcome) {
+    LaunchedEffect(searching, outcome, visible) {
+        if (!visible) return@LaunchedEffect
         withFrameNanos { }
         val target = if (searching) closeActionFocus else primaryActionFocus
         if (!runCatching { target.requestFocus() }.getOrDefault(false)) {
@@ -351,9 +354,10 @@ fun TvDiscoveryMoviePreviewDialog(
         }
     }
 
-    Dialog(
+    TvAnimatedDialog(
+        visible = visible,
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        onAfterExit = onAfterExit,
     ) {
         Row(
             modifier = Modifier
@@ -535,7 +539,7 @@ fun TvDiscoveryMoviePreviewDialog(
                             label = "Open on ${exact.primary.item.ott.displayName}",
                             icon = Icons.Rounded.PlayArrow,
                             primary = true,
-                            onClick = { onOpenMirrorTitle(exact.primary.item.ott, exact.primary.item.id) },
+                            onClick = { if (visible) onOpenMirrorTitle(exact.primary.item.ott, exact.primary.item.id) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(primaryActionFocus),
@@ -543,7 +547,7 @@ fun TvDiscoveryMoviePreviewDialog(
                         TvMirrorMatchRow(
                             candidate = exact.primary,
                             isPrimaryMatch = true,
-                            onClick = { onOpenMirrorTitle(exact.primary.item.ott, exact.primary.item.id) },
+                            onClick = { if (visible) onOpenMirrorTitle(exact.primary.item.ott, exact.primary.item.id) },
                         )
                         if (exact.others.isNotEmpty()) {
                             Text(
@@ -564,7 +568,7 @@ fun TvDiscoveryMoviePreviewDialog(
                                     TvMirrorMatchRow(
                                         candidate = alt,
                                         isPrimaryMatch = false,
-                                        onClick = { onOpenMirrorTitle(alt.item.ott, alt.item.id) },
+                                        onClick = { if (visible) onOpenMirrorTitle(alt.item.ott, alt.item.id) },
                                     )
                                 }
                             }
@@ -602,7 +606,7 @@ fun TvDiscoveryMoviePreviewDialog(
                                 TvMirrorMatchRow(
                                     candidate = cand,
                                     isPrimaryMatch = false,
-                                    onClick = { onOpenMirrorTitle(cand.item.ott, cand.item.id) },
+                                    onClick = { if (visible) onOpenMirrorTitle(cand.item.ott, cand.item.id) },
                                     modifier = if (idx == 0) Modifier.focusRequester(primaryActionFocus) else Modifier,
                                 )
                             }
@@ -611,7 +615,7 @@ fun TvDiscoveryMoviePreviewDialog(
                             TvActionButton(
                                 label = "Search Mirror",
                                 icon = Icons.Rounded.Search,
-                                onClick = { onOpenManualSearch(movie.title) },
+                                onClick = { if (visible) onOpenManualSearch(movie.title) },
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -656,7 +660,7 @@ fun TvDiscoveryMoviePreviewDialog(
                                 label = "Search Mirror",
                                 icon = Icons.Rounded.Search,
                                 primary = true,
-                                onClick = { onOpenManualSearch(movie.title) },
+                                onClick = { if (visible) onOpenManualSearch(movie.title) },
                                 modifier = Modifier
                                     .weight(1f)
                                     .focusRequester(primaryActionFocus),
@@ -664,7 +668,7 @@ fun TvDiscoveryMoviePreviewDialog(
                             TvActionButton(
                                 label = "Retry",
                                 icon = Icons.Rounded.Refresh,
-                                onClick = { retryNonce++ },
+                                onClick = { if (visible) retryNonce++ },
                             )
                         }
                     }
@@ -695,7 +699,7 @@ fun TvDiscoveryMoviePreviewDialog(
                             label = "Retry",
                             icon = Icons.Rounded.Refresh,
                             primary = true,
-                            onClick = { retryNonce++ },
+                            onClick = { if (visible) retryNonce++ },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(primaryActionFocus),
@@ -707,7 +711,7 @@ fun TvDiscoveryMoviePreviewDialog(
                 TvActionButton(
                     label = "Close",
                     icon = Icons.Rounded.Close,
-                    onClick = onDismiss,
+                    onClick = { if (visible) onDismiss() },
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(closeActionFocus),
@@ -738,13 +742,13 @@ private fun TvMirrorMatchRow(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
         backgroundColor = if (isPrimaryMatch) TvColors.Surface3 else TvColors.Surface2,
-        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+        focusedBackgroundColor = TvColors.Surface3,
         borderColor = if (isPrimaryMatch) Color(0x33FFFFFF) else TvColors.HairlineSubtle,
         focusedBorderColor = TvColors.FocusRing,
         scaleOnFocus = 1.02f,
         role = Role.Button,
         contentDescription = desc,
-    ) { focused ->
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -779,7 +783,7 @@ private fun TvMirrorMatchRow(
                 Text(
                     text = item.title.ifBlank { "Untitled" },
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                    color = TvColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -790,13 +794,13 @@ private fun TvMirrorMatchRow(
                     Text(
                         text = item.ott.displayName,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (focused) TvColors.ActionPrimaryFg.copy(alpha = 0.78f) else TvColors.TextSecondary,
+                        color = TvColors.TextSecondary,
                     )
                     if (isPrimaryMatch) {
                         Text(
                             text = "· Exact match",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (focused) TvColors.ActionPrimaryFg else TvColors.Success,
+                            color = TvColors.Success,
                         )
                     }
                 }
@@ -804,7 +808,7 @@ private fun TvMirrorMatchRow(
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
-                tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextTertiary,
+                tint = TvColors.TextTertiary,
                 modifier = Modifier.size(18.dp),
             )
         }

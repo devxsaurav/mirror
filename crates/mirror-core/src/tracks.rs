@@ -293,6 +293,36 @@ pub fn effective_quality_height(width: u32, height: u32) -> u32 {
     0
 }
 
+/// Normalizes a download/playback quality preference string (e.g. `"480p"`, `"720p"`,
+/// `"1080p"`, `"4K"`, `"best"`) into a target height tier.
+/// Returns `None` for `"best"`, `"auto"`, empty strings, or unrecognized legacy values
+/// so callers preserve highest-available selection.
+pub fn parse_quality_height(raw: &str) -> Option<u32> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty()
+        || matches!(
+            lower.as_str(),
+            "best" | "auto" | "highest" | "original" | "source"
+        )
+    {
+        return None;
+    }
+    match lower.as_str() {
+        "4k" | "uhd" => return Some(2160),
+        "2k" | "qhd" => return Some(1440),
+        "fhd" | "full hd" | "fullhd" => return Some(1080),
+        "sd" => return Some(480),
+        _ => {}
+    }
+    let digits_str = lower.strip_suffix('p').unwrap_or(&lower).trim();
+    let parsed: u32 = digits_str.parse().ok()?;
+    if parsed == 0 || parsed >= 9999 {
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,6 +413,24 @@ mod tests {
         assert_eq!(effective_quality_height(1280, 544), 720);
         assert_eq!(effective_quality_height(720, 1280), 720);
         assert_eq!(effective_quality_height(3840, 1600), 2160);
+    }
+
+    #[test]
+    fn test_parse_quality_height() {
+        assert_eq!(parse_quality_height("480p"), Some(480));
+        assert_eq!(parse_quality_height("720p"), Some(720));
+        assert_eq!(parse_quality_height(" 1080P "), Some(1080));
+        assert_eq!(parse_quality_height("720"), Some(720));
+        assert_eq!(parse_quality_height("4K"), Some(2160));
+        assert_eq!(parse_quality_height("qhd"), Some(1440));
+        assert_eq!(parse_quality_height("fhd"), Some(1080));
+        assert_eq!(parse_quality_height("sd"), Some(480));
+        assert_eq!(parse_quality_height("best"), None);
+        assert_eq!(parse_quality_height("auto"), None);
+        assert_eq!(parse_quality_height(""), None);
+        assert_eq!(parse_quality_height("HD"), None);
+        assert_eq!(parse_quality_height("0p"), None);
+        assert_eq!(parse_quality_height("9999p"), None);
     }
 
     #[test]

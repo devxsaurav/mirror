@@ -3,8 +3,31 @@ package com.personal.mirror.tv
 import com.personal.mirror.data.anime.AnimeCanonicalId
 import com.personal.mirror.data.anime.AnimeEpisodeUxLogic
 import com.personal.mirror.data.api.EpisodeItem
+import com.personal.mirror.data.api.NetMirrorException
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SeasonInfo
+import java.io.IOException
+
+/**
+ * Shared timing constants (in milliseconds) for Android TV navigation, overlay, dialog, and drawer motion.
+ */
+internal object TvMotion {
+    const val NAV_ENTER_MS = 180
+    const val NAV_EXIT_MS = 130
+    const val OVERLAY_ENTER_MS = 160
+    const val OVERLAY_EXIT_MS = 120
+    const val DIALOG_ENTER_MS = 180
+    const val DIALOG_EXIT_MS = 130
+    const val DRAWER_ENTER_MS = 180
+    const val DRAWER_EXIT_MS = 130
+    const val RAIL_WIDTH_MS = 170
+}
+
+/**
+ * Returns [durationMs] when animations are enabled, or 0 under reduced motion / low-RAM TV mode.
+ */
+internal fun motionDurationMs(enabled: Boolean, durationMs: Int): Int =
+    if (enabled) durationMs else 0
 
 /**
  * Only auto-dismiss the OTP dialog when a *new* non-blank token arrives after the dialog opened,
@@ -86,9 +109,47 @@ internal fun accessiblePosterLabel(
     }
 }
 
+internal val TV_AUDIO_LANGUAGE_OPTIONS = com.personal.mirror.data.api.audioLanguageOptions
+
+/**
+ * Maps raw exceptions into concise, viewer-friendly copy without URLs or HTTP status dumps.
+ */
+internal fun friendlyTvError(err: Throwable?, fallback: String): String {
+    if (err == null) return fallback
+    if (err is NetMirrorException.NoToken) {
+        return "Verification needed. Verify playback to keep streaming."
+    }
+    var cur: Throwable? = err
+    while (cur != null) {
+        if (cur is IOException) {
+            return "Couldn't connect. Check your internet and try again."
+        }
+        cur = cur.cause
+    }
+    val msg = err.message?.trim().orEmpty()
+    val looksRaw = msg.isEmpty() ||
+        msg.contains("http://", ignoreCase = true) ||
+        msg.contains("https://", ignoreCase = true) ||
+        msg.contains("HTTP ", ignoreCase = true) ||
+        msg.contains("Exception", ignoreCase = true) ||
+        msg.contains("TOKEN", ignoreCase = true) ||
+        msg.contains("OTP", ignoreCase = true) ||
+        msg.length > 110
+    return if (looksRaw) fallback else msg
+}
+
+/**
+ * User-facing message when one or more platforms fail during unified search.
+ */
+internal fun partialSearchFailureMessage(failedOtts: Set<Ott>): String? {
+    if (failedOtts.isEmpty()) return null
+    val names = failedOtts.joinToString(", ") { it.displayName }
+    return "Couldn't check $names."
+}
+
 /**
  * Hero auto-rotation only runs when the hero is actually on screen, no hero/top-bar control
- * holds focus, and TalkBack is not actively exploring the hero slide (WCAG 2.2.2).
+ * holds focus, the user has not yet pressed a key, and TalkBack is not exploring (WCAG 2.2.2).
  */
 internal fun shouldAutoRotateHero(
     slideCount: Int,
@@ -96,12 +157,14 @@ internal fun shouldAutoRotateHero(
     topBarHasFocus: Boolean,
     firstVisibleItemIndex: Int,
     talkBackEnabled: Boolean,
+    userHasInteracted: Boolean = false,
 ): Boolean =
     slideCount > 1 &&
         !heroCtaFocused &&
         !topBarHasFocus &&
         firstVisibleItemIndex == 0 &&
-        !talkBackEnabled
+        !talkBackEnabled &&
+        !userHasInteracted
 
 /**
  * Finds the previous episode in an episode queue for physical remote KEYCODE_MEDIA_PREVIOUS.

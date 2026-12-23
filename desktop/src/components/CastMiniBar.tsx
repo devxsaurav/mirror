@@ -64,17 +64,17 @@ export function CastMiniBar({
   const artworkSrc = artworkRaw ? proxyImg(proxyBaseUrl, artworkRaw) : "";
 
   const titleText = isAutoSyncing
-    ? `Unlocking ${tv.name}…`
+    ? `Verifying playback on ${tv.name}…`
     : needsSignIn
-      ? `Sign in to watch on ${tv.name}`
+      ? `Verify playback on ${tv.name}`
       : status.title || tv.name;
 
   const subtitleText = isAutoSyncing
-    ? "Syncing your session automatically"
+    ? "Checking playback access"
     : needsSignIn
       ? "Verify once on desktop — TV starts automatically"
       : isHardError
-        ? status.errorMessage || `${tv.name} · Playback failed`
+        ? `Couldn’t play on ${tv.name}. Try again.`
         : status.state === "buffering"
           ? `${tv.name} · Buffering…`
           : status.state === "paused"
@@ -85,13 +85,13 @@ export function CastMiniBar({
   const isBuffering = status.state === "buffering";
 
   return (
-    <div className="shrink-0 bg-[#111115] border-t border-white/[0.08] select-none">
+    <div className="shrink-0 bg-[var(--surface-1)] border-t border-white/[0.08] select-none">
       {/* Hairline progress rail */}
       {progressPct > 0 && (
         <div className="h-[2px] w-full bg-white/[0.06] overflow-hidden">
           <div
-            className="h-full bg-[#e5a93b] transition-[width] duration-300 ease-out"
-            style={{ width: `${progressPct}%` }}
+            className="h-full bg-[var(--accent)] origin-left transition-transform motion-reduce:transition-none duration-300 ease-out"
+            style={{ transform: `scaleX(${progressPct / 100})` }}
           />
         </div>
       )}
@@ -103,7 +103,7 @@ export function CastMiniBar({
           className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer group"
         >
           {/* Compact artwork thumbnail */}
-          <div className="w-12 h-8.5 rounded-md overflow-hidden bg-[#17171d] border border-white/[0.08] shrink-0 flex items-center justify-center">
+          <div className="w-12 h-8.5 rounded-md overflow-hidden bg-[var(--surface-2)] border border-white/[0.08] shrink-0 flex items-center justify-center">
             {artworkSrc && !isHardError ? (
               <img
                 src={artworkSrc}
@@ -114,21 +114,21 @@ export function CastMiniBar({
             ) : (
               <Tv
                 className={`h-4 w-4 ${
-                  isHardError ? "text-rose-400" : "text-[#e5a93b]"
+                  isHardError ? "text-rose-400" : "text-[var(--accent)]"
                 }`}
               />
             )}
           </div>
 
           <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-medium text-[#f4f4f6] group-hover:text-white truncate">
+            <div className="text-[13px] font-medium text-[var(--ink-primary)] group-hover:text-white truncate">
               {titleText}
             </div>
-            <div className="flex items-center gap-1.5 text-[11.5px] min-w-0">
+            <div className="flex items-center gap-1.5 text-[12px] min-w-0">
               {active && (
                 <span
                   className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                    status.state === "paused" ? "bg-[#636370]" : "bg-[#e5a93b]"
+                    status.state === "paused" ? "bg-[var(--ink-muted)]" : "bg-[var(--accent)]"
                   }`}
                 />
               )}
@@ -137,14 +137,14 @@ export function CastMiniBar({
                   isHardError
                     ? "text-rose-400"
                     : isAutoSyncing || needsSignIn
-                      ? "text-[#e5a93b]"
-                      : "text-[#8a8a98]"
+                      ? "text-[var(--accent)]"
+                      : "text-[var(--ink-secondary)]"
                 }`}
               >
                 {subtitleText}
               </span>
               {active && status.durationMs > 0 && (
-                <span className="font-mono-num text-[11px] text-[#858593] shrink-0 ml-1">
+                <span className="tabular-nums text-[11px] text-[var(--ink-muted)] shrink-0 ml-1">
                   {formatTime(displayPosMs / 1000)} / {formatTime(status.durationMs / 1000)}
                 </span>
               )}
@@ -155,21 +155,21 @@ export function CastMiniBar({
         {/* Right action area */}
         <div className="flex items-center gap-2 shrink-0">
           {isAutoSyncing ? (
-            <Loader2 className="h-4 w-4 text-[#e5a93b] animate-spin mr-1" />
+            <Loader2 className="h-4 w-4 text-[var(--accent)] animate-spin mr-1" />
           ) : needsSignIn ? (
             <>
               <button
                 type="button"
                 onClick={onUnlockTv}
-                className="btn-press h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold cursor-pointer"
+                className="btn-press h-8 px-3 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[12px] font-semibold cursor-pointer"
               >
-                Sign in
+                Verify playback
               </button>
               <button
                 type="button"
-                aria-label="Dismiss sign-in prompt"
+                aria-label="Dismiss verification prompt"
                 onClick={onDismissError}
-                className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.08] text-[#8a8a98] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+                className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.08] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] flex items-center justify-center cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -179,7 +179,7 @@ export function CastMiniBar({
               type="button"
               aria-label="Dismiss TV error"
               onClick={onDismissError}
-              className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.08] text-[#8a8a98] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+              className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.08] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] flex items-center justify-center cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -188,10 +188,10 @@ export function CastMiniBar({
               type="button"
               aria-label={isPlaying ? `Pause ${tv.name}` : `Play on ${tv.name}`}
               onClick={onTogglePlayPause}
-              className="btn-press h-9 w-9 rounded-full bg-white/[0.09] hover:bg-white/[0.15] border border-white/[0.08] text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+              className="btn-press h-9 w-9 rounded-full bg-white/[0.09] hover:bg-white/[0.15] border border-white/[0.08] text-[var(--ink-primary)] flex items-center justify-center cursor-pointer"
             >
               {isBuffering ? (
-                <Loader2 className="h-4 w-4 text-[#e5a93b] animate-spin" />
+                <Loader2 className="h-4 w-4 text-[var(--accent)] animate-spin" />
               ) : isPlaying ? (
                 <Pause className="h-4 w-4 fill-current" />
               ) : (

@@ -12,6 +12,7 @@ export interface CatalogState {
   homes: Partial<Record<Ott, Home>>;
   loadingHome: boolean;
   homeError: string | null;
+  detailStack: DetailTarget[];
   detailTarget: DetailTarget | null;
   discoverShelves: DiscoverShelf[];
   discoverLoaded: boolean;
@@ -19,6 +20,7 @@ export interface CatalogState {
   setOtt: (ott: Ott) => void;
   openDetail: (ott: Ott, id: string) => void;
   closeDetail: () => void;
+  clearDetails: () => void;
   loadHome: (targetOtt: Ott, forceRefresh?: boolean, api?: MirrorApi) => Promise<Home | null>;
   loadDiscoverShelves: (api?: MirrorApi) => Promise<DiscoverShelf[]>;
   clearHomes: () => void;
@@ -30,6 +32,7 @@ const INITIAL_STATE = {
   homes: {} as Partial<Record<Ott, Home>>,
   loadingHome: false,
   homeError: null as string | null,
+  detailStack: [] as DetailTarget[],
   detailTarget: null as DetailTarget | null,
   discoverShelves: [] as DiscoverShelf[],
   discoverLoaded: false,
@@ -43,9 +46,18 @@ export const useCatalogStore = create<CatalogState>((set, get) => ({
 
   setOtt: (ott) => set({ ott }),
 
-  openDetail: (ott, id) => set({ detailTarget: { ott, id } }),
+  openDetail: (ott, id) => set((state) => {
+    if (state.detailTarget?.ott === ott && state.detailTarget.id === id) return state;
+    const detailTarget = { ott, id };
+    return { detailStack: [...state.detailStack, detailTarget], detailTarget };
+  }),
 
-  closeDetail: () => set({ detailTarget: null }),
+  closeDetail: () => set((state) => {
+    const detailStack = state.detailStack.slice(0, -1);
+    return { detailStack, detailTarget: detailStack[detailStack.length - 1] ?? null };
+  }),
+
+  clearDetails: () => set({ detailStack: [], detailTarget: null }),
 
   loadHome: async (targetOtt, forceRefresh = false, apiOverride) => {
     const existing = get().homes[targetOtt];

@@ -1,5 +1,6 @@
 import { api } from "../api";
 import { TELEGRAM_URL } from "../community";
+import { usePresence } from "../usePresence";
 import { useEffect, useRef, useState } from "react";
 import {
   Send,
@@ -43,6 +44,7 @@ export function DiscordInviteModal({
   const [opening, setOpening] = useState<"discord" | "telegram" | null>(null);
   const [openFailed, setOpenFailed] = useState(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const { shouldRender, exiting } = usePresence(open, 130);
 
   useEffect(() => {
     if (!open) {
@@ -88,7 +90,7 @@ export function DiscordInviteModal({
     };
   }, [open, onDismiss]);
 
-  if (!open) return null;
+  if (!shouldRender) return null;
 
   const handleJoin = async () => {
     if (!inviteUrl || opening) return;
@@ -118,7 +120,9 @@ export function DiscordInviteModal({
 
   return (
     <div
-      className="animate-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center pl-[calc(env(safe-area-inset-left,0px)+16px)] pr-[calc(env(safe-area-inset-right,0px)+16px)] pt-[calc(env(safe-area-inset-top,0px)+16px)] pb-[calc(env(safe-area-inset-bottom,0px)+16px)] overflow-y-auto scroll-touch"
+      className={`fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center pl-[calc(env(safe-area-inset-left,0px)+16px)] pr-[calc(env(safe-area-inset-right,0px)+16px)] pt-[calc(env(safe-area-inset-top,0px)+16px)] pb-[calc(env(safe-area-inset-bottom,0px)+16px)] overflow-y-auto scroll-touch ${
+        exiting ? "animate-backdrop-out pointer-events-none" : "animate-backdrop"
+      }`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onDismiss();
       }}
@@ -130,7 +134,9 @@ export function DiscordInviteModal({
         aria-modal="true"
         aria-labelledby="ios-discord-invite-title"
         aria-describedby="ios-discord-invite-desc"
-        className="surface-popover animate-modal max-h-full overflow-y-auto w-full max-w-[404px] rounded-2xl p-5 space-y-4 outline-none"
+        className={`surface-popover max-h-full overflow-y-auto w-full max-w-[404px] rounded-2xl p-5 space-y-4 outline-none ${
+          exiting ? "animate-modal-out" : "animate-modal"
+        }`}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -138,9 +144,6 @@ export function DiscordInviteModal({
               <MessageSquare className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#e5a93b]">
-                Stay connected
-              </div>
               <h2
                 id="ios-discord-invite-title"
                 className="font-display text-[19px] font-semibold text-[#f4f4f6] leading-tight"

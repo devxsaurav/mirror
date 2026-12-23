@@ -196,7 +196,7 @@ data class MalImportPlan(
         if (options.includePlanToWatch) {
             for (b in newBookmarks) {
                 if (size >= limit) return@buildList
-                add(MalPreviewSample(title = b.title, destination = "Bookmark", detail = "Plan to Watch"))
+                add(MalPreviewSample(title = b.title, destination = "Watchlist", detail = "Plan to Watch"))
             }
         }
         if (options.includeWatching) {

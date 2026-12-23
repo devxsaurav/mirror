@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,10 +85,12 @@ import com.personal.mirror.ui.components.AnimeFilteredHeader
 import com.personal.mirror.ui.components.AnimeHomeFilterStrip
 import com.personal.mirror.ui.components.AnimeArtwork
 import com.personal.mirror.ui.components.AnimePosterCard
+import com.personal.mirror.ui.components.CommunityHomeCard
 import com.personal.mirror.ui.components.ContinueWatchingCard
 import com.personal.mirror.ui.components.PosterCard
 import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
+import com.personal.mirror.ui.components.friendlyErrorMessage
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
@@ -108,11 +111,18 @@ fun HomeScreen(
     isOnline: Boolean = true,
     onOpenDownloads: () -> Unit = {},
     onOpenTitle: (Ott, String) -> Unit,
+    onPlayHero: (HeroSlide) -> Unit = { slide -> onOpenTitle(slide.ott, slide.id) },
+    heroLoadingKey: String? = null,
     onResumeHistory: (WatchHistoryEntry) -> Unit,
     onRemoveHistory: (WatchHistoryEntry) -> Unit,
     onResolveNextEpisode: (WatchHistoryEntry) -> Unit = {},
     onToggleHeroBookmark: (HeroSlide) -> Unit,
     onOpenSearch: () -> Unit,
+    showCommunityCard: Boolean = false,
+    communityInviteUrl: String? = null,
+    onJoinCommunityDiscord: (String) -> Unit = {},
+    onJoinCommunityTelegram: () -> Unit = {},
+    onDismissCommunityCard: () -> Unit = {},
     contentPadding: PaddingValues,
 ) {
     var feed by remember(selectedOtt) { mutableStateOf(cachedFeed) }
@@ -207,7 +217,9 @@ fun HomeScreen(
                             HeroCarousel(
                                 slides = feed!!.slider,
                                 bookmarks = bookmarks,
+                                heroLoadingKey = heroLoadingKey,
                                 onOpenTitle = { slide -> onOpenTitle(slide.ott, slide.id) },
+                                onPlayHero = onPlayHero,
                                 onToggleBookmark = onToggleHeroBookmark,
                             )
                         }
@@ -277,6 +289,19 @@ fun HomeScreen(
                     }
                 }
 
+                // Dismissible community prompt shown only after 3rd completed playback
+                if (showCommunityCard) {
+                    item(key = "community_home_card") {
+                        CommunityHomeCard(
+                            inviteUrl = communityInviteUrl,
+                            onJoinDiscord = onJoinCommunityDiscord,
+                            onJoinTelegram = onJoinCommunityTelegram,
+                            onDismiss = onDismissCommunityCard,
+                            modifier = Modifier.padding(top = 20.dp),
+                        )
+                    }
+                }
+
                 // Error state (with offline shortcut when downloads are available)
                 if (error != null && feed == null) {
                     item(key = "error") {
@@ -286,9 +311,10 @@ fun HomeScreen(
                             subtitle = if (offlineHasDownloads) {
                                 "Your saved movies and episodes are ready to watch in Downloads."
                             } else {
-                                error ?: "Check your connection or endpoint settings."
+                                friendlyErrorMessage(error, "Check your connection and try again.")
                             },
-                            actionLabel = if (offlineHasDownloads) "Open Downloads" else "Retry",
+                            actionLabel = if (offlineHasDownloads) "Open Downloads" else "Try again",
+                            actionIcon = null,
                             onAction = if (offlineHasDownloads) onOpenDownloads else { { load(force = true) } },
                         )
                     }
@@ -618,7 +644,9 @@ private fun TopOttHeader(
 private fun HeroCarousel(
     slides: List<HeroSlide>,
     bookmarks: List<BookmarkEntry>,
+    heroLoadingKey: String? = null,
     onOpenTitle: (HeroSlide) -> Unit,
+    onPlayHero: (HeroSlide) -> Unit,
     onToggleBookmark: (HeroSlide) -> Unit,
 ) {
     val visibleSlides = remember(slides) { slides.take(6) }
@@ -790,8 +818,9 @@ private fun HeroCarousel(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val isPlayingHero = heroLoadingKey == "${slide.ott.code}:${slide.id}"
                         Button(
-                            onClick = { onOpenTitle(slide) },
+                            onClick = { if (!isPlayingHero) onPlayHero(slide) },
                             shape = RoundedCornerShape(MirrorDimens.ControlRadius),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MirrorColors.ActionPrimaryBg,
@@ -800,11 +829,19 @@ private fun HeroCarousel(
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 0.dp),
                             modifier = Modifier.height(44.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            if (isPlayingHero) {
+                                CircularProgressIndicator(
+                                    color = MirrorColors.ActionPrimaryFg,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = "Watch",
@@ -823,7 +860,7 @@ private fun HeroCarousel(
                         ) {
                             Icon(
                                 imageVector = if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                contentDescription = if (bookmarked) "Remove bookmark" else "Bookmark title",
+                                contentDescription = if (bookmarked) "Remove from watchlist" else "Add to watchlist",
                                 tint = if (bookmarked) MirrorColors.Accent else MirrorColors.TextPrimary,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -884,13 +921,13 @@ private fun CatalogRowSection(
             contentPadding = PaddingValues(horizontal = MirrorDimens.ScreenHorizontal),
             horizontalArrangement = Arrangement.spacedBy(MirrorDimens.CardGap),
         ) {
-            items(
+            itemsIndexed(
                 items = row.items,
-                key = { "${it.ott.code}_${it.id}" },
-            ) { item ->
+                key = { _, item -> "${item.ott.code}_${item.id}" },
+            ) { idx, item ->
                 PosterCard(
                     imageUrl = item.poster,
-                    contentDescriptionText = item.title.ifBlank { row.title },
+                    contentDescriptionText = item.title.ifBlank { "Item ${idx + 1} of ${row.items.size}" },
                     isPortrait = row.isPortrait,
                     titleBelow = item.title.takeIf { it.isNotBlank() },
                     onClick = { onOpenTitle(item) },

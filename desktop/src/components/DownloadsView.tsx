@@ -1,3 +1,4 @@
+import { viewerError as mapFriendlyError } from "../viewerError";
 import { useEffect, useRef, useState } from "react";
 import {
   Check,
@@ -15,7 +16,12 @@ import {
   WifiOff,
   XCircle,
 } from "lucide-react";
-import { isWatchProgressCompleted } from "@mirror/client";
+import {
+  buildOfflinePlaybackTarget,
+  computeDownloadsSummary,
+  downloadNeedsOtp,
+  isWatchProgressCompleted,
+} from "@mirror/client";
 import { formatBytes, formatTime } from "../api";
 import type {
   ActivePlaybackTarget,
@@ -23,6 +29,10 @@ import type {
   DownloadRecord,
   WatchProgress,
 } from "../types";
+import {
+  ConfirmActionModal,
+  shouldConfirmDownloadCancel,
+} from "./DownloadPickerModal";
 import { MediaImage } from "./MediaImage";
 
 interface DownloadsViewProps {
@@ -53,25 +63,59 @@ const IS_MAC =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 
-function downloadNeedsOtp(d: DownloadRecord): boolean {
-  if (d.status !== "paused" && d.status !== "failed") return false;
-  const err = (d.error || "").toLowerCase();
-  return (
-    err.includes("session expired") ||
-    err.includes("otp") ||
-    err.includes("stream token expired") ||
-    err.includes("no valid usertoken") ||
-    err.includes("http 403") ||
-    err.includes("http 410")
-  );
+export interface PartitionedDownloads {
+  otpPausedCount: number;
+  activeQueue: DownloadRecord[];
+  needsAttention: DownloadRecord[];
+  offlineLibrary: DownloadRecord[];
+  totalBytes: number;
 }
 
-function parseEpisodeSortKey(epLabel: string): [number, number] {
-  const m = epLabel.match(/S(\d+)\s*E(\d+)/i);
-  if (m) return [parseInt(m[1], 10), parseInt(m[2], 10)];
-  const e = epLabel.match(/E(\d+)/i);
-  if (e) return [1, parseInt(e[1], 10)];
-  return [0, 0];
+export function partitionDownloads(downloads: DownloadRecord[]): PartitionedDownloads {
+  const summary = computeDownloadsSummary(downloads);
+  const needsAttention = summary.completedOrEnded.filter(
+    (d) => !(d.status === "completed" && d.fileExists),
+  );
+  return {
+    otpPausedCount: summary.otpPausedCount,
+    activeQueue: summary.activeQueue,
+    needsAttention,
+    offlineLibrary: summary.playableDownloads,
+    totalBytes: summary.totalBytes,
+  };
+}
+
+export function formatDownloadStatusCopy(d: DownloadRecord): string {
+  const needsOtp = downloadNeedsOtp(d);
+  const pct = Math.round(Math.min(100, Math.max(0, d.progress)));
+  if (needsOtp) {
+    const showPct =
+      (d.status === "paused" || d.status === "downloading" || d.status === "queued") &&
+      pct > 0 &&
+      pct < 100;
+    return showPct ? `Verification needed · ${pct}%` : "Verification needed";
+  }
+  if (d.status === "paused") {
+    return `Paused · ${pct}%${d.bytesWritten > 0 ? ` · ${formatBytes(d.bytesWritten)}` : ""}`;
+  }
+  if (d.status === "queued") {
+    return "Queued…";
+  }
+  if (d.status === "downloading") {
+    return d.progress >= 96
+      ? `Finishing download… · ${formatBytes(d.bytesWritten)}`
+      : `${pct}% · ${formatBytes(d.bytesWritten)}`;
+  }
+  if (d.status === "completed" && !d.fileExists) {
+    return "File missing on this device";
+  }
+  if (d.status === "cancelled") {
+    return "Cancelled before finishing";
+  }
+  if (d.status === "failed") {
+    return mapFriendlyError(d.error, "Download stopped before finishing. Try again.");
+  }
+  return d.status;
 }
 
 export function DownloadsView({
@@ -99,10 +143,18 @@ export function DownloadsView({
 }: DownloadsViewProps) {
   const [copiedBrew, setCopiedBrew] = useState(false);
   const [launchingTerminal, setLaunchingTerminal] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState<DownloadRecord | null>(null);
   const copiedBrewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const terminalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMac = isMacProp ?? (platform === "macos" || (!platform && IS_MAC));
-  const otpPausedCount = downloads.filter(downloadNeedsOtp).length;
+
+  const {
+    otpPausedCount,
+    activeQueue,
+    needsAttention,
+    offlineLibrary,
+    totalBytes,
+  } = partitionDownloads(downloads);
 
   useEffect(() => {
     return () => {
@@ -110,6 +162,13 @@ export function DownloadsView({
       if (terminalTimerRef.current) clearTimeout(terminalTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!cancelTarget) return;
+    if (!activeQueue.some((d) => d.id === cancelTarget.id)) {
+      setCancelTarget(null);
+    }
+  }, [cancelTarget, activeQueue]);
 
   const handleCopyBrew = async () => {
     try {
@@ -139,77 +198,35 @@ export function DownloadsView({
       }, 900);
     }
   };
-  const activeQueue = downloads.filter(
-    (d) => d.status === "queued" || d.status === "downloading" || d.status === "paused",
-  );
-  const completedOrEnded = downloads.filter(
-    (d) => d.status !== "queued" && d.status !== "downloading" && d.status !== "paused",
-  );
-  const playableDownloads = completedOrEnded.filter(
-    (d) => d.status === "completed" && d.fileExists,
-  );
-  const totalBytes = playableDownloads.reduce((sum, d) => sum + d.bytesWritten, 0);
+
+  const handleRequestCancel = (record: DownloadRecord) => {
+    if (shouldConfirmDownloadCancel(record.progress)) {
+      setCancelTarget(record);
+    } else {
+      onCancel(record.id);
+    }
+  };
 
   const progressByKey = new Map<string, WatchProgress>();
   for (const p of continueWatching) {
     progressByKey.set(`${p.ott}:${p.contentId}`, p);
   }
 
-  const buildOfflineTarget = (d: DownloadRecord): ActivePlaybackTarget => {
-    const prog = progressByKey.get(`${d.ott}:${d.contentId}`);
-    // Auto-chain to the next downloaded episode of the same show when bingeing offline
-    let nextEpisode: ActivePlaybackTarget["nextEpisode"];
-    if (d.epLabel) {
-      const siblings = playableDownloads
-        .filter((other) => other.ott === d.ott && other.titleId === d.titleId && other.epLabel)
-        .sort((a, b) => {
-          const [as, ae] = parseEpisodeSortKey(a.epLabel);
-          const [bs, be] = parseEpisodeSortKey(b.epLabel);
-          return as !== bs ? as - bs : ae - be;
-        });
-      const idx = siblings.findIndex((s) => s.id === d.id);
-      if (idx >= 0 && idx + 1 < siblings.length) {
-        const next = siblings[idx + 1];
-        nextEpisode = {
-          contentId: next.contentId,
-          seasonId: "",
-          epLabel: next.epLabel,
-          epTitle: "",
-        };
-      }
-    }
-
-    return {
-      ott: d.ott,
-      titleId: d.titleId,
-      contentId: d.contentId,
-      seasonId: prog?.seasonId ?? "",
-      title: d.title,
-      epLabel: d.epLabel,
-      epTitle: prog?.epTitle ?? "",
-      poster: d.poster,
-      backdrop: prog?.backdrop || d.poster,
-      startSec: prog && !isWatchProgressCompleted(prog) ? prog.positionSec : 0,
-      offlineDownloadId: d.id,
-      offlineIsHls: d.filePath.toLowerCase().endsWith(".m3u8"),
-      offlineAudioTracks: d.audioTracks ?? [],
-      offlineSubtitleTracks: d.subtitleTracks ?? [],
-      nextEpisode,
-    };
-  };
+  const buildOfflineTarget = (d: DownloadRecord): ActivePlaybackTarget =>
+    buildOfflinePlaybackTarget(d, offlineLibrary, continueWatching);
 
   return (
     <div className="h-full overflow-y-auto">
       <div
         data-tauri-drag-region={isMac && !isWindowFullscreen ? true : undefined}
-        className="sticky top-0 z-20 bg-[#08080a]/92 backdrop-blur-md border-b border-white/[0.065] px-6 sm:px-8 pt-6 pb-4 flex flex-wrap items-center justify-between gap-4"
+        className="sticky top-0 z-20 bg-[var(--canvas)] border-b border-[var(--hairline)] px-6 sm:px-8 pt-6 pb-4 flex flex-wrap items-center justify-between gap-4"
       >
         <div className="flex items-baseline gap-2.5">
-          <h1 className="font-display text-[22px] font-semibold text-[#f4f4f6]">
+          <h1 className="font-display text-[22px] font-semibold text-[var(--ink-primary)]">
             Downloads
           </h1>
-          <span className="font-mono-num tabular-nums text-[12.5px] text-[#858593]">
-            {playableDownloads.length} ready
+          <span className="tabular-nums text-[13px] text-[var(--ink-muted)]">
+            {offlineLibrary.length} ready
             {totalBytes > 0 ? ` · ${formatBytes(totalBytes)}` : ""}
           </span>
         </div>
@@ -217,7 +234,7 @@ export function DownloadsView({
           isMac ? (
             <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25">
               <Terminal className="h-3.5 w-3.5 text-amber-300 shrink-0" />
-              <code className="font-mono-num text-[12px] text-amber-100 select-all">
+              <code className="font-mono text-[12px] text-amber-100 select-all">
                 brew install ffmpeg
               </code>
               {canAutoInstallFfmpeg && (
@@ -225,7 +242,7 @@ export function DownloadsView({
                   type="button"
                   disabled={launchingTerminal}
                   onClick={handleRunInTerminal}
-                  className="btn-press h-6.5 px-2 rounded bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  className="btn-press h-6.5 px-2 rounded bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                 >
                   {launchingTerminal ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -238,7 +255,7 @@ export function DownloadsView({
               <button
                 type="button"
                 onClick={handleCopyBrew}
-                className="btn-press h-6.5 px-2 rounded bg-white/[0.1] hover:bg-white/[0.18] text-[#f4f4f6] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                className="btn-press h-6.5 px-2 rounded bg-white/[0.1] hover:bg-white/[0.18] text-[var(--ink-primary)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
               >
                 {copiedBrew ? (
                   <Check className="h-3 w-3 text-emerald-300" />
@@ -253,8 +270,8 @@ export function DownloadsView({
                   onClick={onRecheckDeps}
                   className={`btn-press h-6.5 px-2 rounded text-[11px] inline-flex items-center gap-1 cursor-pointer ${
                     canAutoInstallFfmpeg
-                      ? "bg-white/[0.1] hover:bg-white/[0.18] text-[#f4f4f6] font-medium"
-                      : "bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold"
+                      ? "bg-white/[0.1] hover:bg-white/[0.18] text-[var(--ink-primary)] font-medium"
+                      : "bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] font-semibold"
                   }`}
                 >
                   <RefreshCw className="h-3 w-3" />
@@ -267,14 +284,14 @@ export function DownloadsView({
               type="button"
               disabled={depProgress !== null}
               onClick={onInstallFfmpeg}
-              className="btn-press h-8.5 px-3.5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="btn-press h-8.5 px-3.5 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               {depProgress?.tool === "ffmpeg" ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Download className="h-3.5 w-3.5" />
               )}
-              <span>
+              <span className="tabular-nums">
                 {depProgress?.tool === "ffmpeg"
                   ? `${depProgress.stage} (${Math.round(depProgress.progress)}%)`
                   : "Install ffmpeg"}
@@ -289,118 +306,161 @@ export function DownloadsView({
       </div>
 
       <div className="px-6 sm:px-8 pt-6 pb-10 space-y-6">
-      {isOffline && (
-        <div className="p-4 rounded-xl bg-[#111115] border border-amber-500/25 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="h-9 w-9 rounded-lg bg-amber-500/12 border border-amber-500/25 flex items-center justify-center shrink-0">
-              <WifiOff className="h-4 w-4 text-amber-300" />
+        {isOffline && (
+          <div className="p-4 rounded-xl bg-[var(--surface-1)] border border-amber-500/25 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="h-9 w-9 rounded-lg bg-amber-500/12 border border-amber-500/25 flex items-center justify-center shrink-0">
+                <WifiOff className="h-4 w-4 text-amber-300" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[14px] font-medium text-[var(--ink-primary)]">
+                  You&apos;re offline
+                </p>
+                <p className="text-[12px] text-[var(--ink-secondary)]">
+                  {offlineLibrary.length > 0
+                    ? `${offlineLibrary.length} saved ${offlineLibrary.length === 1 ? "video is" : "videos are"} ready to watch.`
+                    : "Your downloads will appear here when saved."}
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <p className="text-[13.5px] font-medium text-[#f4f4f6]">
-                You're offline
-              </p>
-              <p className="text-[12px] text-[#8a8a98]">
-                {playableDownloads.length > 0
-                  ? `${playableDownloads.length} saved ${playableDownloads.length === 1 ? "video is" : "videos are"} ready to play in the embedded player.`
-                  : "Reconnect to browse the catalog and download titles for offline viewing."}
-              </p>
-            </div>
+            <button
+              type="button"
+              disabled={checkingOnline}
+              onClick={onRetryOnline}
+              className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[13px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingOnline ? "animate-spin" : ""}`} />
+              <span>{checkingOnline ? "Checking…" : "Retry connection"}</span>
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={checkingOnline}
-            onClick={onRetryOnline}
-            className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[12.5px] font-medium text-[#f4f4f6] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${checkingOnline ? "animate-spin" : ""}`} />
-            <span>{checkingOnline ? "Checking…" : "Retry connection"}</span>
-          </button>
-        </div>
-      )}
+        )}
 
-      {otpPausedCount > 0 && !isOffline && (
-        <div className="p-4 rounded-xl bg-amber-500/[0.08] border border-amber-500/25 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="h-9 w-9 rounded-lg bg-amber-500/15 border border-amber-500/25 flex items-center justify-center shrink-0">
-              <KeyRound className="h-4 w-4 text-amber-300" />
+        {otpPausedCount > 0 && !isOffline && (
+          <div className="p-4 rounded-xl bg-[var(--accent)]/[0.08] border border-[var(--accent)]/25 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="h-9 w-9 rounded-lg bg-[var(--accent)]/15 border border-[var(--accent)]/25 flex items-center justify-center shrink-0">
+                <KeyRound className="h-4 w-4 text-[var(--accent)]" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[14px] font-medium text-[var(--ink-primary)]">
+                  Verification needed
+                </p>
+                <p className="text-[12px] text-[var(--ink-secondary)]">
+                  {otpPausedCount === 1
+                    ? "Verify playback to resume your paused download."
+                    : `Verify playback to resume ${otpPausedCount} paused downloads.`}
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <p className="text-[13.5px] font-medium text-[#f4f4f6]">
-                Playback session expired
-              </p>
-              <p className="text-[12px] text-[#9b9ba8]">
-                {otpPausedCount === 1
-                  ? "Verify once to resume your paused download automatically."
-                  : `Verify once to resume all ${otpPausedCount} paused downloads automatically.`}
-              </p>
+            <button
+              type="button"
+              onClick={onOpenOtp}
+              className="btn-press h-8.5 px-3.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent)]/90 text-[var(--canvas)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>Verify playback</span>
+            </button>
+          </div>
+        )}
+
+        {downloads.length === 0 ? (
+          <div className="py-24 flex flex-col items-center gap-3 text-center">
+            <div className="h-11 w-11 rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] flex items-center justify-center">
+              <Download className="h-4.5 w-4.5 text-[var(--ink-muted)]" />
             </div>
+            <p className="text-[14px] text-[var(--ink-secondary)]">
+              {isOffline
+                ? "No downloads saved on this device."
+                : "No downloads yet. Use Download on any movie or episode."}
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={onOpenOtp}
-            className="btn-press h-8.5 px-3.5 rounded-lg bg-[#e5a93c] hover:bg-[#eab54f] text-[#08080a] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <KeyRound className="h-3.5 w-3.5" />
-            <span>Verify &amp; Resume</span>
-          </button>
-        </div>
-      )}
+        ) : (
+          <div className="space-y-8">
+            {activeQueue.length > 0 && (
+              <section className="space-y-2.5" aria-label="Active queue">
+                <h2 className="text-[13px] font-medium text-[var(--ink-secondary)]">
+                  Active queue
+                </h2>
+                <DownloadList
+                  items={activeQueue}
+                  progressByKey={progressByKey}
+                  proxyBaseUrl={proxyBaseUrl}
+                  buildOfflineTarget={buildOfflineTarget}
+                  onPlayOffline={onPlayOffline}
+                  onPause={onPause}
+                  onResume={onResume}
+                  onRequestCancel={handleRequestCancel}
+                  onDelete={onDelete}
+                  onOpenOtp={onOpenOtp}
+                />
+              </section>
+            )}
 
-      {downloads.length === 0 ? (
-        <div className="py-24 flex flex-col items-center gap-3 text-center">
-          <div className="h-11 w-11 rounded-xl bg-[#111115] border border-white/[0.07] flex items-center justify-center">
-            <Download className="h-4.5 w-4.5 text-[#858593]" />
+            {needsAttention.length > 0 && (
+              <section className="space-y-2.5" aria-label="Needs attention">
+                <h2 className="text-[13px] font-medium text-[var(--accent)]">
+                  Needs attention
+                </h2>
+                <DownloadList
+                  items={needsAttention}
+                  progressByKey={progressByKey}
+                  proxyBaseUrl={proxyBaseUrl}
+                  buildOfflineTarget={buildOfflineTarget}
+                  onPlayOffline={onPlayOffline}
+                  onPause={onPause}
+                  onResume={onResume}
+                  onRequestCancel={handleRequestCancel}
+                  onDelete={onDelete}
+                  onOpenOtp={onOpenOtp}
+                />
+              </section>
+            )}
+
+            {offlineLibrary.length > 0 && (
+              <section className="space-y-2.5" aria-label="Offline library">
+                <h2 className="text-[13px] font-medium text-[var(--ink-secondary)]">
+                  Offline library
+                </h2>
+                <DownloadList
+                  items={offlineLibrary}
+                  progressByKey={progressByKey}
+                  proxyBaseUrl={proxyBaseUrl}
+                  buildOfflineTarget={buildOfflineTarget}
+                  onPlayOffline={onPlayOffline}
+                  onPause={onPause}
+                  onResume={onResume}
+                  onRequestCancel={handleRequestCancel}
+                  onDelete={onDelete}
+                  onOpenOtp={onOpenOtp}
+                />
+              </section>
+            )}
           </div>
-          <p className="text-[13.5px] text-[#8a8a98]">
-            {isOffline
-              ? "No offline downloads saved on this device yet."
-              : "No offline downloads yet. Use Download on any movie or episode."}
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-8">
-          {activeQueue.length > 0 && (
-            <section className="space-y-2.5">
-              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
-                Active queue
-              </h2>
-              <DownloadList
-                items={activeQueue}
-                progressByKey={progressByKey}
-                proxyBaseUrl={proxyBaseUrl}
-                buildOfflineTarget={buildOfflineTarget}
-                onPlayOffline={onPlayOffline}
-                onPause={onPause}
-                onResume={onResume}
-                onCancel={onCancel}
-                onDelete={onDelete}
-                onOpenOtp={onOpenOtp}
-              />
-            </section>
-          )}
-
-          {completedOrEnded.length > 0 && (
-            <section className="space-y-2.5">
-              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
-                Offline library
-              </h2>
-              <DownloadList
-                items={completedOrEnded}
-                progressByKey={progressByKey}
-                proxyBaseUrl={proxyBaseUrl}
-                buildOfflineTarget={buildOfflineTarget}
-                onPlayOffline={onPlayOffline}
-                onPause={onPause}
-                onResume={onResume}
-                onCancel={onCancel}
-                onDelete={onDelete}
-                onOpenOtp={onOpenOtp}
-              />
-            </section>
-          )}
-        </div>
-      )}
+        )}
       </div>
+
+      <ConfirmActionModal
+        open={cancelTarget !== null}
+        title={
+          cancelTarget
+            ? `Cancel ${cancelTarget.title}${cancelTarget.epLabel ? ` ${cancelTarget.epLabel}` : ""}?`
+            : "Cancel download?"
+        }
+        description={
+          cancelTarget
+            ? `This download is ${Math.round(cancelTarget.progress)}% complete. Cancelling discards progress saved so far.`
+            : "Cancelling discards progress saved so far."
+        }
+        confirmLabel="Cancel download"
+        cancelLabel="Keep"
+        onConfirm={() => {
+          if (cancelTarget) {
+            onCancel(cancelTarget.id);
+          }
+          setCancelTarget(null);
+        }}
+        onClose={() => setCancelTarget(null)}
+      />
     </div>
   );
 }
@@ -413,7 +473,7 @@ function DownloadList({
   onPlayOffline,
   onPause,
   onResume,
-  onCancel,
+  onRequestCancel,
   onDelete,
   onOpenOtp,
 }: {
@@ -424,14 +484,14 @@ function DownloadList({
   onPlayOffline: (target: ActivePlaybackTarget) => void;
   onPause: (id: string) => void;
   onResume: (id: string) => void;
-  onCancel: (id: string) => void;
+  onRequestCancel: (record: DownloadRecord) => void;
   onDelete: (id: string) => void;
   onOpenOtp: () => void;
 }) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   return (
-    <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.07] overflow-hidden">
+    <div className="divide-y divide-white/[0.06] rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] overflow-hidden">
       {items.map((d) => {
         const needsOtp = downloadNeedsOtp(d);
         const active =
@@ -442,7 +502,7 @@ function DownloadList({
         const missingFile = d.status === "completed" && !d.fileExists;
         const prog = progressByKey.get(`${d.ott}:${d.contentId}`);
         const progCompleted = prog ? isWatchProgressCompleted(prog) : false;
-        const pct =
+        const watchPct =
           prog && !progCompleted && prog.durationSec > 0
             ? Math.min(100, (prog.positionSec / prog.durationSec) * 100)
             : 0;
@@ -450,6 +510,9 @@ function DownloadList({
           prog && !progCompleted && prog.positionSec > 10
             ? `Resume ${formatTime(prog.positionSec)}`
             : "Play";
+        const progressScale = Math.max(0.02, Math.min(1, d.progress / 100));
+        const qualityMeta =
+          d.quality && d.quality !== "best" ? `${d.quality} · ` : "";
 
         return (
           <div
@@ -475,11 +538,11 @@ function DownloadList({
                 alt={d.title}
                 fallbackLabel={d.title}
               />
-              {pct > 0 && (
-                <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-white/20">
+              {watchPct > 0 && (
+                <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-white/20 overflow-hidden">
                   <div
-                    className="h-full bg-[#e5a93b]"
-                    style={{ width: `${pct}%` }}
+                    className="h-full w-full bg-[var(--accent)] origin-left"
+                    style={{ transform: `scaleX(${watchPct / 100})` }}
                   />
                 </div>
               )}
@@ -487,11 +550,11 @@ function DownloadList({
 
             <div className="flex-1 min-w-0 space-y-1.5">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="text-[14px] font-medium text-[#f4f4f6] truncate">
+                <span className="text-[14px] font-medium text-[var(--ink-primary)] truncate">
                   {d.title}
                 </span>
                 {d.epLabel && (
-                  <span className="font-mono-num tabular-nums text-[11.5px] text-[#9b9ba8] shrink-0">
+                  <span className="tabular-nums text-[12px] text-[var(--ink-secondary)] shrink-0">
                     {d.epLabel}
                   </span>
                 )}
@@ -499,41 +562,50 @@ function DownloadList({
 
               {active ? (
                 <div className="space-y-1.5">
-                  <div className="h-1 rounded-full bg-white/[0.08] overflow-hidden max-w-md">
+                  <div
+                    role="progressbar"
+                    aria-label={`${d.title} download progress`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(d.progress)}
+                    className="h-1 rounded-full bg-white/[0.08] overflow-hidden max-w-md"
+                  >
                     <div
-                      className={`h-full transition-[width] duration-300 ${
-                        isPaused ? "bg-[#858593]" : "bg-[#e5a93c]"
+                      className={`h-full w-full origin-left transition-transform duration-200 ease-out ${
+                        isPaused ? "bg-[var(--ink-muted)]" : "bg-[var(--accent)]"
                       }`}
-                      style={{ width: `${Math.max(2, d.progress)}%` }}
+                      style={{ transform: `scaleX(${progressScale})` }}
                     />
                   </div>
-                  <p className={`font-mono-num tabular-nums text-[11px] ${needsOtp ? "text-amber-300" : "text-[#8a8a98]"}`}>
-                    {needsOtp
-                      ? `Session expired · Verify to resume${d.progress > 0 ? ` (${d.progress.toFixed(0)}%)` : ""}`
-                      : isPaused
-                        ? `Paused · ${d.progress.toFixed(0)}%${d.bytesWritten > 0 ? ` · ${formatBytes(d.bytesWritten)}` : ""}`
-                        : d.status === "queued"
-                          ? "Queued…"
-                          : d.progress >= 96
-                            ? `Remuxing MP4… · ${formatBytes(d.bytesWritten)}`
-                            : `${d.progress.toFixed(0)}% · ${formatBytes(d.bytesWritten)}`}
+                  <p
+                    className={`tabular-nums text-[12px] ${
+                      needsOtp ? "text-[var(--accent)]" : "text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    {formatDownloadStatusCopy(d)}
                   </p>
                 </div>
               ) : missingFile ? (
-                <p className="text-[11.5px] font-mono-num text-rose-300/90 truncate">
-                  File missing on disk · {d.filePath}
+                <p className="text-[12px] text-rose-300/90 truncate">
+                  {formatDownloadStatusCopy(d)}
                 </p>
               ) : (
-                <p className="text-[11.5px] font-mono-num tabular-nums text-[#858593] truncate inline-flex items-center gap-1.5">
+                <p className="text-[12px] tabular-nums text-[var(--ink-muted)] truncate inline-flex items-center gap-1.5">
                   {d.status === "completed" ? (
                     <>
-                      <HardDrive className="h-3 w-3 text-[#858593] shrink-0" />
-                      <span>Offline MP4 · {formatBytes(d.bytesWritten)}</span>
+                      <HardDrive className="h-3 w-3 text-[var(--ink-muted)] shrink-0" />
+                      <span>
+                        {qualityMeta}Offline MP4 · {formatBytes(d.bytesWritten)}
+                      </span>
                     </>
                   ) : needsOtp ? (
-                    <span className="text-amber-300">Session expired · Verify to resume</span>
+                    <span className="text-[var(--accent)]">
+                      {formatDownloadStatusCopy(d)}
+                    </span>
                   ) : (
-                    <span>{d.error || d.status}</span>
+                    <span className={d.status === "failed" ? "text-rose-200/90" : "text-[var(--ink-secondary)]"}>
+                      {formatDownloadStatusCopy(d)}
+                    </span>
                   )}
                 </p>
               )}
@@ -544,7 +616,7 @@ function DownloadList({
                 <button
                   type="button"
                   onClick={() => onPlayOffline(buildOfflineTarget(d))}
-                  className="btn-press h-8.5 px-3.5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer font-mono-num tabular-nums"
+                  className="btn-press h-8.5 px-3.5 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer tabular-nums"
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
                   <span>{resumeLabel}</span>
@@ -557,7 +629,7 @@ function DownloadList({
                     <button
                       type="button"
                       onClick={onOpenOtp}
-                      className="btn-press h-8.5 px-3 rounded-lg bg-[#e5a93c] hover:bg-[#eab54f] text-[#08080a] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="btn-press h-8.5 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent)]/90 text-[var(--canvas)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <KeyRound className="h-3.5 w-3.5" />
                       <span>Verify</span>
@@ -566,7 +638,7 @@ function DownloadList({
                     <button
                       type="button"
                       onClick={() => (isPaused ? onResume(d.id) : onPause(d.id))}
-                      className="btn-press h-8.5 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[#f4f4f6] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      className="btn-press h-8.5 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[var(--ink-primary)] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       {isPaused ? (
                         <>
@@ -583,8 +655,8 @@ function DownloadList({
                   )}
                   <button
                     type="button"
-                    onClick={() => onCancel(d.id)}
-                    className="btn-press h-8.5 px-3 rounded-lg bg-white/[0.06] hover:bg-rose-500/20 text-[#e4e4ec] hover:text-rose-200 text-[12.5px] inline-flex items-center gap-1.5 cursor-pointer"
+                    onClick={() => onRequestCancel(d)}
+                    className="btn-press h-8.5 px-3 rounded-lg bg-white/[0.06] hover:bg-rose-500/20 text-[var(--ink-primary)] hover:text-rose-200 text-[13px] inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <XCircle className="h-4 w-4" />
                     <span>Cancel</span>
@@ -597,7 +669,7 @@ function DownloadList({
                       <button
                         type="button"
                         onClick={onOpenOtp}
-                        className="btn-press h-8.5 px-3 rounded-lg bg-[#e5a93c] hover:bg-[#eab54f] text-[#08080a] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        className="btn-press h-8.5 px-3 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent)]/90 text-[var(--canvas)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <KeyRound className="h-3.5 w-3.5" />
                         <span>Verify</span>
@@ -606,7 +678,7 @@ function DownloadList({
                       <button
                         type="button"
                         onClick={() => onResume(d.id)}
-                        className="btn-press h-8.5 px-3 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[#e4e4ec] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                        className="btn-press h-8.5 px-3 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[var(--ink-primary)] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <RotateCw className="h-3.5 w-3.5" />
                         <span>Retry</span>
@@ -617,9 +689,9 @@ function DownloadList({
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(null)}
-                        className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-[#d4d4dc] cursor-pointer"
+                        className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-[var(--ink-primary)] cursor-pointer"
                       >
-                        Cancel
+                        Keep
                       </button>
                       <button
                         type="button"
@@ -627,7 +699,7 @@ function DownloadList({
                           setConfirmDeleteId(null);
                           onDelete(d.id);
                         }}
-                        className="btn-press h-8 px-2.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/40 text-[12px] font-semibold text-rose-100 cursor-pointer"
+                        className="btn-press h-8 px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-[12px] font-semibold text-rose-100 cursor-pointer"
                       >
                         Delete file
                       </button>
@@ -648,7 +720,7 @@ function DownloadList({
                           : "Remove entry"
                       }
                       aria-label={`Delete ${d.title}${d.epLabel ? ` ${d.epLabel}` : ""}`}
-                      className="btn-press h-8.5 w-8.5 rounded-lg bg-white/[0.04] hover:bg-rose-500/20 text-[#8a8a98] hover:text-rose-300 flex items-center justify-center cursor-pointer"
+                      className="btn-press h-8.5 w-8.5 rounded-lg bg-white/[0.04] hover:bg-rose-500/20 text-[var(--ink-secondary)] hover:text-rose-300 flex items-center justify-center cursor-pointer"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>

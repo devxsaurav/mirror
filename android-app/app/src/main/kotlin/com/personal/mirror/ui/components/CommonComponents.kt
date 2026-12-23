@@ -1,5 +1,8 @@
 package com.personal.mirror.ui.components
 
+import android.content.Context
+import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -54,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,7 +67,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -300,20 +308,15 @@ fun ContinueWatchingCard(
                 }
             }
             if (!isUpNext && progress > 0f) {
-                Box(
+                ScaleProgressBar(
+                    progress = progress.coerceAtLeast(0.03f),
+                    color = MirrorColors.Accent,
+                    trackColor = Color(0x33FFFFFF),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .height(3.dp)
-                        .background(Color(0x33FFFFFF)),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progress.coerceAtLeast(0.03f))
-                            .height(3.dp)
-                            .background(MirrorColors.Accent),
-                    )
-                }
+                        .height(3.dp),
+                )
             }
         }
         Column(
@@ -333,11 +336,12 @@ fun ContinueWatchingCard(
                 style = MaterialTheme.typography.bodySmall.copy(
                     color = MirrorColors.TextPrimary,
                     fontWeight = FontWeight.Medium,
-                    fontSize = 13.5.sp,
+                    fontSize = 14.sp,
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            val remaining = remainingTimeLabel(entry.positionMs, entry.durationMs)
             val sub = when {
                 isUpNext && entry.nextEpisodeNum > 0 -> {
                     val sTag = if (entry.nextSeasonNum > 0) "S${entry.nextSeasonNum} " else ""
@@ -350,21 +354,17 @@ fun ContinueWatchingCard(
                 entry.isSeries && entry.lastEpisodeNum > 0 -> {
                     val sTag = if (entry.lastSeasonNum > 0) "S${entry.lastSeasonNum} " else ""
                     val epTag = "E${entry.lastEpisodeNum}"
-                    val posTag = if (entry.durationMs > 0) {
-                        " · ${TrackLogic.formatTimeMs(entry.positionMs)}"
-                    } else {
-                        ""
-                    }
-                    "$sTag$epTag$posTag"
+                    val remTag = if (remaining.isNotEmpty()) " · $remaining" else ""
+                    "$sTag$epTag$remTag"
                 }
-                entry.durationMs > 0 -> TrackLogic.formatTimeMs(entry.positionMs)
+                remaining.isNotEmpty() -> remaining
                 else -> if (entry.isSeries) "Series" else "Movie"
             }
             Text(
                 text = sub,
                 style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle).copy(
                     color = MirrorColors.TextSecondary,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -401,6 +401,7 @@ fun StateMessageBlock(
     subtitle: String,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    actionIcon: ImageVector? = Icons.Rounded.Refresh,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -428,16 +429,101 @@ fun StateMessageBlock(
                     contentColor = MirrorColors.ActionPrimaryFg,
                 ),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(6.dp))
+                if (actionIcon != null) {
+                    Icon(
+                        imageVector = actionIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
                 Text(actionLabel, style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.ActionPrimaryFg))
             }
         }
     }
+}
+
+@Composable
+fun ScaleProgressBar(
+    progress: Float,
+    color: Color,
+    trackColor: Color = MirrorColors.Surface3,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = progress.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier.background(trackColor),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = clamped
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
+                .background(color),
+        )
+    }
+}
+
+fun remainingTimeLabel(positionMs: Long, durationMs: Long): String =
+    com.personal.mirror.player.TrackLogic.remainingLabel(positionMs, durationMs)
+
+fun friendlyErrorMessage(raw: String?, fallback: String = "This source isn't responding. Try again."): String {
+    val msg = raw?.trim().orEmpty()
+    if (msg.isEmpty()) return fallback
+    val lower = msg.lowercase()
+    return when {
+        lower.contains("http 403") || lower.contains("http 401") || lower.contains("http 410") ||
+            lower.contains("forbidden") || lower.contains("unauthorized") || lower.contains("no token") ->
+            "This source isn't responding. Try again."
+        lower.contains("http 404") || lower.contains("not found") ->
+            "This title isn't available from this source right now."
+        lower.contains("http 5") || lower.contains("bad gateway") || lower.contains("service unavailable") ->
+            "This source is having trouble right now. Try again shortly."
+        lower.contains("unknownhost") || lower.contains("unable to resolve host") ||
+            lower.contains("network is unreachable") || lower.contains("no internet") ||
+            lower.contains("econnrefused") || lower.contains("failed to connect") ||
+            lower.contains("connection refused") || lower.contains("connection reset") ->
+            "Can't connect right now. Check your internet connection and try again."
+        lower.contains("timeout") || lower.contains("timed out") ->
+            "That took too long. Check your connection and try again."
+        lower.contains("http://") || lower.contains("https://") ||
+            lower.contains("exception") || lower.contains("errorcodename") ||
+            lower.contains("error_code_") || lower.contains("json") ->
+            fallback
+        else -> msg.replace(Regex("(?i)\\b(otp|token|session|netmirror)\\b"), "verification").take(140)
+    }
+}
+
+@Composable
+fun rememberAnimationsEnabled(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        val scale = runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrDefault(1f)
+        scale > 0f
+    }
+}
+
+@Composable
+fun rememberTalkBackEnabled(): Boolean {
+    val context = LocalContext.current
+    val am = remember(context) {
+        context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+    }
+    var enabled by remember(am) { mutableStateOf(am?.isTouchExplorationEnabled == true) }
+    DisposableEffect(am) {
+        if (am == null) return@DisposableEffect onDispose {}
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { isEnabled ->
+            enabled = isEnabled
+        }
+        am.addTouchExplorationStateChangeListener(listener)
+        enabled = am.isTouchExplorationEnabled
+        onDispose { am.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return enabled
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -470,11 +556,11 @@ fun OtpBottomSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "Unlock Playback",
+                text = "Verify playback",
                 style = MaterialTheme.typography.titleLarge,
             )
             Text(
-                text = "Enter the 6-digit code shown below to activate streaming for this device.",
+                text = "Type the 6 digits in the picture. This keeps streaming unlocked.",
                 style = MaterialTheme.typography.bodyMedium,
             )
 
@@ -495,12 +581,12 @@ fun OtpBottomSheet(
                     )
                     !imageUrl.isNullOrBlank() -> AsyncImage(
                         model = imageUrl,
-                        contentDescription = "OTP code image",
+                        contentDescription = "Verification code image",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),
                     )
                     else -> TextButton(onClick = onRefreshImage) {
-                        Text("Tap to reload code image", color = MirrorColors.Accent)
+                        Text("Tap to reload picture", color = MirrorColors.Accent)
                     }
                 }
             }
@@ -508,7 +594,7 @@ fun OtpBottomSheet(
             OutlinedTextField(
                 value = code,
                 onValueChange = { if (it.length <= 12) code = it.filter { ch -> ch.isLetterOrDigit() } },
-                label = { Text("OTP Code") },
+                label = { Text("6-digit code") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Number,
@@ -529,12 +615,12 @@ fun OtpBottomSheet(
                 shape = RoundedCornerShape(MirrorDimens.ControlRadius),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .semantics { contentDescription = "OTP code input" },
+                    .semantics { contentDescription = "Verification code input" },
             )
 
             if (!errorMessage.isNullOrBlank()) {
                 Text(
-                    text = errorMessage,
+                    text = friendlyErrorMessage(errorMessage, "That code didn't work. Try again."),
                     style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.Danger),
                 )
             }
@@ -573,7 +659,7 @@ fun OtpBottomSheet(
                         )
                     } else {
                         Text(
-                            text = "Activate & Play",
+                            text = "Verify & play",
                             style = MaterialTheme.typography.labelLarge.copy(
                                 color = if (code.isNotBlank()) MirrorColors.ActionPrimaryFg else MirrorColors.TextTertiary,
                             ),
@@ -616,9 +702,9 @@ fun UpdateBanner(
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
                     text = when (state) {
-                        is UpdateState.Downloading -> "Downloading Mirror v${info.latestVersion}…"
-                        is UpdateState.Downloaded -> "Mirror v${info.latestVersion} ready to install"
-                        else -> "Mirror v${info.latestVersion} available"
+                        is UpdateState.Downloading -> "Downloading Mirror ${info.latestVersion}…"
+                        is UpdateState.Downloaded -> "Mirror ${info.latestVersion} is ready."
+                        else -> "Mirror ${info.latestVersion} is ready."
                     },
                     style = MaterialTheme.typography.bodyMedium.copy(
                         color = MirrorColors.TextPrimary,
@@ -635,15 +721,17 @@ fun UpdateBanner(
                             formatUpdateBytes(state.downloadedBytes)
                         }
                     }
-                    is UpdateState.Downloaded -> "Tap Install to update the APK"
-                    else -> info.apkName ?: "New release on GitHub"
+                    is UpdateState.Downloaded -> "Tap Install to update"
+                    else -> null
                 }
-                Text(
-                    text = sub,
-                    style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.TextSecondary),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (!sub.isNullOrBlank()) {
+                    Text(
+                        text = sub,
+                        style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle).copy(color = MirrorColors.TextSecondary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -704,11 +792,11 @@ fun UpdateBanner(
             }
         }
         if (state is UpdateState.Downloading) {
-            LinearProgressIndicator(
-                progress = { state.progress },
-                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+            ScaleProgressBar(
+                progress = state.progress,
                 color = MirrorColors.Accent,
                 trackColor = MirrorColors.Surface3,
+                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
             )
         }
     }

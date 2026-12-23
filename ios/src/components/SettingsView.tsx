@@ -1,5 +1,9 @@
-import { useEffect, useState } from "react";
+import { formatUserError } from "../errors";
+import { useEffect, useRef, useState } from "react";
 import {
+  Check,
+  ChevronDown,
+  Copy,
   Download,
   ExternalLink,
   Send,
@@ -32,10 +36,10 @@ import {
 import { MalImportSection, Select } from "@mirror/ui";
 import { api } from "../api";
 import {
-  buildAltStoreInstallUrl,
+  ALTSTORE_SOURCE_URL,
   buildAltStoreSourceUrl,
-  buildSideStoreInstallUrl,
   buildSideStoreSourceUrl,
+  copyToClipboard,
 } from "../updates";
 import { TELEGRAM_URL } from "../community";
 import { DiscordMark } from "./DiscordInviteModal";
@@ -110,6 +114,26 @@ export function SettingsView({
   const [savingApi, setSavingApi] = useState(false);
   const [animePrefs, setAnimePrefs] = useState(() => resolveAnimePreferences(settings));
   const [animeProviders, setAnimeProviders] = useState<AnimeProviderInfo[]>([]);
+  const [copiedTarget, setCopiedTarget] = useState<"source" | "ipa" | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyUrl = async (target: "source" | "ipa", url: string, toastMessage: string) => {
+    const ok = await copyToClipboard(url);
+    if (ok) {
+      setCopiedTarget(target);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => setCopiedTarget(null), 1800);
+      onToast(toastMessage);
+    } else {
+      onToast("Couldn't copy link to clipboard");
+    }
+  };
 
   useEffect(() => {
     setBaseUrl(apiCfg.baseUrl);
@@ -167,7 +191,7 @@ export function SettingsView({
     try {
       await onSaveSettings({ ...settings, [key]: value });
     } catch (e) {
-      onToast(`Could not save setting: ${String(e)}`);
+      onToast(formatUserError(e, `Could not save setting. Try again.`).summary);
     }
   };
 
@@ -183,9 +207,9 @@ export function SettingsView({
           streamReferer,
         }),
       });
-      onToast("API endpoints saved");
+      onToast("Server settings saved");
     } catch (err) {
-      onToast(`Could not save API endpoints: ${String(err)}`);
+      onToast(formatUserError(err, `Couldn't save server settings. Try again.`).summary);
     } finally {
       setSavingApi(false);
     }
@@ -198,11 +222,11 @@ export function SettingsView({
     setStreamReferer(DEFAULT_API_CONFIG.streamReferer);
     try {
       await onSaveSettings({ ...settings, apiConfig: { ...DEFAULT_API_CONFIG } });
-      onToast("API endpoints reset to defaults");
+      onToast("Server settings reset to defaults");
     } catch (err) {
       setBaseUrl(prevBaseUrl);
       setStreamReferer(prevStreamReferer);
-      onToast(`Could not reset API endpoints: ${String(err)}`);
+      onToast(formatUserError(err, `Couldn't reset server settings. Try again.`).summary);
     }
   };
 
@@ -210,78 +234,80 @@ export function SettingsView({
     try {
       await onClearCaches();
     } catch (err) {
-      onToast(`Could not clear caches: ${String(err)}`);
+      onToast(formatUserError(err, `Could not clear caches. Try again.`).summary);
     }
   };
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
       <header className="ios-header-bar shrink-0 border-b border-white/[0.065] pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] pb-3">
-        <div className="pt-2 flex items-baseline justify-between">
+        <div className="pt-2 flex items-baseline justify-between max-w-[680px] lg:max-w-[1040px] mx-auto w-full">
           <h1 className="font-display text-[20px] font-semibold text-[#f4f4f6]">Settings</h1>
-          <span className="font-mono-num text-[12px] text-[#838391]">v{version}</span>
+          <span className="tabular-nums text-[12.5px] text-[#838391]">v{version}</span>
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto scroll-touch pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] py-5 space-y-6 pb-12 max-w-[680px]">
-        {/* Session */}
-        <section className="space-y-2">
-          <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">Playback Session</h2>
-          <div className="rounded-xl bg-[#111115] border border-white/[0.075] divide-y divide-white/[0.06]">
-            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-[14px] font-medium text-[#f4f4f6]">
-                  {tokenStatus.hasToken ? "Verified" : "Verification required"}
-                </div>
-                <div className="text-[12px] font-mono-num text-[#838391]">
-                  {tokenStatus.hasToken && tokenStatus.ageHours !== null
-                    ? `Issued ${tokenStatus.ageHours.toFixed(1)}h ago`
-                    : "Required before streaming or downloading"}
+      <div className="flex-1 overflow-y-auto scroll-touch pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] py-5 pb-12">
+        <div className="mx-auto w-full max-w-[680px] lg:max-w-[1040px] grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+          <div className="space-y-6">
+            {/* Playback verification */}
+            <section className="space-y-2">
+              <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">Playback verification</h2>
+              <div className="rounded-xl bg-[#111115] border border-white/[0.075] divide-y divide-white/[0.06]">
+                <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-medium text-[#f4f4f6]">
+                      {tokenStatus.hasToken ? "Verified" : "Verification needed"}
+                    </div>
+                    <div className="text-[12px] tabular-nums text-[#838391]">
+                      {tokenStatus.hasToken && tokenStatus.ageHours !== null
+                        ? `Verified ${tokenStatus.ageHours.toFixed(1)}h ago`
+                        : "Required before streaming or downloading"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenOtp}
+                    className={`btn-press min-h-[44px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <KeyRound className="h-4 w-4" aria-hidden="true" />
+                    <span>{tokenStatus.hasToken ? "Verify again" : "Verify playback"}</span>
+                  </button>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={onOpenOtp}
-                className={`btn-press min-h-[44px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${FOCUS_RING}`}
-              >
-                <KeyRound className="h-4 w-4" aria-hidden="true" />
-                <span>{tokenStatus.hasToken ? "Refresh" : "Verify"}</span>
-              </button>
-            </div>
-          </div>
-        </section>
+            </section>
 
-        {/* Playback */}
-        <section className="space-y-2">
-          <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">Playback</h2>
-          <div className="rounded-xl bg-[#111115] border border-white/[0.075] divide-y divide-white/[0.06]">
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
-              <div>
-                <div className="text-[14px] font-medium text-[#f4f4f6]">Auto-play next episode</div>
-                <div className="text-[12px] text-[#838391]">8-second countdown after credits</div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-label="Auto-play next episode"
-                aria-checked={settings.autoNext}
-                onClick={() => void toggleSetting("autoNext", !settings.autoNext)}
-                className={`min-h-[44px] min-w-[48px] flex items-center justify-end shrink-0 cursor-pointer rounded-lg ${FOCUS_RING}`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`relative w-12 h-7 rounded-full transition-colors ${
-                    settings.autoNext ? "bg-[#e5a93b]" : "bg-white/[0.14]"
-                  }`}
-                >
-                  <span
-                    className={`absolute top-0.5 left-0.5 h-6 w-6 rounded-full bg-white transition-transform ${
-                      settings.autoNext ? "translate-x-5" : "translate-x-0"
-                    }`}
-                  />
-                </span>
-              </button>
-            </div>
+            {/* Playback */}
+            <section className="space-y-2">
+              <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">Playback</h2>
+              <div className="rounded-xl bg-[#111115] border border-white/[0.075] divide-y divide-white/[0.06]">
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[14px] font-medium text-[#f4f4f6]">Auto-play next episode</div>
+                    <div className="text-[12px] text-[#838391]">Plays the next episode after 8 seconds</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="Auto-play next episode"
+                    aria-checked={settings.autoNext}
+                    onClick={() => void toggleSetting("autoNext", !settings.autoNext)}
+                    className={`min-h-[44px] min-w-[48px] flex items-center justify-end shrink-0 cursor-pointer rounded-lg ${FOCUS_RING}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`relative w-12 h-7 rounded-full transition-colors ${
+                        settings.autoNext ? "bg-[#f4f4f6]" : "bg-white/[0.14]"
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 left-0.5 h-6 w-6 rounded-full transition-transform ${
+                          settings.autoNext ? "translate-x-5 bg-[#08080a]" : "translate-x-0 bg-[#f4f4f6]"
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
 
             <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <span className="text-[14px] font-medium text-[#f4f4f6]">Preferred audio</span>
@@ -352,7 +378,7 @@ export function SettingsView({
             <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-[14px] font-medium text-[#f4f4f6]">Stream source</div>
-                <div className="text-[12px] text-[#838391]">Auto picks fastest working</div>
+                <div className="text-[12px] text-[#838391]">Picks the fastest source that works</div>
               </div>
               <Select
                 ariaLabel="Preferred anime stream source"
@@ -402,7 +428,7 @@ export function SettingsView({
             />
 
             <div className="px-4 py-2.5 text-[12px] text-[#838391] leading-relaxed">
-              Anime catalog and playback work without a NetMirror verification session.
+              Anime works without playback verification.
             </div>
           </div>
         </section>
@@ -413,12 +439,12 @@ export function SettingsView({
           <div className="rounded-xl bg-[#111115] border border-white/[0.075] divide-y divide-white/[0.06]">
             <div className="px-4 py-3 flex items-center justify-between text-[14px]">
               <span className="text-[#f4f4f6]">Offline downloads</span>
-              <span className="font-mono-num text-[#9b9ba8]">{formatBytes(downloadsBytes)}</span>
+              <span className="tabular-nums text-[#9b9ba8]">{formatBytes(downloadsBytes)}</span>
             </div>
             <div className="px-4 py-3 flex items-center justify-between gap-3">
               <div>
                 <div className="text-[14px] font-medium text-[#f4f4f6]">Image & catalog cache</div>
-                <div className="text-[12px] font-mono-num text-[#838391]">
+                <div className="text-[12px] tabular-nums text-[#838391]">
                   {cacheStats.fileCount} files · {formatBytes(cacheStats.totalBytes)}
                 </div>
               </div>
@@ -433,38 +459,40 @@ export function SettingsView({
             </div>
           </div>
         </section>
+          </div>
 
-        {/* Updates & Sideload Source */}
-        <section className="space-y-2">
-          <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">Updates</h2>
-          <div className="rounded-xl bg-[#111115] border border-white/[0.075] divide-y divide-white/[0.06]">
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
-              <div>
-                <div className="text-[14px] font-medium text-[#f4f4f6]">Auto-check for updates</div>
-                <div className="text-[12px] text-[#838391]">Check GitHub Releases on startup</div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-label="Auto-check for updates"
-                aria-checked={settings.autoUpdate}
-                onClick={() => void toggleSetting("autoUpdate", !settings.autoUpdate)}
-                className={`min-h-[44px] min-w-[48px] flex items-center justify-end shrink-0 cursor-pointer rounded-lg ${FOCUS_RING}`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`relative w-12 h-7 rounded-full transition-colors ${
-                    settings.autoUpdate ? "bg-[#e5a93b]" : "bg-white/[0.14]"
-                  }`}
-                >
-                  <span
-                    className={`absolute top-0.5 left-0.5 h-6 w-6 rounded-full bg-white transition-transform ${
-                      settings.autoUpdate ? "translate-x-5" : "translate-x-0"
-                    }`}
-                  />
-                </span>
-              </button>
-            </div>
+          <div className="space-y-6">
+            {/* Updates & Sideload Source */}
+            <section className="space-y-2">
+              <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">Updates</h2>
+              <div className="rounded-xl bg-[#111115] border border-white/[0.075] divide-y divide-white/[0.06]">
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[14px] font-medium text-[#f4f4f6]">Auto-check for updates</div>
+                    <div className="text-[12px] text-[#838391]">Check GitHub Releases on startup</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="Auto-check for updates"
+                    aria-checked={settings.autoUpdate}
+                    onClick={() => void toggleSetting("autoUpdate", !settings.autoUpdate)}
+                    className={`min-h-[44px] min-w-[48px] flex items-center justify-end shrink-0 cursor-pointer rounded-lg ${FOCUS_RING}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`relative w-12 h-7 rounded-full transition-colors ${
+                        settings.autoUpdate ? "bg-[#f4f4f6]" : "bg-white/[0.14]"
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 left-0.5 h-6 w-6 rounded-full transition-transform ${
+                          settings.autoUpdate ? "translate-x-5 bg-[#08080a]" : "translate-x-0 bg-[#f4f4f6]"
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
 
             <div className="px-4 py-3 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -482,7 +510,7 @@ export function SettingsView({
                       {updateError}
                     </div>
                   ) : (
-                    <div className="text-[12px] font-mono-num text-[#838391] truncate">
+                    <div className="text-[12px] tabular-nums text-[#838391] truncate">
                       {updateInfo?.updateAvailable
                         ? updateInfo.assetSize
                           ? `${formatBytes(updateInfo.assetSize)} · ${updateInfo.assetName || "Unsigned IPA"}`
@@ -510,59 +538,83 @@ export function SettingsView({
 
               {updateInfo?.updateAvailable &&
                 (updateInfo.assetUrl ? (
-                  <div className="grid grid-cols-2 gap-2 pt-0.5">
+                  <div className="space-y-2 pt-0.5">
                     <button
                       type="button"
                       onClick={() =>
                         onOpenExternalUrl(
-                          buildSideStoreInstallUrl(updateInfo.assetUrl!),
-                          "SideStore isn't installed — tap Download IPA or AltStore instead",
+                          buildSideStoreSourceUrl(),
+                          "SideStore isn't installed — tap Download IPA or Copy IPA Link instead",
                         )
                       }
-                      className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-[#e5a93b] text-[#08080a] text-[12.5px] leading-tight text-center font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
+                      className={`btn-press w-full min-h-[44px] px-3 py-2 rounded-xl bg-[#e5a93b] text-[#08080a] text-[13px] leading-tight text-center font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
                     >
                       <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>Update in SideStore</span>
+                      <span>Update via SideStore Source</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenExternalUrl(
-                          buildAltStoreInstallUrl(updateInfo.assetUrl!),
-                          "AltStore isn't installed — tap Download IPA or SideStore instead",
-                        )
-                      }
-                      className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.1] text-[#f4f4f6] text-[12.5px] leading-tight text-center font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
-                    >
-                      <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>Update in AltStore</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenExternalUrl(
-                          updateInfo.assetUrl!,
-                          "Could not open IPA download link in Safari",
-                        )
-                      }
-                      className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.06] text-[#f4f4f6] text-[12.5px] leading-tight text-center font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
-                    >
-                      <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>Download IPA</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenExternalUrl(
-                          updateInfo.releaseUrl,
-                          "Could not open release notes in Safari",
-                        )
-                      }
-                      className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.06] text-[#d4d4dc] text-[12.5px] leading-tight text-center font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
-                    >
-                      <ExternalLink className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>Release Notes</span>
-                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenExternalUrl(
+                            buildAltStoreSourceUrl(),
+                            "AltStore isn't installed — tap Download IPA or SideStore instead",
+                          )
+                        }
+                        className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.1] text-[#f4f4f6] text-[12.5px] leading-tight text-center font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
+                      >
+                        <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>AltStore Source</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenExternalUrl(
+                            updateInfo.assetUrl!,
+                            "Could not open IPA download link in Safari",
+                          )
+                        }
+                        className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.06] text-[#f4f4f6] text-[12.5px] leading-tight text-center font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
+                      >
+                        <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>Download IPA</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyUrl(
+                            "ipa",
+                            updateInfo.assetUrl!,
+                            "IPA link copied — paste in SideStore, Feather, ESign, or LiveContainer",
+                          )
+                        }
+                        className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.06] text-[#f4f4f6] text-[12.5px] leading-tight text-center font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
+                      >
+                        {copiedTarget === "ipa" ? (
+                          <Check className="h-4 w-4 shrink-0 text-[#e5a93b]" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{copiedTarget === "ipa" ? "Copied" : "Copy IPA Link"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenExternalUrl(
+                            updateInfo.releaseUrl,
+                            "Could not open release notes in Safari",
+                          )
+                        }
+                        className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.06] text-[#d4d4dc] text-[12.5px] leading-tight text-center font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
+                      >
+                        <ExternalLink className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>Release Notes</span>
+                      </button>
+                    </div>
+                    <p className="text-[11.5px] text-[#838391] leading-relaxed">
+                      Connect LocalDevVPN + Wi-Fi before updating in SideStore. If you installed
+                      Mirror manually before, install once from the Source to enable in-place updates.
+                    </p>
                   </div>
                 ) : (
                   <div className="pt-0.5">
@@ -586,10 +638,10 @@ export function SettingsView({
             <div className="px-4 py-3 space-y-2.5">
               <div>
                 <div className="text-[14px] font-medium text-[#f4f4f6]">
-                  One-Tap Sideload Source
+                  Sideload Source
                 </div>
                 <div className="text-[12px] text-[#838391]">
-                  Subscribe once to get automatic update alerts directly inside SideStore or AltStore
+                  Subscribe once for automatic updates in SideStore, AltStore, Feather, or ESign
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -598,7 +650,7 @@ export function SettingsView({
                   onClick={() =>
                     onOpenExternalUrl(
                       buildSideStoreSourceUrl(),
-                      "SideStore isn't installed on this device",
+                      "SideStore isn't installed — copy the source URL below instead",
                     )
                   }
                   className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[12.5px] leading-tight text-center font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
@@ -611,7 +663,7 @@ export function SettingsView({
                   onClick={() =>
                     onOpenExternalUrl(
                       buildAltStoreSourceUrl(),
-                      "AltStore isn't installed on this device",
+                      "AltStore isn't installed — copy the source URL below instead",
                     )
                   }
                   className={`btn-press min-h-[44px] px-2.5 py-2 rounded-xl bg-white/[0.08] text-[#f4f4f6] text-[12.5px] leading-tight text-center font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
@@ -620,63 +672,32 @@ export function SettingsView({
                   <span>Add to AltStore</span>
                 </button>
               </div>
+              <div className="flex items-center gap-2 rounded-xl bg-[#0b0b0e] border border-white/[0.08] pl-3 pr-1.5 py-1">
+                <code className="min-w-0 flex-1 truncate text-[11.5px] text-[#9b9ba8] font-mono">
+                  {ALTSTORE_SOURCE_URL}
+                </code>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopyUrl(
+                      "source",
+                      ALTSTORE_SOURCE_URL,
+                      "Source URL copied — paste in SideStore, AltStore, Feather, or ESign",
+                    )
+                  }
+                  aria-label="Copy sideload source URL"
+                  className={`btn-press min-h-[36px] px-2.5 rounded-lg bg-white/[0.08] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer ${FOCUS_RING}`}
+                >
+                  {copiedTarget === "source" ? (
+                    <Check className="h-3.5 w-3.5 text-[#e5a93b]" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{copiedTarget === "source" ? "Copied" : "Copy"}</span>
+                </button>
+              </div>
             </div>
           </div>
-        </section>
-
-        {/* API Endpoints */}
-        <section className="space-y-2">
-          <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">API Endpoints</h2>
-          <form
-            onSubmit={handleSaveApi}
-            className="rounded-xl bg-[#111115] border border-white/[0.075] p-4 space-y-3"
-          >
-            <div className="space-y-1">
-              <label htmlFor="ios-api-base" className="block text-[12px] text-[#9b9ba8]">
-                Catalog base URL
-              </label>
-              <input
-                id="ios-api-base"
-                type="url"
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                className="input-shell w-full min-h-[44px] px-3 rounded-lg font-mono-num text-[16px] sm:text-[13px] text-[#f4f4f6] outline-none"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="ios-api-referer" className="block text-[12px] text-[#9b9ba8]">
-                Stream referer
-              </label>
-              <input
-                id="ios-api-referer"
-                type="url"
-                value={streamReferer}
-                onChange={(e) => setStreamReferer(e.target.value)}
-                className="input-shell w-full min-h-[44px] px-3 rounded-lg font-mono-num text-[16px] sm:text-[13px] text-[#f4f4f6] outline-none"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={savingApi}
-                onClick={() => void handleResetApi()}
-                className={`btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] text-[#d4d4dc] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-              >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Reset</span>
-              </button>
-              <button
-                type="submit"
-                disabled={savingApi}
-                className={`btn-press min-h-[44px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-              >
-                {savingApi && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                <span>{savingApi ? "Saving…" : "Save"}</span>
-              </button>
-            </div>
-          </form>
         </section>
 
         {/* Community */}
@@ -746,11 +767,79 @@ export function SettingsView({
               <span className="text-[#f4f4f6] text-right">Offline video</span>
             </div>
             <div className="px-4 py-3 text-[12px] text-[#838391] leading-relaxed">
-              Distributed as an unsigned IPA for AltStore, SideStore, or Sideloadly. Free Apple IDs
-              require refreshing the app every 7 days.
+              Distributed as a single-App-ID unsigned IPA (no extensions or App Groups) for
+              SideStore, AltStore, Sideloadly, Feather, ESign, or LiveContainer. Free Apple IDs
+              require refreshing every 7 days.
             </div>
           </div>
         </section>
+
+        {/* Advanced (collapsed by default) */}
+        <section className="space-y-2">
+          <details className="group rounded-xl bg-[#111115] border border-white/[0.075]">
+            <summary
+              className={`list-none px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer rounded-xl text-[14px] font-medium text-[#f4f4f6] ${FOCUS_RING}`}
+            >
+              <span>Advanced</span>
+              <ChevronDown
+                className="h-4 w-4 text-[#9b9ba8] transition-transform duration-150 group-open:rotate-180"
+                aria-hidden="true"
+              />
+            </summary>
+            <form
+              onSubmit={handleSaveApi}
+              className="px-4 pb-4 pt-2 border-t border-white/[0.06] space-y-3"
+            >
+              <div className="space-y-1">
+                <label htmlFor="ios-api-base" className="block text-[12px] text-[#9b9ba8]">
+                  Custom server
+                </label>
+                <input
+                  id="ios-api-base"
+                  type="url"
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  className="input-shell w-full min-h-[44px] px-3 rounded-lg text-[16px] text-[#f4f4f6] outline-none"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="ios-api-referer" className="block text-[12px] text-[#9b9ba8]">
+                  Stream origin
+                </label>
+                <input
+                  id="ios-api-referer"
+                  type="url"
+                  value={streamReferer}
+                  onChange={(e) => setStreamReferer(e.target.value)}
+                  className="input-shell w-full min-h-[44px] px-3 rounded-lg text-[16px] text-[#f4f4f6] outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={savingApi}
+                  onClick={() => void handleResetApi()}
+                  className={`btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] text-[#d4d4dc] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Reset</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingApi}
+                  className={`btn-press min-h-[44px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                >
+                  {savingApi && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                  <span>{savingApi ? "Saving…" : "Save"}</span>
+                </button>
+              </div>
+            </form>
+          </details>
+        </section>
+          </div>
+        </div>
       </div>
     </div>
   );

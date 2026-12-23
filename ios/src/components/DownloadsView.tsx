@@ -144,7 +144,7 @@ export function DownloadsView({
       <header className="ios-header-bar shrink-0 border-b border-white/[0.065] pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] pb-3">
         <div className="pt-2 flex items-baseline justify-between gap-3">
           <h1 className="font-display text-[20px] font-semibold text-[#f4f4f6]">Downloads</h1>
-          <span className="font-mono-num tabular-nums text-[12.5px] text-[#838391] shrink-0">
+          <span className="tabular-nums text-[12.5px] text-[#838391] shrink-0">
             {playableDownloads.length} ready
             {totalBytes > 0 ? ` · ${formatBytes(totalBytes)}` : ""}
           </span>
@@ -159,12 +159,11 @@ export function DownloadsView({
           >
             <div className="min-w-0">
               <div className="text-[13.5px] font-semibold text-[#f4f4f6]">
-                Session expired (
-                <span className="tabular-nums">{otpPausedCount}</span>{" "}
-                {otpPausedCount === 1 ? "needs" : "need"} verification)
+                Verification needed
               </div>
-              <div className="text-[12px] text-[#c8c8d2] leading-snug">
-                Verify your playback code to resume downloads automatically.
+              <div className="text-[12px] text-[#c8c8d2] leading-snug tabular-nums">
+                Verify playback to resume {otpPausedCount}{" "}
+                {otpPausedCount === 1 ? "download" : "downloads"}.
               </div>
             </div>
             <button
@@ -218,7 +217,7 @@ export function DownloadsView({
                       <button
                         type="button"
                         onClick={onOpenOtp}
-                        aria-label={`Verify session to resume ${accessibleName}`}
+                        aria-label={`Verify playback to resume ${accessibleName}`}
                         className={`btn-press min-h-[44px] px-3 rounded-xl bg-[#e5a93b] text-[#08080a] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
                       >
                         <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -278,7 +277,7 @@ export function DownloadsView({
                           {d.title}
                         </div>
                         <div
-                          className={`text-[12px] font-mono-num tabular-nums break-words ${
+                          className={`text-[12px] tabular-nums break-words ${
                             pres.tone === "warning" ? "text-amber-300" : "text-[#9b9ba8]"
                           }`}
                         >
@@ -308,10 +307,10 @@ export function DownloadsView({
                         className="flex-1 h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
                       >
                         <div
-                          className={`h-full transition-[width] duration-200 motion-reduce:transition-none ${
+                          className={`h-full w-full progress-bar-fill ${
                             pres.tone === "active" ? "bg-[#e5a93b]" : "bg-[#858593]"
                           }`}
-                          style={{ width: `${pct}%` }}
+                          style={{ transform: `scaleX(${pct / 100})` }}
                         />
                       </div>
                       <div className="flex sm:hidden items-center gap-1 shrink-0">
@@ -355,7 +354,7 @@ export function DownloadsView({
                           {d.title}
                         </div>
                         <div
-                          className={`text-[12px] font-mono-num tabular-nums break-words ${
+                          className={`text-[12px] tabular-nums break-words ${
                             pres.tone === "error"
                               ? "text-rose-300"
                               : pres.tone === "warning"
@@ -386,7 +385,7 @@ export function DownloadsView({
                           <button
                             type="button"
                             onClick={onOpenOtp}
-                            aria-label={`Verify session to resume ${accessibleName}`}
+                            aria-label={`Verify playback to resume ${accessibleName}`}
                             className={`btn-press flex-1 sm:flex-initial min-h-[44px] px-3.5 rounded-xl bg-[#e5a93b] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
                           >
                             <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -450,11 +449,11 @@ export function DownloadsView({
                         {watchPct > 0 && (
                           <div
                             aria-hidden="true"
-                            className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20"
+                            className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20 overflow-hidden"
                           >
                             <div
-                              className="h-full bg-[#e5a93b]"
-                              style={{ width: `${watchPct}%` }}
+                              className="h-full w-full bg-[#e5a93b] progress-bar-fill"
+                              style={{ transform: `scaleX(${watchPct / 100})` }}
                             />
                           </div>
                         )}
@@ -464,7 +463,7 @@ export function DownloadsView({
                         <div className="text-[14px] font-medium text-[#f4f4f6] line-clamp-2 sm:truncate">
                           {d.title}
                         </div>
-                        <div className="text-[12px] font-mono-num tabular-nums text-[#9b9ba8] inline-flex flex-wrap items-center gap-1.5">
+                        <div className="text-[12px] tabular-nums text-[#9b9ba8] inline-flex flex-wrap items-center gap-1.5">
                           <HardDrive className="h-3 w-3 text-emerald-300 shrink-0" aria-hidden="true" />
                           <span>
                             {meta ? `${meta} · ` : ""}
@@ -490,7 +489,7 @@ export function DownloadsView({
                               ? `Resume ${accessibleName} offline at ${formatTime(resumeSec)}`
                               : `Play ${accessibleName} offline`
                           }
-                          className={`btn-press flex-1 sm:flex-initial min-h-[44px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 font-mono-num tabular-nums cursor-pointer ${FOCUS_RING}`}
+                          className={`btn-press flex-1 sm:flex-initial min-h-[44px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 tabular-nums cursor-pointer ${FOCUS_RING}`}
                         >
                           <Play className="h-3.5 w-3.5 fill-current shrink-0" aria-hidden="true" />
                           <span>{playLabel}</span>

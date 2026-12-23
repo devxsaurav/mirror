@@ -44,9 +44,9 @@ class TrackLogicTest {
         assertEquals("1:02:03", TrackLogic.formatTimeMs(3_723_000))
         assertEquals("+01:30", TrackLogic.formatDeltaMs(90_000))
         assertEquals("−00:15", TrackLogic.formatDeltaMs(-15_000))
-        assertEquals("18m left", TrackLogic.remainingLabel(12 * 60_000L, 30 * 60_000L))
-        assertEquals("1h 12m left", TrackLogic.remainingLabel(0L, 72 * 60_000L))
-        assertEquals("<1m left", TrackLogic.remainingLabel(59 * 60_000L, 59 * 60_000L + 30_000L))
+        assertEquals("18 min left", TrackLogic.remainingLabel(12 * 60_000L, 30 * 60_000L))
+        assertEquals("72 min left", TrackLogic.remainingLabel(0L, 72 * 60_000L))
+        assertEquals("1 min left", TrackLogic.remainingLabel(59 * 60_000L, 59 * 60_000L + 30_000L))
     }
 
     @Test

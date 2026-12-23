@@ -6,208 +6,638 @@
     <title>Mirror — Movies, shows and anime on every screen</title>
     <meta
       name="description"
-      content="Download Mirror, an open-source streaming client for Windows, macOS, Linux, Android, Android TV, iPhone and iPad."
+      content="Download Mirror for Windows, macOS, Linux, Android, Android TV, iPhone and iPad. Free, open-source, no telemetry."
     />
-    <link rel="icon" href="mark.svg" />
+    <meta name="theme-color" content="#08080a" />
+    <link rel="canonical" href="https://devxsaurav.github.io/mirror/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Mirror" />
+    <meta
+      property="og:title"
+      content="Mirror — Movies, shows and anime on every screen"
+    />
+    <meta
+      property="og:description"
+      content="Download Mirror for Windows, macOS, Linux, Android, Android TV, iPhone and iPad. Free, open-source, no telemetry."
+    />
+    <meta property="og:url" content="https://devxsaurav.github.io/mirror/" />
+    <meta
+      property="og:image"
+      content="https://devxsaurav.github.io/mirror/og.png"
+    />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Mirror desktop app showing Interstellar and Trending now"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Mirror — Movies, shows and anime on every screen"
+    />
+    <meta
+      name="twitter:description"
+      content="Download Mirror for Windows, macOS, Linux, Android, Android TV, iPhone and iPad. Free, open-source, no telemetry."
+    />
+    <meta
+      name="twitter:image"
+      content="https://devxsaurav.github.io/mirror/og.png"
+    />
+    <link rel="icon" type="image/svg+xml" href="mark.svg" />
+    <link
+      rel="preload"
+      href="fonts/geist-latin-wght-normal.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
     <link rel="stylesheet" href="style.css" />
+    <script>
+      document.documentElement.classList.add("js");
+    </script>
     <script defer src="downloads.js"></script>
   </head>
   <body>
-    <header>
-      <a class="brand" href="./"
-        ><img src="mark.svg" width="39" alt="" />Mirror</a
-      >
-      <nav>
-        <a href="#features">Features</a><a href="#downloads">Downloads</a
-        ><a href="https://github.com/devxsaurav/mirror"
-          ><img src="github.svg" alt="" />GitHub</a
-        >
-      </nav>
-      <a class="button" href="https://discord.gg/mx65pdSwA"
-        ><img src="discord.svg" alt="" />Join Discord</a
-      >
-    </header>
-    <main>
-      <section class="hero">
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header" id="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="./">
+          <img src="mark.svg" width="28" height="28" alt="" />
+          <span>Mirror</span>
+        </a>
+        <nav aria-label="Primary">
+          <a href="#features">Features</a>
+          <a href="#downloads">Downloads</a>
+          <a
+            href="https://github.com/devxsaurav/mirror"
+            class="nav-icon-link"
+            aria-label="GitHub repository"
+          >
+            <img src="github.svg" width="16" height="16" alt="" />
+            <span class="nav-label">GitHub</span>
+          </a>
+        </nav>
         <a
-          class="release"
-          href="https://github.com/devxsaurav/mirror/releases/latest"
-          ><span id="version">v0.5.1</span> Release notes <b>›</b></a
+          class="button button-secondary header-cta"
+          href="https://discord.gg/mx65pdSwA"
         >
-        <h1>Your cinema, <em>anywhere.</em></h1>
-        <p>
-          Stream movies, shows and anime in one open-source app. <br />Watch
-          online or download for later. No telemetry.
-        </p>
-        <div class="actions">
-          <a class="button primary" href="#downloads"
-            ><svg
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
+          <img src="discord.svg" width="16" height="16" alt="" />
+          <span>Discord</span>
+        </a>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="container hero-copy">
+          <h1 id="hero-title" class="enter" style="--delay: 0ms">
+            Movies, shows and anime on every screen.
+          </h1>
+          <p class="hero-lead enter" style="--delay: 55ms">
+            One free, open-source app to stream or download for later. No
+            account and no telemetry.
+          </p>
+          <div class="hero-actions enter" style="--delay: 110ms">
+            <a
+              class="button button-primary"
+              id="hero-download"
+              href="#downloads"
             >
-              <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg
-            >Download Mirror</a
-          ><a class="button" href="https://github.com/devxsaurav/mirror"
-            ><img src="github.svg" alt="" />View source</a
-          >
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+              </svg>
+              <span id="hero-download-label">Download Mirror</span>
+            </a>
+            <a
+              class="button button-secondary"
+              id="hero-secondary"
+              href="#downloads"
+              >All platforms</a
+            >
+          </div>
+          <p class="hero-meta enter" style="--delay: 155ms">
+            <a
+              href="https://github.com/devxsaurav/mirror/releases/latest"
+              class="meta-link"
+              ><span id="version" class="tabular-nums">v0.5.2</span> release
+              notes</a
+            >
+            <span aria-hidden="true" class="dot">·</span>
+            <span id="hero-meta-detail"
+              >Windows, macOS, Linux, Android, TV and iOS</span
+            >
+          </p>
         </div>
-        <figure>
-          <a href="desktop.webp"
-            ><img
-              src="desktop.webp"
-              width="1270"
-              height="830"
-              alt="Mirror desktop showing Interstellar and the Trending now shelf"
-          /></a>
-        </figure>
-      </section>
-      <section id="features">
-        <div>
-          <h2>From the sofa<br />to the <em>subway.</em></h2>
-          <h3>Take your watchlist offline</h3>
-          <p>
-            Save movies and episodes on desktop and mobile. On macOS, install
-            FFmpeg for MP4 downloads. Android TV is streaming only.
-          </p>
-          <h3>Choose your anime provider</h3>
-          <p>
-            Try Miruro, AnimePahe or AllManga. Switch between subs and dubs when
-            available, or let Mirror find a working stream.
-          </p>
-          <h3>Pick up where you left off</h3>
-          <p>
-            Resume from Continue Watching, save titles to your watchlist and
-            control Mirror on Android TV over your local network.
-          </p>
+
+        <div class="container hero-media enter" style="--delay: 190ms">
+          <figure class="desktop-frame">
+            <a href="desktop.webp" aria-label="Open full-size desktop screenshot">
+              <img
+                src="desktop.webp"
+                width="1270"
+                height="830"
+                alt="Mirror desktop app showing Interstellar and the Trending now row"
+                fetchpriority="high"
+                decoding="async"
+              />
+            </a>
+          </figure>
         </div>
-        <a class="phone" href="android.webp"
-          ><img
-            src="android.webp"
-            alt="Mirror on Android showing downloaded episodes and playback progress"
-            loading="lazy"
-        /></a>
       </section>
-      <section id="downloads">
-        <h2>Get <em>Mirror.</em></h2>
-        <p>Choose your device and installer.</p>
-        <article>
-          <div>
-            <h3>Windows</h3>
-            64-bit
+
+      <section id="features" class="section" aria-labelledby="features-title">
+        <div class="container features-grid reveal">
+          <div class="phone-col">
+            <a
+              class="phone-frame"
+              href="android.webp"
+              aria-label="Open full-size Android screenshot"
+            >
+              <img
+                src="android.webp"
+                width="600"
+                height="1346"
+                alt="Mirror on Android showing episode progress and offline downloads"
+                loading="lazy"
+                decoding="async"
+              />
+            </a>
           </div>
-          <a
-            class="button"
-            data-asset="-setup.exe"
-            href="https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_x64-setup.exe"
-            >Setup EXE ↓</a
-          ><a
-            class="button"
-            data-asset=".msi"
-            href="https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_x64_en-US.msi"
-            >MSI ↓</a
-          >
-        </article>
-        <article>
-          <div>
-            <h3>macOS</h3>
-            11+ · Intel and Apple Silicon
+
+          <div class="features-copy">
+            <h2 id="features-title">Built for watching, not managing files.</h2>
+            <p class="section-lead">
+              Resume where you stopped, switch languages quickly, and keep your
+              next episode ready when you lose signal.
+            </p>
+
+            <ul class="feature-list">
+              <li>
+                <h3>Offline downloads</h3>
+                <p>
+                  Save movies and episodes on desktop, Android, and iPhone or
+                  iPad. Windows includes FFmpeg; macOS and Linux use your system
+                  install. Android TV is streaming only.
+                </p>
+              </li>
+              <li>
+                <h3>Anime in Sub or Dub</h3>
+                <p>
+                  Watch in Sub or Dub. If one source fails, Mirror tries
+                  another.
+                </p>
+              </li>
+              <li>
+                <h3>Shared across the room</h3>
+                <p>
+                  Pick up from Continue Watching, keep a Watchlist on each
+                  device, and control Mirror on Android TV over local Wi-Fi.
+                </p>
+              </li>
+            </ul>
           </div>
-          <a
-            class="button"
-            data-asset=".dmg"
-            href="https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_universal.dmg"
-            >Universal DMG ↓</a
-          >
-        </article>
-        <article>
-          <div>
-            <h3>Linux</h3>
-            x86-64
-          </div>
-          <a
-            class="button"
-            data-asset=".AppImage"
-            href="https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_amd64.AppImage"
-            >AppImage ↓</a
-          ><a
-            class="button"
-            data-asset=".deb"
-            href="https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror_0.5.1_amd64.deb"
-            >DEB ↓</a
-          ><a
-            class="button"
-            data-asset=".rpm"
-            href="https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror-0.5.1-1.x86_64.rpm"
-            >RPM ↓</a
-          >
-        </article>
-        <article>
-          <div>
-            <h3>Android</h3>
-            7.0+ · Phones and tablets
-          </div>
-          <a
-            class="button"
-            data-asset="-android.apk"
-            href="https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror-v0.5.1-android.apk"
-            >Mobile APK ↓</a
-          >
-        </article>
-        <article>
-          <div>
-            <h3>Android TV</h3>
-            7.0+ · Streaming only
-          </div>
-          <a
-            class="button"
-            data-asset="-tv.apk"
-            href="https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror-v0.5.1-tv.apk"
-            >TV APK ↓</a
-          >
-        </article>
-        <article>
-          <div>
-            <h3>iPhone & iPad</h3>
-            iOS 15+ · Sign with AltStore or SideStore
-          </div>
-          <a
-            class="button"
-            data-asset="-ios-unsigned.ipa"
-            href="https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror-v0.5.1-ios-unsigned.ipa"
-            >Unsigned IPA ↓</a
-          >
-        </article>
-        <p class="small">
-          Need another version?
-          <a href="https://github.com/devxsaurav/mirror/releases"
-            >Browse all releases</a
-          >
-        </p>
+        </div>
       </section>
-      <section class="community">
-        <h2>Open <em>by design.</em></h2>
-        <p>
-          Mirror is actively maintained. The full source code for every client
-          is <a href="https://github.com/devxsaurav/mirror">on GitHub</a>.
-          Mirror collects no usage telemetry. Third-party providers receive
-          requests from your device when you use their services.
-        </p>
-        <a class="button" href="https://discord.gg/mx65pdSwA"
-          ><img src="discord.svg" alt="" />Join Discord</a
-        >
+
+      <section id="downloads" class="section" aria-labelledby="downloads-title">
+        <div class="container reveal">
+          <div class="downloads-head">
+            <div>
+              <h2 id="downloads-title">Downloads</h2>
+              <p class="section-lead">
+                Latest unified release:
+                <a
+                  href="https://github.com/devxsaurav/mirror/releases/latest"
+                  class="inline-link tabular-nums"
+                  id="downloads-version"
+                  >v0.5.2</a
+                >. Every build includes short install steps below.
+              </p>
+            </div>
+          </div>
+
+          <div id="recommended-slot" hidden></div>
+
+          <div id="platform-catalog" class="download-list">
+            <article class="download-row" data-platform="windows">
+              <div class="row-head">
+                <div class="row-info">
+                  <h3>Windows</h3>
+                  <p class="row-meta">64-bit · Includes FFmpeg for downloads</p>
+                </div>
+                <a
+                  class="button button-primary row-cta"
+                  data-asset="-setup.exe"
+                  data-download-label="Download for Windows"
+                  data-meta="Windows · 64-bit · Includes FFmpeg"
+                  href="https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_x64-setup.exe"
+                  >Setup EXE</a
+                >
+              </div>
+              <details class="install-help">
+                <summary>How to install</summary>
+                <div class="disclosure-panel">
+                  <ol class="steps">
+                    <li>Run the downloaded <code>setup.exe</code> installer.</li>
+                    <li>
+                      If Windows SmartScreen appears, select
+                      <strong>More info</strong>, then
+                      <strong>Run anyway</strong>.
+                    </li>
+                    <li>
+                      Open <strong>Mirror</strong> from the Start menu. FFmpeg
+                      is bundled, so offline downloads work right away.
+                    </li>
+                  </ol>
+                </div>
+              </details>
+            </article>
+
+            <article class="download-row" data-platform="macos">
+              <div class="row-head">
+                <div class="row-info">
+                  <h3>macOS</h3>
+                  <p class="row-meta">11+ · Apple Silicon and Intel</p>
+                </div>
+                <a
+                  class="button button-primary row-cta"
+                  data-asset=".dmg"
+                  data-download-label="Download for macOS"
+                  data-meta="macOS 11+ · Apple Silicon &amp; Intel"
+                  href="https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_universal.dmg"
+                  >Universal DMG</a
+                >
+              </div>
+              <details class="install-help">
+                <summary>How to install</summary>
+                <div class="disclosure-panel">
+                  <ol class="steps">
+                    <li>
+                      Open the <code>.dmg</code> and drag
+                      <strong>Mirror</strong> into
+                      <strong>Applications</strong>.
+                    </li>
+                    <li>
+                      Because releases are not notarized, macOS warns on first
+                      open. Right-click <strong>Mirror</strong> and choose
+                      <strong>Open</strong> (or allow it in
+                      <strong>System Settings → Privacy &amp; Security</strong
+                      >), or clear the warning in Terminal:
+                      <div class="code-row">
+                        <code>xattr -dr com.apple.quarantine /Applications/Mirror.app</code>
+                        <button
+                          type="button"
+                          class="copy-btn"
+                          aria-label="Copy macOS quarantine removal command"
+                          data-copy="xattr -dr com.apple.quarantine /Applications/Mirror.app"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                    </li>
+                    <li>
+                      For offline MP4 downloads, install FFmpeg with
+                      <div class="code-row">
+                        <code>brew install ffmpeg</code>
+                        <button
+                          type="button"
+                          class="copy-btn"
+                          aria-label="Copy Homebrew FFmpeg install command"
+                          data-copy="brew install ffmpeg"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                    </li>
+                  </ol>
+                </div>
+              </details>
+            </article>
+
+            <article class="download-row" data-platform="linux">
+              <div class="row-head">
+                <div class="row-info">
+                  <h3>Linux</h3>
+                  <p class="row-meta">x86-64 · AppImage runs without installing</p>
+                </div>
+                <a
+                  class="button button-primary row-cta"
+                  data-asset=".AppImage"
+                  data-download-label="Download for Linux"
+                  data-meta="Linux · x86-64 · AppImage"
+                  href="https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_amd64.AppImage"
+                  >AppImage</a
+                >
+              </div>
+              <details class="install-help">
+                <summary>How to install</summary>
+                <div class="disclosure-panel">
+                  <ol class="steps">
+                    <li>
+                      Mark the AppImage executable and run it:
+                      <div class="code-row">
+                        <code>chmod +x Mirror_*.AppImage &amp;&amp; ./Mirror_*.AppImage</code>
+                        <button
+                          type="button"
+                          class="copy-btn"
+                          aria-label="Copy AppImage launch command"
+                          data-copy="chmod +x Mirror_*.AppImage && ./Mirror_*.AppImage"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                    </li>
+                    <li>
+                      Prefer a package? Choose <strong>DEB</strong> (Debian /
+                      Ubuntu) or <strong>RPM</strong> (Fedora / openSUSE) under
+                      <strong>Other downloads</strong>.
+                    </li>
+                    <li>
+                      Install <code>ffmpeg</code> from your package manager if
+                      you want offline MP4 downloads.
+                    </li>
+                  </ol>
+                </div>
+              </details>
+            </article>
+
+            <article class="download-row" data-platform="android">
+              <div class="row-head">
+                <div class="row-info">
+                  <h3>Android</h3>
+                  <p class="row-meta">7.0+ · Phones and tablets</p>
+                </div>
+                <a
+                  class="button button-primary row-cta"
+                  data-asset="-android.apk"
+                  data-download-label="Download for Android"
+                  data-meta="Android 7.0+ · APK"
+                  href="https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror-v0.5.2-android.apk"
+                  >Android APK</a
+                >
+              </div>
+              <details class="install-help">
+                <summary>How to install</summary>
+                <div class="disclosure-panel">
+                  <ol class="steps">
+                    <li>
+                      Download the <code>.apk</code> on your phone or tablet and
+                      tap it to open.
+                    </li>
+                    <li>
+                      When prompted, allow your browser or file manager to
+                      install unknown apps.
+                    </li>
+                    <li>
+                      Tap <strong>Install</strong> and launch
+                      <strong>Mirror</strong>.
+                    </li>
+                  </ol>
+                </div>
+              </details>
+            </article>
+
+            <article class="download-row" data-platform="android-tv">
+              <div class="row-head">
+                <div class="row-info">
+                  <h3>Android TV</h3>
+                  <p class="row-meta">7.0+ · Streaming only</p>
+                </div>
+                <a
+                  class="button button-primary row-cta"
+                  data-asset="-tv.apk"
+                  data-download-label="Download for Android TV"
+                  data-meta="Android TV 7.0+ · Streaming only"
+                  href="https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror-v0.5.2-tv.apk"
+                  >TV APK</a
+                >
+              </div>
+              <details class="install-help">
+                <summary>How to install</summary>
+                <div class="disclosure-panel">
+                  <ol class="steps">
+                    <li>
+                      Download or send the TV <code>.apk</code> to your TV (for
+                      example with Downloader or Send Files to TV).
+                    </li>
+                    <li>
+                      Allow that app to install unknown apps in Android TV
+                      settings, then install <strong>Mirror</strong>.
+                    </li>
+                    <li>
+                      Pair your phone or computer from
+                      <strong>Phone remote</strong> to browse, type, and verify
+                      playback easily.
+                    </li>
+                  </ol>
+                </div>
+              </details>
+            </article>
+
+            <article class="download-row" data-platform="ios">
+              <div class="row-head">
+                <div class="row-info">
+                  <h3>iPhone &amp; iPad</h3>
+                  <p class="row-meta">iOS 15+ · SideStore, AltStore, Sideloadly &amp; more</p>
+                </div>
+                <a
+                  class="button button-primary row-cta"
+                  data-asset="-ios-unsigned.ipa"
+                  data-download-label="Download for iPhone &amp; iPad"
+                  data-meta="iOS 15+ · Unsigned IPA (sideload)"
+                  href="https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror-v0.5.2-ios-unsigned.ipa"
+                  >Unsigned IPA</a
+                >
+              </div>
+              <div class="row-subactions" aria-label="One-tap sideload sources">
+                <a
+                  class="button button-secondary row-subcta"
+                  href="sidestore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fdevxsaurav%2Fmirror%2Freleases-meta%2Faltstore-source.json"
+                  >Add to SideStore</a
+                >
+                <a
+                  class="button button-secondary row-subcta"
+                  href="altstore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fdevxsaurav%2Fmirror%2Freleases-meta%2Faltstore-source.json"
+                  >Add to AltStore</a
+                >
+              </div>
+              <details class="install-help">
+                <summary>How to install &amp; update</summary>
+                <div class="disclosure-panel">
+                  <ol class="steps">
+                    <li>
+                      <strong>Recommended (auto-updates):</strong> Connect
+                      <strong>LocalDevVPN</strong> + Wi-Fi, tap
+                      <strong>Add to SideStore</strong> (or
+                      <strong>Add to AltStore</strong>) above, and install
+                      Mirror directly from the source so future updates appear
+                      in your <strong>Updates</strong> tab.
+                    </li>
+                    <li>
+                      <strong>Other sideloaders (Feather, ESign, LiveContainer,
+                      Sideloadly):</strong> Mirror ships as a clean single-App-ID
+                      unsigned <code>.ipa</code> (no app extensions or App
+                      Groups). Import the <code>.ipa</code> or paste the source
+                      URL below:
+                      <div class="code-row">
+                        <code>https://raw.githubusercontent.com/devxsaurav/mirror/releases-meta/altstore-source.json</code>
+                        <button
+                          type="button"
+                          class="copy-btn"
+                          aria-label="Copy AltStore and SideStore source URL"
+                          data-copy="https://raw.githubusercontent.com/devxsaurav/mirror/releases-meta/altstore-source.json"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                    </li>
+                    <li>
+                      Free Apple IDs expire every 7 days — refresh in SideStore
+                      or AltStore before day 7.
+                    </li>
+                  </ol>
+                </div>
+              </details>
+            </article>
+          </div>
+
+          <details id="other-downloads" class="other-downloads" open>
+            <summary>
+              <span class="other-summary-title">Other downloads</span>
+              <span class="other-summary-hint" id="other-summary-hint"
+                >Alternate installers (MSI, DEB, RPM)</span
+              >
+            </summary>
+            <div class="disclosure-panel">
+              <div id="other-platforms" class="download-list"></div>
+              <div class="alt-formats" id="alt-formats">
+                <article class="download-row download-row-compact" data-alt="windows">
+                  <div class="row-head">
+                    <div class="row-info">
+                      <h3>Windows · MSI</h3>
+                      <p class="row-meta">
+                        64-bit Windows Installer package for managed setups
+                      </p>
+                    </div>
+                    <a
+                      class="button button-secondary row-cta"
+                      data-asset=".msi"
+                      href="https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_x64_en-US.msi"
+                      >MSI</a
+                    >
+                  </div>
+                </article>
+                <article class="download-row download-row-compact" data-alt="linux">
+                  <div class="row-head">
+                    <div class="row-info">
+                      <h3>Linux · DEB</h3>
+                      <p class="row-meta">
+                        Debian, Ubuntu, Linux Mint, and Pop!_OS
+                      </p>
+                    </div>
+                    <a
+                      class="button button-secondary row-cta"
+                      data-asset=".deb"
+                      href="https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror_0.5.2_amd64.deb"
+                      >DEB</a
+                    >
+                  </div>
+                </article>
+                <article class="download-row download-row-compact" data-alt="linux">
+                  <div class="row-head">
+                    <div class="row-info">
+                      <h3>Linux · RPM</h3>
+                      <p class="row-meta">Fedora, RHEL, and openSUSE</p>
+                    </div>
+                    <a
+                      class="button button-secondary row-cta"
+                      data-asset=".rpm"
+                      href="https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror-0.5.2-1.x86_64.rpm"
+                      >RPM</a
+                    >
+                  </div>
+                </article>
+              </div>
+              <p class="other-footnote">
+                Looking for an older release or checksums?
+                <a
+                  class="inline-link"
+                  href="https://github.com/devxsaurav/mirror/releases"
+                  >Browse all releases on GitHub</a
+                >.
+              </p>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="source-title">
+        <div class="container source-row reveal">
+          <div>
+            <h2 id="source-title">Open source, local first</h2>
+            <p class="section-lead">
+              Mirror has no account and collects no usage telemetry. Your watch
+              history, Watchlist, and downloads stay on your device. Third-party
+              providers receive requests directly from your device when you use
+              their services.
+            </p>
+          </div>
+          <div class="source-actions">
+            <a
+              class="button button-secondary"
+              href="https://github.com/devxsaurav/mirror"
+            >
+              <img src="github.svg" width="16" height="16" alt="" />
+              <span>View source</span>
+            </a>
+            <a
+              class="button button-secondary"
+              href="https://discord.gg/mx65pdSwA"
+            >
+              <img src="discord.svg" width="16" height="16" alt="" />
+              <span>Join Discord</span>
+            </a>
+          </div>
+        </div>
       </section>
     </main>
-    <footer>
-      <strong>Disclaimer</strong> Mirror is an independent client for
-      third-party streaming APIs. We do not host or distribute any media,
-      operate the APIs or control their content. Only access content you have
-      permission to watch.
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <p>
+          <strong>Disclaimer</strong> Mirror is an independent client for
+          third-party streaming APIs. It does not host or distribute any media,
+          operate those APIs, or control their content. Only access content you
+          have permission to watch.
+        </p>
+        <p class="footer-links">
+          <a
+            href="https://github.com/devxsaurav/mirror/releases/latest"
+            class="tabular-nums"
+            id="footer-version"
+            >v0.5.2</a
+          >
+          <span aria-hidden="true" class="dot">·</span>
+          <a href="https://github.com/devxsaurav/mirror/blob/main/LICENSE"
+            >MIT License</a
+          >
+        </p>
+      </div>
     </footer>
+
+    <div class="sr-only" role="status" aria-live="polite" id="live-status"></div>
   </body>
 </html>

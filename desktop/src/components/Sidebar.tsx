@@ -34,7 +34,6 @@ interface SidebarProps {
   onRetryOnline: () => void;
   onToggleCollapse: () => void;
   onSelect: (tab: NavTab) => void;
-  onOpenSearch: () => void;
   activeDownloadCount: number;
   watchlistCount: number;
   updateBadge?: "available" | "restart" | null;
@@ -60,7 +59,6 @@ export const Sidebar = memo(function Sidebar({
   onRetryOnline,
   onToggleCollapse,
   onSelect,
-  onOpenSearch,
   activeDownloadCount,
   watchlistCount,
   updateBadge,
@@ -82,7 +80,7 @@ export const Sidebar = memo(function Sidebar({
     badge?: number;
   }[] = [
     { id: "discover", label: "Home", icon: Home },
-    { id: "explore", label: "Explore", icon: Compass },
+    { id: "explore", label: "Movies", icon: Compass },
     { id: "search", label: "Search", icon: Search },
     { id: "watchlist", label: "Watchlist", icon: Bookmark, badge: watchlistCount || undefined },
     {
@@ -110,7 +108,7 @@ export const Sidebar = memo(function Sidebar({
           : collapsed
             ? "w-[64px]"
             : "w-[216px]"
-      } shrink-0 h-full bg-[#0b0b0e] border-r border-white/[0.06] flex flex-col select-none`}
+      } shrink-0 h-full bg-[var(--rail)] border-r border-white/[0.06] flex flex-col select-none`}
     >
       {/* macOS overlay title bar traffic-light safe area + drag handle */}
       {macInset && (
@@ -132,35 +130,11 @@ export const Sidebar = memo(function Sidebar({
           </div>
           <span
             aria-hidden={collapsed}
-            className={`${labelClass} font-display text-[15.5px] font-semibold tracking-[-0.025em] text-[#f3f2ee] pl-1`}
+            className={`${labelClass} font-display text-[15.5px] font-semibold tracking-[-0.025em] text-[var(--ink-primary)] pl-1`}
           >
             Mirror
           </span>
         </div>
-      </div>
-
-      {/* Quick search trigger — icon stays locked in the 40px column */}
-      <div className={`${railPadX} mb-3.5 shrink-0`}>
-        <button
-          type="button"
-          onClick={onOpenSearch}
-          aria-label="Quick search"
-          title={isMac ? "Quick search (⌘K)" : "Quick search (Ctrl+K)"}
-          className="input-shell btn-press group w-full h-9 rounded-lg text-[#858593] hover:text-[#d4d4dc] flex items-center overflow-hidden cursor-pointer"
-        >
-          <span className="w-10 h-full flex items-center justify-center shrink-0">
-            <Search className="h-3.5 w-3.5 text-[#858593] group-hover:text-[#e4e4ec] transition-colors duration-150" />
-          </span>
-          <span
-            aria-hidden={collapsed}
-            className={`${labelClass} flex-1 flex items-center justify-between pr-2.5 text-[12.5px]`}
-          >
-            <span>Search</span>
-            <kbd className="px-1 py-0.5 rounded bg-white/[0.04] font-mono-num text-[10px] text-[#858593]">
-              {isMac ? "⌘K" : "Ctrl K"}
-            </kbd>
-          </span>
-        </button>
       </div>
 
       {/* Primary navigation — every icon stays pixel-locked during collapse/expand */}
@@ -178,22 +152,22 @@ export const Sidebar = memo(function Sidebar({
               title={collapsed ? item.label : undefined}
               className={`btn-press relative w-full h-9 rounded-lg flex items-center overflow-hidden text-[13px] font-medium cursor-pointer ${
                 isActive
-                  ? "bg-white/[0.08] text-[#f4f4f6]"
-                  : "text-[#8a8a98] hover:text-[#f4f4f6] hover:bg-white/[0.035]"
+                  ? "bg-white/[0.08] text-[var(--ink-primary)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-white/[0.035]"
               }`}
             >
               {isActive && (
-                <span className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-[#e5a93c]" />
+                <span className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-[var(--accent)]" />
               )}
               <span className="w-10 h-full flex items-center justify-center shrink-0 relative">
                 <Icon
                   className={`h-4 w-4 transition-colors duration-150 ${
-                    isActive ? "text-[#f4f4f6]" : "text-[#858593]"
+                    isActive ? "text-[var(--ink-primary)]" : "text-[var(--ink-muted)]"
                   }`}
                 />
                 {item.badge !== undefined && (
                   <span
-                    className={`absolute top-2 right-2 h-1.5 w-1.5 rounded-full bg-[#e5a93b] transition-opacity duration-150 ${
+                    className={`absolute top-2 right-2 h-1.5 w-1.5 rounded-full bg-[var(--accent)] transition-opacity duration-150 ${
                       collapsed ? "opacity-100" : "opacity-0"
                     }`}
                   />
@@ -206,7 +180,7 @@ export const Sidebar = memo(function Sidebar({
               >
                 <span>{item.label}</span>
                 {item.badge !== undefined && (
-                  <span className="font-mono-num text-[10.5px] text-[#8a8a98]">
+                  <span className="tabular-nums text-[11px] text-[var(--ink-secondary)]">
                     {item.badge}
                   </span>
                 )}
@@ -223,9 +197,9 @@ export const Sidebar = memo(function Sidebar({
             collapsed ? "max-h-0 opacity-0 pointer-events-none" : "max-h-32 opacity-100"
           }`}
         >
-          <div className="p-2.5 rounded-lg bg-[#131318] border border-white/[0.08] space-y-1 min-w-[180px]">
+          <div className="p-2.5 rounded-lg bg-[var(--surface-1)] border border-white/[0.08] space-y-1 min-w-[180px]">
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#e5a93b]">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--accent)]">
                 <Tv className="h-3 w-3 shrink-0" />
                 <span>Playing in mpv</span>
               </span>
@@ -234,15 +208,15 @@ export const Sidebar = memo(function Sidebar({
                 onClick={onStopMpv}
                 title="Stop mpv"
                 aria-label="Stop mpv playback"
-                className="h-5 w-5 rounded bg-white/[0.06] hover:bg-rose-500/20 text-[#9b9ba8] hover:text-rose-200 flex items-center justify-center cursor-pointer"
+                className="h-5 w-5 rounded bg-white/[0.06] hover:bg-rose-500/20 text-[var(--ink-secondary)] hover:text-rose-200 flex items-center justify-center cursor-pointer"
               >
                 <Square className="h-2.5 w-2.5 fill-current" />
               </button>
             </div>
-            <p className="text-[12px] font-medium text-[#f4f4f6] truncate">
+            <p className="text-[12px] font-medium text-[var(--ink-primary)] truncate">
               {mpvStatus.title}
             </p>
-            <p className="font-mono-num text-[11px] text-[#858593]">
+            <p className="tabular-nums text-[11px] text-[var(--ink-muted)]">
               {formatTime(mpvStatus.positionSec)}
               {mpvStatus.durationSec > 0 ? ` / ${formatTime(mpvStatus.durationSec)}` : ""}
             </p>
@@ -258,7 +232,7 @@ export const Sidebar = memo(function Sidebar({
             onClick={onRetryOnline}
             aria-label="Offline — retry connection"
             title="Offline — click to retry connection"
-            className="btn-press w-full h-9 rounded-lg flex items-center overflow-hidden text-[12.5px] font-medium bg-amber-500/10 hover:bg-amber-500/18 text-amber-200 cursor-pointer mb-1"
+            className="btn-press w-full h-9 rounded-lg flex items-center overflow-hidden text-[13px] font-medium bg-amber-500/10 hover:bg-amber-500/18 text-amber-200 cursor-pointer mb-1"
           >
             <span className="w-10 h-full flex items-center justify-center shrink-0">
               <WifiOff className="h-3.5 w-3.5 text-amber-300" />
@@ -268,7 +242,7 @@ export const Sidebar = memo(function Sidebar({
               className={`${labelClass} flex-1 flex items-center justify-between pr-2.5`}
             >
               <span>Offline</span>
-              <span className="font-mono-num text-[10px] text-amber-300/80">
+              <span className="tabular-nums text-[10px] text-amber-300/80">
                 Retry
               </span>
             </span>
@@ -290,18 +264,18 @@ export const Sidebar = memo(function Sidebar({
           }
           className={`btn-press relative w-full h-9 rounded-lg flex items-center overflow-hidden text-[13px] font-medium cursor-pointer ${
             activeTv
-              ? "text-[#f4f4f6] bg-white/[0.045] hover:bg-white/[0.08]"
-              : "text-[#8a8a98] hover:text-[#f4f4f6] hover:bg-white/[0.035]"
+              ? "text-[var(--ink-primary)] bg-white/[0.045] hover:bg-white/[0.08]"
+              : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-white/[0.035]"
           }`}
         >
           <span className="w-10 h-full flex items-center justify-center shrink-0 relative">
             <Cast
               className={`h-4 w-4 transition-colors duration-150 ${
                 activeTv && tvReachable
-                  ? "text-[#e5a93b]"
+                  ? "text-[var(--accent)]"
                   : activeTv
                     ? "text-rose-400"
-                    : "text-[#858593]"
+                    : "text-[var(--ink-muted)]"
               }`}
             />
             {activeTv && (
@@ -313,7 +287,7 @@ export const Sidebar = memo(function Sidebar({
                         tvPlaybackState === "paused" ||
                         tvPlaybackState === "buffering" ||
                         tvPlaybackState === "otp_required"
-                      ? "bg-[#e5a93b]"
+                      ? "bg-[var(--accent)]"
                       : "bg-emerald-400"
                 }`}
               />
@@ -326,15 +300,15 @@ export const Sidebar = memo(function Sidebar({
             <span className="truncate">{activeTv ? activeTv.name : "TV Remote"}</span>
             {activeTv ? (
               <span
-                className={`font-mono-num text-[10px] shrink-0 ${
+                className={`tabular-nums text-[10px] shrink-0 ${
                   !tvReachable || tvPlaybackState === "error"
                     ? "text-rose-300"
                     : tvPlaybackState === "playing" ||
                         tvPlaybackState === "buffering" ||
                         tvPlaybackState === "otp_required"
-                      ? "text-[#e5a93b]"
+                      ? "text-[var(--accent)]"
                       : tvPlaybackState === "paused"
-                        ? "text-[#8a8a98]"
+                        ? "text-[var(--ink-secondary)]"
                         : "text-emerald-300/90"
                 }`}
               >
@@ -353,7 +327,7 @@ export const Sidebar = memo(function Sidebar({
                             : "Ready"}
               </span>
             ) : (
-              <kbd className="font-mono-num text-[10px] text-[#858593] shrink-0">
+              <kbd className="tabular-nums text-[10px] text-[var(--ink-muted)] shrink-0">
                 {isMac ? "⌘T" : "Ctrl T"}
               </kbd>
             )}
@@ -376,23 +350,23 @@ export const Sidebar = memo(function Sidebar({
           }
           className={`btn-press relative w-full h-9 rounded-lg flex items-center overflow-hidden text-[13px] font-medium cursor-pointer ${
             active === "settings"
-              ? "bg-white/[0.08] text-[#f4f4f6]"
-              : "text-[#8a8a98] hover:text-[#f4f4f6] hover:bg-white/[0.035]"
+              ? "bg-white/[0.08] text-[var(--ink-primary)]"
+              : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-white/[0.035]"
           }`}
         >
           {active === "settings" && (
-            <span className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-[#e5a93c]" />
+            <span className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-[var(--accent)]" />
           )}
           <span className="w-10 h-full flex items-center justify-center shrink-0 relative">
             <Settings
               className={`h-4 w-4 transition-colors duration-150 ${
-                active === "settings" ? "text-[#f4f4f6]" : "text-[#858593]"
+                active === "settings" ? "text-[var(--ink-primary)]" : "text-[var(--ink-muted)]"
               }`}
             />
             {updateBadge && (
               <span
                 className={`absolute top-2 right-2 h-1.5 w-1.5 rounded-full ${
-                  updateBadge === "restart" ? "bg-emerald-400" : "bg-[#e5a93b]"
+                  updateBadge === "restart" ? "bg-emerald-400" : "bg-[var(--accent)]"
                 }`}
               />
             )}
@@ -403,7 +377,7 @@ export const Sidebar = memo(function Sidebar({
           >
             <span>Settings</span>
             {updateBadge === "restart" && (
-              <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+              <span className="tabular-nums text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
                 Restart
               </span>
             )}
@@ -419,7 +393,7 @@ export const Sidebar = memo(function Sidebar({
               ? `Expand sidebar (${isMac ? "⌘B" : "Ctrl+B"})`
               : `Collapse sidebar (${isMac ? "⌘B" : "Ctrl+B"})`
           }
-          className="btn-press w-full h-9 rounded-lg flex items-center overflow-hidden text-[12.5px] font-medium text-[#858593] hover:text-[#d4d4dc] hover:bg-white/[0.035] cursor-pointer"
+          className="btn-press w-full h-9 rounded-lg flex max-[900px]:hidden items-center overflow-hidden text-[13px] font-medium text-[var(--ink-muted)] hover:text-[#d4d4dc] hover:bg-white/[0.035] cursor-pointer"
         >
           <span className="w-10 h-full flex items-center justify-center shrink-0">
             {collapsed ? (
@@ -433,7 +407,7 @@ export const Sidebar = memo(function Sidebar({
             className={`${labelClass} flex-1 flex items-center justify-between pr-2.5`}
           >
             <span>Collapse</span>
-            <kbd className="font-mono-num text-[10px] text-[#858593]">
+            <kbd className="tabular-nums text-[10px] text-[var(--ink-muted)]">
               {isMac ? "⌘B" : "Ctrl B"}
             </kbd>
           </span>

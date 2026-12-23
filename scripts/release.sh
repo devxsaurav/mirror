@@ -16,13 +16,13 @@ Commands:
       (accounting for shared android-app/core-* modules and Rust/TS shared packages).
 
   <scope> <bump>
-      Bump only the selected client's version files, commit the bump, and create the
-      matching release tag:
-        desktop -> desktop-vX.Y.Z  (desktop/package.json, desktop/src-tauri/Cargo.toml, Cargo.lock, tauri.conf.json)
-        android -> android-vX.Y.Z  (android-app/app/build.gradle.kts)
-        tv      -> tv-vX.Y.Z       (android-app/app-tv/build.gradle.kts)
-        ios     -> ios-vX.Y.Z      (ios/package.json, ios/src-tauri/Cargo.toml, Cargo.lock, tauri.conf.json)
-        all     -> vX.Y.Z          (unified release bumping all clients)
+      Bump only the selected client's version files (plus site/index.html fallback
+      download links), commit the bump, and create the matching release tag:
+        desktop -> desktop-vX.Y.Z  (desktop/package.json, desktop/src-tauri/Cargo.toml, Cargo.lock, tauri.conf.json, site/index.html)
+        android -> android-vX.Y.Z  (android-app/app/build.gradle.kts, site/index.html)
+        tv      -> tv-vX.Y.Z       (android-app/app-tv/build.gradle.kts, site/index.html)
+        ios     -> ios-vX.Y.Z      (ios/package.json, ios/src-tauri/Cargo.toml, Cargo.lock, tauri.conf.json, site/index.html)
+        all     -> vX.Y.Z          (unified release bumping all clients and site/index.html)
 
 Options:
   --dry-run   Preview version changes, commit message, and tag without modifying files.
@@ -83,7 +83,7 @@ client_paths() {
       echo "android-app/app-tv android-app/core-data android-app/core-player android-app/core-cast android-app/build.gradle.kts android-app/settings.gradle.kts android-app/gradle"
       ;;
     ios)
-      echo "ios crates packages scripts/ios-build.sh scripts/ios-configure-widgets.py scripts/test_ios_configure_widgets.py Cargo.toml Cargo.lock package.json pnpm-workspace.yaml pnpm-lock.yaml"
+      echo "ios crates packages scripts/ios-build.sh Cargo.toml Cargo.lock package.json pnpm-workspace.yaml pnpm-lock.yaml"
       ;;
   esac
 }
@@ -227,6 +227,71 @@ if scope in ("ios", "all"):
         r'(name = "mirror-ios"\nversion = ")([^"]+)(")',
         rf'\g<1>{new_ver}\g<3>',
     )
+
+# Keep static fallback download URLs (and displayed unified version) in site/index.html current
+site_index = pathlib.Path("site/index.html")
+if site_index.is_file():
+    tag = f"v{new_ver}" if scope == "all" else f"{scope}-v{new_ver}"
+    base = f"https://github.com/devxsaurav/mirror/releases/download/{tag}/"
+
+    if scope in ("desktop", "all"):
+        desktop_assets = [
+            (
+                r'https://github\.com/devxsaurav/mirror/releases/download/[^"/]+/Mirror_[^"/]+_x64-setup\.exe',
+                f"{base}Mirror_{new_ver}_x64-setup.exe",
+            ),
+            (
+                r'https://github\.com/devxsaurav/mirror/releases/download/[^"/]+/Mirror_[^"/]+_x64_en-US\.msi',
+                f"{base}Mirror_{new_ver}_x64_en-US.msi",
+            ),
+            (
+                r'https://github\.com/devxsaurav/mirror/releases/download/[^"/]+/Mirror_[^"/]+_universal\.dmg',
+                f"{base}Mirror_{new_ver}_universal.dmg",
+            ),
+            (
+                r'https://github\.com/devxsaurav/mirror/releases/download/[^"/]+/Mirror_[^"/]+_amd64\.AppImage',
+                f"{base}Mirror_{new_ver}_amd64.AppImage",
+            ),
+            (
+                r'https://github\.com/devxsaurav/mirror/releases/download/[^"/]+/Mirror_[^"/]+_amd64\.deb',
+                f"{base}Mirror_{new_ver}_amd64.deb",
+            ),
+            (
+                r'https://github\.com/devxsaurav/mirror/releases/download/[^"/]+/Mirror-[^"/]+-1\.x86_64\.rpm',
+                f"{base}Mirror-{new_ver}-1.x86_64.rpm",
+            ),
+        ]
+        for pattern, repl in desktop_assets:
+            replace_once("site/index.html", pattern, repl)
+
+    if scope in ("android", "all"):
+        replace_once(
+            "site/index.html",
+            r'https://github\.com/devxsaurav/mirror/releases/download/[^"/]+/Mirror-v[^"/]+-android\.apk',
+            f"{base}Mirror-v{new_ver}-android.apk",
+        )
+
+    if scope in ("tv", "all"):
+        replace_once(
+            "site/index.html",
+            r'https://github\.com/devxsaurav/mirror/releases/download/[^"/]+/Mirror-v[^"/]+-tv\.apk',
+            f"{base}Mirror-v{new_ver}-tv.apk",
+        )
+
+    if scope in ("ios", "all"):
+        replace_once(
+            "site/index.html",
+            r'https://github\.com/devxsaurav/mirror/releases/download/[^"/]+/Mirror-v[^"/]+-ios-unsigned\.ipa',
+            f"{base}Mirror-v{new_ver}-ios-unsigned.ipa",
+        )
+
+    if scope == "all":
+        for el_id in ("version", "downloads-version", "footer-version"):
+            replace_once(
+                "site/index.html",
+                rf'(id="{el_id}"[^>]*>)v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(<)',
+                rf"\g<1>v{new_ver}\g<2>",
+            )
 PY
 }
 
@@ -301,17 +366,24 @@ case "$SCOPE" in
       desktop/src-tauri/Cargo.toml
       Cargo.lock
       desktop/src-tauri/tauri.conf.json
+      site/index.html
     )
     ;;
   android)
     TAG="android-v${NEW_VER}"
     COMMIT_MSG="Bump android mobile to v${NEW_VER}"
-    FILES=(android-app/app/build.gradle.kts)
+    FILES=(
+      android-app/app/build.gradle.kts
+      site/index.html
+    )
     ;;
   tv)
     TAG="tv-v${NEW_VER}"
     COMMIT_MSG="Bump android tv to v${NEW_VER}"
-    FILES=(android-app/app-tv/build.gradle.kts)
+    FILES=(
+      android-app/app-tv/build.gradle.kts
+      site/index.html
+    )
     ;;
   ios)
     TAG="ios-v${NEW_VER}"
@@ -321,6 +393,7 @@ case "$SCOPE" in
       ios/src-tauri/Cargo.toml
       Cargo.lock
       ios/src-tauri/tauri.conf.json
+      site/index.html
     )
     ;;
   all)
@@ -336,6 +409,7 @@ case "$SCOPE" in
       ios/package.json
       ios/src-tauri/Cargo.toml
       ios/src-tauri/tauri.conf.json
+      site/index.html
     )
     ;;
 esac

@@ -29,10 +29,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,7 +66,9 @@ import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.mal.MalImportedEntry
 import com.personal.mirror.data.mal.MalWatchStatus
 import com.personal.mirror.player.TrackLogic
+import com.personal.mirror.ui.components.ScaleProgressBar
 import com.personal.mirror.ui.components.StateMessageBlock
+import com.personal.mirror.ui.components.remainingTimeLabel
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
@@ -211,7 +215,7 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 SegmentButton(
-                    label = "Bookmarks (${bookmarks.size})",
+                    label = "Watchlist (${bookmarks.size})",
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
                     modifier = Modifier.weight(1f),
@@ -240,9 +244,10 @@ fun LibraryScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     StateMessageBlock(
-                        title = "No bookmarks yet",
+                        title = "Your watchlist is empty",
                         subtitle = "Save movies and series from Home, Search, or any title page, or import your MyAnimeList export.",
                         actionLabel = "Browse Home",
+                        actionIcon = Icons.Rounded.Home,
                         onAction = onBrowseHome,
                     )
                     OutlinedButton(
@@ -270,7 +275,7 @@ fun LibraryScreen(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                    columns = GridCells.Adaptive(160.dp),
                     contentPadding = PaddingValues(
                         start = MirrorDimens.ScreenHorizontal,
                         end = MirrorDimens.ScreenHorizontal,
@@ -299,6 +304,7 @@ fun LibraryScreen(
                     title = "Nothing watched yet",
                     subtitle = "Everything you play is tracked here with exact resume timestamps.",
                     actionLabel = "Browse Home",
+                    actionIcon = Icons.Rounded.Home,
                     onAction = onBrowseHome,
                 )
             } else {
@@ -420,13 +426,18 @@ fun LibraryScreen(
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         confirmClearHistory = false
                         onClearHistory()
                     },
+                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MirrorColors.Danger,
+                        contentColor = MirrorColors.DangerFg,
+                    ),
                 ) {
-                    Text("Clear All", color = MirrorColors.Danger)
+                    Text("Clear all", color = MirrorColors.DangerFg)
                 }
             },
             dismissButton = {
@@ -444,18 +455,23 @@ fun LibraryScreen(
             title = { Text("Clear imported MAL list?", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(
-                    "This removes imported Watching and Completed anime entries. Your Bookmarks and local Watch History stay untouched.",
+                    "This removes imported Watching and Completed anime entries. Your Watchlist and local Watch History stay untouched.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         confirmClearMalImported = false
                         onClearMalImported()
                     },
+                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MirrorColors.Danger,
+                        contentColor = MirrorColors.DangerFg,
+                    ),
                 ) {
-                    Text("Clear All", color = MirrorColors.Danger)
+                    Text("Clear all", color = MirrorColors.DangerFg)
                 }
             },
             dismissButton = {
@@ -674,7 +690,7 @@ private fun BookmarkCard(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.BookmarkRemove,
-                        contentDescription = "Remove bookmark",
+                        contentDescription = "Remove from watchlist",
                         tint = MirrorColors.TextPrimary,
                         modifier = Modifier.size(16.dp),
                     )
@@ -751,20 +767,15 @@ private fun HistoryRowCard(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            Box(
+            ScaleProgressBar(
+                progress = progress.coerceAtLeast(0.03f),
+                color = if (completed) MirrorColors.TextSecondary else MirrorColors.Accent,
+                trackColor = Color(0x44FFFFFF),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .height(3.dp)
-                    .background(Color(0x44FFFFFF)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress.coerceAtLeast(0.03f))
-                        .height(3.dp)
-                        .background(if (completed) MirrorColors.TextSecondary else MirrorColors.Accent),
-                )
-            }
+                    .height(3.dp),
+            )
         }
 
         Column(
@@ -802,10 +813,12 @@ private fun HistoryRowCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            val timeLine = if (entry.durationMs > 0) {
-                "${TrackLogic.formatTimeMs(entry.positionMs)} / ${TrackLogic.formatTimeMs(entry.durationMs)}"
+            val timeLine = if (completed) {
+                "Watched"
             } else {
-                TrackLogic.formatTimeMs(entry.positionMs)
+                remainingTimeLabel(entry.positionMs, entry.durationMs).ifEmpty {
+                    TrackLogic.formatTimeMs(entry.positionMs)
+                }
             }
             Text(
                 text = timeLine,

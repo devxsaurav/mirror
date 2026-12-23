@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { TokenStatus } from "@mirror/client";
 import { OtpModalContent } from "@mirror/ui";
 import { api } from "../api";
+import { formatUserError } from "../errors";
 import { computeOtpViewportLayout, type OtpViewportLayout } from "../layout";
+import { usePresence } from "../usePresence";
 
 interface OtpModalProps {
   open: boolean;
@@ -54,6 +56,7 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
   const loadSeqRef = useRef(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const viewportLayout = useOtpViewportLayout(open);
+  const { shouldRender, exiting } = usePresence(open, 130);
 
   const loadImage = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -66,7 +69,7 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
       setImgUrl(`${url}${sep}t=${Date.now()}`);
     } catch (e) {
       if (loadSeqRef.current !== seq) return;
-      setError(`Could not load verification image: ${String(e)}`);
+      setError(formatUserError(e, "Couldn't load verification image. Try again.").summary);
     } finally {
       if (loadSeqRef.current === seq) {
         setLoadingImg(false);
@@ -120,7 +123,7 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!shouldRender) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -132,14 +135,18 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
       const status = await api.submitOtp(cleaned);
       onSuccess(status);
     } catch (err) {
-      setError(String(err));
+      setError(formatUserError(err, "That code didn't work. Try again.").summary);
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="animate-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm">
+    <div
+      className={`fixed inset-0 z-50 bg-black/75 backdrop-blur-sm ${
+        exiting ? "animate-backdrop-out pointer-events-none" : "animate-backdrop"
+      }`}
+    >
       <div
         ref={dialogRef}
         role="dialog"
@@ -159,9 +166,9 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
         }}
       >
         <div
-          className={`animate-modal w-full max-w-[400px] ${
+          className={`w-full max-w-[400px] ${
             viewportLayout.align === "center" ? "my-auto" : "my-0"
-          }`}
+          } ${exiting ? "animate-modal-out" : "animate-modal"}`}
         >
           <OtpModalContent
             titleId="ios-otp-modal-title"

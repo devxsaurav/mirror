@@ -1,3 +1,4 @@
+import { useExitPresence } from "./useExitPresence.ts";
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 
@@ -139,6 +140,7 @@ export function Select({
   const activeOptionId =
     open && activeIdx >= 0 && activeIdx < options.length ? getOptionId(activeIdx) : undefined;
 
+  const present = useExitPresence(open);
   return (
     <div
       ref={rootRef}
@@ -170,8 +172,10 @@ export function Select({
         />
       </button>
 
-      {open && (
+      {present && (
         <div
+          inert={!open}
+          data-closing={!open}
           id={listboxId}
           ref={listRef}
           role="listbox"

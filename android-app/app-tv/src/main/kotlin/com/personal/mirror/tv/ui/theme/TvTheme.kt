@@ -21,14 +21,14 @@ import kotlin.math.abs
  * Visual restraint rules:
  * - Surfaces shift quietly in lightness (#09090B -> #111115 -> #18181E -> #23232C)
  * - Unfocused borders are whisper-quiet translucent white (rgba 7%), never heavy solid lines
- * - Pure alabaster (#F3F2EE) is reserved for the active D-pad focus ring & primary CTA
- * - Warm amber (#E5A93C) is reserved strictly for the Mirror aperture mark, active rail indicator,
- *   and playback progress bars — never duplicated across unfocused boxes.
+ * - Pure white (#F4F4F6) is reserved for primary actions and the active D-pad focus ring
+ * - Warm amber (#E5A93B) is reserved strictly for the Mirror aperture mark,
+ *   playback progress bars, and blocked-playback indicators.
  */
 object TvColors {
     val Canvas = Color(0xFF09090B)
     val RailBg = Color(0xFF0B0B0E)
-    val RailExpandedBg = Color(0xF50D0D12)
+    val RailExpandedBg = Color(0xFF0D0D12)
     val Surface1 = Color(0xFF121217)
     val Surface2 = Color(0xFF1A1A22)
     val Surface3 = Color(0xFF252530)
@@ -39,7 +39,7 @@ object TvColors {
     val InputBorder = Color(0x52FFFFFF)    // >= 3:1 non-text contrast for form inputs (WCAG 1.4.11)
     val GlassBg = Color(0xB80E0E13)
 
-    val TextPrimary = Color(0xFFF3F2EE)
+    val TextPrimary = Color(0xFFF4F4F6)
     val TextSecondary = Color(0xFFB4B3BC)
     // Lightened from #72717C to pass WCAG 2.1 AA >= 4.5:1 on Canvas (6.1:1), Surface1 (5.7:1), Surface2 (5.3:1)
     val TextTertiary = Color(0xFF908F9B)
@@ -47,15 +47,15 @@ object TvColors {
     val TextMuted = Color(0xFF6B6A75)
 
     // High-contrast D-pad focus & primary action surface
-    val FocusRing = Color(0xFFF3F2EE)
-    val ActionPrimaryBg = Color(0xFFF3F2EE)
+    val FocusRing = Color(0xFFF4F4F6)
+    val ActionPrimaryBg = Color(0xFFF4F4F6)
     val ActionPrimaryFg = Color(0xFF09090B)
 
-    val Accent = Color(0xFFE5A93C)
-    val AccentMuted = Color(0x26E5A93C)
+    val Accent = Color(0xFFE5A93B)
+    val AccentMuted = Color(0x26E5A93B)
     val Success = Color(0xFF4CAF7D)
     val Danger = Color(0xFFE05A56)
-    // Darkened focused danger fill to achieve >= 5.2:1 contrast with TextPrimary (#F3F2EE)
+    // Darkened focused danger fill to achieve >= 5.2:1 contrast with TextPrimary (#F4F4F6)
     val DangerFocusedBg = Color(0xFFC43632)
     val DangerMuted = Color(0x26E05A56)
 
@@ -168,15 +168,15 @@ val TvTypography = Typography(
     titleSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
-        lineHeight = 20.sp,
+        fontSize = 16.sp,
+        lineHeight = 21.sp,
         color = TvColors.TextPrimary,
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
+        fontSize = 16.sp,
+        lineHeight = 23.sp,
         color = TvColors.TextSecondary,
     ),
     bodySmall = TextStyle(
@@ -203,9 +203,9 @@ val TvTypography = Typography(
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 12.5.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.2.sp,
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.sp,
         color = TvColors.TextTertiary,
     ),
 )

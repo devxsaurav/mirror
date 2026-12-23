@@ -7,7 +7,7 @@
     <string name="widget_quick_bar_description">Search Mirror and jump straight to Resume, Downloads, or Library.</string>
 
     <string name="widget_watchlist_label">Up Next &amp; Watchlist</string>
-    <string name="widget_watchlist_description">Scrollable queue of your active watches and bookmarked titles.</string>
+    <string name="widget_watchlist_description">Scrollable queue of your active watches and watchlist titles.</string>
 
     <string name="widget_cw_empty_title">Nothing in progress</string>
     <string name="widget_cw_empty_subtitle">Tap to browse Mirror</string>
@@ -24,5 +24,5 @@
     <string name="widget_wl_header">Mirror · Up Next</string>
     <string name="widget_wl_cd_refresh">Refresh watchlist widget</string>
     <string name="widget_wl_empty_title">Your queue is clear</string>
-    <string name="widget_wl_empty_subtitle">Watch or bookmark titles in Mirror</string>
+    <string name="widget_wl_empty_subtitle">Watch or save titles to your watchlist in Mirror</string>
 </resources>

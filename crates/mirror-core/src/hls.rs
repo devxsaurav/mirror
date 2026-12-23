@@ -86,10 +86,23 @@ pub fn parse_hls_master(
     master_base_url: &str,
     preferred_audio_lang: &str,
 ) -> Option<ParsedHlsMaster> {
-    parse_hls_master_with_matcher(
+    parse_hls_master_for_quality(master_text, master_base_url, preferred_audio_lang, "")
+}
+
+/// Parses an HLS master playlist and selects the video variant matching `preferred_quality`
+/// (e.g. `"480p"`, `"720p"`, `"1080p"`, `"best"`), using effective tier height so letterboxed
+/// cinema streams (`1920x816`) and portrait streams (`720x1280`) match standard tiers.
+pub fn parse_hls_master_for_quality(
+    master_text: &str,
+    master_base_url: &str,
+    preferred_audio_lang: &str,
+    preferred_quality: &str,
+) -> Option<ParsedHlsMaster> {
+    parse_hls_master_with_options(
         master_text,
         master_base_url,
         preferred_audio_lang,
+        preferred_quality,
         |lang, name, pref| crate::tracks::matches_language(Some(lang), Some(name), pref),
     )
 }
@@ -99,6 +112,27 @@ pub fn parse_hls_master_with_matcher<F>(
     master_text: &str,
     master_base_url: &str,
     preferred_audio_lang: &str,
+    matches_lang: F,
+) -> Option<ParsedHlsMaster>
+where
+    F: Fn(&str, &str, &str) -> bool,
+{
+    parse_hls_master_with_options(
+        master_text,
+        master_base_url,
+        preferred_audio_lang,
+        "",
+        matches_lang,
+    )
+}
+
+/// Same as `parse_hls_master_for_quality` with a custom language matcher predicate
+/// `(lang, name, preferred) -> bool`.
+pub fn parse_hls_master_with_options<F>(
+    master_text: &str,
+    master_base_url: &str,
+    preferred_audio_lang: &str,
+    preferred_quality: &str,
     matches_lang: F,
 ) -> Option<ParsedHlsMaster>
 where
@@ -123,10 +157,18 @@ where
     static RES_RE: OnceLock<Regex> = OnceLock::new();
     let res_re = RES_RE.get_or_init(|| Regex::new(r"(\d+)x(\d+)").expect("valid regex"));
 
+    struct VideoVariant {
+        eff_height: u32,
+        raw_height: u32,
+        bandwidth: u64,
+        audio_group: String,
+        sub_group: String,
+        url: String,
+    }
+
     let mut all_audio: Vec<HlsMediaTrack> = Vec::new();
     let mut all_subs: Vec<HlsMediaTrack> = Vec::new();
-    // (height, bandwidth, audio_group, subtitle_group, url)
-    let mut video_variants: Vec<(u64, u64, String, String, String)> = Vec::new();
+    let mut video_variants: Vec<VideoVariant> = Vec::new();
 
     let lines: Vec<&str> = master_text.lines().map(str::trim).collect();
     let mut i = 0;
@@ -175,23 +217,30 @@ where
                 .get("BANDWIDTH")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0);
-            let height: u64 = attrs
+            let (width, raw_height): (u32, u32) = attrs
                 .get("RESOLUTION")
                 .and_then(|v| res_re.captures(v))
-                .and_then(|c| c[2].parse().ok())
-                .unwrap_or(0);
+                .map(|c| {
+                    (
+                        c[1].parse().unwrap_or(0),
+                        c[2].parse().unwrap_or(0),
+                    )
+                })
+                .unwrap_or((0, 0));
+            let eff_height = crate::tracks::effective_quality_height(width, raw_height);
             let audio_group = attrs.get("AUDIO").cloned().unwrap_or_default();
             let sub_group = attrs.get("SUBTITLES").cloned().unwrap_or_default();
             let mut j = i + 1;
             while j < lines.len() {
                 if !lines[j].is_empty() && !lines[j].starts_with('#') {
-                    video_variants.push((
-                        height,
-                        bw,
+                    video_variants.push(VideoVariant {
+                        eff_height,
+                        raw_height,
+                        bandwidth: bw,
                         audio_group,
                         sub_group,
-                        resolve_rel_url(base.as_ref(), lines[j]),
-                    ));
+                        url: resolve_rel_url(base.as_ref(), lines[j]),
+                    });
                     i = j;
                     break;
                 }
@@ -201,11 +250,43 @@ where
         i += 1;
     }
 
-    video_variants.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    let best_video = video_variants.first()?;
-    let video_url = best_video.4.clone();
-    let audio_group = &best_video.2;
-    let sub_group = &best_video.3;
+    video_variants.sort_by(|a, b| {
+        b.eff_height
+            .cmp(&a.eff_height)
+            .then_with(|| b.bandwidth.cmp(&a.bandwidth))
+            .then_with(|| b.raw_height.cmp(&a.raw_height))
+    });
+    let target_height = crate::tracks::parse_quality_height(preferred_quality);
+    let best_video = if let Some(target) = target_height {
+        // Prefer exact effective tier, then highest tier <= target, then closest tier > target,
+        // falling back to the highest-bandwidth variant when no variant declares RESOLUTION.
+        video_variants
+            .iter()
+            .find(|v| v.eff_height == target)
+            .or_else(|| {
+                video_variants
+                    .iter()
+                    .find(|v| v.eff_height > 0 && v.eff_height <= target)
+            })
+            .or_else(|| {
+                let min_diff = video_variants
+                    .iter()
+                    .filter(|v| v.eff_height > 0)
+                    .map(|v| v.eff_height.abs_diff(target))
+                    .min();
+                min_diff.and_then(|diff| {
+                    video_variants
+                        .iter()
+                        .find(|v| v.eff_height > 0 && v.eff_height.abs_diff(target) == diff)
+                })
+            })
+            .or_else(|| video_variants.first())?
+    } else {
+        video_variants.first()?
+    };
+    let video_url = best_video.url.clone();
+    let audio_group = &best_video.audio_group;
+    let sub_group = &best_video.sub_group;
 
     // Filter audio renditions to the selected variant's AUDIO group if present, else keep all.
     let mut audio_tracks: Vec<HlsMediaTrack> = if !audio_group.is_empty()
@@ -1333,6 +1414,86 @@ mod tests {
         assert!(parsed.subtitle_tracks[0].is_default);
         assert_eq!(parsed.subtitle_tracks[1].name, "Hindi");
         assert!(parsed.subtitle_tracks[2].forced);
+    }
+
+    #[test]
+    fn test_parse_hls_master_for_quality_selects_tier_cinema_portrait_and_groups() {
+        let base = "https://cdn.example/files/1/master.m3u8";
+        let master = "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac-low\",LANGUAGE=\"eng\",NAME=\"English Low\",DEFAULT=YES,URI=\"a/low/en.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac-low\",LANGUAGE=\"hin\",NAME=\"Hindi Low\",DEFAULT=NO,URI=\"a/low/hi.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac-high\",LANGUAGE=\"eng\",NAME=\"English High\",DEFAULT=YES,URI=\"a/high/en.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac-high\",LANGUAGE=\"hin\",NAME=\"Hindi High\",DEFAULT=NO,URI=\"a/high/hi.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs-low\",LANGUAGE=\"en\",NAME=\"English Low\",DEFAULT=YES,URI=\"s/low/en.vtt\"\n\
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs-high\",LANGUAGE=\"en\",NAME=\"English High\",DEFAULT=YES,URI=\"s/high/en.vtt\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=600000,AUDIO=\"aac-low\",SUBTITLES=\"subs-low\",RESOLUTION=854x360\n\
+480p/index.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1200000,AUDIO=\"aac-low\",SUBTITLES=\"subs-low\",RESOLUTION=1280x544\n\
+720p_low/index.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1800000,AUDIO=\"aac-low\",SUBTITLES=\"subs-low\",RESOLUTION=1280x544\n\
+720p_high/index.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=3200000,AUDIO=\"aac-high\",SUBTITLES=\"subs-high\",RESOLUTION=1920x816\n\
+1080p/index.m3u8\n";
+
+        let p480 = parse_hls_master_for_quality(master, base, "hi", "480p").unwrap();
+        assert_eq!(p480.video_url, "https://cdn.example/files/1/480p/index.m3u8");
+        assert_eq!(p480.audio_tracks[0].name, "Hindi Low");
+        assert!(p480.audio_tracks[0].is_default);
+        assert_eq!(p480.subtitle_tracks[0].name, "English Low");
+
+        let p720 = parse_hls_master_for_quality(master, base, "hin", "720p").unwrap();
+        assert_eq!(p720.video_url, "https://cdn.example/files/1/720p_high/index.m3u8");
+        assert_eq!(p720.audio_tracks[0].name, "Hindi Low");
+        assert!(p720.audio_tracks[0].is_default);
+
+        let p1080 = parse_hls_master_for_quality(master, base, "en", "1080p").unwrap();
+        assert_eq!(p1080.video_url, "https://cdn.example/files/1/1080p/index.m3u8");
+        assert_eq!(p1080.audio_tracks[0].name, "English High");
+        assert_eq!(p1080.subtitle_tracks[0].name, "English High");
+
+        // Legacy / best / unknown fall back to highest effective tier
+        for legacy in ["best", "", "auto", "HD"] {
+            let best = parse_hls_master_for_quality(master, base, "en", legacy).unwrap();
+            assert_eq!(
+                best.video_url,
+                "https://cdn.example/files/1/1080p/index.m3u8",
+                "legacy quality={legacy:?}"
+            );
+        }
+
+        // Between tiers chooses highest <= target
+        let p540 = parse_hls_master_for_quality(master, base, "en", "540p").unwrap();
+        assert_eq!(p540.video_url, "https://cdn.example/files/1/480p/index.m3u8");
+
+        // Target below all variants chooses closest above target
+        let p360 = parse_hls_master_for_quality(master, base, "en", "360p").unwrap();
+        assert_eq!(p360.video_url, "https://cdn.example/files/1/480p/index.m3u8");
+
+        // Portrait streams match effective tier
+        let portrait = "#EXTM3U\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=720x1280\n\
+720p.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1080x1920\n\
+1080p.m3u8\n";
+        assert_eq!(
+            parse_hls_master_for_quality(portrait, base, "", "720p")
+                .unwrap()
+                .video_url,
+            "https://cdn.example/files/1/720p.m3u8"
+        );
+
+        // No RESOLUTION metadata falls back to highest bandwidth
+        let no_res = "#EXTM3U\n\
+#EXT-X-STREAM-INF:BANDWIDTH=600000\n\
+low.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=2200000\n\
+high.m3u8\n";
+        assert_eq!(
+            parse_hls_master_for_quality(no_res, base, "", "480p")
+                .unwrap()
+                .video_url,
+            "https://cdn.example/files/1/high.m3u8"
+        );
     }
 
     #[test]

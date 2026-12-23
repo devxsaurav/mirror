@@ -2329,7 +2329,6 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-mirror-player",
- "tauri-plugin-mirror-widgets",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -3990,17 +3989,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
-]
-
-[[package]]
-name = "tauri-plugin-mirror-widgets"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "tauri",
- "tauri-plugin",
- "thiserror 2.0.21",
 ]
 
 [[package]]

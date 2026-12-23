@@ -4,7 +4,6 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "mirror-player:default",
-    "mirror-widgets:default"
+    "mirror-player:default"
   ]
 }

@@ -23,6 +23,26 @@ pub use desktop::MirrorPlayer;
 pub use mobile::MirrorPlayer;
 
 pub type PlayerEventHandler = Arc<dyn Fn(&PlayerEvent) + Send + Sync + 'static>;
+pub type ForegroundHandler = Arc<dyn Fn() + Send + Sync + 'static>;
+
+pub(crate) fn validate_open_external_url_request(req: &OpenExternalUrlRequest) -> Result<()> {
+    let trimmed = req.url.trim();
+    if trimmed.is_empty() {
+        return Err(Error::InvalidRequest(
+            "external URL must not be empty".into(),
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let allowed = lower.starts_with("https://")
+        || lower.starts_with("sidestore://")
+        || lower.starts_with("altstore://");
+    if !allowed {
+        return Err(Error::InvalidRequest(
+            "only https://, sidestore://, and altstore:// URLs are allowed".into(),
+        ));
+    }
+    Ok(())
+}
 
 /// Extensions to [`tauri::App`], [`tauri::AppHandle`], and [`tauri::Window`] to access the
 /// native Mirror player APIs.
@@ -672,5 +692,33 @@ mod tests {
         .normalized();
         assert_eq!(invalid.audio_edition, None);
         assert_eq!(invalid.error_message, None);
+    }
+
+    #[test]
+    fn validates_external_url_schemes_for_ios_handoff() {
+        assert!(validate_open_external_url_request(&OpenExternalUrlRequest {
+            url: "https://github.com/devxsaurav/mirror/releases".into(),
+        })
+        .is_ok());
+        assert!(validate_open_external_url_request(&OpenExternalUrlRequest {
+            url: "sidestore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fdevxsaurav%2Fmirror%2Freleases-meta%2Faltstore-source.json".into(),
+        })
+        .is_ok());
+        assert!(validate_open_external_url_request(&OpenExternalUrlRequest {
+            url: "altstore://install?url=https%3A%2F%2Fgithub.com%2Fdevxsaurav%2Fmirror%2Freleases%2Fdownload%2Fv0.5.2%2FMirror.ipa".into(),
+        })
+        .is_ok());
+        assert!(validate_open_external_url_request(&OpenExternalUrlRequest {
+            url: "   ".into(),
+        })
+        .is_err());
+        assert!(validate_open_external_url_request(&OpenExternalUrlRequest {
+            url: "http://example.com".into(),
+        })
+        .is_err());
+        assert!(validate_open_external_url_request(&OpenExternalUrlRequest {
+            url: "javascript:alert(1)".into(),
+        })
+        .is_err());
     }
 }

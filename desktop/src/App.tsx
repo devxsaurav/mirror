@@ -1,3 +1,5 @@
+import { useContinueWatching } from "@mirror/ui";
+import { viewerError } from "./viewerError";
 import { useDiscordPresence } from "./discord";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
@@ -123,9 +125,10 @@ export function App() {
   const detailTarget = useCatalogStore((s) => s.detailTarget);
   const setOtt = useCatalogStore((s) => s.setOtt);
   const openDetail = useCatalogStore((s) => s.openDetail);
+  const clearDetails = useCatalogStore((s) => s.clearDetails);
   const closeDetail = useCatalogStore((s) => s.closeDetail);
 
-  const continueWatching = useLibraryStore((s) => s.continueWatching);
+  const { visible: continueWatching, remove: deferRemoval } = useContinueWatching();
   const watchlist = useLibraryStore((s) => s.watchlist);
   const progressSyncVersion = useLibraryStore((s) => s.progressSyncVersion);
 
@@ -150,6 +153,12 @@ export function App() {
 
   // Desktop-only UI shell state
   const [nav, setNav] = useState<NavTab>("discover");
+  const [compact, setCompact] = useState(() => window.innerWidth < 900);
+  useEffect(() => {
+    const resize = () => setCompact(window.innerWidth < 900);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSavedSidebarCollapsed);
   const [mpvStatus, setMpvStatus] = useState<MpvLiveStatus | null>(null);
   useDiscordPresence(mpvStatus);
@@ -160,7 +169,9 @@ export function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [retryingBoot, setRetryingBoot] = useState(false);
   const [restartPromptDismissed, setRestartPromptDismissed] = useState(false);
+  const [searchSeed, setSearchSeed] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
+  useEffect(() => { if (!searchOpen) setSearchSeed(""); }, [searchOpen]);
   const [discoveryPreviewOpen, setDiscoveryPreviewOpen] = useState(false);
   const [exploreRefreshNonce, setExploreRefreshNonce] = useState(0);
   const exploreStateRef = useRef<ExploreViewState | null>(null);
@@ -174,6 +185,13 @@ export function App() {
   const reopenDrawerAfterOtpRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const [undo, setUndo] = useState<{ label: string; restore: () => Promise<unknown> } | null>(null);
+  useEffect(() => {
+    if (!undo) return;
+    const timer = window.setTimeout(() => setUndo(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [undo]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -198,12 +216,13 @@ export function App() {
   const isWindowFullscreen = useWindowFullscreen(isMac);
 
   const handleOpenSettingsTab = useCallback(() => {
+    if (activePlayback) return;
     setSearchOpen(false);
     useCastStore.getState().closeCastDrawer();
     setActivePlayback(null);
-    closeDetail();
+    clearDetails();
     setNav("settings");
-  }, [closeDetail]);
+  }, [activePlayback, clearDetails]);
 
   const { zoom, applyZoom } = useWindowZoom(showToast);
   useDesktopEvents(showToast, setMpvStatus, handleOpenSettingsTab);
@@ -248,7 +267,7 @@ export function App() {
         }
       } else if (!silent) {
         const err = useUpdaterStore.getState().updateError;
-        if (err) showToast(`Update check failed: ${err}`);
+        if (err) showToast(viewerError(err, "Couldn’t check for updates. Try again later."));
       }
     },
     [showToast],
@@ -266,14 +285,14 @@ export function App() {
       }
     } else {
       const err = useUpdaterStore.getState().updateError;
-      if (err) showToast(`Update failed: ${err}`);
+      if (err) showToast(viewerError(err, "Couldn’t download the update. Try again."));
     }
   }, [showToast]);
 
   const handleRestartForUpdate = useCallback(async () => {
     await useUpdaterStore.getState().restartForUpdate();
     const err = useUpdaterStore.getState().updateError;
-    if (err) showToast(`Could not restart automatically: ${err}`);
+    if (err) showToast(viewerError(err, "Close Mirror and reopen it to finish updating."));
   }, [showToast]);
 
   const handleRestartLater = useCallback(() => {
@@ -298,7 +317,7 @@ export function App() {
       try {
         await api.openExternalUrl(url);
       } catch (e) {
-        showToast(`Could not open link: ${e}`);
+        showToast(viewerError(e, "Couldn’t open this link. Check your default browser."));
       }
     },
     [showToast],
@@ -308,7 +327,7 @@ export function App() {
     async (openFolder = false) => {
       await useUpdaterStore.getState().openDownloadedUpdate(openFolder);
       const err = useUpdaterStore.getState().updateError;
-      if (err) showToast(`Could not open update: ${err}`);
+      if (err) showToast(viewerError(err, "Couldn’t open the update. Try downloading it again."));
     },
     [showToast],
   );
@@ -327,9 +346,7 @@ export function App() {
         handleCheckUpdates(true);
       }
     } catch (e) {
-      const msg = String(e) || "Failed to start Mirror backend.";
-      setBootError(msg);
-      showToast(`Startup failed: ${msg}`);
+      setBootError(viewerError(e, "Try again or restart the app."));
     } finally {
       setRetryingBoot(false);
     }
@@ -401,11 +418,11 @@ export function App() {
       if (store.castDrawerOpen) store.closeCastDrawer();
       else store.openCastDrawer(null);
     },
-    onToggleSidebar: handleToggleSidebar,
+    onToggleSidebar: () => { if (!compact) handleToggleSidebar(); },
     onOpenSettings: handleOpenSettingsTab,
     onSelectOtt: setOtt,
     onCloseDetail: closeDetail,
-    onSetNav: setNav,
+    onSetNav: (tab) => { clearDetails(); setNav(tab); },
   });
 
   const findCompletedDownload = useCallback(
@@ -504,7 +521,7 @@ export function App() {
             setActivePlayback(null);
             return;
           } catch (e) {
-            showToast(`mpv launch failed: ${e}`);
+            showToast(viewerError(e, "Couldn’t open mpv. Check your player in Settings."));
           }
         }
         setActivePlayback({
@@ -614,15 +631,7 @@ export function App() {
         } else if (msg.includes("NO_TOKEN")) {
           useAuthStore.getState().openOtp(() => startPlayback(resolvedTarget, forceMpv));
         } else {
-          const lower = msg.toLowerCase();
-          if (
-            lower.includes("network") ||
-            lower.includes("dns") ||
-            lower.includes("connect")
-          ) {
-            setIsOffline(true);
-          }
-          showToast(`Playback failed: ${msg}`);
+          setActivePlayback({ target: resolvedTarget, session: null, initialError: msg });
         }
       }
     },
@@ -638,12 +647,14 @@ export function App() {
       epLabel: string;
       poster: string;
       durationHintSec: number;
+      quality?: string;
+      audioLang?: string;
     }) => {
       try {
         await useDownloadsStore.getState().enqueueDownload({
           ...req,
-          quality: "best",
-          audioLang: settings.defaultAudioLang,
+          quality: req.quality ?? "best",
+          audioLang: req.audioLang ?? settings.defaultAudioLang,
         });
         showToast(
           `Queued download: ${req.title}${req.epLabel ? ` (${req.epLabel})` : ""}`,
@@ -653,7 +664,7 @@ export function App() {
         if (msg.includes("NO_TOKEN")) {
           useAuthStore.getState().openOtp(() => handleEnqueueDownload(req));
         } else {
-          showToast(`Download failed: ${msg}`);
+          showToast(viewerError(msg, "Couldn’t start the download. Try again."));
         }
       }
     },
@@ -670,6 +681,8 @@ export function App() {
         epLabel: string;
         poster: string;
         durationHintSec: number;
+        quality?: string;
+        audioLang?: string;
       }[],
       label: string,
     ) => {
@@ -681,8 +694,8 @@ export function App() {
         const queued = await useDownloadsStore.getState().enqueueDownloadsBatch(
           items.map((req) => ({
             ...req,
-            quality: "best",
-            audioLang: settings.defaultAudioLang,
+            quality: req.quality ?? "best",
+            audioLang: req.audioLang ?? settings.defaultAudioLang,
           })),
         );
         if (queued.length === 0) {
@@ -697,7 +710,7 @@ export function App() {
         if (msg.includes("NO_TOKEN")) {
           useAuthStore.getState().openOtp(() => handleEnqueueDownloadBatch(items, label));
         } else {
-          showToast(`Batch download failed: ${msg}`);
+          showToast(viewerError(msg, "Couldn’t queue the episodes. Try again."));
         }
       }
     },
@@ -709,7 +722,7 @@ export function App() {
       try {
         await useDownloadsStore.getState().pauseDownload(id);
       } catch (e) {
-        showToast(`Pause failed: ${e}`);
+        showToast(viewerError(e, "Couldn’t pause this download. Try again."));
       }
     },
     [showToast],
@@ -724,7 +737,7 @@ export function App() {
         if (msg.includes("NO_TOKEN")) {
           useAuthStore.getState().openOtp(() => handleResumeDownload(id));
         } else {
-          showToast(`Resume failed: ${msg}`);
+          showToast(viewerError(msg, "Couldn’t resume this download. Try again."));
         }
       }
     },
@@ -740,7 +753,7 @@ export function App() {
       try {
         await useSettingsStore.getState().saveSettings(next);
       } catch (e) {
-        showToast(`Failed to save settings: ${e}`);
+        showToast(viewerError(e, "Couldn’t save your settings. Try again."));
       }
     },
     [showToast],
@@ -757,7 +770,7 @@ export function App() {
       await useSettingsStore.getState().refreshDependencies();
       showToast("Requirements refreshed");
     } catch (e) {
-      showToast(`Check failed: ${e}`);
+      showToast(viewerError(e, "Couldn’t check installed tools. Try again."));
     }
   }, [showToast]);
 
@@ -776,7 +789,7 @@ export function App() {
         showToast("Opened Terminal to run brew install ffmpeg — click Recheck when done");
       }
     } catch (e) {
-      showToast(String(e));
+      showToast(viewerError(e, "Installation failed. Check your connection and try again."));
     }
   }, [boot?.dependencies.platform, showToast]);
 
@@ -788,7 +801,7 @@ export function App() {
       await useSettingsStore.getState().installMpv();
       showToast("mpv installed");
     } catch (e) {
-      showToast(String(e));
+      showToast(viewerError(e, "Installation failed. Check your connection and try again."));
     }
   }, [showToast]);
 
@@ -800,7 +813,7 @@ export function App() {
       setExploreRefreshNonce((n) => n + 1);
       showToast("Artwork & catalog caches cleared");
     } catch (e) {
-      showToast(`Cache clear failed: ${e}`);
+      showToast(viewerError(e, "Couldn’t clear the cache. Try again."));
     }
   }, [showToast]);
 
@@ -823,10 +836,10 @@ export function App() {
 
   const handleSelectNav = useCallback(
     (tab: NavTab) => {
-      closeDetail();
+      clearDetails();
       setNav(tab);
     },
-    [closeDetail],
+    [clearDetails],
   );
 
   const handleStopMpv = useCallback(() => {
@@ -856,7 +869,7 @@ export function App() {
           useLibraryStore.getState().refreshLibrary().catch(() => {});
         }
       } catch (e) {
-        const msg = String(e) || `Could not reach ${tv.name}`;
+        const msg = viewerError(e, `Couldn’t reach ${tv.name}. Check your TV and try again.`);
         castFromPlayerRef.current = fromPlayer;
         setSearchOpen(false);
         useCastStore.getState().openCastDrawer(req);
@@ -1010,7 +1023,7 @@ export function App() {
           false,
         );
       } catch (e) {
-        showToast(`Could not start playback: ${e}`);
+        showToast(viewerError(e, "Couldn’t load this title. Try again on its details page."));
         openDetail(o, id);
       }
     },
@@ -1036,7 +1049,7 @@ export function App() {
       if (fresh.status.state === "otp_required") {
         useAuthStore.getState().openOtp();
       } else {
-        showToast(`Unlocked ${tv.name}`);
+        showToast(`Playback verified on ${tv.name}`);
       }
     } catch {
       useAuthStore.getState().openOtp();
@@ -1063,7 +1076,7 @@ export function App() {
     : nav;
 
   return (
-    <div className="h-screen w-screen flex bg-[#08080a] text-[#f4f4f6] overflow-hidden">
+    <div className="h-screen w-screen flex bg-[var(--canvas)] text-[var(--ink-primary)] overflow-hidden">
       <SplashScreen
         ready={boot !== null || Boolean(bootError)}
         status={
@@ -1080,7 +1093,7 @@ export function App() {
           role="alertdialog"
           aria-modal="true"
           aria-label="Startup failed"
-          className="fixed inset-0 z-[75] bg-[#08080a] flex flex-col items-center justify-center p-6"
+          className="fixed inset-0 z-[75] bg-[var(--canvas)] flex flex-col items-center justify-center p-6"
         >
           {isMac && !isWindowFullscreen && (
             <div
@@ -1089,8 +1102,8 @@ export function App() {
               aria-hidden="true"
             />
           )}
-          <div className="max-w-md w-full rounded-2xl bg-[#111115] border border-white/[0.08] p-6 space-y-4 text-center shadow-2xl">
-            <h1 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
+          <div className="max-w-md w-full rounded-2xl bg-[var(--surface-1)] border border-white/[0.08] p-6 space-y-4 text-center shadow-2xl">
+            <h1 className="font-display text-[18px] font-semibold text-[var(--ink-primary)]">
               Could not start Mirror
             </h1>
             <p className="text-[13px] leading-relaxed text-rose-200 break-words">
@@ -1101,7 +1114,7 @@ export function App() {
                 type="button"
                 disabled={retryingBoot}
                 onClick={() => void runBootstrap()}
-                className="btn-press h-9.5 px-5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                className="btn-press h-9.5 px-5 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${retryingBoot ? "animate-spin" : ""}`} />
                 <span>{retryingBoot ? "Retrying…" : "Retry"}</span>
@@ -1113,7 +1126,7 @@ export function App() {
 
       <Sidebar
         active={nav}
-        collapsed={sidebarCollapsed}
+        collapsed={compact || sidebarCollapsed}
         isMac={isMac}
         isFullscreen={isWindowFullscreen}
         isOffline={isOffline}
@@ -1121,7 +1134,6 @@ export function App() {
         onRetryOnline={handleRetryOnline}
         onToggleCollapse={handleToggleSidebar}
         onSelect={handleSelectNav}
-        onOpenSearch={handleOpenSearch}
         activeDownloadCount={activeDownloads}
         watchlistCount={watchlist.length}
         updateBadge={
@@ -1160,7 +1172,6 @@ export function App() {
                 onMarkOffline={handleMarkOffline}
                 onRetryOnline={handleRetryOnline}
                 onOpenDownloads={handleOpenDownloads}
-                onOpenSearch={handleOpenSearch}
                 onPlayOffline={(target) => startPlayback(target, false)}
                 onOpenTitle={openDetail}
                 onPlayNow={handlePlayNow}
@@ -1169,10 +1180,8 @@ export function App() {
                 }
                 onCastProgress={handleCastProgress}
                 onRemoveContinue={(o, tid) => {
-                  useLibraryStore
-                    .getState()
-                    .removeContinueWatching(o, tid)
-                    .catch(() => {});
+                  const restore = deferRemoval(o, tid, () => showToast("Couldn’t remove this title. Try again."));
+                  if (restore) setUndo({ label: "Removed from Continue Watching", restore: async () => restore() });
                 }}
               />
             </div>
@@ -1206,6 +1215,38 @@ export function App() {
             </div>
           )}
 
+          {nav === "search" && (
+            <div className={detailTarget ? "hidden" : "h-full w-full animate-view"}>
+              <SearchView
+                proxyBaseUrl={proxyBaseUrl}
+                isMac={isMac}
+                isWindowFullscreen={isWindowFullscreen}
+                onOpenTitle={openDetail}
+              />
+            </div>
+          )}
+          {nav === "watchlist" && (
+            <div className={detailTarget ? "hidden" : "h-full w-full animate-view"}>
+              <WatchlistView
+                items={watchlist}
+                proxyBaseUrl={proxyBaseUrl}
+                isMac={isMac}
+                isWindowFullscreen={isWindowFullscreen}
+                onOpenTitle={openDetail}
+                onRemove={async (item) => {
+                  try {
+                    if (!await useLibraryStore.getState().toggleWatchlist(item)) {
+                      setUndo({ label: "Removed from Watchlist", restore: () => api.addWatchlist(item) });
+                    }
+                  } catch {
+                    showToast("Couldn’t update Watchlist. Try again.");
+                  }
+                }}
+                onGoDiscover={() => setNav("discover")}
+              />
+            </div>
+          )}
+
           {detailTarget ? (
             <div key={viewKey} className="h-full w-full animate-view">
               <TitleDetailView
@@ -1233,39 +1274,15 @@ export function App() {
                 onPauseDownload={handlePauseDownload}
                 onResumeDownload={handleResumeDownload}
                 onCancelDownload={handleCancelDownload}
-                onWatchlistChanged={() => {
-                  useLibraryStore.getState().refreshLibrary().catch(() => {});
+                onWatchlistChanged={(added) => {
+                  const item = watchlist.find((entry) => entry.ott === detailTarget.ott && entry.titleId === detailTarget.id);
+                  if (!added && item) setUndo({ label: "Removed from Watchlist", restore: () => api.addWatchlist(item) });
+                  void useLibraryStore.getState().refreshLibrary();
                 }}
                 onProgressChanged={() => {
                   useLibraryStore.getState().refreshLibrary().catch(() => {});
                 }}
                 onToast={showToast}
-              />
-            </div>
-          ) : nav === "search" ? (
-            <div key={viewKey} className="h-full w-full animate-view">
-              <SearchView
-                proxyBaseUrl={proxyBaseUrl}
-                isMac={isMac}
-                isWindowFullscreen={isWindowFullscreen}
-                onOpenTitle={openDetail}
-              />
-            </div>
-          ) : nav === "watchlist" ? (
-            <div key={viewKey} className="h-full w-full animate-view">
-              <WatchlistView
-                items={watchlist}
-                proxyBaseUrl={proxyBaseUrl}
-                isMac={isMac}
-                isWindowFullscreen={isWindowFullscreen}
-                onOpenTitle={openDetail}
-                onRemove={async (item) => {
-                  await useLibraryStore
-                    .getState()
-                    .toggleWatchlist(item)
-                    .catch(() => {});
-                }}
-                onGoDiscover={() => setNav("discover")}
               />
             </div>
           ) : nav === "downloads" ? (
@@ -1317,7 +1334,7 @@ export function App() {
                 updateProgress={updateProgress}
                 installedUpdate={installedUpdate}
                 restartingForUpdate={restartingForUpdate}
-                updateError={updateError}
+                updateError={updateError && viewerError(updateError, "Couldn’t update Mirror. Try again later.")}
                 activeTv={castSnapshot.activeTv}
                 tvReachable={castSnapshot.reachable}
                 savedTvCount={castSnapshot.savedTvs.length}
@@ -1349,7 +1366,7 @@ export function App() {
             proxyBaseUrl={proxyBaseUrl}
             onTogglePlayPause={() => {
               api.castControl({ action: "toggle" }).catch((e) => {
-                showToast(String(e) || "Could not reach TV");
+                showToast(viewerError(e, "Couldn’t reach your TV. Check the connection and try again."));
               });
             }}
             onOpenRemote={handleOpenTvRemote}
@@ -1363,7 +1380,7 @@ export function App() {
 
       {activePlayback && (
         <div className="mirror-video-stage">
-          <Suspense fallback={<div className="fixed inset-0 z-50 bg-[#08080a]" />}>
+          <Suspense fallback={<div className="fixed inset-0 z-50 bg-[var(--canvas)]" />}>
             <VideoPlayer
               target={activePlayback.target}
               session={activePlayback.session}
@@ -1398,8 +1415,12 @@ export function App() {
                   initialError: null,
                 })
               }
+              onSearchPlatforms={() => {
+                setSearchSeed(activePlayback.target.title);
+                setSearchOpen(true);
+              }}
               onOpenSettings={() => {
-                closeDetail();
+                clearDetails();
                 setNav("settings");
               }}
               onPlayNext={(nextTarget, prefetched) =>
@@ -1426,9 +1447,10 @@ export function App() {
       )}
 
       <SearchPalette
+        initialQuery={searchSeed}
         open={searchOpen}
         proxyBaseUrl={proxyBaseUrl}
-        onClose={() => setSearchOpen(false)}
+        onClose={() => { setSearchOpen(false); setSearchSeed(""); }}
         onOpenTitle={openDetail}
       />
 
@@ -1483,7 +1505,7 @@ export function App() {
         }}
         onSuccess={(status) => {
           const retry = useAuthStore.getState().completeOtp(status);
-          showToast("Stream token updated");
+          showToast("Playback verified");
           if (retry) {
             retry();
           } else if (reopenDrawerAfterOtpRef.current) {
@@ -1498,7 +1520,7 @@ export function App() {
         updateProgress={updateProgress}
         installedUpdate={installedUpdate}
         restartingForUpdate={restartingForUpdate}
-        updateError={updateError}
+        updateError={updateError && viewerError(updateError, "Couldn’t update Mirror. Try again later.")}
         isMac={isMac}
         updateBannerDismissed={updateBannerDismissed}
         restartPromptDismissed={restartPromptDismissed}
@@ -1512,12 +1534,26 @@ export function App() {
         onRestartLater={handleRestartLater}
       />
 
+      {undo && (
+        <div role="status" className="fixed bottom-16 left-1/2 -translate-x-1/2 z-[81] surface-popover rounded-lg px-4 py-2 text-[13px]">
+          {undo.label}
+          <button className="ml-4 py-1 font-semibold underline cursor-pointer" onClick={async () => {
+            setUndo(null);
+            try {
+              await undo.restore();
+              await useLibraryStore.getState().refreshLibrary();
+            } catch {
+              showToast("Couldn’t restore this title. Try adding it again.");
+            }
+          }}>Undo</button>
+        </div>
+      )}
       {toast && (
         <div
           role="status"
           aria-live="polite"
           aria-atomic="true"
-          className={`animate-toast fixed left-1/2 z-[80] px-3.5 py-2 rounded-lg surface-popover text-[12.5px] font-medium text-[#f4f4f6] ${
+          className={`animate-toast fixed left-1/2 z-[80] px-3.5 py-2 rounded-lg surface-popover text-[13px] font-medium text-[var(--ink-primary)] ${
             showCastMiniBar ? "bottom-20" : "bottom-6"
           }`}
         >

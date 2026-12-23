@@ -2,7 +2,9 @@ package com.personal.mirror.tv
 
 import com.personal.mirror.data.api.ApiConfig
 import com.personal.mirror.data.api.EpisodeItem
+import com.personal.mirror.data.api.Ott
 import com.personal.mirror.tv.remote.TvCastController
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -119,6 +121,30 @@ class TvUiLogicTest {
         assertFalse(shouldAutoRotateHero(slideCount = 4, heroCtaFocused = false, topBarHasFocus = true, firstVisibleItemIndex = 0, talkBackEnabled = false))
         assertFalse(shouldAutoRotateHero(slideCount = 4, heroCtaFocused = false, topBarHasFocus = false, firstVisibleItemIndex = 2, talkBackEnabled = false))
         assertFalse(shouldAutoRotateHero(slideCount = 4, heroCtaFocused = false, topBarHasFocus = false, firstVisibleItemIndex = 0, talkBackEnabled = true))
+        assertFalse(shouldAutoRotateHero(slideCount = 4, heroCtaFocused = false, topBarHasFocus = false, firstVisibleItemIndex = 0, talkBackEnabled = false, userHasInteracted = true))
+    }
+
+    @Test
+    fun audioLanguagesMatchPhoneListIncludingJapanese() {
+        assertEquals(12, TV_AUDIO_LANGUAGE_OPTIONS.size)
+        assertTrue(TV_AUDIO_LANGUAGE_OPTIONS.any { it.first == "ja" && it.second == "Japanese" })
+        assertEquals("" to "Default", TV_AUDIO_LANGUAGE_OPTIONS.first())
+    }
+
+    @Test
+    fun friendlyTvErrorHidesRawUrlsAndHttpErrors() {
+        val fallback = "This source isn't responding. Try again."
+        assertEquals(fallback, friendlyTvError(RuntimeException("HTTP 403 Forbidden: https://cdn.example/x.m3u8"), fallback))
+        assertEquals(fallback, friendlyTvError(RuntimeException("Invalid OTP token"), fallback))
+        assertEquals("Couldn't connect. Check your internet and try again.", friendlyTvError(IOException("timeout"), fallback))
+        assertEquals("Nothing released yet.", friendlyTvError(RuntimeException("Nothing released yet."), fallback))
+    }
+
+    @Test
+    fun partialSearchFailureMessageFormatsFailedPlatforms() {
+        assertEquals(null, partialSearchFailureMessage(emptySet()))
+        assertEquals("Couldn't check Hotstar.", partialSearchFailureMessage(setOf(Ott.HS)))
+        assertEquals("Couldn't check Netflix, Hotstar.", partialSearchFailureMessage(setOf(Ott.NF, Ott.HS)))
     }
 
     @Test
@@ -140,5 +166,18 @@ class TvUiLogicTest {
         assertTrue(isWithinDoubleBackWindow(lastBackAtMs = 10_000L, nowMs = 11_500L))
         assertTrue(isWithinDoubleBackWindow(lastBackAtMs = 10_000L, nowMs = 12_500L))
         assertFalse(isWithinDoubleBackWindow(lastBackAtMs = 10_000L, nowMs = 12_501L))
+    }
+
+    @Test
+    fun motionDurationsUseConfiguredTimingAndZeroWhenDisabled() {
+        assertEquals(180, TvMotion.NAV_ENTER_MS)
+        assertTrue(TvMotion.NAV_EXIT_MS in 120..140)
+        assertTrue(TvMotion.DIALOG_EXIT_MS in 120..140)
+        assertTrue(TvMotion.DRAWER_EXIT_MS in 120..140)
+        assertTrue(TvMotion.OVERLAY_EXIT_MS in 120..140)
+        assertEquals(180, motionDurationMs(enabled = true, durationMs = TvMotion.NAV_ENTER_MS))
+        assertEquals(0, motionDurationMs(enabled = false, durationMs = TvMotion.NAV_ENTER_MS))
+        assertEquals(130, motionDurationMs(enabled = true, durationMs = TvMotion.DIALOG_EXIT_MS))
+        assertEquals(0, motionDurationMs(enabled = false, durationMs = TvMotion.DIALOG_EXIT_MS))
     }
 }

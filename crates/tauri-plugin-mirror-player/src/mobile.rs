@@ -13,7 +13,9 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use crate::models::*;
 #[cfg(target_os = "ios")]
 use crate::{emit_and_notify, parse_native_event_with_context};
-use crate::{Error, PlayerEventHandler, Result};
+use crate::{
+    validate_open_external_url_request, Error, ForegroundHandler, PlayerEventHandler, Result,
+};
 
 #[cfg(target_os = "ios")]
 tauri::ios_plugin_binding!(init_plugin_mirror_player);
@@ -33,6 +35,7 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
     let handle = api.register_ios_plugin(init_plugin_mirror_player)?;
     let active_context: Arc<Mutex<Option<PlaybackProgressContext>>> = Arc::new(Mutex::new(None));
     let event_handler: Arc<Mutex<Option<PlayerEventHandler>>> = Arc::new(Mutex::new(None));
+    let foreground_handler: Arc<Mutex<Option<ForegroundHandler>>> = Arc::new(Mutex::new(None));
     let (event_tx, mut event_rx) = unbounded_channel::<PlayerEvent>();
 
     // Drain native AVPlayer events on a single ordered Tokio task so:
@@ -53,6 +56,7 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
         handle,
         active_context,
         event_handler,
+        foreground_handler,
         event_tx,
     };
 
@@ -75,6 +79,7 @@ pub struct MirrorPlayer<R: Runtime> {
     handle: PluginHandle<R>,
     active_context: Arc<Mutex<Option<PlaybackProgressContext>>>,
     event_handler: Arc<Mutex<Option<PlayerEventHandler>>>,
+    foreground_handler: Arc<Mutex<Option<ForegroundHandler>>>,
     #[cfg(target_os = "ios")]
     event_tx: UnboundedSender<PlayerEvent>,
 }
@@ -84,6 +89,33 @@ impl<R: Runtime> MirrorPlayer<R> {
         if let Ok(mut guard) = self.event_handler.lock() {
             *guard = Some(handler);
         }
+    }
+
+    pub fn set_foreground_handler(&self, handler: ForegroundHandler) {
+        if let Ok(mut guard) = self.foreground_handler.lock() {
+            *guard = Some(handler);
+        }
+    }
+
+    pub fn open_external_url(&self, req: OpenExternalUrlRequest) -> Result<()> {
+        validate_open_external_url_request(&req)?;
+        #[cfg(target_os = "ios")]
+        {
+            self.handle
+                .run_mobile_plugin::<()>("openExternalUrl", req)?;
+        }
+        Ok(())
+    }
+
+    pub async fn open_external_url_async(&self, req: OpenExternalUrlRequest) -> Result<()> {
+        validate_open_external_url_request(&req)?;
+        #[cfg(target_os = "ios")]
+        {
+            self.handle
+                .run_mobile_plugin_async::<()>("openExternalUrl", req)
+                .await?;
+        }
+        Ok(())
     }
 
     pub fn active_context(&self) -> Option<PlaybackProgressContext> {
@@ -240,7 +272,32 @@ impl<R: Runtime> MirrorPlayer<R> {
         for event_name in ["progress", "ended", "error", "closed", "audioSwitch"] {
             self.register_listener(event_name)?;
         }
+        self.register_foreground_listener()?;
         Ok(())
+    }
+
+    #[cfg(target_os = "ios")]
+    fn register_foreground_listener(&self) -> Result<()> {
+        let foreground_handler = Arc::clone(&self.foreground_handler);
+        let channel = IpcChannel::new(move |_| {
+            let cb = foreground_handler.lock().ok().and_then(|g| g.clone());
+            if let Some(cb) = cb {
+                tauri::async_runtime::spawn(async move {
+                    cb();
+                });
+            }
+            Ok(())
+        });
+
+        self.handle
+            .run_mobile_plugin::<()>(
+                "registerListener",
+                RegisterListenerArgs {
+                    event: "didBecomeActive",
+                    handler: channel,
+                },
+            )
+            .map_err(Into::into)
     }
 
     #[cfg(target_os = "ios")]

@@ -1,3 +1,4 @@
+import { useExitPresence } from "@mirror/ui";
 import { useEffect, useRef, useState } from "react";
 import { OtpModalContent } from "@mirror/ui";
 import { api } from "../api";
@@ -24,7 +25,7 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
       const url = await api.getOtpImage();
       setImgUrl(`${url}&t=${Date.now()}`);
     } catch (e) {
-      setError(`Could not load OTP prompt: ${e}`);
+      setError("Couldn’t load the picture. Reload it to try again.");
     } finally {
       setLoadingImg(false);
     }
@@ -94,7 +95,8 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
-  if (!open) return null;
+  const present = useExitPresence(open);
+  if (!present) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -105,7 +107,7 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
       const status = await api.submitOtp(code.trim());
       onSuccess(status);
     } catch (err) {
-      setError(String(err));
+      setError("Couldn’t verify playback. Check the digits or reload the picture.");
     } finally {
       setSubmitting(false);
     }
@@ -113,6 +115,8 @@ export function OtpModal({ open, onClose, onSuccess }: OtpModalProps) {
 
   return (
     <div
+      data-closing={!open}
+      inert={!open}
       className="animate-backdrop fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-4"
       onClick={onClose}
     >

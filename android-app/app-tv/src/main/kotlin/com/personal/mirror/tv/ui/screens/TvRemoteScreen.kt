@@ -1,6 +1,14 @@
 package com.personal.mirror.tv.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -52,6 +61,8 @@ import com.personal.mirror.tv.remote.TvCastController
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvFilterChip
 import com.personal.mirror.tv.ui.components.TvQrCodeBox
+import com.personal.mirror.tv.TvMotion
+import com.personal.mirror.tv.ui.components.rememberTvAnimationsEnabled
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
 import com.personal.mirror.tv.ui.theme.TvTabularStyle
@@ -71,6 +82,7 @@ fun TvRemoteScreen(
     val pairedClients by castController.pairedClients.collectAsState()
 
     var showNamePicker by remember { mutableStateOf(false) }
+    val animationsEnabled = rememberTvAnimationsEnabled()
     val renameChipFocus = remember { FocusRequester() }
     val firstPresetFocus = remember { FocusRequester() }
 
@@ -129,7 +141,7 @@ fun TvRemoteScreen(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    text = "Connect Device",
+                    text = "Phone remote",
                     style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.semantics { heading() },
                 )
@@ -157,7 +169,7 @@ fun TvRemoteScreen(
                             }
                             "$deviceName · $primaryAddress$pairedSuffix"
                         } else {
-                            "Receiver Off"
+                            "Receiver off"
                         },
                         style = MaterialTheme.typography.labelMedium.merge(TvTabularStyle),
                         color = TvColors.TextSecondary,
@@ -173,11 +185,24 @@ fun TvRemoteScreen(
             )
         }
 
-        if (showNamePicker) {
+        AnimatedVisibility(
+            visible = showNamePicker,
+            enter = if (animationsEnabled) {
+                fadeIn(tween(TvMotion.OVERLAY_ENTER_MS)) + expandVertically(tween(TvMotion.OVERLAY_ENTER_MS))
+            } else {
+                EnterTransition.None
+            },
+            exit = if (animationsEnabled) {
+                fadeOut(tween(TvMotion.OVERLAY_EXIT_MS)) + shrinkVertically(tween(TvMotion.OVERLAY_EXIT_MS))
+            } else {
+                ExitTransition.None
+            },
+        ) {
             val presets = listOf("Living Room TV", "Bedroom TV", "Media Room TV", "Guest Room TV", "Mirror TV")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(if (!showNamePicker) Modifier.focusProperties { canFocus = false } else Modifier)
                     .clip(RoundedCornerShape(12.dp))
                     .background(TvColors.Surface1)
                     .border(1.dp, TvColors.Hairline, RoundedCornerShape(12.dp))
@@ -191,7 +216,7 @@ fun TvRemoteScreen(
                     tint = TvColors.Accent,
                     modifier = Modifier.size(18.dp),
                 )
-                Text("Room Name", style = MaterialTheme.typography.labelLarge)
+                Text("Room name", style = MaterialTheme.typography.labelLarge)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -201,6 +226,7 @@ fun TvRemoteScreen(
                             label = preset,
                             selected = deviceName.equals(preset, ignoreCase = true),
                             onClick = {
+                                if (!showNamePicker) return@TvFilterChip
                                 castController.renameDevice(preset)
                                 showNamePicker = false
                                 runCatching { renameChipFocus.requestFocus() }
@@ -236,10 +262,9 @@ fun TvRemoteScreen(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "PAIRING PIN",
+                            text = "Pairing PIN",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.1.sp,
+                                fontWeight = FontWeight.SemiBold,
                             ),
                             color = TvColors.TextTertiary,
                             modifier = Modifier.semantics { heading() },
@@ -292,10 +317,9 @@ fun TvRemoteScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "HOW TO CONNECT",
+                            text = "How to connect",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.1.sp,
+                                fontWeight = FontWeight.SemiBold,
                             ),
                             color = TvColors.TextTertiary,
                             modifier = Modifier.semantics { heading() },
@@ -308,7 +332,7 @@ fun TvRemoteScreen(
                         PairingStepRow(
                             number = "2",
                             title = "Open Mirror on your phone or computer",
-                            detail = "Scan the QR code on the right with a phone, or open TV Remote on desktop.",
+                            detail = "Scan the QR code on the right with a phone, or open Phone remote on desktop.",
                         )
                         PairingStepRow(
                             number = "3",
@@ -354,10 +378,9 @@ fun TvRemoteScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Text(
-                            text = "SCAN TO PAIR",
+                            text = "Scan to pair",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.3.sp,
+                                fontWeight = FontWeight.SemiBold,
                             ),
                             color = TvColors.Accent,
                         )
@@ -397,7 +420,7 @@ fun TvRemoteScreen(
                             modifier = Modifier.size(48.dp),
                         )
                         Text(
-                            text = if (!receiverEnabled) "Receiver Paused" else "Connect TV to Wi-Fi",
+                            text = if (!receiverEnabled) "Receiver paused" else "Connect TV to Wi-Fi",
                             style = MaterialTheme.typography.titleMedium,
                             color = TvColors.TextSecondary,
                         )

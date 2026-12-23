@@ -143,11 +143,13 @@ import com.personal.mirror.ui.components.DownloadStatusButton
 import com.personal.mirror.ui.components.DownloadedBadgePill
 import com.personal.mirror.ui.components.OttDotBadge
 import com.personal.mirror.ui.components.PosterCard
+import com.personal.mirror.ui.components.ScaleProgressBar
 import com.personal.mirror.ui.components.SessionExpiredDownloadBanner
 import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.components.TitleCastRow
 import com.personal.mirror.ui.components.downloadStatusInlineSummary
+import com.personal.mirror.ui.components.friendlyErrorMessage
 import com.personal.mirror.ui.components.sanitizeCastMembers
 import com.personal.mirror.ui.discovery.MovieDiscoveryLogic
 import com.personal.mirror.ui.theme.MirrorColors
@@ -385,6 +387,7 @@ fun DetailScreen(
 
     var selectedSeason by remember(ott, titleId) { mutableStateOf<SeasonInfo?>(null) }
     var selectedSeasonId by remember(ott, titleId) { mutableStateOf("") }
+    var animeAudioOverride by remember(ott, titleId) { mutableStateOf<String?>(null) }
     var episodes by remember(ott, titleId) { mutableStateOf<List<EpisodeItem>>(emptyList()) }
     var firstLoadedPage by remember(ott, titleId) { mutableIntStateOf(1) }
     var firstEpisodeOfSeason by remember(ott, titleId) { mutableStateOf<EpisodeItem?>(null) }
@@ -467,7 +470,7 @@ fun DetailScreen(
                     episodesError = null
                 },
                 onFailure = { err ->
-                    episodesError = err.message ?: "Check your connection and try again."
+                    episodesError = friendlyErrorMessage(err.message, "Check your connection and try again.")
                     failedRangePage = 1
                 },
                 onComplete = {
@@ -509,7 +512,7 @@ fun DetailScreen(
                 },
                 onFailure = { err ->
                     episodes = emptyList()
-                    episodesError = err.message ?: "Check your connection and try again."
+                    episodesError = friendlyErrorMessage(err.message, "Check your connection and try again.")
                     failedRangePage = targetPage
                 },
                 onComplete = {
@@ -596,7 +599,7 @@ fun DetailScreen(
             episodeProgress = updatedProg
             if (ott == Ott.ANIME) {
                 val curSeason = selectedSeason
-                if (curSeason != null) {
+                if (curSeason != null && animeAudioOverride == null) {
                     val desiredSeasonId = AnimeEpisodeUxLogic.resolveActiveAnimeSeasonId(
                         season = curSeason,
                         historyEntry = historyEntry,
@@ -1040,7 +1043,7 @@ fun DetailScreen(
                                     }
                                 },
                                 onFailure = { err ->
-                                    jumpError = err.message ?: "Unable to load episode ${validation.episodeNum}."
+                                    jumpError = friendlyErrorMessage(err.message, "Couldn’t load episode ${validation.episodeNum}. Try again.")
                                 },
                                 onComplete = {
                                     jumpingToEpisode = false
@@ -1120,7 +1123,7 @@ fun DetailScreen(
             isGrid = isAnimeGridActive,
             gridColumns = animeGridColumns,
             hasLoadEarlierItem = firstLoadedPage > 1,
-            hasCastItem = castMembers.isNotEmpty(),
+            hasCastItem = detail?.isSeries != true && castMembers.isNotEmpty(),
         )
         if (target != null) {
             withFrameNanos { }
@@ -1178,8 +1181,8 @@ fun DetailScreen(
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     StateMessageBlock(
                         title = "Title unavailable",
-                        subtitle = error ?: "Could not load metadata.",
-                        actionLabel = "Retry",
+                        subtitle = friendlyErrorMessage(error, "Could not load metadata. Try again."),
+                        actionLabel = "Try again",
                         onAction = { loadTitle() },
                     )
                 }
@@ -1576,7 +1579,7 @@ fun DetailScreen(
                                         when {
                                             movieDownload?.needsOtpVerification == true -> Icon(
                                                 imageVector = Icons.Rounded.Key,
-                                                contentDescription = "Verify session to resume",
+                                                contentDescription = "Verify playback to resume",
                                                 tint = MirrorColors.Accent,
                                                 modifier = Modifier.size(21.dp),
                                             )
@@ -1658,7 +1661,7 @@ fun DetailScreen(
                                 ) {
                                     Icon(
                                         imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                        contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark",
+                                        contentDescription = if (isBookmarked) "Remove from watchlist" else "Add to watchlist",
                                         tint = if (isBookmarked) MirrorColors.Accent else MirrorColors.TextPrimary,
                                         modifier = Modifier.size(22.dp),
                                     )
@@ -1746,8 +1749,8 @@ fun DetailScreen(
                         }
                     }
 
-                    // Collapsible Cast row
-                    if (castMembers.isNotEmpty()) {
+                    // Collapsible Cast row (movies keep Cast higher; series put Episodes first per A3)
+                    if (!d.isSeries && castMembers.isNotEmpty()) {
                         item(key = "cast_row") {
                             TitleCastRow(
                                 members = castMembers,
@@ -1803,11 +1806,44 @@ fun DetailScreen(
                                         .padding(top = 22.dp, bottom = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
+                                    val seasonAudioCodes = remember(curSeason) {
+                                        curSeason?.editions
+                                            ?.mapNotNull { it.code.lowercase().takeIf { c -> c == "sub" || c == "dub" } }
+                                            ?.distinct()
+                                            .orEmpty()
+                                    }
                                     AnimeEpisodeHeaderRow(
                                         releasedCount = releasedCount,
                                         activeAudio = activeAnimeAudio,
                                         viewMode = animeViewMode,
                                         onViewModeChange = { animeViewMode = it },
+                                        availableAudioCodes = seasonAudioCodes,
+                                        onSelectAudio = if (seasonAudioCodes.size > 1 && curSeason != null) {
+                                            { nextAudio ->
+                                                val targetEdition = curSeason.editions.firstOrNull {
+                                                    it.code.equals(nextAudio, ignoreCase = true)
+                                                }
+                                                val targetId = targetEdition?.id
+                                                    ?: AnimeCanonicalId.withAudio(activeSeasonId, nextAudio)
+                                                if (targetId != selectedSeasonId) {
+                                                    animeAudioOverride = nextAudio
+                                                    cancelActiveEpisodeRequest(clearError = false)
+                                                    selectedSeasonId = targetId
+                                                    episodes = AnimeEpisodeUxLogic.remapEpisodesToAudio(episodes, nextAudio)
+                                                    firstEpisodeOfSeason = firstEpisodeOfSeason?.let {
+                                                        it.copy(id = AnimeCanonicalId.withAudio(it.id, nextAudio))
+                                                    }
+                                                    highlightedEpisodeId = highlightedEpisodeId?.let {
+                                                        AnimeCanonicalId.withAudio(it, nextAudio)
+                                                    }
+                                                    pendingScrollEpisodeId = pendingScrollEpisodeId?.let {
+                                                        AnimeCanonicalId.withAudio(it, nextAudio)
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        },
                                     )
 
                                     if (curSeason != null && releasedCount > 0) {
@@ -1825,7 +1861,7 @@ fun DetailScreen(
                                             allSaved -> "Saved"
                                             activeCount > 0 -> "Downloading ($completedCount/$releasedCount)"
                                             completedCount > 0 -> "Download remaining (${releasedCount - completedCount})"
-                                            else -> "Download Season"
+                                            else -> "Download all episodes"
                                         }
                                         Row(
                                             modifier = Modifier
@@ -2210,8 +2246,8 @@ fun DetailScreen(
                                             val seasonDlLabel = when {
                                                 allSeasonDownloaded -> "Saved"
                                                 seasonActiveCount > 0 -> "$seasonCompletedCount/$expectedEpCount"
-                                                seasonCompletedCount > 0 -> "Get Rest"
-                                                else -> "Season"
+                                                seasonCompletedCount > 0 -> "Get rest"
+                                                else -> "Download all"
                                             }
                                             Text(
                                                 text = seasonDlLabel,
@@ -2494,6 +2530,18 @@ fun DetailScreen(
                         }
                     }
 
+                    // Collapsible Cast row (series place Cast after More Like This per A3)
+                    if (d.isSeries && castMembers.isNotEmpty()) {
+                        item(key = "cast_row") {
+                            TitleCastRow(
+                                members = castMembers,
+                                open = castStripOpen,
+                                onToggle = { prefs.setCastStripOpen(!prefs.currentCastStripOpen()) },
+                                modifier = Modifier.padding(top = 24.dp),
+                            )
+                        }
+                    }
+
                     item(key = "nav_bar_spacer") {
                         Spacer(Modifier.navigationBarsPadding().height(8.dp))
                     }
@@ -2558,35 +2606,6 @@ fun DetailScreen(
                         contentDescription = "Back",
                         tint = MirrorColors.TextPrimary,
                         modifier = Modifier.size(21.dp),
-                    )
-                }
-
-                IconButton(
-                    onClick = onOpenCast,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                isTvConnected -> MirrorColors.AccentMuted
-                                showStickyHeader -> Color.Transparent
-                                else -> Color(0xB80B0B0D)
-                            },
-                        )
-                        .then(
-                            if (showStickyHeader && !isTvConnected) Modifier
-                            else Modifier.border(
-                                0.75.dp,
-                                if (isTvConnected) MirrorColors.Accent else MirrorColors.Hairline,
-                                CircleShape,
-                            ),
-                        ),
-                ) {
-                    Icon(
-                        imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-                        contentDescription = "Mirror TV Remote",
-                        tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
-                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -2689,7 +2708,7 @@ private fun MovieDownloadStatusStrip(
                         IconButton(onClick = onResume, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 imageVector = Icons.Rounded.Key,
-                                contentDescription = "Verify session to resume",
+                                contentDescription = "Verify playback to resume",
                                 tint = MirrorColors.Accent,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -2729,8 +2748,8 @@ private fun MovieDownloadStatusStrip(
             }
         }
         if (entry.status != DownloadStatus.COMPLETED) {
-            LinearProgressIndicator(
-                progress = { entry.progressFraction.coerceIn(0f, 1f) },
+            ScaleProgressBar(
+                progress = entry.progressFraction.coerceIn(0f, 1f),
                 color = if (entry.status == DownloadStatus.FAILED && !needsOtp) MirrorColors.Danger else MirrorColors.Accent,
                 trackColor = MirrorColors.Surface3,
                 modifier = Modifier
@@ -2833,20 +2852,15 @@ private fun EpisodeRowCard(
                     )
                 }
                 if (frac > 0.01f) {
-                    Box(
+                    ScaleProgressBar(
+                        progress = frac,
+                        color = if (watched) MirrorColors.TextSecondary else MirrorColors.Accent,
+                        trackColor = Color(0x44FFFFFF),
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .height(3.dp)
-                            .background(Color(0x44FFFFFF)),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(frac)
-                                .height(3.dp)
-                                .background(if (watched) MirrorColors.TextSecondary else MirrorColors.Accent),
-                        )
-                    }
+                            .height(3.dp),
+                    )
                 }
             }
 

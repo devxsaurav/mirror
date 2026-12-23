@@ -117,10 +117,10 @@ fun TvTitleCastRow(
     val visible = remember(members) { tvSanitizeCastMembers(members) }
     if (visible.isEmpty()) return
 
-    val lowRam = remember { TvMirrorApp.instance.isLowRamTv }
+    val animationsEnabled = rememberTvAnimationsEnabled()
     val chevronRotation by animateFloatAsState(
         targetValue = if (open) 180f else 0f,
-        animationSpec = if (lowRam) snap() else tween(200),
+        animationSpec = if (!animationsEnabled) snap() else tween(200),
         label = "tvCastChevronRotation",
     )
 
@@ -143,14 +143,14 @@ fun TvTitleCastRow(
                 modifier = Modifier.size(36.dp),
                 shape = RoundedCornerShape(8.dp),
                 backgroundColor = TvColors.Surface2,
-                focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                focusedBackgroundColor = TvColors.Surface3,
                 borderColor = TvColors.Hairline,
                 focusedBorderColor = TvColors.FocusRing,
                 scaleOnFocus = 1.08f,
                 role = Role.Button,
                 contentDescription = if (open) "Collapse cast" else "Expand cast",
                 stateDescription = if (open) "Expanded" else "Collapsed",
-            ) { focused ->
+            ) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
@@ -158,7 +158,7 @@ fun TvTitleCastRow(
                     Icon(
                         imageVector = Icons.Rounded.ExpandMore,
                         contentDescription = null,
-                        tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                        tint = TvColors.TextPrimary,
                         modifier = Modifier
                             .size(20.dp)
                             .rotate(chevronRotation),
@@ -169,8 +169,8 @@ fun TvTitleCastRow(
 
         AnimatedVisibility(
             visible = open,
-            enter = if (lowRam) EnterTransition.None else fadeIn(tween(180)) + expandVertically(tween(200)),
-            exit = if (lowRam) ExitTransition.None else fadeOut(tween(120)) + shrinkVertically(tween(160)),
+            enter = if (!animationsEnabled) EnterTransition.None else fadeIn(tween(180)) + expandVertically(tween(200)),
+            exit = if (!animationsEnabled) ExitTransition.None else fadeOut(tween(120)) + shrinkVertically(tween(160)),
         ) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = TvDimens.OverscanHorizontal, vertical = 10.dp),
@@ -186,7 +186,7 @@ fun TvTitleCastRow(
                 ) { _, member ->
                     TvCastMemberCard(
                         member = member,
-                        lowRam = lowRam,
+                        lowRam = !animationsEnabled,
                     )
                 }
             }
@@ -208,13 +208,10 @@ private fun TvCastMemberCard(
     var imageLoaded by remember(photoUrl) { mutableStateOf(false) }
     val showInitials = photoUrl.isEmpty() || imageFailed || !imageLoaded
 
-    val borderModifier = if (focused) {
-        Modifier
-            .border(TvDimens.FocusBorderWidth, TvColors.FocusRing, TvCastPortraitShape)
-            .padding(TvDimens.FocusBorderWidth)
-            .border(2.dp, TvColors.Canvas, TvCastPortraitShape)
-    } else {
+    val unfocusedBorderModifier = if (!focused) {
         Modifier.border(1.dp, TvColors.HairlineSubtle, TvCastPortraitShape)
+    } else {
+        Modifier
     }
 
     Column(
@@ -234,13 +231,18 @@ private fun TvCastMemberCard(
                         scaleY = 1.045f
                     }
                 }
+                .tvFocusRing(
+                    focused = focused,
+                    shape = TvCastPortraitShape,
+                    doubleRing = true,
+                )
                 .clip(TvCastPortraitShape)
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(TvColors.Surface3, TvColors.Surface2),
                     ),
                 )
-                .then(borderModifier),
+                .then(unfocusedBorderModifier),
             contentAlignment = Alignment.Center,
         ) {
             if (showInitials) {

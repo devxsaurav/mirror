@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Clock, Search, X } from "lucide-react";
 import type { Ott, SearchItem } from "@mirror/client";
 import { MediaImage, OttBadge, useProviderSearch } from "@mirror/ui";
@@ -8,6 +8,7 @@ import { isPortraitPosterUrl } from "../layout";
 interface SearchViewProps {
   proxyBaseUrl: string;
   columns: number;
+  querySeed?: { query: string; nonce: number } | null;
   onOpenTitle: (ott: Ott, id: string) => void;
 }
 
@@ -253,7 +254,7 @@ export function SearchResultsContent({
       {results.length > 0 && (
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <p className="text-[12.5px] text-[#9b9ba8]">
-            <span className="font-mono-num tabular-nums text-[#f4f4f6]">
+            <span className="tabular-nums text-[#f4f4f6] font-medium">
               {results.length}
             </span>{" "}
             {results.length === 1 ? "result" : "results"}
@@ -387,7 +388,7 @@ export function SearchResultsContent({
   );
 }
 
-export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewProps) {
+export function SearchView({ proxyBaseUrl, columns, querySeed, onOpenTitle }: SearchViewProps) {
   const [query, setQuery] = useState("");
   const [ottFilter, setOttFilter] = useState<Ott | "all">("all");
   const [searchMode, setSearchMode] = useState<"debounced" | "immediate">("debounced");
@@ -395,6 +396,16 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
   const [retryNonce, setRetryNonce] = useState(0);
   const [actionStatus, setActionStatus] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const lastSeedNonceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!querySeed || lastSeedNonceRef.current === querySeed.nonce) return;
+    lastSeedNonceRef.current = querySeed.nonce;
+    setOttFilter("all");
+    setSearchMode("immediate");
+    setQuery(querySeed.query);
+    setRetryNonce((n) => n + 1);
+  }, [querySeed]);
 
   const trimmed = query.trim();
   const delayMs = searchMode === "immediate" ? 0 : 320;

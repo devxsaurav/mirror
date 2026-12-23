@@ -148,7 +148,7 @@ class DownloadForegroundService : Service() {
 
         val statusText = buildString {
             when {
-                primary?.status == DownloadStatus.MUXING -> append("Finalizing MP4")
+                primary?.status == DownloadStatus.MUXING -> append("Finishing download…")
                 primary?.status == DownloadStatus.RESOLVING -> append("Resolving stream…")
                 else -> append("$avgProgress%")
             }

@@ -276,17 +276,10 @@ object TrackLogic {
     /** Formats remaining watch time ("18m left", "1h 12m left", "<1m left"). */
     fun remainingLabel(positionMs: Long, durationMs: Long): String {
         if (durationMs <= 0L) return ""
-        val remSec = ((durationMs - positionMs).coerceAtLeast(0L) / 1000L)
-        val remMin = remSec / 60L
-        return when {
-            remMin <= 0L -> "<1m left"
-            remMin < 60L -> "${remMin}m left"
-            else -> {
-                val h = remMin / 60L
-                val m = remMin % 60L
-                if (m == 0L) "${h}h left" else "${h}h ${m}m left"
-            }
-        }
+        val remaining = (durationMs - positionMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+        if (remaining == 0L) return "Almost done"
+        val minutes = 1L + (remaining - 1L) / 60_000L
+        return "$minutes min left"
     }
 
     fun progressFraction(positionMs: Long, durationMs: Long): Float {

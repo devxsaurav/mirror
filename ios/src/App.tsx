@@ -1,3 +1,4 @@
+import { useContinueWatching } from "@mirror/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   computeDownloadsSummary,
@@ -35,17 +36,20 @@ import {
   type Ott,
   type Slide,
   type TokenStatus,
+  type WatchlistItem,
 } from "@mirror/client";
 import { MirrorLogo, SplashScreen, type ExploreViewState } from "@mirror/ui";
-import { api, registerListenersSafely, syncWidgets, takePendingWidgetAction } from "./api";
+import { api, registerListenersSafely } from "./api";
 import {
+  dismissCommunityCard,
   getValidDiscordInviteUrl,
-  markDiscordInviteSeen,
-  shouldShowDiscordInvite,
+  recordFinishedPlayback,
+  shouldShowCommunityCard,
 } from "./community";
 import { AppShell } from "./components/AppShell";
 import { DiscordInviteModal } from "./components/DiscordInviteModal";
 import { DownloadsView } from "./components/DownloadsView";
+import { EdgeSwipeBack } from "./components/EdgeSwipeBack";
 import { ExploreView } from "./components/ExploreView";
 import { HomeView } from "./components/HomeView";
 import { OtpModal } from "./components/OtpModal";
@@ -54,7 +58,9 @@ import { SettingsView } from "./components/SettingsView";
 import { TitleDetailView } from "./components/TitleDetailView";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { UpNextBanner } from "./components/UpNextBanner";
+import { WatchlistView } from "./components/WatchlistView";
 import { buildOfflineByContentKey } from "./downloadState";
+import { formatUserError } from "./errors";
 import {
   buildAnimeAudioSwitchTarget,
   buildPlayNativeRequest,
@@ -64,12 +70,7 @@ import {
   resolveNextEpisodeAfterEnd,
   type MobileTab,
 } from "./layout";
-import {
-  createWidgetActionDeduper,
-  executeWidgetAction,
-  parseWidgetActionEnvelope,
-  WIDGET_ACTION_EVENT,
-} from "./widgetActions";
+import { usePresence } from "./usePresence";
 
 const DEFAULT_SETTINGS: AppSettings = {
   playerEngine: "embedded",
@@ -87,15 +88,25 @@ const DEFAULT_SETTINGS: AppSettings = {
   apiConfig: { ...DEFAULT_API_CONFIG },
 };
 
-interface AnimePlaybackRecovery {
+interface PlaybackRecovery {
   target: ActivePlaybackTarget;
+  isAnime: boolean;
   headline: string;
   detail: string;
+  rawError: string;
   canSwitchAudio: boolean;
   canSwitchProvider: boolean;
   triedProviders: string[];
   otherAudio: "sub" | "dub" | null;
   providers: AnimeProviderInfo[];
+}
+
+interface ToastState {
+  message: string;
+  action?: {
+    label: string;
+    onClick: () => void;
+  };
 }
 
 export function App() {
@@ -114,7 +125,7 @@ export function App() {
   const openDetail = useCatalogStore((s) => s.openDetail);
   const closeDetail = useCatalogStore((s) => s.closeDetail);
 
-  const continueWatching = useLibraryStore((s) => s.continueWatching);
+  const { visible: continueWatching, remove: deferRemoval } = useContinueWatching();
   const watchlist = useLibraryStore((s) => s.watchlist);
   const progressSyncVersion = useLibraryStore((s) => s.progressSyncVersion);
 
@@ -129,21 +140,32 @@ export function App() {
   const updateBannerDismissed = useUpdaterStore((s) => s.updateBannerDismissed);
 
   const [activeTab, setActiveTab] = useState<MobileTab>("home");
+  const [visitedTabs, setVisitedTabs] = useState<Set<MobileTab>>(() => new Set(["home"]));
+  const [watchlistOpen, setWatchlistOpen] = useState(false);
+  const [searchSeed, setSearchSeed] = useState<{ query: string; nonce: number } | null>(null);
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
     width: typeof window !== "undefined" ? window.innerWidth : 390,
     height: typeof window !== "undefined" ? window.innerHeight : 844,
   }));
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine !== false,
+  );
   const [bootError, setBootError] = useState<string | null>(null);
+  const [showBootErrorDetails, setShowBootErrorDetails] = useState(false);
   const [bootAttempt, setBootAttempt] = useState(0);
   const [upNextTarget, setUpNextTarget] = useState<ActivePlaybackTarget | null>(null);
-  const [animeRecovery, setAnimeRecovery] = useState<AnimePlaybackRecovery | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [playbackRecovery, setPlaybackRecovery] = useState<PlaybackRecovery | null>(null);
+  const [showRecoveryDetails, setShowRecoveryDetails] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [toastOpen, setToastOpen] = useState(false);
   const [discordInviteOpen, setDiscordInviteOpen] = useState(false);
+  const [showCommunityCard, setShowCommunityCard] = useState<boolean>(() =>
+    shouldShowCommunityCard(),
+  );
   const [exploreRefreshNonce, setExploreRefreshNonce] = useState(0);
   const exploreStateRef = useRef<ExploreViewState | null>(null);
 
   const discordInviteUrl = useMemo(() => getValidDiscordInviteUrl(), []);
-  const discordPromptEvaluatedRef = useRef(false);
 
   const activePlaybackRef = useRef<ActivePlaybackTarget | null>(null);
   const lastPlaybackTargetRef = useRef<ActivePlaybackTarget | null>(null);
@@ -157,45 +179,74 @@ export function App() {
   const downloadsLoadedRef = useRef<boolean>(false);
   const downloadsLoadPromiseRef = useRef<Promise<void> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const widgetDeduperRef = useRef(createWidgetActionDeduper());
   const activeTabRef = useRef<MobileTab>(activeTab);
   activeTabRef.current = activeTab;
 
   const isRegular = isRegularWidth(viewport.width, viewport.height);
   const isSplitDetail = isSplitDetailWidth(viewport.width, viewport.height);
-  const isSplitDetailRef = useRef<boolean>(isSplitDetail);
-  isSplitDetailRef.current = isSplitDetail;
   const searchColumns = getPosterGridColumns(
     viewport.width,
     isSplitDetail && Boolean(detailTarget),
     viewport.height,
   );
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => {
+  const toastPresence = usePresence(toastOpen, 130);
+  const recoveryPresence = usePresence(Boolean(playbackRecovery), 130);
+  const upNextPresence = usePresence(Boolean(upNextTarget), 130);
+  const lastRecoveryRef = useRef<PlaybackRecovery | null>(null);
+  if (playbackRecovery) lastRecoveryRef.current = playbackRecovery;
+  const lastUpNextRef = useRef<ActivePlaybackTarget | null>(null);
+  if (upNextTarget) lastUpNextRef.current = upNextTarget;
+
+  const clearDetails = useCatalogStore((s) => s.clearDetails);
+
+  const selectTab = useCallback((tab: MobileTab) => {
+    setActiveTab(tab);
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
+  }, []);
+
+  const showToast = useCallback(
+    (msg: string, options?: { action?: { label: string; onClick: () => void }; durationMs?: number }) => {
+      const duration = options?.durationMs ?? (options?.action ? 5000 : 2600);
+      setToast({ message: msg, action: options?.action });
+      setToastOpen(true);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => {
+        toastTimerRef.current = null;
+        setToastOpen(false);
+      }, duration);
+    },
+    [],
+  );
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
-      setToast(null);
-    }, 2600);
+    }
+    setToastOpen(false);
   }, []);
 
   useEffect(() => {
     const onResize = () => {
       setViewport({ width: window.innerWidth, height: window.innerHeight });
     };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        void syncWidgets(false).catch(() => {});
-      }
-    };
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
     window.addEventListener("resize", onResize);
     window.addEventListener("orientationchange", onResize);
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
     return () => {
       window.removeEventListener("resize", onResize);
       window.removeEventListener("orientationchange", onResize);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
@@ -210,7 +261,7 @@ export function App() {
           downloadsLoadedRef.current = true;
         })
         .catch(() => {
-          // Allow retry on next playback/widget trigger if initial load fails
+          // Allow retry on next playback trigger if initial load fails
         })
         .finally(() => {
           downloadsLoadPromiseRef.current = null;
@@ -224,13 +275,13 @@ export function App() {
       const info = await useUpdaterStore.getState().checkForUpdates(silent, api);
       if (info) {
         if (info.updateAvailable && !silent) {
-          showToast(`Mirror v${info.latestVersion} available`);
+          showToast(`Mirror ${info.latestVersion} is ready`);
         } else if (!info.updateAvailable && !silent) {
-          showToast(`Mirror v${info.currentVersion} is up to date`);
+          showToast(`Mirror ${info.currentVersion} is up to date`);
         }
       } else if (!silent) {
         const err = useUpdaterStore.getState().updateError;
-        if (err) showToast(`Update check failed: ${err}`);
+        if (err) showToast(formatUserError(err, "Couldn't check for updates.").summary);
       }
     },
     [showToast],
@@ -240,8 +291,8 @@ export function App() {
     async (url: string, fallbackMessage?: string) => {
       try {
         await api.openExternalUrl(url);
-      } catch (e) {
-        showToast(fallbackMessage || `Could not open link: ${String(e)}`);
+      } catch {
+        showToast(fallbackMessage || "Couldn't open that link.");
       }
     },
     [showToast],
@@ -251,9 +302,6 @@ export function App() {
     async (url: string): Promise<boolean> => {
       const valid = getValidDiscordInviteUrl(url);
       if (!valid) return false;
-      if (boot?.currentVersion) {
-        markDiscordInviteSeen(boot.currentVersion);
-      }
       try {
         await api.openExternalUrl(valid);
         return true;
@@ -261,20 +309,19 @@ export function App() {
         return false;
       }
     },
-    [boot?.currentVersion],
+    [],
   );
 
-  const handleDismissDiscordInvite = useCallback(() => {
-    if (boot?.currentVersion) {
-      markDiscordInviteSeen(boot.currentVersion);
-    }
-    setDiscordInviteOpen(false);
-  }, [boot?.currentVersion]);
+  const handleDismissCommunityCard = useCallback(() => {
+    dismissCommunityCard();
+    setShowCommunityCard(false);
+  }, []);
 
   // Bootstrap stores and capabilities
   useEffect(() => {
     let cancelled = false;
     setBootError(null);
+    setShowBootErrorDetails(false);
     Promise.all([api.getBootstrap(), useSettingsStore.getState().loadCapabilities(api)])
       .then(([info]) => {
         if (cancelled) return;
@@ -305,26 +352,48 @@ export function App() {
     };
   }, [bootAttempt, ensureDownloadsLoaded, handleCheckUpdates]);
 
-  const openAnimeRecovery = useCallback(
+  const openPlaybackRecovery = useCallback(
     (target: ActivePlaybackTarget, rawError: string, resumeSec?: number) => {
+      const isAnime = isAnimeOtt(target.ott);
+      const nextTarget: ActivePlaybackTarget =
+        resumeSec !== undefined ? { ...target, startSec: Math.max(0, resumeSec) } : target;
+      setShowRecoveryDetails(false);
+
+      if (!isAnime) {
+        setPlaybackRecovery({
+          target: nextTarget,
+          isAnime: false,
+          headline: "Playback unavailable",
+          detail: "This source isn't responding. Try again, or check another platform.",
+          rawError,
+          canSwitchAudio: false,
+          canSwitchProvider: false,
+          triedProviders: [],
+          otherAudio: null,
+          providers: [],
+        });
+        return;
+      }
+
       const audio = getAnimeAudioFromIds(target.contentId, target.seasonId);
-      const otherAudio: "sub" | "dub" | null = audio === "sub" ? "dub" : audio === "dub" ? "sub" : null;
+      const otherAudio: "sub" | "dub" | null =
+        audio === "sub" ? "dub" : audio === "dub" ? "sub" : null;
       const triedSet = new Set<string>(target.animeExcludeProviders ?? []);
       if (target.animeProvider && target.animeProvider !== "auto") {
         triedSet.add(target.animeProvider);
       }
       const triedProviders = Array.from(triedSet);
-      const nextTarget: ActivePlaybackTarget =
-        resumeSec !== undefined ? { ...target, startSec: Math.max(0, resumeSec) } : target;
       const formatted = formatAnimePlaybackError(rawError, {
         audio: audio ?? undefined,
         provider: target.animeProvider,
       });
 
-      setAnimeRecovery({
+      setPlaybackRecovery({
         target: nextTarget,
+        isAnime: true,
         headline: formatted.headline,
         detail: formatted.detail,
+        rawError,
         canSwitchAudio: formatted.canSwitchAudio,
         canSwitchProvider: formatted.canSwitchProvider,
         triedProviders,
@@ -337,9 +406,11 @@ export function App() {
         .then((list) => {
           if (!Array.isArray(list)) return;
           cachedAnimeProvidersRef.current = list;
-          const filtered = audio ? filterAnimeProvidersForAudio(list, audio) : list.filter((p) => p.configured);
-          setAnimeRecovery((curr) =>
-            curr && curr.target.contentId === nextTarget.contentId
+          const filtered = audio
+            ? filterAnimeProvidersForAudio(list, audio)
+            : list.filter((p) => p.configured);
+          setPlaybackRecovery((curr) =>
+            curr && curr.isAnime && curr.target.contentId === nextTarget.contentId
               ? { ...curr, providers: filtered }
               : curr,
           );
@@ -408,11 +479,16 @@ export function App() {
         switchedTarget.offlineDownloadId = buildOfflineByContentKey(
           useDownloadsStore.getState().downloads,
         ).get(`${switchedTarget.ott}:${switchedTarget.contentId}`);
-        const req = buildPlayNativeRequest(switchedTarget, currentSettings, switchedTarget.offlineDownloadId, {
-          preservePosition: true,
-          reuseActivePlayer: true,
-          providers: cachedAnimeProvidersRef.current,
-        });
+        const req = buildPlayNativeRequest(
+          switchedTarget,
+          currentSettings,
+          switchedTarget.offlineDownloadId,
+          {
+            preservePosition: true,
+            reuseActivePlayer: true,
+            providers: cachedAnimeProvidersRef.current,
+          },
+        );
         await api.playNative(req);
 
         if (activePlaybackRef.current !== currentTarget) return;
@@ -450,7 +526,7 @@ export function App() {
       const seq = ++launchSeqRef.current;
       const currentSettings = useSettingsStore.getState().settings ?? DEFAULT_SETTINGS;
       setUpNextTarget(null);
-      setAnimeRecovery(null);
+      setPlaybackRecovery(null);
       pendingUpNextSourceRef.current = null;
       handlingNoTokenRef.current = false;
 
@@ -508,18 +584,14 @@ export function App() {
         if (effectiveOfflineId && /offline|missing on device|does not match/i.test(msg)) {
           void useDownloadsStore.getState().loadDownloads(api).catch(() => {});
         }
-        if (isAnime) {
-          openAnimeRecovery(
-            effectiveOfflineId ? { ...effectiveTarget, offlineDownloadId: undefined } : effectiveTarget,
-            msg,
-            effectiveTarget.startSec,
-          );
-          return;
-        }
-        showToast(`Playback failed: ${msg}`);
+        openPlaybackRecovery(
+          effectiveOfflineId ? { ...effectiveTarget, offlineDownloadId: undefined } : effectiveTarget,
+          msg,
+          effectiveTarget.startSec,
+        );
       }
     },
-    [ensureDownloadsLoaded, openAnimeRecovery, showToast],
+    [ensureDownloadsLoaded, openPlaybackRecovery],
   );
 
   const handlePlayHeroNow = useCallback(
@@ -603,7 +675,7 @@ export function App() {
           const formatted = formatAnimePlaybackError(String(e));
           showToast(formatted.detail ? `${formatted.headline}: ${formatted.detail}` : formatted.headline);
         } else {
-          showToast(`Failed to start playback: ${String(e)}`);
+          showToast(formatUserError(e, "This source isn't responding. Try again.").summary);
         }
       }
     },
@@ -619,16 +691,35 @@ export function App() {
         if (existing) {
           const added = await api.toggleWatchlist(existing);
           await useLibraryStore.getState().refreshLibrary(api);
-          showToast(added ? "Added to Watchlist" : "Removed from Watchlist");
+          if (!added) {
+            showToast("Removed from Watchlist", {
+              action: {
+                label: "Undo",
+                onClick: () => {
+                  void api
+                    .addWatchlist(existing)
+                    .then(() => useLibraryStore.getState().refreshLibrary(api))
+                    .catch(() => showToast("Couldn't restore to Watchlist."));
+                },
+              },
+            });
+          } else {
+            showToast("Added to Watchlist");
+          }
           return;
         }
         const bundle = await api.getTitle(slide.ott, slide.id).catch(() => null);
         const detail = bundle?.detail;
+        const title = detail?.title?.trim() || slide.title?.trim();
+        if (!title) {
+          showToast("Couldn’t save this. Try again.");
+          return;
+        }
         const added = await api.toggleWatchlist({
           ott: slide.ott,
           titleId: slide.id,
           kind: detail?.type ?? "movie",
-          title: detail?.title?.trim() || slide.title?.trim() || "Saved Title",
+          title,
           year: detail?.year ?? "",
           poster: detail?.poster || slide.img,
           backdrop: detail?.backdrop || slide.img,
@@ -637,110 +728,55 @@ export function App() {
         await useLibraryStore.getState().refreshLibrary(api);
         showToast(added ? "Added to Watchlist" : "Removed from Watchlist");
       } catch (e) {
-        showToast(`Failed to update Watchlist: ${String(e)}`);
+        showToast(formatUserError(e, "Couldn't update Watchlist.").summary);
       }
     },
     [showToast],
   );
 
-  // Show the Discord community invitation once per install/update when Home settles cleanly.
-  const currentVersion = boot?.currentVersion ?? "";
-  const updateBannerVisible = Boolean(
-    !upNextTarget &&
-      !animeRecovery &&
-      activeTab !== "settings" &&
-      updateInfo?.updateAvailable &&
-      !updateBannerDismissed,
-  );
-  useEffect(() => {
-    if (
-      !currentVersion ||
-      discordPromptEvaluatedRef.current ||
-      activeTab !== "home" ||
-      detailTarget ||
-      otpOpen ||
-      upNextTarget ||
-      animeRecovery ||
-      updateBannerVisible
-    ) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      if (discordPromptEvaluatedRef.current) return;
-      discordPromptEvaluatedRef.current = true;
-      if (shouldShowDiscordInvite(currentVersion)) {
-        setDiscordInviteOpen(true);
-      }
-    }, 650);
-    return () => clearTimeout(timer);
-  }, [currentVersion, activeTab, detailTarget, otpOpen, upNextTarget, animeRecovery, updateBannerVisible]);
-
-  // Handle cold-start and warm-start iOS Home Screen Widget deep-link actions
-  const handleWidgetEnvelope = useCallback(
-    (raw: unknown) => {
-      const envelope = parseWidgetActionEnvelope(raw);
-      if (!envelope) return;
-      if (!widgetDeduperRef.current.claim(envelope.id)) return;
-      void executeWidgetAction(envelope.action, {
-        isRegular: () => isSplitDetailRef.current,
-        getActiveTab: () => activeTabRef.current,
-        setActiveTab,
-        openDetail,
-        closeDetail,
-        getContinueWatching: () => useLibraryStore.getState().continueWatching,
-        refreshLibrary: () => useLibraryStore.getState().refreshLibrary(api),
-        ensureDownloadsLoaded,
-        launchNativePlayback,
-        playHeroNow: handlePlayHeroNow,
-      });
+  const handleRemoveContinueWatching = useCallback(
+    (targetOtt: Ott, titleId: string) => {
+      const restore = deferRemoval(targetOtt, titleId, () => showToast("Couldn’t remove this title. Try again."));
+      if (restore) showToast("Removed from Continue Watching", { action: { label: "Undo", onClick: restore } });
     },
-    [closeDetail, ensureDownloadsLoaded, handlePlayHeroNow, launchNativePlayback, openDetail],
+    [deferRemoval, showToast],
   );
 
-  const handleWidgetEnvelopeRef = useRef(handleWidgetEnvelope);
-  handleWidgetEnvelopeRef.current = handleWidgetEnvelope;
+  const handleRemoveWatchlistItem = useCallback(
+    (item: WatchlistItem) => {
+      void api
+        .toggleWatchlist(item)
+        .then(async () => {
+          await useLibraryStore.getState().refreshLibrary(api);
+          showToast(`Removed ${item.title}`, {
+            action: {
+              label: "Undo",
+              onClick: () => {
+                void api
+                  .addWatchlist(item)
+                  .then(() => useLibraryStore.getState().refreshLibrary(api))
+                  .catch(() => showToast("Couldn't restore to Watchlist."));
+              },
+            },
+          });
+        })
+        .catch(() => showToast("Couldn't update Watchlist."));
+    },
+    [showToast],
+  );
 
-  const bootReady = Boolean(boot);
-  useEffect(() => {
-    if (!bootReady) return;
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
+  const handleSearchOtherPlatforms = useCallback(
+    (query: string) => {
+      setPlaybackRecovery(null);
+      clearDetails();
+      setWatchlistOpen(false);
+      setSearchSeed({ query, nonce: Date.now() });
+      selectTab("search");
+    },
+    [clearDetails, selectTab],
+  );
 
-    const setup = async () => {
-      let unsub: (() => void) | null = null;
-      try {
-        unsub = await api.listen<unknown>(WIDGET_ACTION_EVENT, (payload) => {
-          if (!disposed) {
-            handleWidgetEnvelopeRef.current(payload);
-          }
-        });
-      } catch {
-        return;
-      }
-      if (disposed) {
-        unsub();
-        return;
-      }
-      unlisten = unsub;
-
-      try {
-        const pending = await takePendingWidgetAction();
-        if (!disposed && pending) {
-          handleWidgetEnvelopeRef.current(pending);
-        }
-      } catch {
-        // Ignore if widget action queue is unavailable in non-Tauri preview environments
-      }
-    };
-
-    void setup();
-    return () => {
-      disposed = true;
-      if (unlisten) unlisten();
-    };
-  }, [bootReady]);
-
-  // Subscribe to core + native player events once on mount (including NO_TOKEN recovery & Up Next)
+  // Subscribe to core + native player events once on mount (including verification recovery & Up Next)
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
     let disposed = false;
@@ -805,7 +841,7 @@ export function App() {
               const resumeSec = Math.max(0, lastPositionMsRef.current / 1000);
               activePlaybackRef.current = null;
               void api.closeNativePlayer().catch(() => {});
-              openAnimeRecovery(
+              openPlaybackRecovery(
                 activeTarget,
                 ev.message || `Stream error${ev.statusCode ? ` (HTTP ${ev.statusCode})` : ""}`,
                 resumeSec,
@@ -814,8 +850,17 @@ export function App() {
             }
             if (ev.code === "NO_TOKEN" || ev.statusCode === 401 || ev.statusCode === 403) {
               triggerNoTokenRecovery();
+            } else if (activeTarget) {
+              const resumeSec = Math.max(0, lastPositionMsRef.current / 1000);
+              activePlaybackRef.current = null;
+              void api.closeNativePlayer().catch(() => {});
+              openPlaybackRecovery(
+                activeTarget,
+                ev.message || `Stream error${ev.statusCode ? ` (HTTP ${ev.statusCode})` : ""}`,
+                resumeSec,
+              );
             } else if (ev.message) {
-              showToast(`Playback error: ${ev.message}`);
+              showToast(formatUserError(ev.message, "This source isn't responding. Try again.").summary);
             }
           }),
           api.listen<unknown>(MIRROR_EVENTS.NATIVE_PLAYER_ENDED, async () => {
@@ -823,6 +868,8 @@ export function App() {
             activePlaybackRef.current = null;
             lastPlaybackTargetRef.current = null;
             void api.closeNativePlayer().catch(() => {});
+            if (finished) recordFinishedPlayback();
+            setShowCommunityCard(shouldShowCommunityCard());
             await useLibraryStore.getState().refreshLibrary(api);
             useLibraryStore.getState().bumpProgressSync();
             if (finished) {
@@ -833,7 +880,6 @@ export function App() {
                 pendingUpNextSourceRef.current = null;
                 setUpNextTarget(next);
               } else {
-                // Rust resolves Up Next asynchronously and emits `progress-updated` when ready.
                 pendingUpNextSourceRef.current = finished;
               }
             }
@@ -860,7 +906,7 @@ export function App() {
       disposed = true;
       unlisteners.forEach((u) => u());
     };
-  }, [handleNativeAudioSwitch, rememberAnimeAudioPreference, launchNativePlayback, openAnimeRecovery, showToast]);
+  }, [handleNativeAudioSwitch, rememberAnimeAudioPreference, launchNativePlayback, openPlaybackRecovery, showToast]);
 
   const handleSelectOtt = useCallback(
     (nextOtt: Ott) => {
@@ -887,7 +933,7 @@ export function App() {
           });
           return;
         }
-        showToast(msg);
+        showToast(formatUserError(msg, "Couldn't start download.").summary);
       }
     },
     [showToast],
@@ -898,7 +944,7 @@ export function App() {
       try {
         await useDownloadsStore.getState().pauseDownload(id, api);
       } catch (err) {
-        showToast(String(err));
+        showToast(formatUserError(err, "Couldn't pause download.").summary);
       }
     },
     [showToast],
@@ -916,11 +962,11 @@ export function App() {
               .getState()
               .resumeDownload(id, api)
               .catch((retryErr) => {
-                showToast(String(retryErr));
+                showToast(formatUserError(retryErr, "Couldn't resume download.").summary);
               });
           });
         } else {
-          showToast(String(err));
+          showToast(formatUserError(err, "Couldn't resume download.").summary);
         }
       }
     },
@@ -932,7 +978,7 @@ export function App() {
       try {
         await useDownloadsStore.getState().cancelDownload(id, api);
       } catch (err) {
-        showToast(String(err));
+        showToast(formatUserError(err, "Couldn't cancel download.").summary);
       }
     },
     [showToast],
@@ -944,7 +990,7 @@ export function App() {
         await useDownloadsStore.getState().deleteDownload(id, true, api);
         showToast("Download deleted");
       } catch (err) {
-        showToast(String(err));
+        showToast(formatUserError(err, "Couldn't delete download.").summary);
       }
     },
     [showToast],
@@ -968,37 +1014,54 @@ export function App() {
   );
 
   const downloadsSummary = useMemo(() => computeDownloadsSummary(downloads), [downloads]);
+  const bootFriendlyError = bootError
+    ? formatUserError(bootError, "Mirror couldn't finish starting.")
+    : null;
 
-  if (!boot) {
-    if (bootError) {
-      return (
-        <div className="h-full w-full flex flex-col items-center justify-center bg-[#08080a] text-[#f4f4f6] px-6 text-center pt-safe pb-safe pl-safe pr-safe">
-          <div className="w-full max-w-[340px] rounded-2xl bg-[#111115] border border-white/[0.08] p-6 flex flex-col items-center gap-4">
-            <MirrorLogo className="h-10 w-10" />
-            <div className="space-y-1.5">
-              <h1 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
-                Couldn’t start Mirror
-              </h1>
-              <p className="text-[13px] text-[#9b9ba8] break-words leading-relaxed">
-                {bootError}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setBootAttempt((n) => n + 1)}
-              className="btn-press w-full min-h-[44px] px-5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[14px] font-semibold cursor-pointer"
-            >
-              Retry
-            </button>
+  if (!boot && bootError && bootFriendlyError) {
+    return (
+      <div className="h-full w-full flex flex-col items-center justify-center bg-[#08080a] text-[#f4f4f6] px-6 text-center pt-safe pb-safe pl-safe pr-safe">
+        <div className="w-full max-w-[340px] rounded-2xl bg-[#111115] border border-white/[0.08] p-6 flex flex-col items-center gap-4">
+          <MirrorLogo className="h-10 w-10" />
+          <div className="space-y-1.5 w-full">
+            <h1 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
+              Couldn’t start Mirror
+            </h1>
+            <p className="text-[13.5px] text-[#9b9ba8] leading-relaxed">
+              {bootFriendlyError.summary}
+            </p>
+            {bootFriendlyError.detail && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowBootErrorDetails((v) => !v)}
+                  className="text-[12px] text-[#9b9ba8] underline underline-offset-2 cursor-pointer"
+                >
+                  {showBootErrorDetails ? "Hide details" : "Show details"}
+                </button>
+                {showBootErrorDetails && (
+                  <p className="mt-1.5 rounded-lg bg-[#08080a] border border-white/[0.08] p-2.5 text-[11.5px] text-[#9b9ba8] break-words text-left">
+                    {bootFriendlyError.detail}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
+          <button
+            type="button"
+            onClick={() => setBootAttempt((n) => n + 1)}
+            className="btn-press w-full min-h-[44px] px-5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[14px] font-semibold cursor-pointer"
+          >
+            Retry
+          </button>
         </div>
-      );
-    }
-    return <SplashScreen ready={false} status="Starting Mirror…" />;
+      </div>
+    );
   }
 
-  const detailNode = detailTarget ? (
+  const detailNode = boot && detailTarget ? (
     <TitleDetailView
+      key={`${detailTarget.ott}:${detailTarget.id}`}
       ott={detailTarget.ott}
       titleId={detailTarget.id}
       proxyBaseUrl={boot.proxyBaseUrl}
@@ -1013,7 +1076,19 @@ export function App() {
       onPauseDownload={handlePauseDownload}
       onResumeDownload={handleResumeDownload}
       onOpenOtp={() => useAuthStore.getState().openOtp(null)}
-      onWatchlistChanged={() => void useLibraryStore.getState().refreshLibrary(api)}
+      onWatchlistChanged={(added) => {
+        const item = watchlist.find((entry) => entry.ott === detailTarget.ott && entry.titleId === detailTarget.id);
+        void useLibraryStore.getState().refreshLibrary(api);
+        if (added || !item) return;
+        showToast("Removed from Watchlist", { action: {
+          label: "Undo",
+          onClick: () => {
+            void api.addWatchlist(item)
+              .then(() => useLibraryStore.getState().refreshLibrary(api))
+              .catch(() => showToast("Couldn’t restore this title. Try adding it again."));
+          },
+        } });
+      }}
       onProgressChanged={() => {
         useLibraryStore.getState().bumpProgressSync();
         void useLibraryStore.getState().refreshLibrary(api);
@@ -1023,167 +1098,255 @@ export function App() {
   ) : null;
 
   const overlayDetail = !isSplitDetail ? detailNode : null;
-
-  const tabView = (() => {
-    switch (activeTab) {
-      case "home":
-        return (
-          <HomeView
-            ott={ott}
-            onSelectOtt={handleSelectOtt}
-            home={homes[ott] ?? null}
-            loading={loadingHome}
-            error={homeError}
-            proxyBaseUrl={boot.proxyBaseUrl}
-            continueWatching={continueWatching}
-            watchlist={watchlist}
-            discoverShelves={discoverShelves}
-            isRegular={isRegular}
-            onRefresh={async () => {
-              await Promise.all([
-                useCatalogStore.getState().loadHome(ott, true, api),
-                useLibraryStore.getState().refreshLibrary(api),
-                syncWidgets().catch(() => {}),
-              ]);
-              const refreshErr = useCatalogStore.getState().homeError;
-              if (refreshErr && useCatalogStore.getState().homes[ott]) {
-                showToast(`Refresh failed: ${refreshErr}`);
-              }
-            }}
-            onOpenTitle={openDetail}
-            onPrefetchTitle={(o, id) => void api.prefetchTitle(o, id)}
-            onPlayTarget={(t) => void launchNativePlayback(t)}
-            onPlayHeroNow={handlePlayHeroNow}
-            onToggleHeroBookmark={handleToggleHeroBookmark}
-            onRemoveContinueWatching={(o, id) =>
-              void useLibraryStore
-                .getState()
-                .removeContinueWatching(o, id, api)
-                .catch((err) => showToast(`Could not remove title: ${String(err)}`))
-            }
-          />
-        );
-      case "explore":
-        return (
-          <ExploreView
-            proxyBaseUrl={boot.proxyBaseUrl}
-            isRegular={isRegular}
-            visible={!overlayDetail}
-            stateRef={exploreStateRef}
-            refreshNonce={exploreRefreshNonce}
-            onOpenTitle={openDetail}
-            onPrefetchTitle={(o, id) => void api.prefetchTitle(o, id)}
-            onOpenSearch={() => {
-              setActiveTab("search");
-              if (!isSplitDetail) closeDetail();
-            }}
-          />
-        );
-      case "search":
-        return (
-          <SearchView
-            proxyBaseUrl={boot.proxyBaseUrl}
-            columns={searchColumns}
-            onOpenTitle={openDetail}
-          />
-        );
-      case "downloads":
-        return (
-          <DownloadsView
-            downloads={downloads}
-            continueWatching={continueWatching}
-            proxyBaseUrl={boot.proxyBaseUrl}
-            onPlayOffline={(t) => void launchNativePlayback(t)}
-            onPause={(id) => void handlePauseDownload(id)}
-            onResume={(id) => void handleResumeDownload(id)}
-            onCancel={(id) => void handleCancelDownload(id)}
-            onDelete={(id) => void handleDeleteDownload(id)}
-            onOpenOtp={() => useAuthStore.getState().openOtp(null)}
-            onBrowse={() => {
-              setActiveTab("home");
-              if (!isSplitDetail) closeDetail();
-            }}
-          />
-        );
-      case "settings":
-        return (
-          <SettingsView
-            version={boot.currentVersion}
-            settings={settings}
-            capabilities={capabilities}
-            tokenStatus={tokenStatus}
-            cacheStats={cacheStats}
-            downloadsBytes={downloadsSummary.totalBytes}
-            updateInfo={updateInfo}
-            checkingUpdate={checkingUpdate}
-            updateError={updateError}
-            onCheckUpdates={() => void handleCheckUpdates(false)}
-            onOpenExternalUrl={(url, fallback) => void handleOpenExternalUrl(url, fallback)}
-            onSaveSettings={async (next) => {
-              await useSettingsStore.getState().saveSettings(next, api);
-            }}
-            onClearCaches={async () => {
-              try {
-                await useSettingsStore.getState().clearCaches(api);
-                exploreStateRef.current = null;
-                setExploreRefreshNonce((n) => n + 1);
-                showToast("Caches cleared");
-              } catch (err) {
-                showToast(`Could not clear caches: ${String(err)}`);
-              }
-            }}
-            onOpenOtp={() => useAuthStore.getState().openOtp(null)}
-            discordInviteAvailable={Boolean(discordInviteUrl)}
-            onOpenDiscord={() => setDiscordInviteOpen(true)}
-            onToast={showToast}
-          />
-        );
-    }
-  })();
+  const tabHidden = Boolean(overlayDetail || watchlistOpen);
+  const recovery = playbackRecovery ?? lastRecoveryRef.current;
+  const activeUpNext = upNextTarget ?? lastUpNextRef.current;
 
   return (
     <>
-      <AppShell
-        activeTab={activeTab}
-        onSelectTab={(tab) => {
-          setActiveTab(tab);
-          if (tab === "downloads") {
-            void useDownloadsStore
-              .getState()
-              .loadDownloads(api)
-              .then(() => {
-                downloadsLoadedRef.current = true;
-              })
-              .catch(() => {});
-          }
-          if (!isSplitDetail) closeDetail();
-        }}
-        isRegular={isRegular}
-        activeDownloadsCount={downloadsSummary.activeQueue.length}
-        hasToken={tokenStatus.hasToken}
-        onOpenOtp={() => useAuthStore.getState().openOtp(null)}
-        splitDetail={isSplitDetail ? detailNode : undefined}
-      >
-        <div className="relative h-full w-full overflow-hidden">
-          <div
-            className={
-              overlayDetail ? "h-full w-full invisible pointer-events-none" : "h-full w-full"
+      {boot && (
+        <AppShell
+          activeTab={activeTab}
+          onSelectTab={(tab) => {
+            selectTab(tab);
+            setWatchlistOpen(false);
+            clearDetails();
+            if (tab === "downloads") {
+              void useDownloadsStore
+                .getState()
+                .loadDownloads(api)
+                .then(() => {
+                  downloadsLoadedRef.current = true;
+                })
+                .catch(() => {});
             }
-            aria-hidden={Boolean(overlayDetail) || undefined}
-            inert={Boolean(overlayDetail) || undefined}
-          >
-            {tabView}
-          </div>
-          {overlayDetail && (
-            <div className="absolute inset-0 z-10 bg-[#08080a] overflow-hidden">
-              {overlayDetail}
-            </div>
-          )}
-        </div>
-      </AppShell>
+          }}
+          isRegular={isRegular}
+          activeDownloadsCount={downloadsSummary.activeQueue.length}
+          hasToken={tokenStatus.hasToken}
+          onOpenOtp={() => useAuthStore.getState().openOtp(null)}
+          splitDetail={isSplitDetail ? detailNode : undefined}
+        >
+          <div className="relative h-full w-full overflow-hidden">
+            {/* Keep every visited tab mounted so scroll, search query, and filters survive navigation. */}
+            <div
+              className="relative h-full w-full"
+              aria-hidden={tabHidden || undefined}
+              inert={tabHidden || undefined}
+            >
+              {visitedTabs.has("home") && (
+                <div
+                  className={
+                    activeTab === "home"
+                      ? "absolute inset-0 z-[1] animate-ios-tab"
+                      : "absolute inset-0 z-0 invisible pointer-events-none"
+                  }
+                  aria-hidden={activeTab !== "home" || undefined}
+                  inert={activeTab !== "home" || undefined}
+                >
+                  <HomeView
+                    ott={ott}
+                    onSelectOtt={handleSelectOtt}
+                    home={homes[ott] ?? null}
+                    loading={loadingHome}
+                    error={homeError}
+                    isOnline={isOnline}
+                    proxyBaseUrl={boot.proxyBaseUrl}
+                    continueWatching={continueWatching}
+                    watchlist={watchlist}
+                    discoverShelves={discoverShelves}
+                    isRegular={isRegular}
+                    showCommunityCard={showCommunityCard}
+                    discordInviteAvailable={Boolean(discordInviteUrl)}
+                    onOpenCommunity={() => setDiscordInviteOpen(true)}
+                    onJoinDiscord={() => {
+                      if (!discordInviteUrl) return;
+                      void handleJoinDiscord(discordInviteUrl).then((ok) => {
+                        if (!ok) showToast("Couldn't open Discord right now.");
+                      });
+                    }}
+                    onDismissCommunityCard={handleDismissCommunityCard}
+                    onOpenDownloads={() => {
+                      selectTab("downloads");
+                      setWatchlistOpen(false);
+                      clearDetails();
+                    }}
+                    onOpenWatchlist={() => setWatchlistOpen(true)}
+                    onRefresh={async () => {
+                      await Promise.all([
+                        useCatalogStore.getState().loadHome(ott, true, api),
+                        useLibraryStore.getState().refreshLibrary(api),
+                      ]);
+                      const refreshErr = useCatalogStore.getState().homeError;
+                      if (refreshErr && useCatalogStore.getState().homes[ott]) {
+                        showToast(formatUserError(refreshErr, "Couldn't refresh right now.").summary);
+                      }
+                    }}
+                    onOpenTitle={openDetail}
+                    onPrefetchTitle={(o, id) => void api.prefetchTitle(o, id)}
+                    onPlayTarget={(t) => void launchNativePlayback(t)}
+                    onPlayHeroNow={handlePlayHeroNow}
+                    onToggleHeroBookmark={handleToggleHeroBookmark}
+                    onRemoveContinueWatching={handleRemoveContinueWatching}
+                  />
+                </div>
+              )}
 
-      {!upNextTarget &&
-        !animeRecovery &&
+              {visitedTabs.has("explore") && (
+                <div
+                  className={
+                    activeTab === "explore"
+                      ? "absolute inset-0 z-[1] animate-ios-tab"
+                      : "absolute inset-0 z-0 invisible pointer-events-none"
+                  }
+                  aria-hidden={activeTab !== "explore" || undefined}
+                  inert={activeTab !== "explore" || undefined}
+                >
+                  <ExploreView
+                    proxyBaseUrl={boot.proxyBaseUrl}
+                    isRegular={isRegular}
+                    visible={activeTab === "explore" && !tabHidden}
+                    stateRef={exploreStateRef}
+                    refreshNonce={exploreRefreshNonce}
+                    onOpenTitle={openDetail}
+                    onPrefetchTitle={(o, id) => void api.prefetchTitle(o, id)}
+                    onOpenSearch={() => {
+                      selectTab("search");
+                      setWatchlistOpen(false);
+                      clearDetails();
+                    }}
+                  />
+                </div>
+              )}
+
+              {visitedTabs.has("search") && (
+                <div
+                  className={
+                    activeTab === "search"
+                      ? "absolute inset-0 z-[1] animate-ios-tab"
+                      : "absolute inset-0 z-0 invisible pointer-events-none"
+                  }
+                  aria-hidden={activeTab !== "search" || undefined}
+                  inert={activeTab !== "search" || undefined}
+                >
+                  <SearchView
+                    proxyBaseUrl={boot.proxyBaseUrl}
+                    columns={searchColumns}
+                    querySeed={searchSeed}
+                    onOpenTitle={openDetail}
+                  />
+                </div>
+              )}
+
+              {visitedTabs.has("downloads") && (
+                <div
+                  className={
+                    activeTab === "downloads"
+                      ? "absolute inset-0 z-[1] animate-ios-tab"
+                      : "absolute inset-0 z-0 invisible pointer-events-none"
+                  }
+                  aria-hidden={activeTab !== "downloads" || undefined}
+                  inert={activeTab !== "downloads" || undefined}
+                >
+                  <DownloadsView
+                    downloads={downloads}
+                    continueWatching={continueWatching}
+                    proxyBaseUrl={boot.proxyBaseUrl}
+                    onPlayOffline={(t) => void launchNativePlayback(t)}
+                    onPause={(id) => void handlePauseDownload(id)}
+                    onResume={(id) => void handleResumeDownload(id)}
+                    onCancel={(id) => void handleCancelDownload(id)}
+                    onDelete={(id) => void handleDeleteDownload(id)}
+                    onOpenOtp={() => useAuthStore.getState().openOtp(null)}
+                    onBrowse={() => {
+                      selectTab("home");
+                      setWatchlistOpen(false);
+                      clearDetails();
+                    }}
+                  />
+                </div>
+              )}
+
+              {visitedTabs.has("settings") && (
+                <div
+                  className={
+                    activeTab === "settings"
+                      ? "absolute inset-0 z-[1] animate-ios-tab"
+                      : "absolute inset-0 z-0 invisible pointer-events-none"
+                  }
+                  aria-hidden={activeTab !== "settings" || undefined}
+                  inert={activeTab !== "settings" || undefined}
+                >
+                  <SettingsView
+                    version={boot.currentVersion}
+                    settings={settings}
+                    capabilities={capabilities}
+                    tokenStatus={tokenStatus}
+                    cacheStats={cacheStats}
+                    downloadsBytes={downloadsSummary.totalBytes}
+                    updateInfo={updateInfo}
+                    checkingUpdate={checkingUpdate}
+                    updateError={updateError}
+                    onCheckUpdates={() => void handleCheckUpdates(false)}
+                    onOpenExternalUrl={(url, fallback) => void handleOpenExternalUrl(url, fallback)}
+                    onSaveSettings={async (next) => {
+                      await useSettingsStore.getState().saveSettings(next, api);
+                    }}
+                    onClearCaches={async () => {
+                      try {
+                        await useSettingsStore.getState().clearCaches(api);
+                        exploreStateRef.current = null;
+                        setExploreRefreshNonce((n) => n + 1);
+                        showToast("Caches cleared");
+                      } catch (err) {
+                        showToast(formatUserError(err, "Couldn't clear caches.").summary);
+                      }
+                    }}
+                    onOpenOtp={() => useAuthStore.getState().openOtp(null)}
+                    discordInviteAvailable={Boolean(discordInviteUrl)}
+                    onOpenDiscord={() => setDiscordInviteOpen(true)}
+                    onToast={showToast}
+                  />
+                </div>
+              )}
+            </div>
+
+            {watchlistOpen && (
+              <EdgeSwipeBack
+                hidden={Boolean(overlayDetail)}
+                onBack={() => setWatchlistOpen(false)}
+                className="absolute inset-0 z-10 bg-[#08080a] overflow-hidden"
+              >
+                <WatchlistView
+                  items={watchlist}
+                  proxyBaseUrl={boot.proxyBaseUrl}
+                  columns={searchColumns}
+                  onBack={() => setWatchlistOpen(false)}
+                  onOpenTitle={openDetail}
+                  onRemoveItem={handleRemoveWatchlistItem}
+                  onBrowseHome={() => {
+                    setWatchlistOpen(false);
+                    selectTab("home");
+                  }}
+                />
+              </EdgeSwipeBack>
+            )}
+
+            {overlayDetail && (
+              <EdgeSwipeBack
+                onBack={closeDetail}
+                className="absolute inset-0 z-20 bg-[#08080a] overflow-hidden"
+              >
+                {overlayDetail}
+              </EdgeSwipeBack>
+            )}
+          </div>
+        </AppShell>
+      )}
+
+      {boot &&
+        !upNextTarget &&
+        !playbackRecovery &&
         activeTab !== "settings" &&
         updateInfo?.updateAvailable &&
         !updateBannerDismissed && (
@@ -1191,11 +1354,12 @@ export function App() {
             updateInfo={updateInfo}
             isRegular={isRegular}
             onOpenExternalUrl={(url, fallback) => void handleOpenExternalUrl(url, fallback)}
+            onToast={(msg) => showToast(msg)}
             onDismiss={() => useUpdaterStore.getState().dismissBanner()}
           />
         )}
 
-      {animeRecovery && (
+      {recoveryPresence.shouldRender && recovery && (
         <div
           className={`fixed inset-x-0 z-40 pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] flex justify-center pointer-events-none ${
             isRegular
@@ -1205,27 +1369,29 @@ export function App() {
         >
           <div
             role="alertdialog"
-            aria-label="Anime stream recovery"
-            className="pointer-events-auto surface-popover animate-modal w-full max-w-[460px] rounded-2xl p-4 space-y-3"
+            aria-label="Playback recovery"
+            className={`pointer-events-auto surface-popover w-full max-w-[460px] rounded-2xl p-4 space-y-3 ${
+              recoveryPresence.exiting ? "animate-modal-out" : "animate-modal"
+            }`}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-0.5">
-                <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#e5a93b]">
-                  {animeRecovery.headline}
+                <div className="text-[12px] font-semibold text-[#e5a93b]">
+                  {recovery.headline}
                 </div>
                 <div className="text-[14px] font-semibold text-[#f4f4f6] truncate">
-                  {animeRecovery.target.title}
-                  {animeRecovery.target.epLabel ? ` · ${animeRecovery.target.epLabel}` : ""}
+                  {recovery.target.title}
+                  {recovery.target.epLabel ? ` · ${recovery.target.epLabel}` : ""}
                 </div>
-                <p className="text-[12.5px] text-[#c8c8d2] leading-snug break-words">
-                  {animeRecovery.detail}
+                <p className="text-[13px] text-[#c8c8d2] leading-snug break-words">
+                  {recovery.detail}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setAnimeRecovery(null)}
-                aria-label="Dismiss error"
-                className="btn-press shrink-0 min-h-[36px] min-w-[36px] rounded-lg bg-white/[0.06] text-[#9b9ba8] text-[13px] font-medium flex items-center justify-center cursor-pointer"
+                onClick={() => setPlaybackRecovery(null)}
+                aria-label="Close recovery dialog"
+                className="btn-press shrink-0 min-h-[36px] min-w-[36px] rounded-lg bg-white/[0.06] text-[#9b9ba8] text-[15px] font-medium flex items-center justify-center cursor-pointer"
               >
                 ×
               </button>
@@ -1235,28 +1401,45 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  const { target, triedProviders } = animeRecovery;
-                  void launchNativePlayback({
-                    ...target,
-                    animeProvider: "auto",
-                    animeExcludeProviders: triedProviders.length > 0 ? triedProviders : undefined,
-                  });
+                  const { target, isAnime, triedProviders } = recovery;
+                  void launchNativePlayback(
+                    isAnime
+                      ? {
+                          ...target,
+                          animeProvider: "auto",
+                          animeExcludeProviders:
+                            triedProviders.length > 0 ? triedProviders : undefined,
+                        }
+                      : target,
+                  );
                 }}
-                className="btn-press min-h-[44px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold cursor-pointer"
+                className="btn-press min-h-[44px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold cursor-pointer"
               >
-                {animeRecovery.triedProviders.length > 0 ? "Try another source" : "Retry"}
+                {recovery.isAnime && recovery.triedProviders.length > 0
+                  ? "Try another source"
+                  : "Try again"}
               </button>
 
-              {animeRecovery.otherAudio && animeRecovery.canSwitchAudio && (
+              <button
+                type="button"
+                onClick={() => handleSearchOtherPlatforms(recovery.target.title)}
+                className="btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] border border-white/[0.1] text-[#f4f4f6] text-[13px] font-medium cursor-pointer"
+              >
+                Search other platforms
+              </button>
+
+              {recovery.isAnime && recovery.otherAudio && recovery.canSwitchAudio && (
                 <button
                   type="button"
                   onClick={() => {
-                    const { target, otherAudio } = animeRecovery;
+                    const { target, otherAudio } = recovery;
                     if (!otherAudio) return;
                     void launchNativePlayback({
                       ...target,
-                      contentId: switchAnimeEpisodeAudio(target.contentId, otherAudio) ?? target.contentId,
-                      seasonId: switchAnimeSeasonAudio(target.seasonId, otherAudio) ?? target.seasonId,
+                      contentId:
+                        switchAnimeEpisodeAudio(target.contentId, otherAudio) ?? target.contentId,
+                      seasonId:
+                        switchAnimeSeasonAudio(target.seasonId, otherAudio) ?? target.seasonId,
                       preservePosition: target.startSec > 0,
                       animeProvider: "auto",
                       animeExcludeProviders: undefined,
@@ -1264,15 +1447,23 @@ export function App() {
                   }}
                   className="btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] border border-white/[0.1] text-[#f4f4f6] text-[13px] font-medium cursor-pointer"
                 >
-                  Switch to {getAnimeAudioLabel(animeRecovery.otherAudio)}
+                  Switch to {getAnimeAudioLabel(recovery.otherAudio)}
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => setPlaybackRecovery(null)}
+                className="btn-press min-h-[44px] px-3 rounded-xl text-[#9b9ba8] text-[13px] font-medium cursor-pointer"
+              >
+                Back
+              </button>
             </div>
 
-            {animeRecovery.canSwitchProvider && animeRecovery.providers.length > 0 && (
+            {recovery.isAnime && recovery.canSwitchProvider && recovery.providers.length > 0 && (
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
-                {animeRecovery.providers
-                  .filter((p) => !animeRecovery.triedProviders.includes(p.name))
+                {recovery.providers
+                  .filter((p) => !recovery.triedProviders.includes(p.name))
                   .slice(0, 8)
                   .map((p) => (
                     <button
@@ -1280,7 +1471,7 @@ export function App() {
                       type="button"
                       onClick={() =>
                         void launchNativePlayback({
-                          ...animeRecovery.target,
+                          ...recovery.target,
                           animeProvider: p.name,
                           animeExcludeProviders: undefined,
                         })
@@ -1292,17 +1483,35 @@ export function App() {
                   ))}
               </div>
             )}
+
+            {recovery.rawError && (
+              <div className="pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setShowRecoveryDetails((v) => !v)}
+                  className="text-[12px] text-[#9b9ba8] underline underline-offset-2 cursor-pointer"
+                >
+                  {showRecoveryDetails ? "Hide details" : "Show details"}
+                </button>
+                {showRecoveryDetails && (
+                  <p className="mt-1.5 rounded-lg bg-[#08080a] border border-white/[0.08] p-2.5 text-[11.5px] text-[#9b9ba8] break-words">
+                    {recovery.rawError}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {upNextTarget && (
+      {boot && upNextPresence.shouldRender && activeUpNext && (
         <UpNextBanner
-          key={`${upNextTarget.ott}:${upNextTarget.contentId}`}
-          nextTarget={upNextTarget}
+          key={`${activeUpNext.ott}:${activeUpNext.contentId}`}
+          nextTarget={activeUpNext}
           proxyBaseUrl={boot.proxyBaseUrl}
           autoNext={settings.autoNext}
           isRegular={isRegular}
+          exiting={upNextPresence.exiting}
           onPlayNow={(t) => void launchNativePlayback(t)}
           onDismiss={() => {
             pendingUpNextSourceRef.current = null;
@@ -1325,20 +1534,40 @@ export function App() {
         open={discordInviteOpen && !otpOpen}
         inviteUrl={discordInviteUrl}
         onJoinDiscord={handleJoinDiscord}
-        onDismiss={handleDismissDiscordInvite}
+        onDismiss={() => setDiscordInviteOpen(false)}
         onToast={showToast}
       />
 
-      {toast && (
+      {toastPresence.shouldRender && toast && (
         <div className="fixed inset-x-0 top-[calc(env(safe-area-inset-top,0px)+12px)] z-50 pl-[calc(env(safe-area-inset-left,0px)+16px)] pr-[calc(env(safe-area-inset-right,0px)+16px)] flex justify-center pointer-events-none">
           <div
             role="status"
             aria-live="polite"
-            className="animate-popover pointer-events-auto px-4 py-2.5 rounded-2xl bg-[#1a1a22] border border-white/[0.14] text-[13px] text-[#f4f4f6] shadow-xl max-w-[440px] text-center"
+            className={`pointer-events-auto px-4 py-2 rounded-2xl bg-[#1a1a22] border border-white/[0.14] text-[13px] text-[#f4f4f6] shadow-xl max-w-[440px] flex items-center gap-3 ${
+              toastPresence.exiting ? "animate-toast-out" : "animate-popover"
+            }`}
           >
-            <span className="line-clamp-2">{toast}</span>
+            <span className="line-clamp-2">{toast.message}</span>
+            {toast.action && (
+              <button
+                type="button"
+                onClick={() => {
+                  const act = toast.action;
+                  dismissToast();
+                  act?.onClick();
+                }}
+                className="btn-press shrink-0 min-h-[32px] px-2.5 rounded-lg bg-[#f4f4f6] text-[#08080a] text-[12px] font-semibold cursor-pointer"
+              >
+                {toast.action.label}
+              </button>
+            )}
           </div>
         </div>
+      )}
+
+      {/* SplashScreen owns the minimum display time and unmounts after its exit. */}
+      {!bootError && (
+        <SplashScreen ready={Boolean(boot)} status="Starting Mirror…" />
       )}
     </>
   );

@@ -21,8 +21,37 @@ ALTSTORE_SOURCE_URL = (
 ALTSTORE_ICON_URL = (
     "https://raw.githubusercontent.com/devxsaurav/mirror/main/ios/src-tauri/icons/128x128@2x.png"
 )
+ALTSTORE_WEBSITE_URL = "https://github.com/devxsaurav/mirror"
 IOS_BUNDLE_ID = "com.netmirror.ios"
 IOS_MIN_OS_VERSION = "15.0"
+
+
+def sanitize_ios_release_notes(raw_notes: str, clean_version: str) -> str:
+    """Strip multi-platform Downloads tables and boilerplate from GitHub release notes for SideStore/AltStore."""
+    lines = raw_notes.splitlines()
+    kept: list[str] = []
+    skipping_downloads = False
+    for line in lines:
+        stripped = line.strip()
+        lower = stripped.lower()
+        if lower == "### downloads" or lower == "## downloads":
+            skipping_downloads = True
+            continue
+        if skipping_downloads:
+            if not stripped:
+                skipping_downloads = False
+                continue
+            if stripped.startswith(("- ", "* ")):
+                continue
+            skipping_downloads = False
+        if stripped.startswith(">") and "third-party api notice" in lower:
+            continue
+        kept.append(line.rstrip())
+
+    collapsed = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    if collapsed:
+        return collapsed
+    return f"Mirror v{clean_version} for iOS & iPadOS."
 
 
 def parse_sha256sums(raw_text: str) -> dict[str, str]:
@@ -261,14 +290,14 @@ def merge_altstore_source(
 
     ipa = ios_assets[0]
     clean_version = SCOPE_PREFIX.sub("", version.strip()).lstrip("vV")
-    release_name = str(release.get("name") or "").strip() or f"Mirror iOS v{clean_version}"
-    release_notes = str(release.get("body") or "").strip() or release_name
+    release_notes = sanitize_ios_release_notes(str(release.get("body") or ""), clean_version)
     published_at = str(release.get("published_at") or "").strip() or dt.datetime.now(
         dt.timezone.utc
     ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     new_version_entry: dict[str, Any] = {
         "version": clean_version,
+        "buildVersion": clean_version,
         "date": published_at,
         "localizedDescription": release_notes,
         "downloadURL": ipa["url"],
@@ -293,10 +322,19 @@ def merge_altstore_source(
     for entry in existing_versions:
         ver_key = str(entry.get("version") or "").strip()
         if ver_key:
-            by_version[ver_key] = entry
+            normalized_entry = dict(entry)
+            if not str(normalized_entry.get("buildVersion") or "").strip():
+                normalized_entry["buildVersion"] = ver_key
+            if "localizedDescription" in normalized_entry:
+                normalized_entry["localizedDescription"] = sanitize_ios_release_notes(
+                    str(normalized_entry.get("localizedDescription") or ""),
+                    ver_key,
+                )
+            by_version[ver_key] = normalized_entry
     by_version[clean_version] = new_version_entry
 
     sorted_versions = sorted(by_version.values(), key=_version_sort_key, reverse=True)
+    latest = sorted_versions[0]
 
     return {
         "name": "Mirror",
@@ -307,6 +345,9 @@ def merge_altstore_source(
         ),
         "identifier": "com.netmirror.ios.source",
         "sourceURL": ALTSTORE_SOURCE_URL,
+        "iconURL": ALTSTORE_ICON_URL,
+        "website": ALTSTORE_WEBSITE_URL,
+        "tintColor": "#E5A93B",
         "apps": [
             {
                 "name": "Mirror",
@@ -315,13 +356,19 @@ def merge_altstore_source(
                 "subtitle": "Cinematic streaming client with native AVPlayer & offline HLS",
                 "localizedDescription": (
                     "Mirror is an open-source streaming client for iOS and iPadOS featuring "
-                    "native AVPlayer playback, Picture-in-Picture, AirPlay, offline HLS downloads, "
-                    "and Home Screen widgets."
+                    "native AVPlayer playback, Picture-in-Picture, AirPlay, and offline HLS "
+                    "downloads."
                 ),
                 "iconURL": ALTSTORE_ICON_URL,
                 "tintColor": "#E5A93B",
+                "category": "entertainment",
+                "version": latest["version"],
+                "versionDate": latest["date"],
+                "versionDescription": latest["localizedDescription"],
+                "downloadURL": latest["downloadURL"],
+                "size": latest["size"],
                 "appPermissions": {
-                    "entitlements": ["com.apple.security.application-groups"],
+                    "entitlements": [],
                     "privacy": {},
                 },
                 "versions": sorted_versions,

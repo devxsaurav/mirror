@@ -1,3 +1,4 @@
+import { useExitPresence } from "@mirror/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -189,7 +190,7 @@ export function TvRemoteDrawer({
           value: opts?.value,
         });
       } catch (e) {
-        onToast(String(e) || `Could not reach ${activeTv?.name ?? "TV"}`);
+        onToast(`Could not reach ${activeTv?.name ?? "TV"}`);
       }
     },
     [activeTv?.name, onToast],
@@ -279,7 +280,7 @@ export function TvRemoteDrawer({
         onPlaySent(tv.name);
         setRoute({ kind: "remote" });
       } catch (e) {
-        const msg = String(e) || `Could not reach ${tv.name}`;
+        const msg = `Could not reach ${tv.name}`;
         setErrorBanner(msg);
         onToast(msg);
       }
@@ -299,7 +300,7 @@ export function TvRemoteDrawer({
         if (fresh.status.state === "otp_required") {
           onNeedDesktopOtp(pendingPlay);
         } else {
-          onToast(`Unlocked ${tv.name}`);
+          onToast(`Playback verified on ${tv.name}`);
         }
       } catch {
         onNeedDesktopOtp(pendingPlay);
@@ -308,10 +309,13 @@ export function TvRemoteDrawer({
     [tokenSyncState, pendingPlay, onNeedDesktopOtp, onToast],
   );
 
-  if (!open) return null;
+  const present = useExitPresence(open);
+  if (!present) return null;
 
   return (
     <div
+      data-closing={!open}
+      inert={!open}
       className="animate-backdrop fixed inset-0 z-[60] bg-black/60 flex justify-end"
       onClick={onClose}
     >
@@ -322,15 +326,15 @@ export function TvRemoteDrawer({
         aria-label="TV Remote"
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className={`animate-drawer w-full max-w-[404px] h-full bg-[#111115] border-l border-white/[0.08] shadow-2xl flex flex-col overflow-hidden outline-none ${
+        className={`animate-drawer w-full max-w-[404px] h-full bg-[var(--surface-1)] border-l border-white/[0.08] shadow-2xl flex flex-col overflow-hidden outline-none ${
           isMac ? "max-[480px]:pt-9" : ""
         }`}
       >
         {/* Drawer top bar */}
-        <div className="h-14 px-5 border-b border-white/[0.065] flex items-center justify-between gap-3 shrink-0">
+        <div className="h-14 px-5 border-b border-[var(--hairline)] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <Cast className="h-4 w-4 text-[#e5a93b] shrink-0" />
-            <span className="font-display text-[14.5px] font-semibold text-[#f4f4f6] truncate">
+            <Cast className="h-4 w-4 text-[var(--accent)] shrink-0" />
+            <span className="font-display text-[15px] font-semibold text-[var(--ink-primary)] truncate">
               TV Remote
             </span>
           </div>
@@ -338,7 +342,7 @@ export function TvRemoteDrawer({
             type="button"
             aria-label="Close TV Remote"
             onClick={onClose}
-            className="btn-press h-7.5 w-7.5 rounded-lg hover:bg-white/[0.08] text-[#858593] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+            className="btn-press h-7.5 w-7.5 rounded-lg hover:bg-white/[0.08] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] flex items-center justify-center cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -348,7 +352,7 @@ export function TvRemoteDrawer({
         <div className="flex-1 overflow-y-auto px-5 py-5 space-y-4">
           {errorBanner && (
             <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 flex items-center gap-2.5">
-              <p className="text-[12.5px] text-rose-200 flex-1 leading-snug">
+              <p className="text-[13px] text-rose-200 flex-1 leading-snug">
                 {errorBanner}
               </p>
               <button
@@ -431,7 +435,7 @@ export function TvRemoteDrawer({
                     setRoute({ kind: "remote" });
                   }
                 } catch (e) {
-                  onToast(String(e));
+                  onToast("Couldn’t connect. Check your TV and try again.");
                 }
               }}
               onDisconnectActive={() => {
@@ -480,7 +484,7 @@ export function TvRemoteDrawer({
                     setRoute({ kind: "remote" });
                   }
                 } catch (e) {
-                  onToast(String(e));
+                  onToast("Couldn’t connect. Check your TV and try again.");
                 }
               }}
               onNeedsPin={(tv) => setRoute({ kind: "pin", tv })}
@@ -558,15 +562,15 @@ function RemoteControllerView({
   const dotClass = !reachable
     ? "bg-rose-400"
     : active
-      ? "bg-[#e5a93b]"
+      ? "bg-[var(--accent)]"
       : "bg-emerald-400";
 
   const stateLabel = !reachable
     ? "Offline"
     : isAutoSyncing
-      ? "Syncing session…"
+      ? "Verifying playback…"
       : needsOtpUnlock
-        ? "Sign-in needed"
+        ? "Verification needed"
         : status.state === "playing"
           ? "Playing on TV"
           : status.state === "paused"
@@ -582,19 +586,19 @@ function RemoteControllerView({
       {/* Compact Device Header */}
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="font-display text-[18px] font-semibold text-[#f4f4f6] truncate">
+          <h2 className="font-display text-[18px] font-semibold text-[var(--ink-primary)] truncate">
             {displayName}
           </h2>
           <div className="flex items-center gap-2 mt-0.5">
             <span className={`h-2 w-2 rounded-full shrink-0 ${dotClass}`} />
             <span
               className={`text-[12px] ${
-                !reachable ? "text-rose-300" : "text-[#9b9ba8]"
+                !reachable ? "text-rose-300" : "text-[var(--ink-secondary)]"
               }`}
             >
               {stateLabel}
             </span>
-            <span className="font-mono-num text-[11px] text-[#858593] truncate">
+            <span className="font-mono-num text-[11px] text-[var(--ink-muted)] truncate">
               {tv.host}
             </span>
           </div>
@@ -602,18 +606,18 @@ function RemoteControllerView({
         <button
           type="button"
           onClick={onSwitchTv}
-          className="btn-press h-8.5 px-3 rounded-lg bg-[#17171d] hover:bg-white/[0.09] border border-white/[0.08] text-[12px] font-medium text-[#e4e4ec] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+          className="btn-press h-8.5 px-3 rounded-lg bg-[var(--surface-2)] hover:bg-white/[0.09] border border-white/[0.08] text-[12px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
         >
-          <ArrowLeftRight className="h-3.5 w-3.5 text-[#8a8a98]" />
+          <ArrowLeftRight className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
           <span>Switch</span>
         </button>
       </div>
 
       {/* Auto-sync calm notice */}
       {isAutoSyncing && (
-        <div className="rounded-xl bg-[#e5a93b]/10 border border-[#e5a93b]/30 px-3.5 py-3 flex items-center gap-3">
-          <Loader2 className="h-4 w-4 text-[#e5a93b] animate-spin shrink-0" />
-          <span className="text-[12.5px] text-[#f4f4f6]">
+        <div className="rounded-xl bg-[var(--accent)]/10 border border-[var(--accent)]/30 px-3.5 py-3 flex items-center gap-3">
+          <Loader2 className="h-4 w-4 text-[var(--accent)] animate-spin shrink-0" />
+          <span className="text-[13px] text-[var(--ink-primary)]">
             Signing in on {displayName}…
           </span>
         </div>
@@ -621,38 +625,38 @@ function RemoteControllerView({
 
       {/* OTP Sign-in Unlock Card (only when auto-sync proved desktop needs OTP) */}
       {needsOtpUnlock && (
-        <div className="rounded-xl bg-[#17171d] border border-[#e5a93b]/40 p-4 space-y-3">
+        <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--accent)]/40 p-4 space-y-3">
           <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-full bg-[#e5a93b]/15 flex items-center justify-center shrink-0">
-              <LockOpen className="h-4 w-4 text-[#e5a93b]" />
+            <div className="h-9 w-9 rounded-full bg-[var(--accent)]/15 flex items-center justify-center shrink-0">
+              <LockOpen className="h-4 w-4 text-[var(--accent)]" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-[13.5px] font-semibold text-[#f4f4f6]">
-                Sign in to unlock your TV
+              <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                Verify playback
               </div>
-              <p className="text-[12px] text-[#9b9ba8] leading-snug mt-0.5">
-                Sign in once here — {displayName} will start playing automatically.
+              <p className="text-[12px] text-[var(--ink-secondary)] leading-snug mt-0.5">
+                Once verified, {displayName} will start playing automatically.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onUnlockTv}
-            className="btn-press w-full h-9.5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold cursor-pointer"
+            className="btn-press w-full h-9.5 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[13px] font-semibold cursor-pointer"
           >
-            Sign in
+            Verify playback
           </button>
         </div>
       )}
 
       {/* Offline recovery card */}
       {!reachable ? (
-        <div className="rounded-xl bg-[#17171d] border border-white/[0.08] p-4 space-y-3">
+        <div className="rounded-xl bg-[var(--surface-2)] border border-white/[0.08] p-4 space-y-3">
           <div>
-            <div className="text-[13.5px] font-semibold text-[#f4f4f6]">
+            <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
               Can&apos;t reach {displayName}
             </div>
-            <p className="text-[12px] text-[#9b9ba8] leading-relaxed mt-0.5">
+            <p className="text-[12px] text-[var(--ink-secondary)] leading-relaxed mt-0.5">
               Make sure Mirror TV is open on your television and both devices are on the same Wi-Fi.
             </p>
           </div>
@@ -660,7 +664,7 @@ function RemoteControllerView({
             <button
               type="button"
               onClick={onRetryConnection}
-              className="btn-press h-9 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="btn-press h-9 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               <span>Try again</span>
@@ -668,7 +672,7 @@ function RemoteControllerView({
             <button
               type="button"
               onClick={onSwitchTv}
-              className="btn-press h-9 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[12.5px] font-medium text-[#f4f4f6] cursor-pointer"
+              className="btn-press h-9 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[13px] font-medium text-[var(--ink-primary)] cursor-pointer"
             >
               Switch TV
             </button>
@@ -677,17 +681,17 @@ function RemoteControllerView({
       ) : status.state === "error" ? (
         <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-3 flex items-center gap-3">
           <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-semibold text-[#f4f4f6] truncate">
+            <div className="text-[13px] font-semibold text-[var(--ink-primary)] truncate">
               {status.title || "Playback failed on TV"}
             </div>
             <p className="text-[12px] text-rose-300 mt-0.5">
-              {status.errorMessage || "Try playing this title again."}
+              {"Try playing this title again."}
             </p>
           </div>
           <button
             type="button"
             onClick={onDismissError}
-            className="btn-press px-2.5 py-1.5 rounded-md hover:bg-white/[0.08] text-[12px] font-medium text-[#f4f4f6] cursor-pointer shrink-0"
+            className="btn-press px-2.5 py-1.5 rounded-md hover:bg-white/[0.08] text-[12px] font-medium text-[var(--ink-primary)] cursor-pointer shrink-0"
           >
             Dismiss
           </button>
@@ -704,16 +708,16 @@ function RemoteControllerView({
         />
       ) : reachable && !needsOtpUnlock && status.state !== "error" ? (
         /* Connected & Idle */
-        <div className="rounded-xl bg-[#17171d] border border-white/[0.07] p-4 space-y-3">
+        <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--hairline)] p-4 space-y-3">
           <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-full bg-[#e5a93b]/15 flex items-center justify-center shrink-0">
-              <Tv className="h-4.5 w-4.5 text-[#e5a93b]" />
+            <div className="h-10 w-10 rounded-full bg-[var(--accent)]/15 flex items-center justify-center shrink-0">
+              <Tv className="h-4.5 w-4.5 text-[var(--accent)]" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-[13.5px] font-semibold text-[#f4f4f6] truncate">
+              <div className="text-[14px] font-semibold text-[var(--ink-primary)] truncate">
                 {pendingPlay ? pendingPlay.title : `Ready on ${displayName}`}
               </div>
-              <p className="text-[12px] text-[#9b9ba8] leading-snug mt-0.5">
+              <p className="text-[12px] text-[var(--ink-secondary)] leading-snug mt-0.5">
                 {pendingPlay
                   ? "Click below to start playing on your TV."
                   : "Pick any movie or episode in Mirror and click Cast to TV."}
@@ -724,7 +728,7 @@ function RemoteControllerView({
             <button
               type="button"
               onClick={onPlayPending}
-              className="btn-press w-full h-9.5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="btn-press w-full h-9.5 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Play className="h-3.5 w-3.5 fill-current translate-x-[0.5px]" />
               <span className="truncate">Play on {displayName}</span>
@@ -734,7 +738,7 @@ function RemoteControllerView({
       ) : null}
 
       {/* Isolated Utility Footer */}
-      <div className="pt-3 border-t border-white/[0.065] flex items-center justify-between gap-2">
+      <div className="pt-3 border-t border-[var(--hairline)] flex items-center justify-between gap-2">
         {active && reachable ? (
           <button
             type="button"
@@ -750,7 +754,7 @@ function RemoteControllerView({
         <button
           type="button"
           onClick={onDisconnect}
-          className="btn-press h-8.5 px-2.5 rounded-lg hover:bg-white/[0.06] text-[12px] font-medium text-[#8a8a98] hover:text-[#f4f4f6] inline-flex items-center gap-1.5 cursor-pointer"
+          className="btn-press h-8.5 px-2.5 rounded-lg hover:bg-white/[0.06] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer"
         >
           <Unlink className="h-3.5 w-3.5" />
           <span>Disconnect</span>
@@ -846,8 +850,8 @@ function ActivePlaybackDeck({
   return (
     <div className="space-y-4">
       {/* Now Playing Hero Strip */}
-      <div className="rounded-xl bg-[#17171d] border border-white/[0.07] p-3 flex items-center gap-3">
-        <div className="w-[84px] h-[50px] rounded-lg overflow-hidden bg-[#0c0c10] border border-white/[0.08] shrink-0 flex items-center justify-center">
+      <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--hairline)] p-3 flex items-center gap-3">
+        <div className="w-[84px] h-[50px] rounded-lg overflow-hidden bg-[var(--surface-inset)] border border-white/[0.08] shrink-0 flex items-center justify-center">
           {artworkSrc ? (
             <img
               src={artworkSrc}
@@ -856,19 +860,19 @@ function ActivePlaybackDeck({
               decoding="async"
             />
           ) : (
-            <Tv className="h-4.5 w-4.5 text-[#e5a93b]" />
+            <Tv className="h-4.5 w-4.5 text-[var(--accent)]" />
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-[14px] font-semibold text-[#f4f4f6] truncate">
+          <div className="text-[14px] font-semibold text-[var(--ink-primary)] truncate">
             {status.title || "Now Playing"}
           </div>
           {formattedEpisodeSubtitle ? (
-            <div className="text-[12px] text-[#9b9ba8] truncate mt-0.5">
+            <div className="text-[12px] text-[var(--ink-secondary)] truncate mt-0.5">
               {formattedEpisodeSubtitle}
             </div>
           ) : isBuffering ? (
-            <div className="text-[12px] text-[#e5a93b] mt-0.5">Loading stream…</div>
+            <div className="text-[12px] text-[var(--accent)] mt-0.5">Loading stream…</div>
           ) : null}
         </div>
       </div>
@@ -920,22 +924,22 @@ function ActivePlaybackDeck({
           >
             <div className="w-full h-1.5 rounded-full bg-white/[0.1] overflow-hidden">
               <div
-                className="h-full bg-[#e5a93b] rounded-full"
+                className="h-full bg-[var(--accent)] rounded-full"
                 style={{ width: `${shownFraction * 100}%` }}
               />
             </div>
             <div
-              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-3.5 w-3.5 rounded-full bg-[#f4f4f6] shadow transition-transform duration-120 group-hover:scale-115"
+              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-3.5 w-3.5 rounded-full bg-[var(--ink-primary)] shadow transition-transform duration-120 group-hover:scale-115"
               style={{ left: `${shownFraction * 100}%` }}
             />
           </div>
-          <div className="flex items-center justify-between font-mono-num text-[11px] text-[#8a8a98]">
+          <div className="flex items-center justify-between font-mono-num text-[11px] text-[var(--ink-secondary)]">
             <span>{formatTime(shownMs / 1000)}</span>
             <button
               type="button"
               onClick={() => setShowRemaining((v) => !v)}
               title="Toggle remaining / total duration"
-              className="hover:text-[#f4f4f6] cursor-pointer"
+              className="hover:text-[var(--ink-primary)] cursor-pointer"
             >
               {showRemaining
                 ? `-${formatTime(remainingMs / 1000)}`
@@ -952,10 +956,10 @@ function ActivePlaybackDeck({
           aria-label="Rewind 10 seconds"
           title="Rewind 10s (←)"
           onClick={() => onControl("seek_delta", { deltaMs: -10_000 })}
-          className="btn-press h-12 w-12 rounded-full bg-[#17171d] hover:bg-white/[0.09] border border-white/[0.08] text-[#f4f4f6] flex flex-col items-center justify-center cursor-pointer"
+          className="btn-press h-12 w-12 rounded-full bg-[var(--surface-2)] hover:bg-white/[0.09] border border-white/[0.08] text-[var(--ink-primary)] flex flex-col items-center justify-center cursor-pointer"
         >
           <RotateCcw className="h-4.5 w-4.5" />
-          <span className="font-mono-num text-[9px] text-[#9b9ba8] leading-none mt-0.5">
+          <span className="font-mono-num text-[9px] text-[var(--ink-secondary)] leading-none mt-0.5">
             10
           </span>
         </button>
@@ -965,7 +969,7 @@ function ActivePlaybackDeck({
           aria-label={isPlaying ? "Pause playback" : "Resume playback"}
           title={isPlaying ? "Pause (Space)" : "Play (Space)"}
           onClick={() => onControl("toggle")}
-          className="btn-press h-15 w-15 rounded-full bg-[#f4f4f6] hover:bg-white text-[#08080a] flex items-center justify-center cursor-pointer shadow-lg"
+          className="btn-press h-15 w-15 rounded-full bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] flex items-center justify-center cursor-pointer shadow-lg"
         >
           {isBuffering ? (
             <Loader2 className="h-6 w-6 animate-spin" />
@@ -981,10 +985,10 @@ function ActivePlaybackDeck({
           aria-label="Forward 10 seconds"
           title="Forward 10s (→)"
           onClick={() => onControl("seek_delta", { deltaMs: 10_000 })}
-          className="btn-press h-12 w-12 rounded-full bg-[#17171d] hover:bg-white/[0.09] border border-white/[0.08] text-[#f4f4f6] flex flex-col items-center justify-center cursor-pointer"
+          className="btn-press h-12 w-12 rounded-full bg-[var(--surface-2)] hover:bg-white/[0.09] border border-white/[0.08] text-[var(--ink-primary)] flex flex-col items-center justify-center cursor-pointer"
         >
           <RotateCw className="h-4.5 w-4.5" />
-          <span className="font-mono-num text-[9px] text-[#9b9ba8] leading-none mt-0.5">
+          <span className="font-mono-num text-[9px] text-[var(--ink-secondary)] leading-none mt-0.5">
             10
           </span>
         </button>
@@ -995,13 +999,13 @@ function ActivePlaybackDeck({
         <button
           type="button"
           onClick={() => onControl("next")}
-          className="btn-press w-full h-11 px-3.5 rounded-xl bg-[#17171d] hover:bg-white/[0.08] border border-white/[0.07] flex items-center gap-2.5 text-left cursor-pointer"
+          className="btn-press w-full h-11 px-3.5 rounded-xl bg-[var(--surface-2)] hover:bg-white/[0.08] border border-[var(--hairline)] flex items-center gap-2.5 text-left cursor-pointer"
         >
-          <SkipForward className="h-4 w-4 text-[#e5a93b] shrink-0" />
-          <span className="text-[13px] font-medium text-[#f4f4f6] flex-1">
+          <SkipForward className="h-4 w-4 text-[var(--accent)] shrink-0" />
+          <span className="text-[13px] font-medium text-[var(--ink-primary)] flex-1">
             Play Next Episode
           </span>
-          <ChevronRight className="h-4 w-4 text-[#858593] shrink-0" />
+          <ChevronRight className="h-4 w-4 text-[var(--ink-muted)] shrink-0" />
         </button>
       )}
 
@@ -1059,20 +1063,20 @@ function StreamDockTile({
       className={`btn-press rounded-xl border px-2.5 py-2.5 text-left space-y-1 transition-colors ${
         enabled
           ? highlighted
-            ? "bg-[#e5a93b]/10 border-[#e5a93b]/35 hover:bg-[#e5a93b]/15 cursor-pointer"
-            : "bg-[#17171d] border-white/[0.07] hover:bg-white/[0.08] cursor-pointer"
-          : "bg-[#17171d]/50 border-white/[0.05] opacity-45 cursor-not-allowed"
+            ? "bg-[var(--accent)]/10 border-[var(--accent)]/35 hover:bg-[var(--accent)]/15 cursor-pointer"
+            : "bg-[var(--surface-2)] border-[var(--hairline)] hover:bg-white/[0.08] cursor-pointer"
+          : "bg-[var(--surface-2)]/50 border-white/[0.05] opacity-45 cursor-not-allowed"
       }`}
     >
-      <div className="flex items-center gap-1.5 text-[11px] text-[#8a8a98]">
+      <div className="flex items-center gap-1.5 text-[11px] text-[var(--ink-secondary)]">
         <Icon
           className={`h-3.5 w-3.5 shrink-0 ${
-            highlighted ? "text-[#e5a93b]" : "text-[#8a8a98]"
+            highlighted ? "text-[var(--accent)]" : "text-[var(--ink-secondary)]"
           }`}
         />
         <span className="truncate">{title}</span>
       </div>
-      <div className="text-[12.5px] font-medium text-[#f4f4f6] truncate">
+      <div className="text-[13px] font-medium text-[var(--ink-primary)] truncate">
         {value}
       </div>
     </button>
@@ -1114,14 +1118,14 @@ function TrackPickerView({
         <button
           type="button"
           onClick={onBack}
-          className="btn-press px-2 py-1 rounded text-[12.5px] font-medium text-[#e5a93b] hover:bg-[#e5a93b]/10 cursor-pointer"
+          className="btn-press px-2 py-1 rounded text-[13px] font-medium text-[var(--accent)] hover:bg-[var(--accent)]/10 cursor-pointer"
         >
           Done
         </button>
       </div>
 
       {/* 3-segment switcher */}
-      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0b0b0e] border border-white/[0.07]">
+      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--rail)] border border-[var(--hairline)]">
         {(
           [
             ["audio", "Audio"],
@@ -1135,8 +1139,8 @@ function TrackPickerView({
             onClick={() => setTab(id)}
             className={`btn-press h-8 rounded-lg text-[12px] font-medium cursor-pointer ${
               tab === id
-                ? "bg-white/[0.1] text-[#f4f4f6]"
-                : "text-[#8a8a98] hover:text-[#f4f4f6]"
+                ? "bg-white/[0.1] text-[var(--ink-primary)]"
+                : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             }`}
           >
             {label}
@@ -1147,7 +1151,7 @@ function TrackPickerView({
       <div className="space-y-1.5">
         {tab === "audio" ? (
           status.audioTracks.length === 0 ? (
-            <p className="text-[12.5px] text-[#858593] py-3">
+            <p className="text-[13px] text-[var(--ink-muted)] py-3">
               No alternate audio tracks available.
             </p>
           ) : (
@@ -1162,7 +1166,7 @@ function TrackPickerView({
           )
         ) : tab === "subtitles" ? (
           status.subtitleTracks.length === 0 ? (
-            <p className="text-[12.5px] text-[#858593] py-3">
+            <p className="text-[13px] text-[var(--ink-muted)] py-3">
               No subtitles available for this title.
             </p>
           ) : (
@@ -1212,12 +1216,12 @@ function TrackOptionRow({
       onClick={onClick}
       className={`btn-press w-full px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-left cursor-pointer ${
         selected
-          ? "bg-[#e5a93b]/10 border-[#e5a93b]/40 text-[#f4f4f6]"
-          : "bg-[#17171d] border-white/[0.06] text-[#d4d4dc] hover:bg-white/[0.07]"
+          ? "bg-[var(--accent)]/10 border-[var(--accent)]/40 text-[var(--ink-primary)]"
+          : "bg-[var(--surface-2)] border-white/[0.06] text-[#d4d4dc] hover:bg-white/[0.07]"
       }`}
     >
       <span className="text-[13px] font-medium truncate">{label}</span>
-      {selected && <Check className="h-4 w-4 text-[#e5a93b] shrink-0" />}
+      {selected && <Check className="h-4 w-4 text-[var(--accent)] shrink-0" />}
     </button>
   );
 }
@@ -1291,24 +1295,24 @@ function DevicePickerView({
               type="button"
               onClick={onOpenRemote}
               aria-label="Back to remote"
-              className="btn-press h-7.5 w-7.5 rounded-lg hover:bg-white/[0.08] text-[#9b9ba8] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer"
+              className="btn-press h-7.5 w-7.5 rounded-lg hover:bg-white/[0.08] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] flex items-center justify-center cursor-pointer"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
           )}
           <div className="min-w-0">
-            <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6] truncate">
+            <h2 className="font-display text-[17px] font-semibold text-[var(--ink-primary)] truncate">
               {pendingPlay ? "Choose a TV to play on" : activeTv ? "Switch TV" : "Connect to your TV"}
             </h2>
             {pendingPlay ? (
-              <p className="text-[12px] text-[#e5a93b] truncate mt-0.5">
+              <p className="text-[12px] text-[var(--accent)] truncate mt-0.5">
                 {pendingPlay.title}
                 {pendingPlay.isSeries && pendingPlay.episodeNum > 0
                   ? ` · S${pendingPlay.seasonNum || 1} E${pendingPlay.episodeNum}`
                   : ""}
               </p>
             ) : (
-              <p className="text-[12px] text-[#8a8a98] mt-0.5">
+              <p className="text-[12px] text-[var(--ink-secondary)] mt-0.5">
                 Watch Mirror on your big screen over Wi-Fi.
               </p>
             )}
@@ -1318,9 +1322,9 @@ function DevicePickerView({
           type="button"
           onClick={onRefreshDiscovery}
           title="Refresh nearby TVs"
-          className="btn-press h-8 px-2.5 rounded-lg bg-[#17171d] hover:bg-white/[0.09] border border-white/[0.07] text-[12px] text-[#d4d4dc] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+          className="btn-press h-8 px-2.5 rounded-lg bg-[var(--surface-2)] hover:bg-white/[0.09] border border-[var(--hairline)] text-[12px] text-[#d4d4dc] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${isScanning ? "animate-spin text-[#e5a93b]" : ""}`} />
+          <RefreshCw className={`h-3.5 w-3.5 ${isScanning ? "animate-spin text-[var(--accent)]" : ""}`} />
           <span>Refresh</span>
         </button>
       </div>
@@ -1328,8 +1332,8 @@ function DevicePickerView({
       {/* Saved TVs */}
       {savedTvs.length > 0 && (
         <section className="space-y-2">
-          <div className="text-[11.5px] font-medium text-[#8a8a98]">Your paired TVs</div>
-          <div className="rounded-xl bg-[#17171d] border border-white/[0.07] divide-y divide-white/[0.06] overflow-hidden">
+          <div className="text-[12px] font-medium text-[var(--ink-secondary)]">Your paired TVs</div>
+          <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--hairline)] divide-y divide-white/[0.06] overflow-hidden">
             {savedTvs.map((tv) => {
               const isActive = activeTv?.deviceId === tv.deviceId;
               const isOnline = (isActive && activeReachable) || discoveredIds.has(tv.deviceId);
@@ -1347,27 +1351,27 @@ function DevicePickerView({
                     <div
                       className={`h-9.5 w-9.5 rounded-xl flex items-center justify-center shrink-0 ${
                         isActive
-                          ? "bg-[#e5a93b]/15 text-[#e5a93b]"
-                          : "bg-white/[0.05] text-[#9b9ba8]"
+                          ? "bg-[var(--accent)]/15 text-[var(--accent)]"
+                          : "bg-white/[0.05] text-[var(--ink-secondary)]"
                       }`}
                     >
                       <Tv className="h-4.5 w-4.5" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-[13.5px] font-medium text-[#f4f4f6] truncate">
+                        <span className="text-[14px] font-medium text-[var(--ink-primary)] truncate">
                           {displayName}
                         </span>
                         {isActive && (
-                          <span className="px-1.5 py-0.5 rounded bg-[#e5a93b]/15 text-[#e5a93b] text-[10px] font-medium shrink-0">
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--accent)]/15 text-[var(--accent)] text-[10px] font-medium shrink-0">
                             {activeReachable ? "Connected" : "Selected"}
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-1.5 text-[11.5px] text-[#858593] mt-0.5">
+                      <div className="flex items-center gap-1.5 text-[12px] text-[var(--ink-muted)] mt-0.5">
                         <span
                           className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                            isOnline ? "bg-emerald-400" : "bg-[#5c5c69]"
+                            isOnline ? "bg-emerald-400" : "bg-[var(--ink-muted)]"
                           }`}
                         />
                         <span className="truncate">
@@ -1396,7 +1400,7 @@ function DevicePickerView({
                       <button
                         type="button"
                         onClick={() => setConfirmForgetId(null)}
-                        className="btn-press h-7 px-2 rounded-md hover:bg-white/[0.08] text-[11px] text-[#8a8a98] hover:text-[#f4f4f6] cursor-pointer"
+                        className="btn-press h-7 px-2 rounded-md hover:bg-white/[0.08] text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -1409,7 +1413,7 @@ function DevicePickerView({
                           title="Disconnect"
                           aria-label={`Disconnect ${displayName}`}
                           onClick={onDisconnectActive}
-                          className="btn-press h-7.5 w-7.5 rounded-lg hover:bg-white/[0.08] text-[#8a8a98] hover:text-[#f4f4f6] flex items-center justify-center cursor-pointer shrink-0"
+                          className="btn-press h-7.5 w-7.5 rounded-lg hover:bg-white/[0.08] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] flex items-center justify-center cursor-pointer shrink-0"
                         >
                           <Unlink className="h-3.5 w-3.5" />
                         </button>
@@ -1419,7 +1423,7 @@ function DevicePickerView({
                         title="Remove saved TV"
                         aria-label={`Remove ${displayName}`}
                         onClick={() => setConfirmForgetId(tv.deviceId)}
-                        className="btn-press h-7.5 w-7.5 rounded-lg hover:bg-rose-500/15 text-[#858593] hover:text-rose-300 flex items-center justify-center cursor-pointer shrink-0"
+                        className="btn-press h-7.5 w-7.5 rounded-lg hover:bg-rose-500/15 text-[var(--ink-muted)] hover:text-rose-300 flex items-center justify-center cursor-pointer shrink-0"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1435,19 +1439,19 @@ function DevicePickerView({
       {/* Nearby Unpaired TVs */}
       <section className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <span className="text-[11.5px] font-medium text-[#8a8a98]">
+          <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
             Found on your Wi-Fi
           </span>
           {isScanning && (
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#8a8a98]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#e5a93b] animate-pulse" />
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-secondary)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
               <span>Looking for TVs…</span>
             </span>
           )}
         </div>
 
         {unpairedDiscovered.length > 0 ? (
-          <div className="rounded-xl bg-[#17171d] border border-[#e5a93b]/25 divide-y divide-white/[0.06] overflow-hidden">
+          <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--accent)]/25 divide-y divide-white/[0.06] overflow-hidden">
             {unpairedDiscovered.map((tv) => {
               const displayName = friendlyTvName(tv.name);
               return (
@@ -1457,19 +1461,19 @@ function DevicePickerView({
                   onClick={() => onSelectUnpaired(tv)}
                   className="btn-press w-full px-3.5 py-3.5 flex items-center gap-3 text-left hover:bg-white/[0.04] cursor-pointer transition-colors"
                 >
-                  <div className="h-10 w-10 rounded-xl bg-[#e5a93b]/15 text-[#e5a93b] flex items-center justify-center shrink-0">
+                  <div className="h-10 w-10 rounded-xl bg-[var(--accent)]/15 text-[var(--accent)] flex items-center justify-center shrink-0">
                     <Tv className="h-4.5 w-4.5" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[13.5px] font-semibold text-[#f4f4f6] truncate">
+                    <div className="text-[14px] font-semibold text-[var(--ink-primary)] truncate">
                       {displayName}
                     </div>
-                    <div className="flex items-center gap-1.5 text-[11.5px] text-[#8a8a98] mt-0.5">
+                    <div className="flex items-center gap-1.5 text-[12px] text-[var(--ink-secondary)] mt-0.5">
                       <Wifi className="h-3 w-3 text-emerald-400 shrink-0" />
                       <span className="truncate">Ready to connect · {tv.host}</span>
                     </div>
                   </div>
-                  <span className="px-3 py-1.5 rounded-lg bg-[#f4f4f6] text-[#08080a] text-[12px] font-semibold shrink-0">
+                  <span className="px-3 py-1.5 rounded-lg bg-[var(--ink-primary)] text-[var(--canvas)] text-[12px] font-semibold shrink-0">
                     Connect
                   </span>
                 </button>
@@ -1477,38 +1481,38 @@ function DevicePickerView({
             })}
           </div>
         ) : (
-          <div className="rounded-xl bg-[#17171d]/80 border border-white/[0.07] p-4 space-y-3">
+          <div className="rounded-xl bg-[var(--surface-2)]/80 border border-[var(--hairline)] p-4 space-y-3">
             <div className="flex items-center gap-2.5">
-              <div className="h-8 w-8 rounded-lg bg-[#e5a93b]/12 text-[#e5a93b] flex items-center justify-center shrink-0">
+              <div className="h-8 w-8 rounded-lg bg-[var(--accent)]/12 text-[var(--accent)] flex items-center justify-center shrink-0">
                 <Wifi className="h-4 w-4" />
               </div>
-              <div className="text-[13px] font-medium text-[#f4f4f6]">
+              <div className="text-[13px] font-medium text-[var(--ink-primary)]">
                 How to connect your TV
               </div>
             </div>
-            <ol className="space-y-2.5 text-[12.5px] text-[#9b9ba8]">
+            <ol className="space-y-2.5 text-[13px] text-[var(--ink-secondary)]">
               <li className="flex items-start gap-2.5">
-                <span className="h-5 w-5 rounded-full bg-[#e5a93b]/15 text-[#e5a93b] font-mono-num text-[11px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
+                <span className="h-5 w-5 rounded-full bg-[var(--accent)]/15 text-[var(--accent)] font-mono-num text-[11px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
                   1
                 </span>
                 <span>
-                  Open <span className="text-[#f4f4f6] font-medium">Mirror TV</span> on your television.
+                  Open <span className="text-[var(--ink-primary)] font-medium">Mirror TV</span> on your television.
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
-                <span className="h-5 w-5 rounded-full bg-[#e5a93b]/15 text-[#e5a93b] font-mono-num text-[11px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
+                <span className="h-5 w-5 rounded-full bg-[var(--accent)]/15 text-[var(--accent)] font-mono-num text-[11px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
                   2
                 </span>
                 <span>
-                  Make sure your TV and computer are on the <span className="text-[#f4f4f6] font-medium">same Wi-Fi</span>.
+                  Make sure your TV and computer are on the <span className="text-[var(--ink-primary)] font-medium">same Wi-Fi</span>.
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
-                <span className="h-5 w-5 rounded-full bg-[#e5a93b]/15 text-[#e5a93b] font-mono-num text-[11px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
+                <span className="h-5 w-5 rounded-full bg-[var(--accent)]/15 text-[var(--accent)] font-mono-num text-[11px] font-semibold flex items-center justify-center shrink-0 mt-0.5">
                   3
                 </span>
                 <span>
-                  Your TV will appear here automatically — click <span className="text-[#f4f4f6] font-medium">Connect</span> and enter the 4-digit code.
+                  Your TV will appear here automatically — click <span className="text-[var(--ink-primary)] font-medium">Connect</span> and enter the 4-digit code.
                 </span>
               </li>
             </ol>
@@ -1518,24 +1522,24 @@ function DevicePickerView({
 
       {/* Deep Wi-Fi search progress bar */}
       {isSubnetScanning && (
-        <div className="rounded-xl bg-[#17171d] border border-white/[0.08] p-3.5 space-y-2">
+        <div className="rounded-xl bg-[var(--surface-2)] border border-white/[0.08] p-3.5 space-y-2">
           <div className="flex items-center justify-between text-[12px]">
-            <span className="text-[#e4e4ec] font-medium">Searching your Wi-Fi…</span>
-            <span className="font-mono-num text-[#9b9ba8]">
+            <span className="text-[var(--ink-primary)] font-medium">Searching your Wi-Fi…</span>
+            <span className="font-mono-num text-[var(--ink-secondary)]">
               {Math.round((subnetScanProgress ?? 0) * 100)}%
             </span>
           </div>
           <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
             <div
-              className="h-full bg-[#e5a93b] transition-[width] duration-150"
-              style={{ width: `${Math.max(4, Math.round((subnetScanProgress ?? 0) * 100))}%` }}
+              className="h-full bg-[var(--accent)] origin-left transition-transform motion-reduce:transition-none duration-150"
+              style={{ transform: `scaleX(${Math.max(0.04, subnetScanProgress ?? 0)})` }}
             />
           </div>
           <div className="flex justify-end">
             <button
               type="button"
               onClick={onStopSubnetScan}
-              className="text-[11.5px] text-[#9b9ba8] hover:text-[#f4f4f6] cursor-pointer"
+              className="text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
               Cancel search
             </button>
@@ -1544,7 +1548,7 @@ function DevicePickerView({
       )}
 
       {!isSubnetScanning && lastSubnetScanFound !== null && (
-        <div className="rounded-lg bg-white/[0.03] border border-white/[0.06] px-3 py-2 text-[12px] text-[#9b9ba8]">
+        <div className="rounded-lg bg-white/[0.03] border border-white/[0.06] px-3 py-2 text-[12px] text-[var(--ink-secondary)]">
           {lastSubnetScanFound === 0
             ? "Didn't spot your TV automatically. Try entering the TV address shown on your TV screen below."
             : `Found ${lastSubnetScanFound} ${lastSubnetScanFound === 1 ? "TV" : "TVs"} on your Wi-Fi.`}
@@ -1553,25 +1557,25 @@ function DevicePickerView({
 
       {/* Balanced 2-button fallback row */}
       <div className="space-y-2 pt-1">
-        <div className="text-[11px] text-[#858593]">
+        <div className="text-[11px] text-[var(--ink-muted)]">
           Don&apos;t see your TV?
         </div>
         <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={isSubnetScanning ? onStopSubnetScan : onStartSubnetScan}
-            className="btn-press h-9.5 px-3 rounded-xl bg-[#17171d] hover:bg-white/[0.09] border border-white/[0.08] text-[12.5px] font-medium text-[#e4e4ec] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            className="btn-press h-9.5 px-3 rounded-xl bg-[var(--surface-2)] hover:bg-white/[0.09] border border-white/[0.08] text-[13px] font-medium text-[var(--ink-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            <Radar className={`h-3.5 w-3.5 ${isSubnetScanning ? "animate-pulse text-[#e5a93b]" : "text-[#8a8a98]"}`} />
+            <Radar className={`h-3.5 w-3.5 ${isSubnetScanning ? "animate-pulse text-[var(--accent)]" : "text-[var(--ink-secondary)]"}`} />
             <span>{isSubnetScanning ? "Stop search" : "Search Wi-Fi"}</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenManual}
-            className="btn-press h-9.5 px-3 rounded-xl bg-[#17171d] hover:bg-white/[0.09] border border-white/[0.08] text-[12.5px] font-medium text-[#e4e4ec] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            className="btn-press h-9.5 px-3 rounded-xl bg-[var(--surface-2)] hover:bg-white/[0.09] border border-white/[0.08] text-[13px] font-medium text-[var(--ink-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            <Globe className="h-3.5 w-3.5 text-[#8a8a98]" />
+            <Globe className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
             <span>Type TV address</span>
           </button>
         </div>
@@ -1624,7 +1628,7 @@ function PinEntryView({
         }, 550);
       } catch (e) {
         if (!mountedRef.current) return;
-        const msg = String(e) || "Couldn't pair with your TV. Check the 4-digit code and try again.";
+        const msg = "Couldn't pair with your TV. Check the 4-digit code and try again.";
         setError(msg);
         setDigits(["", "", "", ""]);
         window.setTimeout(() => {
@@ -1694,10 +1698,10 @@ function PinEntryView({
           <CheckCircle2 className="h-6 w-6" />
         </div>
         <div className="space-y-1">
-          <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
+          <h2 className="font-display text-[17px] font-semibold text-[var(--ink-primary)]">
             Connected to {pairedSuccess}
           </h2>
-          <p className="text-[12.5px] text-emerald-200/80">
+          <p className="text-[13px] text-emerald-200/80">
             Opening your TV remote…
           </p>
         </div>
@@ -1716,32 +1720,32 @@ function PinEntryView({
           <ArrowLeft className="h-4 w-4" />
           <span>Back</span>
         </button>
-        <span className="text-[11px] font-medium text-[#8a8a98]">
+        <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
           Step 2 of 2
         </span>
       </div>
 
       {/* Selected TV chip */}
-      <div className="rounded-xl bg-[#17171d] border border-white/[0.07] px-3.5 py-2.5 flex items-center gap-3">
-        <div className="h-9 w-9 rounded-lg bg-[#e5a93b]/15 text-[#e5a93b] flex items-center justify-center shrink-0">
+      <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--hairline)] px-3.5 py-2.5 flex items-center gap-3">
+        <div className="h-9 w-9 rounded-lg bg-[var(--accent)]/15 text-[var(--accent)] flex items-center justify-center shrink-0">
           <Tv className="h-4 w-4" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-semibold text-[#f4f4f6] truncate">
+          <div className="text-[13px] font-semibold text-[var(--ink-primary)] truncate">
             {displayName}
           </div>
-          <div className="font-mono-num text-[11px] text-[#858593] truncate">
+          <div className="font-mono-num text-[11px] text-[var(--ink-muted)] truncate">
             {target.host}
           </div>
         </div>
       </div>
 
       <div className="space-y-1.5">
-        <h2 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
+        <h2 className="font-display text-[18px] font-semibold text-[var(--ink-primary)]">
           Enter the 4-digit code on your TV
         </h2>
-        <p className="text-[12.5px] text-[#9b9ba8] leading-relaxed">
-          On your TV, open <span className="text-[#f4f4f6] font-medium">Mirror TV → Connect Device</span> to see the 4 big numbers.
+        <p className="text-[13px] text-[var(--ink-secondary)] leading-relaxed">
+          On your TV, open <span className="text-[var(--ink-primary)] font-medium">Mirror TV → Connect Device</span> to see the 4 big numbers.
         </p>
       </div>
 
@@ -1761,8 +1765,8 @@ function PinEntryView({
             onChange={(e) => handleDigitChange(idx, e.target.value)}
             onKeyDown={(e) => handleKeyDown(idx, e)}
             aria-label={`Code digit ${idx + 1} of 4`}
-            className={`input-shell h-16 rounded-xl text-center font-mono-num text-[28px] font-bold text-[#f4f4f6] outline-none transition-colors disabled:opacity-50 ${
-              d ? "border-[#e5a93b]/50 bg-[#e5a93b]/[0.06]" : ""
+            className={`input-shell h-16 rounded-xl text-center font-mono-num text-[28px] font-bold text-[var(--ink-primary)] outline-none transition-colors disabled:opacity-50 ${
+              d ? "border-[var(--accent)]/50 bg-[var(--accent)]/[0.06]" : ""
             }`}
           />
         ))}
@@ -1771,7 +1775,7 @@ function PinEntryView({
       {error && (
         <div
           role="alert"
-          className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3.5 py-2.5 text-[12.5px] text-rose-200 leading-relaxed"
+          className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3.5 py-2.5 text-[13px] text-rose-200 leading-relaxed"
         >
           {error}
         </div>
@@ -1781,7 +1785,7 @@ function PinEntryView({
         type="button"
         disabled={submitting || pinCode.length !== 4}
         onClick={() => submitPin(pinCode)}
-        className="btn-press w-full h-10.5 rounded-xl bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
+        className="btn-press w-full h-10.5 rounded-xl bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
       >
         {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
         <span>{submitting ? "Connecting to TV…" : "Connect to TV"}</span>
@@ -1792,13 +1796,13 @@ function PinEntryView({
         <button
           type="button"
           onClick={() => setShowHelp((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-[12px] text-[#8a8a98] hover:text-[#f4f4f6] cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
         >
           <HelpCircle className="h-3.5 w-3.5" />
           <span>Can&apos;t find the code or having trouble?</span>
         </button>
         {showHelp && (
-          <ul className="mt-2.5 rounded-xl bg-[#17171d]/80 border border-white/[0.06] px-3.5 py-3 space-y-1.5 text-[12px] text-[#9b9ba8] list-disc list-inside">
+          <ul className="mt-2.5 rounded-xl bg-[var(--surface-2)]/80 border border-white/[0.06] px-3.5 py-3 space-y-1.5 text-[12px] text-[var(--ink-secondary)] list-disc list-inside">
             <li>Open the cast/remote icon in the left bar of Mirror TV.</li>
             <li>Keep Mirror TV open on screen while connecting.</li>
             <li>The 4-digit code changes after every pairing — check for a new code.</li>
@@ -1886,8 +1890,7 @@ function ManualIpView({
     } catch (err) {
       if (!mountedRef.current) return;
       setError(
-        String(err) ||
-          "Couldn't find Mirror TV at that address. Check the number on your TV screen and try again.",
+        "Couldn't find Mirror TV at that address. Check the number on your TV screen and try again.",
       );
     } finally {
       if (mountedRef.current) setProbing(false);
@@ -1905,22 +1908,22 @@ function ManualIpView({
           <ArrowLeft className="h-4 w-4" />
           <span>Back</span>
         </button>
-        <span className="text-[11px] font-medium text-[#8a8a98]">
+        <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
           Step 1 of 2
         </span>
       </div>
 
       <div className="space-y-1.5">
-        <h2 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
+        <h2 className="font-display text-[18px] font-semibold text-[var(--ink-primary)]">
           Type your TV&apos;s address
         </h2>
-        <p className="text-[12.5px] text-[#9b9ba8] leading-relaxed">
-          On your TV, open <span className="text-[#f4f4f6] font-medium">Mirror TV → Connect Device</span> and type the address shown below the QR code.
+        <p className="text-[13px] text-[var(--ink-secondary)] leading-relaxed">
+          On your TV, open <span className="text-[var(--ink-primary)] font-medium">Mirror TV → Connect Device</span> and type the address shown below the QR code.
         </p>
       </div>
 
       <div className="space-y-1.5">
-        <label htmlFor="tv-address-input" className="block text-[11.5px] font-medium text-[#8a8a98]">
+        <label htmlFor="tv-address-input" className="block text-[12px] font-medium text-[var(--ink-secondary)]">
           TV address or pairing link
         </label>
         <div className="flex items-center gap-2">
@@ -1934,26 +1937,26 @@ function ManualIpView({
               setError(null);
             }}
             placeholder="e.g. 192.168.1.42"
-            className="input-shell flex-1 min-w-0 h-10.5 px-3.5 rounded-xl font-mono-num text-[13.5px] text-[#f4f4f6] placeholder:text-[#858593] outline-none"
+            className="input-shell flex-1 min-w-0 h-10.5 px-3.5 rounded-xl font-mono-num text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
           />
           <button
             type="button"
             onClick={handlePasteClipboard}
-            className="btn-press h-10.5 px-3 rounded-xl bg-[#17171d] hover:bg-white/[0.09] border border-white/[0.08] text-[12px] font-medium text-[#d4d4dc] hover:text-[#f4f4f6] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+            className="btn-press h-10.5 px-3 rounded-xl bg-[var(--surface-2)] hover:bg-white/[0.09] border border-white/[0.08] text-[12px] font-medium text-[#d4d4dc] hover:text-[var(--ink-primary)] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
           >
             <ClipboardPaste className="h-3.5 w-3.5" />
             <span>Paste</span>
           </button>
         </div>
-        <p className="text-[11.5px] text-[#858593]">
-          You don&apos;t need to type <span className="font-mono-num text-[#8a8a98]">:8787</span> — we add it automatically.
+        <p className="text-[12px] text-[var(--ink-muted)]">
+          You don&apos;t need to type <span className="font-mono-num text-[var(--ink-secondary)]">:8787</span> — we add it automatically.
         </p>
       </div>
 
       {error && (
         <div
           role="alert"
-          className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3.5 py-2.5 text-[12.5px] text-rose-200 leading-relaxed"
+          className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3.5 py-2.5 text-[13px] text-rose-200 leading-relaxed"
         >
           {error}
         </div>
@@ -1962,7 +1965,7 @@ function ManualIpView({
       <button
         type="submit"
         disabled={probing || !input.trim()}
-        className="btn-press w-full h-10.5 rounded-xl bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
+        className="btn-press w-full h-10.5 rounded-xl bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
       >
         {probing && <Loader2 className="h-4 w-4 animate-spin" />}
         <span>{probing ? "Finding your TV…" : "Next"}</span>
@@ -2011,7 +2014,7 @@ function LinkConfirmView({
       }, 550);
     } catch (e) {
       if (!mountedRef.current) return;
-      setError(String(e) || "Couldn't pair with your TV. Please check the code and try again.");
+      setError("Couldn't pair with your TV. Please check the code and try again.");
     } finally {
       if (mountedRef.current) setPairing(false);
     }
@@ -2024,10 +2027,10 @@ function LinkConfirmView({
           <CheckCircle2 className="h-6 w-6" />
         </div>
         <div className="space-y-1">
-          <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
+          <h2 className="font-display text-[17px] font-semibold text-[var(--ink-primary)]">
             Connected to {pairedSuccess}
           </h2>
-          <p className="text-[12.5px] text-emerald-200/80">
+          <p className="text-[13px] text-emerald-200/80">
             Opening your TV remote…
           </p>
         </div>
@@ -2038,24 +2041,24 @@ function LinkConfirmView({
   return (
     <div className="space-y-4">
       <div className="space-y-1">
-        <h2 className="font-display text-[18px] font-semibold text-[#f4f4f6]">
+        <h2 className="font-display text-[18px] font-semibold text-[var(--ink-primary)]">
           Confirm your TV
         </h2>
-        <p className="text-[12.5px] text-[#9b9ba8]">
+        <p className="text-[13px] text-[var(--ink-secondary)]">
           Make sure this matches the TV in front of you, then click Connect.
         </p>
       </div>
 
-      <div className="rounded-xl bg-[#17171d] border border-white/[0.08] p-4 space-y-3.5">
+      <div className="rounded-xl bg-[var(--surface-2)] border border-white/[0.08] p-4 space-y-3.5">
         <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-[#e5a93b]/15 flex items-center justify-center shrink-0">
-            <Tv className="h-5 w-5 text-[#e5a93b]" />
+          <div className="h-10 w-10 rounded-xl bg-[var(--accent)]/15 flex items-center justify-center shrink-0">
+            <Tv className="h-5 w-5 text-[var(--accent)]" />
           </div>
           <div className="min-w-0">
-            <div className="font-display text-[15px] font-semibold text-[#f4f4f6] truncate">
+            <div className="font-display text-[15px] font-semibold text-[var(--ink-primary)] truncate">
               {displayName}
             </div>
-            <div className="font-mono-num text-[11.5px] text-[#8a8a98] truncate">
+            <div className="font-mono-num text-[12px] text-[var(--ink-secondary)] truncate">
               {payload.hosts[0]}
               {payload.hosts.length > 1 ? ` · +${payload.hosts.length - 1} backup` : ""}
             </div>
@@ -2063,7 +2066,7 @@ function LinkConfirmView({
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor="confirm-tv-pin" className="block text-[11.5px] font-medium text-[#8a8a98]">
+          <label htmlFor="confirm-tv-pin" className="block text-[12px] font-medium text-[var(--ink-secondary)]">
             4-digit TV code
           </label>
           <input
@@ -2077,7 +2080,7 @@ function LinkConfirmView({
               setError(null);
             }}
             placeholder="0000"
-            className="input-shell w-full h-12 px-3 rounded-xl font-mono-num text-[22px] font-bold tracking-[0.35em] text-center text-[#f4f4f6] outline-none"
+            className="input-shell w-full h-12 px-3 rounded-xl font-mono-num text-[22px] font-bold tracking-[0.35em] text-center text-[var(--ink-primary)] outline-none"
           />
         </div>
       </div>
@@ -2085,7 +2088,7 @@ function LinkConfirmView({
       {error && (
         <div
           role="alert"
-          className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3.5 py-2.5 text-[12.5px] text-rose-200 leading-relaxed"
+          className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3.5 py-2.5 text-[13px] text-rose-200 leading-relaxed"
         >
           {error}
         </div>
@@ -2104,7 +2107,7 @@ function LinkConfirmView({
           type="button"
           disabled={pairing}
           onClick={handleConfirm}
-          className="btn-press h-10 rounded-xl bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
+          className="btn-press h-10 rounded-xl bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
         >
           {pairing && <Loader2 className="h-4 w-4 animate-spin" />}
           <span>{pairing ? "Connecting…" : "Connect to TV"}</span>

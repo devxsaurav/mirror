@@ -56,6 +56,8 @@ import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -90,6 +92,7 @@ import com.personal.mirror.data.local.resolveSeriesPrimaryCta
 import com.personal.mirror.player.PlayRequest
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.tv.accessiblePosterLabel
+import com.personal.mirror.tv.friendlyTvError
 import com.personal.mirror.tv.resolveEditionForSeason
 import com.personal.mirror.tv.resolveInitialSeasonAndEdition
 import com.personal.mirror.tv.resolveQueueForSeriesCta
@@ -155,9 +158,11 @@ fun TvDetailScreen(
     var pendingFocusEpisodeId by remember(ott, titleId) { mutableStateOf<String?>(null) }
     var highlightedEpisodeId by remember(ott, titleId) { mutableStateOf<String?>(null) }
     var showJumpDialog by remember(ott, titleId) { mutableStateOf(false) }
+    var jumpDialogWindowOpen by remember(ott, titleId) { mutableStateOf(false) }
     var jumpingToEpisode by remember(ott, titleId) { mutableStateOf(false) }
     var jumpError by remember(ott, titleId) { mutableStateOf<String?>(null) }
     var restoreJumpButtonFocus by remember(ott, titleId) { mutableStateOf(false) }
+    var lastJumpReleasedCount by remember(ott, titleId) { mutableStateOf(0) }
     val newEpisodeFocus = remember(ott, titleId) { FocusRequester() }
     val jumpButtonFocus = remember(ott, titleId) { FocusRequester() }
 
@@ -219,7 +224,7 @@ fun TvDetailScreen(
                 }
                 .onFailure { err ->
                     if (selectedSeasonId == targetSeasonId) {
-                        seasonError = err.message ?: "Unable to load episodes"
+                        seasonError = friendlyTvError(err, "Couldn't load episodes. Try again.")
                     }
                 }
             if (selectedSeasonId == targetSeasonId) {
@@ -251,7 +256,7 @@ fun TvDetailScreen(
                 }
                 .onFailure { err ->
                     if (selectedSeasonId == seasonId) {
-                        seasonError = err.message ?: "Unable to load earlier episodes"
+                        seasonError = friendlyTvError(err, "Couldn't load earlier episodes. Try again.")
                     }
                 }
             if (selectedSeasonId == seasonId) {
@@ -279,7 +284,7 @@ fun TvDetailScreen(
                 }
                 .onFailure { err ->
                     if (selectedSeasonId == seasonId) {
-                        seasonError = err.message ?: "Unable to load more episodes"
+                        seasonError = friendlyTvError(err, "Couldn't load more episodes. Try again.")
                     }
                 }
             if (selectedSeasonId == seasonId) {
@@ -328,7 +333,7 @@ fun TvDetailScreen(
                         }
                         .onFailure { err ->
                             if (selectedSeasonId == seasonId) {
-                                jumpError = err.message ?: "Unable to load episode ${validation.episodeNum}."
+                                jumpError = friendlyTvError(err, "Couldn't load episode ${validation.episodeNum}.")
                             }
                         }
                     jumpingToEpisode = false
@@ -388,7 +393,7 @@ fun TvDetailScreen(
                     }
                 }
             }
-            .onFailure { error = it.message ?: "Unable to load title details" }
+            .onFailure { error = friendlyTvError(it, "Couldn't load this title. Try again.") }
         loading = false
     }
 
@@ -456,8 +461,8 @@ fun TvDetailScreen(
         }
     }
 
-    LaunchedEffect(restoreJumpButtonFocus, showJumpDialog) {
-        if (restoreJumpButtonFocus && !showJumpDialog) {
+    LaunchedEffect(restoreJumpButtonFocus, showJumpDialog, jumpDialogWindowOpen) {
+        if (restoreJumpButtonFocus && !showJumpDialog && !jumpDialogWindowOpen) {
             withFrameNanos { }
             runCatching { jumpButtonFocus.requestFocus() }
             restoreJumpButtonFocus = false
@@ -490,7 +495,7 @@ fun TvDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 TvStateMessage(
-                    title = "Failed to load details",
+                    title = "Couldn't load this title",
                     subtitle = error.orEmpty(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -700,17 +705,14 @@ fun TvDetailScreen(
                         itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = d.ott.displayName.uppercase(),
+                            text = d.ott.displayName,
                             style = MaterialTheme.typography.labelSmall.copy(color = TvColors.TextPrimary),
                         )
                         if (metaLayout.certificate != null) {
+                            Text(text = "·", style = MaterialTheme.typography.labelMedium, color = TvColors.TextTertiary)
                             Text(
                                 text = metaLayout.certificate,
                                 style = MaterialTheme.typography.labelSmall.copy(color = TvColors.TextSecondary),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0x26FFFFFF))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
                         if (metaLayout.year != null) {
@@ -840,8 +842,8 @@ fun TvDetailScreen(
             }
         }
 
-        // Collapsible Cast row
-        if (castMembers.isNotEmpty()) {
+        // A3: For movies keep Cast above related; for series show Episodes, More like this, then Cast.
+        if (!d.isSeries && castMembers.isNotEmpty()) {
             item(key = "cast_row") {
                 TvTitleCastRow(
                     members = castMembers,
@@ -865,8 +867,8 @@ fun TvDetailScreen(
                 )
                 val episodeRowState = remember(seasonKey) { LazyListState() }
 
-                LaunchedEffect(pendingFocusEpisodeId, episodes, firstLoadedPage, showJumpDialog) {
-                    if (showJumpDialog) return@LaunchedEffect
+                LaunchedEffect(pendingFocusEpisodeId, episodes, firstLoadedPage, showJumpDialog, jumpDialogWindowOpen) {
+                    if (showJumpDialog || jumpDialogWindowOpen) return@LaunchedEffect
                     val targetId = pendingFocusEpisodeId ?: return@LaunchedEffect
                     val epIdx = episodes.indexOfFirst { it.id == targetId }
                     if (epIdx >= 0) {
@@ -899,6 +901,16 @@ fun TvDetailScreen(
                                 selected = selectedSeason?.id == season.id,
                                 onClick = { loadSeason(d, season) },
                             )
+                        }
+                        if (d.ott == Ott.ANIME && activeSeason.editions.size > 1) {
+                            val activeAudio = AnimeCanonicalId.audioOf(activeSeasonId) ?: defaultAnimeAudio
+                            itemsIndexed(activeSeason.editions, key = { _, ed -> "edition_${ed.id}" }) { _, ed ->
+                                TvFilterChip(
+                                    label = if (ed.code.equals("dub", ignoreCase = true)) "Dub" else "Sub",
+                                    selected = ed.code.equals(activeAudio, ignoreCase = true),
+                                    onClick = { loadSeason(d, activeSeason, ed.id) },
+                                )
+                            }
                         }
                         if (showEpisodeJump) {
                             item(key = "jump_episode_btn") {
@@ -968,28 +980,28 @@ fun TvDetailScreen(
                                             modifier = Modifier
                                                 .width(160.dp)
                                                 .height(142.dp),
-                                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                                            focusedBackgroundColor = TvColors.Surface3,
                                             role = Role.Button,
                                             contentDescription = if (loadingEarlierEpisodes) {
                                                 "Loading earlier episodes"
                                             } else {
                                                 "Load earlier episodes ${prevRange.first} to ${prevRange.last}"
                                             },
-                                        ) { focused ->
+                                        ) {
                                             Box(
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 if (loadingEarlierEpisodes) {
                                                     CircularProgressIndicator(
-                                                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                                                        color = TvColors.Accent,
                                                         modifier = Modifier.size(24.dp),
                                                     )
                                                 } else {
                                                     Text(
                                                         text = "Load Earlier\nEp ${prevRange.first}–${prevRange.last}",
                                                         style = MaterialTheme.typography.labelLarge.merge(TvTabularStyle),
-                                                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                                                        color = TvColors.TextPrimary,
                                                         textAlign = TextAlign.Center,
                                                     )
                                                 }
@@ -1019,24 +1031,24 @@ fun TvDetailScreen(
                                             modifier = Modifier
                                                 .width(160.dp)
                                                 .height(142.dp),
-                                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                                            focusedBackgroundColor = TvColors.Surface3,
                                             role = Role.Button,
                                             contentDescription = if (loadingEpisodes) "Loading more episodes" else "Load more episodes",
-                                        ) { focused ->
+                                        ) {
                                             Box(
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 if (loadingEpisodes) {
                                                     CircularProgressIndicator(
-                                                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                                                        color = TvColors.Accent,
                                                         modifier = Modifier.size(24.dp),
                                                     )
                                                 } else {
                                                     Text(
                                                         text = "Load More\nEpisodes",
                                                         style = MaterialTheme.typography.labelLarge,
-                                                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                                                        color = TvColors.TextPrimary,
                                                         textAlign = TextAlign.Center,
                                                     )
                                                 }
@@ -1088,14 +1100,30 @@ fun TvDetailScreen(
                 }
             }
         }
+
+        // A3: On series pages, Cast sits below More like this so Episodes appear above the fold.
+        if (d.isSeries && castMembers.isNotEmpty()) {
+            item(key = "cast_row") {
+                TvTitleCastRow(
+                    members = castMembers,
+                    open = castStripOpen,
+                    onToggle = { prefs.setCastStripOpen(!prefs.currentCastStripOpen()) },
+                )
+            }
+        }
     }
 
-    if (showJumpDialog && d.isSeries && d.seasons.isNotEmpty()) {
+    if (d.isSeries && d.seasons.isNotEmpty()) {
         val activeSeason = selectedSeason ?: d.seasons.first()
         val seasonKey = activeSeasonId.ifBlank { activeSeason.id }
         val releasedCount = maxOf(activeSeason.episodeCount, episodes.maxOfOrNull { it.num } ?: 0)
+        if (showJumpDialog) {
+            jumpDialogWindowOpen = true
+            lastJumpReleasedCount = releasedCount
+        }
         TvEpisodeJumpDialog(
-            releasedEpisodeCount = releasedCount,
+            visible = showJumpDialog,
+            releasedEpisodeCount = if (showJumpDialog) releasedCount else lastJumpReleasedCount,
             loading = jumpingToEpisode,
             error = jumpError,
             onClearError = { jumpError = null },
@@ -1103,7 +1131,12 @@ fun TvDetailScreen(
             onDismiss = {
                 showJumpDialog = false
                 jumpError = null
-                restoreJumpButtonFocus = true
+                if (pendingFocusEpisodeId == null) {
+                    restoreJumpButtonFocus = true
+                }
+            },
+            onAfterExit = {
+                jumpDialogWindowOpen = false
             },
         )
     }
@@ -1232,8 +1265,11 @@ private fun TvEpisodeCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(ratio)
-                            .height(3.5.dp)
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                scaleX = ratio
+                            }
                             .background(TvColors.Accent),
                     )
                 }

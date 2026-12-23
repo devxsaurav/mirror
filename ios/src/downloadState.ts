@@ -134,15 +134,15 @@ export function getDownloadRowPresentation(d: DownloadRecord): DownloadRowPresen
 
   if (needsOtp) {
     return {
-      statusLabel: "Session expired",
-      detailMessage: errText || "Verify your playback code to resume.",
+      statusLabel: "Verification needed",
+      detailMessage: "Verify playback to resume.",
       tone: "warning",
       needsOtp: true,
       isMissingFile: false,
       isSaving: false,
       primaryAction: "verify",
       primaryActionLabel: "Verify",
-      shouldConfirmCancel: pct > 0 || d.bytesWritten > 0,
+      shouldConfirmCancel: pct > 10,
     };
   }
 
@@ -156,7 +156,7 @@ export function getDownloadRowPresentation(d: DownloadRecord): DownloadRowPresen
       isSaving: false,
       primaryAction: "resume",
       primaryActionLabel: "Resume",
-      shouldConfirmCancel: pct > 0 || d.bytesWritten > 0,
+      shouldConfirmCancel: pct > 10,
     };
   }
 
@@ -170,13 +170,13 @@ export function getDownloadRowPresentation(d: DownloadRecord): DownloadRowPresen
       isSaving: false,
       primaryAction: "pause",
       primaryActionLabel: "Pause",
-      shouldConfirmCancel: pct > 0 || d.bytesWritten > 0,
+      shouldConfirmCancel: pct > 10,
     };
   }
 
   if (d.status === "downloading") {
     return {
-      statusLabel: isSaving ? "Saving offline…" : `Downloading · ${pct}%`,
+      statusLabel: isSaving ? "Finishing download…" : `Downloading · ${pct}%`,
       detailMessage: errText,
       tone: "active",
       needsOtp: false,
@@ -184,7 +184,7 @@ export function getDownloadRowPresentation(d: DownloadRecord): DownloadRowPresen
       isSaving,
       primaryAction: "pause",
       primaryActionLabel: "Pause",
-      shouldConfirmCancel: pct > 0 || d.bytesWritten > 0,
+      shouldConfirmCancel: pct > 10,
     };
   }
 

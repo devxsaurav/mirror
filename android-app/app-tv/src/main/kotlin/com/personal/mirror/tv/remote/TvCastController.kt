@@ -170,7 +170,7 @@ class TvCastController(
                     isSeries = command.isSeries,
                     poster = command.poster.ifBlank { command.backdrop },
                     backdrop = command.backdrop,
-                    errorMessage = "TV needs sign-in — sign in on your paired device or enter OTP on TV.",
+                    errorMessage = "Verification needed. Verify playback on your phone or TV.",
                 )
             }
             _incomingPlay.tryEmit(command)
@@ -201,7 +201,7 @@ class TvCastController(
                 }
             }
             if (changed) {
-                _notifications.tryEmit("Session synced")
+                _notifications.tryEmit("Playback verified")
             }
         }
     }

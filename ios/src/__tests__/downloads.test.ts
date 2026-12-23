@@ -120,14 +120,25 @@ describe("iOS download state and recovery helpers", () => {
       }),
     );
     expect(otpPaused.needsOtp).toBe(true);
+    expect(otpPaused.statusLabel).toBe("Verification needed");
     expect(otpPaused.primaryAction).toBe("verify");
     expect(otpPaused.shouldConfirmCancel).toBe(true);
+
+    const earlyCancel = getDownloadRowPresentation(
+      makeRecord({ status: "downloading", fileExists: false, progress: 10, bytesWritten: 50_000 }),
+    );
+    expect(earlyCancel.shouldConfirmCancel).toBe(false);
+
+    const lateCancel = getDownloadRowPresentation(
+      makeRecord({ status: "downloading", fileExists: false, progress: 11, bytesWritten: 50_000 }),
+    );
+    expect(lateCancel.shouldConfirmCancel).toBe(true);
 
     const saving = getDownloadRowPresentation(
       makeRecord({ status: "downloading", fileExists: false, progress: 96 }),
     );
     expect(saving.isSaving).toBe(true);
-    expect(saving.statusLabel).toBe("Saving offline…");
+    expect(saving.statusLabel).toBe("Finishing download…");
 
     const queued = getDownloadRowPresentation(
       makeRecord({ status: "queued", fileExists: false, progress: 0, bytesWritten: 0 }),

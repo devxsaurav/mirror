@@ -16,7 +16,7 @@ interface AppShellProps {
 
 const NAV_META: Record<MobileTab, { label: string; icon: typeof Home }> = {
   home: { label: "Home", icon: Home },
-  explore: { label: "Explore", icon: Compass },
+  explore: { label: "Movies", icon: Compass },
   search: { label: "Search", icon: Search },
   downloads: { label: "Downloads", icon: Download },
   settings: { label: "Settings", icon: Settings },
@@ -78,7 +78,7 @@ export function AppShell({
                   {badgeCount > 0 && (
                     <span
                       aria-hidden="true"
-                      className="font-mono-num text-[11px] px-1.5 py-0.5 rounded-full bg-[#e5a93b]/20 text-[#e5a93b]"
+                      className="tabular-nums text-[11px] font-medium px-1.5 py-0.5 rounded-full bg-[#e5a93b]/20 text-[#e5a93b]"
                     >
                       {badgeCount}
                     </span>
@@ -98,7 +98,7 @@ export function AppShell({
                 className={`h-4 w-4 shrink-0 ${hasToken ? "text-emerald-400" : "text-[#e5a93b]"}`}
                 aria-hidden="true"
               />
-              <span className="truncate">{hasToken ? "Session verified" : "Verify playback"}</span>
+              <span className="truncate">{hasToken ? "Verified" : "Verify playback"}</span>
             </button>
           </div>
         </aside>
@@ -142,7 +142,7 @@ export function AppShell({
               <span className="relative" aria-hidden="true">
                 <Icon className="h-5 w-5" strokeWidth={active ? 2.2 : 1.8} />
                 {badgeCount > 0 && (
-                  <span className="absolute -top-1 -right-2.5 font-mono-num text-[9.5px] font-semibold px-1 rounded-full bg-[#e5a93b] text-[#08080a] leading-[14px]">
+                  <span className="absolute -top-1 -right-2.5 tabular-nums text-[9.5px] font-semibold px-1 rounded-full bg-[#e5a93b] text-[#08080a] leading-[14px]">
                     {badgeCount}
                   </span>
                 )}

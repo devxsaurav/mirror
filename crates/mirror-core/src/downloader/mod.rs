@@ -17,7 +17,7 @@ use crate::anime::{parse_episode_id, AnimeService};
 use crate::db::{AppDb, DownloadRecord, DownloadedAudioTrack, DownloadedSubtitleTrack};
 use crate::events::{emit_typed, EventSink};
 use crate::hls::{
-    merge_webvtt_contents, parse_hls_master, parse_hls_media_playlist,
+    merge_webvtt_contents, parse_hls_master_for_quality, parse_hls_media_playlist,
     parse_subtitle_playlist_content, HlsMediaTrack, SubtitlePlaylistContent,
 };
 use crate::netmirror::{NetMirrorClient, NetMirrorError, Ott};
@@ -131,7 +131,10 @@ impl DownloadManager {
 
     async fn claim_exit_gen(&self, id: &str, generation: u64) -> bool {
         let mut guard = self.controls.lock().await;
-        if guard.get(id).is_some_and(|(stored, _)| *stored == generation) {
+        if guard
+            .get(id)
+            .is_some_and(|(stored, _)| *stored == generation)
+        {
             guard.remove(id);
             true
         } else {
@@ -193,7 +196,11 @@ impl DownloadManager {
                 if self.anime.is_none() {
                     continue;
                 }
-                Some(parse_episode_id(&req.content_id).map_err(|e| e.to_string())?.1)
+                Some(
+                    parse_episode_id(&req.content_id)
+                        .map_err(|e| e.to_string())?
+                        .1,
+                )
             } else {
                 None
             };
@@ -248,11 +255,32 @@ impl DownloadManager {
                 } else {
                     build_download_output_path(&dl_dir, &display_name, &prev.id, wants_hls_folder)
                 };
-                let preserve_progress = prev.status == "failed" && can_reuse_path;
+                let same_quality = crate::tracks::parse_quality_height(&prev.quality)
+                    == crate::tracks::parse_quality_height(&req.quality);
+                let preserve_progress = prev.status == "failed" && can_reuse_path && same_quality;
+                if prev.status == "failed" && !same_quality {
+                    // A failed remux can leave segments in staging and in the HLS
+                    // output. Reset only generated media, never the whole output folder.
+                    let stage = staging_dir_for(&path, &prev.id);
+                    if let Err(err) = tokio::fs::remove_dir_all(stage).await {
+                        if err.kind() != std::io::ErrorKind::NotFound {
+                            return Err(format!("Could not reset the partial download: {err}"));
+                        }
+                    }
+                    if can_reuse_path && wants_hls_folder {
+                        reset_partial_hls_segments(&path)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
                 (
                     prev.id.clone(),
                     path,
-                    if preserve_progress { prev.progress } else { 0.0 },
+                    if preserve_progress {
+                        prev.progress
+                    } else {
+                        0.0
+                    },
                     if preserve_progress {
                         prev.bytes_written
                     } else {
@@ -730,6 +758,34 @@ async fn finish_stopped(
     }
 }
 
+async fn reset_partial_hls_segments(path: &str) -> std::io::Result<()> {
+    let dir = hls_output_dir_for(path);
+    let mut files = match tokio::fs::read_dir(&dir).await {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    while let Some(entry) = files.next_entry().await? {
+        let name = entry.file_name();
+        let Some((stem, ext)) = name.to_str().and_then(|s| s.rsplit_once('.')) else {
+            continue;
+        };
+        if !matches!(ext, "ts" | "m4s" | "mp4" | "aac") {
+            continue;
+        }
+        let Some((prefix, index)) = stem.rsplit_once('_') else {
+            continue;
+        };
+        if (prefix == "v" || prefix.starts_with("a_"))
+            && (index == "init" || (index.len() >= 5 && index.bytes().all(|b| b.is_ascii_digit())))
+            && entry.file_type().await?.is_file()
+        {
+            tokio::fs::remove_file(entry.path()).await?;
+        }
+    }
+    Ok(())
+}
+
 fn staging_dir_for(file_path: &str, id: &str) -> PathBuf {
     let p = Path::new(file_path);
     let base = if p
@@ -813,6 +869,7 @@ async fn resolve_segment_plan(
     ott: Ott,
     content_id: &str,
     audio_lang: &str,
+    quality: &str,
     initial_master: Option<(&str, &str)>,
 ) -> Result<ResolvedSegmentPlan, DownloadOutcome> {
     'attempt: for attempt in 0..2 {
@@ -863,7 +920,9 @@ async fn resolve_segment_plan(
                 Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
             };
 
-        let Some(parsed_master) = parse_hls_master(&master_text, &master_final, audio_lang) else {
+        let Some(parsed_master) =
+            parse_hls_master_for_quality(&master_text, &master_final, audio_lang, quality)
+        else {
             return Ok(ResolvedSegmentPlan {
                 video_init_map_url: None,
                 video_media_sequence: 0,
@@ -1260,6 +1319,7 @@ async fn run_parallel_hls_download(
             ott,
             &rec_task.content_id,
             &rec_task.audio_lang,
+            &rec_task.quality,
             Some((master_url, referer)),
         ) => match res {
             Ok(p) => p,
@@ -1523,6 +1583,7 @@ async fn run_parallel_hls_download(
     let ctrl_for_stream = ctrl_rx.clone();
     let content_id_owned = rec_task.content_id.clone();
     let audio_lang_owned = rec_task.audio_lang.clone();
+    let quality_owned = rec_task.quality.clone();
 
     // Download all subtitle tracks FIRST while freshly resolved CDN tokens are guaranteed valid
     // (subtitles are tiny and finish in seconds, whereas video+audio can take many minutes).
@@ -1686,6 +1747,7 @@ async fn run_parallel_hls_download(
             let expired_flag = Arc::clone(&session_expired_flag);
             let content_id = content_id_owned.clone();
             let audio_lang = audio_lang_owned.clone();
+            let quality = quality_owned.clone();
             let mut ctrl = ctrl_for_stream.clone();
             let completed = Arc::clone(&completed_units);
             let bytes = Arc::clone(&bytes_total);
@@ -1795,6 +1857,7 @@ async fn run_parallel_hls_download(
                                             ott,
                                             &content_id,
                                             &audio_lang,
+                                            &quality,
                                             None,
                                         ) => res,
                                         _ = wait_for_stop(&mut ctrl) => return,
@@ -1950,9 +2013,7 @@ async fn run_parallel_hls_download(
     if had_separate_audio && surviving_audio_tracks.is_empty() {
         return DownloadOutcome::Failed("All audio tracks failed to download".into());
     }
-    if !surviving_audio_tracks.is_empty()
-        && !surviving_audio_tracks.iter().any(|t| t.is_default)
-    {
+    if !surviving_audio_tracks.is_empty() && !surviving_audio_tracks.iter().any(|t| t.is_default) {
         surviving_audio_tracks[0].is_default = true;
     }
 
@@ -2369,9 +2430,18 @@ mod tests {
                 ..
             } => {
                 assert_eq!(final_path, out_dir.join("master.m3u8"));
-                assert_eq!(std::fs::read(out_dir.join("v_00000.ts")).unwrap(), b"VIDEO0");
-                assert_eq!(std::fs::read(out_dir.join("v_00001.ts")).unwrap(), b"VIDEO1");
-                assert_eq!(std::fs::read(out_dir.join("a0_00000.ts")).unwrap(), b"AUDIO0");
+                assert_eq!(
+                    std::fs::read(out_dir.join("v_00000.ts")).unwrap(),
+                    b"VIDEO0"
+                );
+                assert_eq!(
+                    std::fs::read(out_dir.join("v_00001.ts")).unwrap(),
+                    b"VIDEO1"
+                );
+                assert_eq!(
+                    std::fs::read(out_dir.join("a0_00000.ts")).unwrap(),
+                    b"AUDIO0"
+                );
                 assert!(out_dir.join("video.m3u8").is_file());
                 assert!(out_dir.join("audio_0.m3u8").is_file());
                 assert!(out_dir.join("master.m3u8").is_file());
@@ -2423,13 +2493,9 @@ video.m3u8\n"
             tmp.join("imgs"),
             client.stream_client().clone(),
         ));
-        let proxy = crate::proxy::start_proxy_server(
-            Arc::clone(&client),
-            Arc::clone(&db),
-            images,
-        )
-        .await
-        .unwrap();
+        let proxy = crate::proxy::start_proxy_server(Arc::clone(&client), Arc::clone(&db), images)
+            .await
+            .unwrap();
         let events: Arc<dyn EventSink> = Arc::new(crate::events::NoopEventSink);
         let mgr = Arc::new(DownloadManager::new(
             db,
@@ -2445,10 +2511,13 @@ video.m3u8\n"
             Ott::Nf,
             "c1",
             "en",
+            "best",
             Some((&master_url, "https://net52.cc")),
         )
         .await;
-        assert!(matches!(res, Err(DownloadOutcome::Failed(ref msg)) if msg.contains("Audio playlist fetch failed")));
+        assert!(
+            matches!(res, Err(DownloadOutcome::Failed(ref msg)) if msg.contains("Audio playlist fetch failed"))
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2462,13 +2531,9 @@ video.m3u8\n"
             tmp.join("imgs"),
             client.stream_client().clone(),
         ));
-        let proxy = crate::proxy::start_proxy_server(
-            Arc::clone(&client),
-            Arc::clone(&db),
-            images,
-        )
-        .await
-        .unwrap();
+        let proxy = crate::proxy::start_proxy_server(Arc::clone(&client), Arc::clone(&db), images)
+            .await
+            .unwrap();
         let events: Arc<dyn EventSink> = Arc::new(crate::events::NoopEventSink);
         let mgr = Arc::new(DownloadManager::new(
             db,
@@ -2567,13 +2632,9 @@ video.m3u8\n"
             tmp.join("imgs"),
             client.stream_client().clone(),
         ));
-        let proxy = crate::proxy::start_proxy_server(
-            Arc::clone(&client),
-            Arc::clone(&db),
-            images,
-        )
-        .await
-        .unwrap();
+        let proxy = crate::proxy::start_proxy_server(Arc::clone(&client), Arc::clone(&db), images)
+            .await
+            .unwrap();
         let events: Arc<dyn EventSink> = Arc::new(crate::events::NoopEventSink);
         let mgr = Arc::new(DownloadManager::new(
             Arc::clone(&db),
@@ -2645,11 +2706,11 @@ video.m3u8\n"
                 assert!(master_txt.contains("audio_1.m3u8"));
                 assert!(master_txt.contains("sub_0.m3u8"));
                 assert!(master_txt.contains("sub_1.m3u8"));
-                let sub0 = std::fs::read_to_string(out_dir.join(&subtitle_tracks[0].file_path))
-                    .unwrap();
+                let sub0 =
+                    std::fs::read_to_string(out_dir.join(&subtitle_tracks[0].file_path)).unwrap();
                 assert!(sub0.contains("Hello world"));
-                let sub1 = std::fs::read_to_string(out_dir.join(&subtitle_tracks[1].file_path))
-                    .unwrap();
+                let sub1 =
+                    std::fs::read_to_string(out_dir.join(&subtitle_tracks[1].file_path)).unwrap();
                 assert!(sub1.contains("Namaste"));
             }
             DownloadOutcome::Failed(err) => panic!("expected Completed, got Failed: {err}"),
@@ -2707,13 +2768,9 @@ video.m3u8\n"
             tmp.join("imgs"),
             client.stream_client().clone(),
         ));
-        let proxy = crate::proxy::start_proxy_server(
-            Arc::clone(&client),
-            Arc::clone(&db),
-            images,
-        )
-        .await
-        .unwrap();
+        let proxy = crate::proxy::start_proxy_server(Arc::clone(&client), Arc::clone(&db), images)
+            .await
+            .unwrap();
         let events: Arc<dyn EventSink> = Arc::new(crate::events::NoopEventSink);
         let mgr = Arc::new(DownloadManager::new(
             Arc::clone(&db),
@@ -2773,8 +2830,14 @@ video.m3u8\n"
                 assert!(video_m3u8.contains("#EXT-X-VERSION:7"));
                 assert!(video_m3u8.contains("#EXT-X-MAP:URI=\"v_init.mp4\""));
                 assert!(video_m3u8.contains("v_00000.m4s"));
-                assert_eq!(std::fs::read(out_dir.join("v_init.mp4")).unwrap(), b"FTYP_V_INIT");
-                assert_eq!(std::fs::read(out_dir.join("v_00000.m4s")).unwrap(), b"MOOF_V_SEG0");
+                assert_eq!(
+                    std::fs::read(out_dir.join("v_init.mp4")).unwrap(),
+                    b"FTYP_V_INIT"
+                );
+                assert_eq!(
+                    std::fs::read(out_dir.join("v_00000.m4s")).unwrap(),
+                    b"MOOF_V_SEG0"
+                );
 
                 let audio_m3u8 = std::fs::read_to_string(out_dir.join("audio_0.m3u8")).unwrap();
                 assert!(audio_m3u8.contains("#EXT-X-MAP:URI=\"a_eng_english_init.mp4\""));
@@ -2807,13 +2870,9 @@ video.m3u8\n"
             tmp.join("imgs"),
             client.stream_client().clone(),
         ));
-        let proxy = crate::proxy::start_proxy_server(
-            Arc::clone(&client),
-            Arc::clone(&db),
-            images,
-        )
-        .await
-        .unwrap();
+        let proxy = crate::proxy::start_proxy_server(Arc::clone(&client), Arc::clone(&db), images)
+            .await
+            .unwrap();
         let events: Arc<dyn EventSink> = Arc::new(crate::events::NoopEventSink);
         let mgr = Arc::new(DownloadManager::new(
             Arc::clone(&db),
@@ -2942,6 +3001,267 @@ video.m3u8\n"
         assert!(matches!(outcome, RemuxOutcome::Completed { .. }));
         assert!(out_dir.join("v_00000.ts").is_file());
         assert!(!out_dir.join("v_00001.part").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_download_honors_quality_on_initial_and_refresh_and_resets_failed_retry() {
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        use axum::Router;
+        use std::sync::atomic::AtomicUsize;
+
+        let seg_hits = Arc::new(AtomicUsize::new(0));
+        let seg_hits_720 = Arc::clone(&seg_hits);
+        let seg_hits_1080 = Arc::new(AtomicUsize::new(0));
+        let seg_hits_1080_c = Arc::clone(&seg_hits_1080);
+        let seg_hits_480 = Arc::new(AtomicUsize::new(0));
+        let seg_hits_480_c = Arc::clone(&seg_hits_480);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let master_for_player = format!("http://127.0.0.1:{port}/master.m3u8?in=validtoken");
+
+        let app = Router::new()
+            .route(
+                "/player.php",
+                get(move || {
+                    let link = master_for_player.clone();
+                    async move {
+                        axum::Json(serde_json::json!({
+                            "status": "ok",
+                            "title": "Quality Test",
+                            "video_link": link
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/master.m3u8",
+                get(|| async {
+                    "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"eng\",NAME=\"1. English\",DEFAULT=YES,URI=\"audio_en.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"hin\",NAME=\"2. Hindi\",DEFAULT=NO,URI=\"audio_hi.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=600000,AUDIO=\"aac\",RESOLUTION=854x480\n\
+480p.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1200000,AUDIO=\"aac\",RESOLUTION=1280x720\n\
+720p.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=2800000,AUDIO=\"aac\",RESOLUTION=1920x1080\n\
+1080p.m3u8\n"
+                }),
+            )
+            .route(
+                "/480p.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:5.0,\nseg480_0.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route(
+                "/720p.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:5.0,\nseg720_0.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route(
+                "/1080p.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:5.0,\nseg1080_0.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route(
+                "/audio_en.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:5.0,\naen_0.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route(
+                "/audio_hi.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:5.0,\nahi_0.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route(
+                "/seg480_0.ts",
+                get(move || {
+                    let hits = Arc::clone(&seg_hits_480_c);
+                    async move {
+                        hits.fetch_add(1, Ordering::Relaxed);
+                        (StatusCode::OK, "V480")
+                    }
+                }),
+            )
+            .route(
+                "/seg720_0.ts",
+                get(move || {
+                    let hits = Arc::clone(&seg_hits_720);
+                    async move {
+                        // First hit returns 403 to trigger a token refresh; second succeeds.
+                        let n = hits.fetch_add(1, Ordering::Relaxed);
+                        if n == 0 {
+                            (StatusCode::FORBIDDEN, "expired")
+                        } else {
+                            (StatusCode::OK, "V720")
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/seg1080_0.ts",
+                get(move || {
+                    let hits = Arc::clone(&seg_hits_1080_c);
+                    async move {
+                        hits.fetch_add(1, Ordering::Relaxed);
+                        (StatusCode::OK, "V1080")
+                    }
+                }),
+            )
+            .route("/aen_0.ts", get(|| async { "AEN" }))
+            .route("/ahi_0.ts", get(|| async { "AHI" }));
+
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("mirror-dl-quality-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let mut settings = db.get_settings().unwrap();
+        settings.download_dir = tmp.to_string_lossy().to_string();
+        db.save_settings(&settings).unwrap();
+        db.set_token("tok").unwrap();
+
+        let client = Arc::new(NetMirrorClient::with_base_url(format!(
+            "http://127.0.0.1:{port}/"
+        )));
+        let images = Arc::new(crate::cache::ImageCache::new(
+            tmp.join("imgs"),
+            client.stream_client().clone(),
+        ));
+        let proxy = crate::proxy::start_proxy_server(Arc::clone(&client), Arc::clone(&db), images)
+            .await
+            .unwrap();
+        let events: Arc<dyn EventSink> = Arc::new(crate::events::NoopEventSink);
+        let mgr = Arc::new(DownloadManager::new(
+            Arc::clone(&db),
+            client,
+            proxy,
+            Arc::new(NoRemuxHlsRemuxer),
+            events,
+        ));
+
+        let master_url = format!("http://127.0.0.1:{port}/master.m3u8");
+        let plan_720 = resolve_segment_plan(
+            &mgr,
+            Ott::Nf,
+            "c1",
+            "hi",
+            "720p",
+            Some((&master_url, "https://net52.cc")),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("expected Ok plan for 720p"));
+        assert!(plan_720.video_segs[0].1.ends_with("/seg720_0.ts"));
+        assert_eq!(plan_720.audio_tracks[0].track.lang, "hin");
+        assert!(plan_720.audio_tracks[0].track.is_default);
+
+        // End-to-end 720p download with a forced 403 token refresh must keep 720p, never jump to 1080p.
+        let rec = mgr
+            .enqueue(EnqueueDownloadRequest {
+                ott: "nf".into(),
+                title_id: "t1".into(),
+                content_id: "q-refresh".into(),
+                title: "Quality Refresh".into(),
+                ep_label: String::new(),
+                poster: String::new(),
+                quality: "720p".into(),
+                audio_lang: "hi".into(),
+                duration_hint_sec: 10.0,
+                provider: None,
+                exclude_providers: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let done = loop {
+            let cur = db.get_download(&rec.id).unwrap().unwrap();
+            if cur.status == "completed" || cur.status == "failed" {
+                break cur;
+            }
+            assert!(Instant::now() < deadline, "download timed out: {cur:?}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        assert_eq!(done.status, "completed", "err={}", done.error);
+        assert!(seg_hits.load(Ordering::Relaxed) >= 2);
+        assert_eq!(seg_hits_1080.load(Ordering::Relaxed), 0);
+        let out_dir = Path::new(&done.file_path).parent().unwrap();
+        assert_eq!(std::fs::read(out_dir.join("v_00000.ts")).unwrap(), b"V720");
+        assert_eq!(done.audio_tracks[0].lang, "hin");
+        assert!(done.audio_tracks[0].is_default);
+
+        // Retrying a failed 1080p download with 480p must clear stale partial staging files and reset progress.
+        let stale_path = tmp.join("stale-ep").join("master.m3u8");
+        let stale_dir = stale_path.parent().unwrap();
+        std::fs::create_dir_all(stale_dir).unwrap();
+        std::fs::write(stale_dir.join("v_00000.ts"), b"OLD1080").unwrap();
+        std::fs::write(stale_dir.join("notes.txt"), b"keep").unwrap();
+        let stale_stage = staging_dir_for(&stale_path.to_string_lossy(), "stale-id");
+        std::fs::create_dir_all(&stale_stage).unwrap();
+        std::fs::write(stale_stage.join("v_00000.ts"), b"OLD1080").unwrap();
+        let now = Utc::now().timestamp();
+        db.upsert_download(&DownloadRecord {
+            id: "stale-id".into(),
+            ott: "nf".into(),
+            title_id: "t2".into(),
+            content_id: "q-retry".into(),
+            title: "Retry Test".into(),
+            ep_label: String::new(),
+            poster: String::new(),
+            quality: "1080p".into(),
+            audio_lang: "en".into(),
+            status: "failed".into(),
+            progress: 50.0,
+            bytes_written: 12345,
+            file_path: stale_path.to_string_lossy().to_string(),
+            file_exists: false,
+            error: "network error".into(),
+            created_at: now,
+            updated_at: now,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
+        })
+        .unwrap();
+
+        let retried = mgr
+            .enqueue(EnqueueDownloadRequest {
+                ott: "nf".into(),
+                title_id: "t2".into(),
+                content_id: "q-retry".into(),
+                title: "Retry Test".into(),
+                ep_label: String::new(),
+                poster: String::new(),
+                quality: "480p".into(),
+                audio_lang: "en".into(),
+                duration_hint_sec: 10.0,
+                provider: None,
+                exclude_providers: Vec::new(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(retried.id, "stale-id");
+        assert_eq!(retried.quality, "480p");
+        assert_eq!(retried.progress, 0.0);
+        assert_eq!(retried.bytes_written, 0);
+
+        let retried_done = loop {
+            let cur = db.get_download(&retried.id).unwrap().unwrap();
+            if cur.status == "completed" || cur.status == "failed" {
+                break cur;
+            }
+            assert!(Instant::now() < deadline, "retry timed out: {cur:?}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        assert_eq!(
+            retried_done.status, "completed",
+            "err={}",
+            retried_done.error
+        );
+        assert!(seg_hits_480.load(Ordering::Relaxed) >= 1);
+        assert_eq!(
+            std::fs::read(stale_dir.join("v_00000.ts")).unwrap(),
+            b"V480"
+        );
+        assert_eq!(std::fs::read(stale_dir.join("notes.txt")).unwrap(), b"keep");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -98,6 +98,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -130,6 +132,9 @@ import com.personal.mirror.player.subtitleAlignment
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.player.TrackPrefs
 import com.personal.mirror.ui.components.DiscordMarkIcon
+import com.personal.mirror.ui.components.ScaleProgressBar
+import com.personal.mirror.ui.components.friendlyErrorMessage
+import com.personal.mirror.ui.components.rememberAnimationsEnabled
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
@@ -196,6 +201,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val animationsEnabled = rememberAnimationsEnabled()
 
     var currentRoute by rememberSaveable { mutableStateOf(initialRoute) }
     var activePicker by remember { mutableStateOf<ActivePicker?>(null) }
@@ -295,13 +301,10 @@ fun SettingsScreen(
         AnimatedContent(
             targetState = currentRoute,
             transitionSpec = {
-                val forward = targetState != SettingsRoute.HUB
-                val enterOffset = if (forward) { width: Int -> width / 6 } else { width: Int -> -width / 6 }
-                val exitOffset = if (forward) { width: Int -> -width / 10 } else { width: Int -> width / 10 }
-                (slideInHorizontally(tween(220, easing = SettingsEaseOut), enterOffset) +
-                    fadeIn(tween(180, easing = SettingsEaseOut))) togetherWith
-                    (slideOutHorizontally(tween(180, easing = SettingsEaseOut), exitOffset) +
-                        fadeOut(tween(140, easing = SettingsEaseOut)))
+                val dur = if (animationsEnabled) 180 else 0
+                val exitDur = if (animationsEnabled) 130 else 0
+                fadeIn(tween(dur, easing = SettingsEaseOut)) togetherWith
+                    fadeOut(tween(exitDur, easing = SettingsEaseOut))
             },
             label = "settings_route_transition",
             modifier = Modifier
@@ -488,14 +491,14 @@ fun SettingsScreen(
     // Confirmation Dialogs for destructive / lossy actions
     when (confirmAction) {
         ConfirmAction.SIGN_OUT_TOKEN -> SettingsConfirmDialog(
-            title = "Sign out of streaming session?",
-            body = "You'll need to enter a 6-digit OTP code before streaming or starting new downloads. Existing offline downloads stay playable.",
-            confirmLabel = "Sign Out",
+            title = "Clear playback verification?",
+            body = "You'll need to type the 6 digits in the picture before streaming or starting new downloads. Existing offline downloads stay playable.",
+            confirmLabel = "Clear",
             destructive = true,
             onConfirm = {
                 confirmAction = null
                 onClearToken()
-                showToastMessage("Signed out of streaming session")
+                showToastMessage("Playback verification cleared")
             },
             onDismiss = { confirmAction = null },
         )
@@ -515,7 +518,7 @@ fun SettingsScreen(
 
         ConfirmAction.CLEAR_WATCH_HISTORY -> SettingsConfirmDialog(
             title = "Clear watch history?",
-            body = "Permanently removes all $watchHistoryCount ${if (watchHistoryCount == 1) "title" else "titles"} from Watch History and Continue Watching. Bookmarks and downloads won't be affected.",
+            body = "Permanently removes all $watchHistoryCount ${if (watchHistoryCount == 1) "title" else "titles"} from Watch History and Continue Watching. Watchlist and downloads won't be affected.",
             confirmLabel = "Clear History",
             destructive = true,
             onConfirm = {
@@ -528,7 +531,7 @@ fun SettingsScreen(
 
         ConfirmAction.DISCARD_ENDPOINT_EDITS -> SettingsConfirmDialog(
             title = "Discard unsaved changes?",
-            body = "Your edits to the backend endpoint haven't been saved yet.",
+            body = "Your custom server changes haven't been saved yet.",
             confirmLabel = "Discard",
             destructive = true,
             onConfirm = {
@@ -637,11 +640,11 @@ private fun SettingsTopBar(
                         Icon(
                             imageVector = if (isTvConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
                             contentDescription = if (isTvConnected && !activeTvName.isNullOrBlank()) {
-                                "Mirror TV connected: $activeTvName"
+                                "Your TV connected: $activeTvName"
                             } else if (isTvConnected) {
-                                "Mirror TV connected"
+                                "Your TV connected"
                             } else {
-                                "Connect to Mirror TV"
+                                "Connect to your TV"
                             },
                             tint = if (isTvConnected) MirrorColors.Accent else MirrorColors.TextPrimary,
                             modifier = Modifier.size(20.dp),
@@ -701,6 +704,7 @@ private fun SettingsHubContent(
     onOpenTelegram: () -> Unit,
 ) {
     val isCustomEndpoint = remember(apiConfig) { SettingsCatalog.isCustomApiConfig(apiConfig) }
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
     val hasActionableUpdate = updateState is UpdateState.Available ||
         updateState is UpdateState.Downloading ||
         updateState is UpdateState.Downloaded
@@ -728,7 +732,7 @@ private fun SettingsHubContent(
             }
         }
 
-        // P0: Streaming Session Status Card
+        // Playback verification status card
         item(key = "hub_session_card") {
             StreamingSessionCard(
                 hasToken = hasToken,
@@ -739,7 +743,33 @@ private fun SettingsHubContent(
             )
         }
 
-        // P0: Quick-access Mirror TV & Cast Card (relocated accessibly above the fold)
+        // Group 1: Playback, audio & subtitles, downloads
+        item(key = "hub_group_media") {
+            SettingsSectionGroup(label = "Playback & downloads") {
+                SettingsNavRow(
+                    icon = Icons.Rounded.PlayCircleOutline,
+                    title = "Playback & quality",
+                    summary = SettingsCatalog.playbackSummary(trackPrefs),
+                    onClick = { onOpenRoute(SettingsRoute.PLAYBACK) },
+                )
+                SettingsInsetDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Subtitles,
+                    title = "Audio & subtitles",
+                    summary = SettingsCatalog.audioSubtitlesSummary(trackPrefs),
+                    onClick = { onOpenRoute(SettingsRoute.AUDIO_SUBTITLES) },
+                )
+                SettingsInsetDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Download,
+                    title = "Offline downloads",
+                    summary = SettingsCatalog.downloadsSummary(downloadPrefs, storageStats),
+                    onClick = { onOpenRoute(SettingsRoute.DOWNLOADS) },
+                )
+            }
+        }
+
+        // Group 2: Your TV
         item(key = "hub_cast_card") {
             MirrorTvCastCard(
                 activeTv = activeTv,
@@ -748,54 +778,14 @@ private fun SettingsHubContent(
             )
         }
 
-        // Group 1: Playback & Media
-        item(key = "hub_group_media") {
-            SettingsSectionGroup(label = "PLAYBACK & MEDIA") {
-                SettingsNavRow(
-                    icon = Icons.Rounded.PlayCircleOutline,
-                    title = "Playback & Quality",
-                    summary = SettingsCatalog.playbackSummary(trackPrefs),
-                    onClick = { onOpenRoute(SettingsRoute.PLAYBACK) },
-                )
-                SettingsInsetDivider()
-                SettingsNavRow(
-                    icon = Icons.Rounded.Subtitles,
-                    title = "Audio & Subtitles",
-                    summary = SettingsCatalog.audioSubtitlesSummary(trackPrefs),
-                    onClick = { onOpenRoute(SettingsRoute.AUDIO_SUBTITLES) },
-                )
-                SettingsInsetDivider()
-                SettingsNavRow(
-                    icon = Icons.Rounded.Download,
-                    title = "Offline Downloads",
-                    summary = SettingsCatalog.downloadsSummary(downloadPrefs, storageStats),
-                    onClick = { onOpenRoute(SettingsRoute.DOWNLOADS) },
-                )
-            }
-        }
-
-        // Group 2: Network
-        item(key = "hub_group_network") {
-            SettingsSectionGroup(label = "NETWORK") {
-                SettingsNavRow(
-                    icon = Icons.Rounded.Tune,
-                    title = "Server & Endpoint",
-                    summary = SettingsCatalog.endpointHostSummary(apiConfig),
-                    summaryColor = if (isCustomEndpoint) MirrorColors.Accent else MirrorColors.TextSecondary,
-                    statusDotColor = if (isCustomEndpoint) MirrorColors.Accent else null,
-                    onClick = { onOpenRoute(SettingsRoute.NETWORK) },
-                )
-            }
-        }
-
-        // Group 3: Storage & App
+        // Group 3: Storage, updates & community
         item(key = "hub_group_app") {
             val updateHighlight = updateState is UpdateState.Available || updateState is UpdateState.Downloaded
             val updateError = updateState is UpdateState.Error
-            SettingsSectionGroup(label = "DATA & APP") {
+            SettingsSectionGroup(label = "App & community") {
                 SettingsNavRow(
                     icon = Icons.Rounded.Storage,
-                    title = "Storage & Privacy",
+                    title = "Storage & privacy",
                     summary = SettingsCatalog.storageSummary(
                         cacheBytes = imageCacheBytes,
                         historyCount = watchHistoryCount,
@@ -807,7 +797,7 @@ private fun SettingsHubContent(
                 SettingsNavRow(
                     icon = Icons.Rounded.SystemUpdate,
                     iconTint = if (updateHighlight) MirrorColors.Accent else MirrorColors.TextPrimary,
-                    title = "Updates & About",
+                    title = "Updates & about",
                     summary = SettingsCatalog.updatesSummary(
                         updateState = updateState,
                         currentVersion = BuildConfig.VERSION_NAME,
@@ -829,9 +819,9 @@ private fun SettingsHubContent(
                 SettingsNavRow(
                     icon = DiscordMarkIcon,
                     iconTint = if (discordInviteAvailable) Color(0xFFA5AEFF) else MirrorColors.TextTertiary,
-                    title = "Mirror Discord",
+                    title = "Discord community",
                     summary = if (discordInviteAvailable) {
-                        "Updates, recommendations, movie talks & bug reports"
+                        "Chat, recommendations & bug reports"
                     } else {
                         "Invite link unavailable"
                     },
@@ -841,10 +831,55 @@ private fun SettingsHubContent(
                 SettingsNavRow(
                     icon = Icons.AutoMirrored.Rounded.Send,
                     iconTint = Color(0xFF65C7FA),
-                    title = "Mirror Telegram",
+                    title = "Telegram channel",
                     summary = "Release notes and direct downloads",
                     onClick = onOpenTelegram,
                 )
+            }
+        }
+
+        // Closed Advanced section at the end of Settings (A1)
+        item(key = "hub_group_advanced") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(CardRadius))
+                    .background(MirrorColors.Surface1)
+                    .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(CardRadius)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 52.dp)
+                        .clickable(role = Role.Button) { advancedExpanded = !advancedExpanded }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Advanced",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Icon(
+                        imageVector = if (advancedExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (advancedExpanded) "Collapse advanced settings" else "Expand advanced settings",
+                        tint = MirrorColors.TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                AnimatedVisibility(visible = advancedExpanded) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        SettingsInsetDivider()
+                        SettingsNavRow(
+                            icon = Icons.Rounded.Tune,
+                            title = "Custom server",
+                            summary = SettingsCatalog.endpointHostSummary(apiConfig),
+                            summaryColor = if (isCustomEndpoint) MirrorColors.Accent else MirrorColors.TextSecondary,
+                            statusDotColor = if (isCustomEndpoint) MirrorColors.Accent else null,
+                            onClick = { onOpenRoute(SettingsRoute.NETWORK) },
+                        )
+                    }
+                }
             }
         }
 
@@ -910,7 +945,7 @@ private fun MirrorTvCastCard(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = "Mirror TV & Cast",
+                text = "Your TV",
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1003,16 +1038,16 @@ private fun StreamingSessionCard(
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Streaming Session",
+                        text = "Playback verification",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     val detail = when {
                         hasToken && activeTv != null && isTvReachable ->
-                            "Active · syncs with ${activeTv.name}"
+                            "Verified · also used on ${activeTv.name}"
                         hasToken ->
-                            "Streaming & downloads unlocked"
+                            "Streaming and downloads unlocked"
                         else ->
-                            "Enter 6-digit OTP to unlock playback"
+                            "Type the 6 digits in the picture to keep streaming unlocked"
                     }
                     Text(
                         text = detail,
@@ -1043,7 +1078,7 @@ private fun StreamingSessionCard(
                         .background(if (hasToken) MirrorColors.Success else MirrorColors.Accent),
                 )
                 Text(
-                    text = if (hasToken) "Active" else "Locked",
+                    text = if (hasToken) "Verified" else "Verification needed",
                     style = MaterialTheme.typography.labelSmall.copy(
                         color = if (hasToken) MirrorColors.Success else MirrorColors.Accent,
                         fontWeight = FontWeight.SemiBold,
@@ -1076,7 +1111,7 @@ private fun StreamingSessionCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Refresh OTP",
+                        text = "Verify again",
                         style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.TextPrimary),
                     )
                 }
@@ -1091,7 +1126,7 @@ private fun StreamingSessionCard(
                     modifier = Modifier.height(44.dp),
                 ) {
                     Text(
-                        text = "Sign Out",
+                        text = "Clear",
                         style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.Danger),
                     )
                 }
@@ -1115,7 +1150,7 @@ private fun StreamingSessionCard(
                 )
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    text = "Enter OTP to Unlock",
+                    text = "Verify playback",
                     style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.ActionPrimaryFg),
                 )
             }
@@ -1267,14 +1302,14 @@ private fun HubUpdateCalloutCard(
         }
 
         if (updateState is UpdateState.Downloading) {
-            LinearProgressIndicator(
-                progress = { updateState.progress },
+            ScaleProgressBar(
+                progress = updateState.progress,
+                color = MirrorColors.Accent,
+                trackColor = MirrorColors.Surface3,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(4.dp)
                     .clip(CircleShape),
-                color = MirrorColors.Accent,
-                trackColor = MirrorColors.Surface3,
             )
         }
     }
@@ -1307,7 +1342,7 @@ private fun PlaybackSettingsContent(
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item(key = "playback_streaming") {
-            SettingsSectionGroup(label = "VIDEO STREAMING") {
+            SettingsSectionGroup(label = "Video streaming") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1376,10 +1411,10 @@ private fun PlaybackSettingsContent(
             val skipOptions = remember {
                 SkipMode.entries.map { SettingsOption(it, it.label) }
             }
-            SettingsSectionGroup(label = "EPISODES") {
+            SettingsSectionGroup(label = "Episodes") {
                 SettingsToggleRow(
                     title = "Auto-play next episode",
-                    subtitle = "Starts a 10-second countdown at episode end",
+                    subtitle = "Plays the next episode after 10 seconds",
                     checked = trackPrefs.autoNext,
                     onCheckedChange = { enabled ->
                         onUpdateTrackPrefs { it.copy(autoNext = enabled) }
@@ -1482,7 +1517,7 @@ private fun AudioSubtitlesSettingsContent(
 
         // Language preferences (Picker sheets for 5+ choices)
         item(key = "sub_languages") {
-            SettingsSectionGroup(label = "DEFAULT TRACKS") {
+            SettingsSectionGroup(label = "Default tracks") {
                 SettingsValueRow(
                     title = "Preferred audio language",
                     value = SettingsCatalog.audioLanguageLabel(trackPrefs.audioLang),
@@ -1499,7 +1534,7 @@ private fun AudioSubtitlesSettingsContent(
         }
 
         item(key = "sub_appearance") {
-            SettingsSectionGroup(label = "SUBTITLE APPEARANCE") {
+            SettingsSectionGroup(label = "Subtitle appearance") {
                 Box(Modifier.padding(14.dp)) {
                     SubtitleAppearanceControls(trackPrefs, onAppearanceChange)
                 }
@@ -1608,17 +1643,21 @@ private fun DownloadsSettingsContent(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(usedDeviceFrac)
-                            .height(5.dp)
-                            .clip(CircleShape)
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = usedDeviceFrac
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                            }
                             .background(MirrorColors.TextTertiary.copy(alpha = 0.45f)),
                     )
                     if (storageStats.usedByMirrorBytes > 0L) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(mirrorFrac.coerceAtLeast(0.02f))
-                                .height(5.dp)
-                                .clip(CircleShape)
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = mirrorFrac.coerceAtLeast(0.02f)
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                }
                                 .background(MirrorColors.Accent),
                         )
                     }
@@ -1628,7 +1667,7 @@ private fun DownloadsSettingsContent(
 
         // Quality & Concurrency
         item(key = "dl_quality_speed") {
-            SettingsSectionGroup(label = "QUALITY & QUEUE") {
+            SettingsSectionGroup(label = "Quality & queue") {
                 SettingsValueRow(
                     title = "Default download quality",
                     value = SettingsCatalog.downloadQualityLongLabel(downloadPrefs.defaultQualityHeight),
@@ -1666,7 +1705,7 @@ private fun DownloadsSettingsContent(
 
         // Network & Storage toggles
         item(key = "dl_behavior") {
-            SettingsSectionGroup(label = "NETWORK & FILES") {
+            SettingsSectionGroup(label = "Network & files") {
                 SettingsToggleRow(
                     title = "Wi-Fi only downloads",
                     subtitle = "Pauses active downloads automatically on mobile data",
@@ -1760,7 +1799,7 @@ private fun NetworkSettingsContent(
         }
 
         item(key = "net_form") {
-            SettingsSectionGroup(label = "ENDPOINT CONFIGURATION") {
+            SettingsSectionGroup(label = "Custom server") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1879,7 +1918,7 @@ private fun StoragePrivacySettingsContent(
     ) {
         // Safe Cache & Downloads section
         item(key = "storage_cache") {
-            SettingsSectionGroup(label = "STORAGE & CACHE") {
+            SettingsSectionGroup(label = "Storage & cache") {
                 SettingsActionRow(
                     icon = Icons.Rounded.CleaningServices,
                     title = "Artwork & catalog cache",
@@ -1908,7 +1947,7 @@ private fun StoragePrivacySettingsContent(
 
         // Isolated Destructive Activity Zone
         item(key = "storage_privacy") {
-            SettingsSectionGroup(label = "LOCAL ACTIVITY") {
+            SettingsSectionGroup(label = "Local activity") {
                 SettingsActionRow(
                     icon = Icons.Rounded.DeleteOutline,
                     title = "Recent searches",
@@ -1971,7 +2010,7 @@ private fun UpdatesAboutSettingsContent(
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item(key = "upd_main") {
-            SettingsSectionGroup(label = "APP UPDATES") {
+            SettingsSectionGroup(label = "App updates") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2008,13 +2047,10 @@ private fun UpdatesAboutSettingsContent(
                                 ),
                             )
                             val detailLine = when (updateState) {
-                                is UpdateState.Available -> updateState.info.apkName
-                                    ?.let { name ->
-                                        val size = updateState.info.apkSize?.takeIf { it > 0L }
-                                            ?.let { " · ${DownloadFormatters.formatBytes(it)}" }
-                                            .orEmpty()
-                                        "$name$size"
-                                    } ?: "Available on GitHub Releases"
+                                is UpdateState.Available -> updateState.info.apkSize
+                                    ?.takeIf { it > 0L }
+                                    ?.let { DownloadFormatters.formatBytes(it) }
+                                    ?: "Available on GitHub Releases"
                                 is UpdateState.Downloading -> buildString {
                                     append(DownloadFormatters.formatBytes(updateState.downloadedBytes))
                                     if (updateState.totalBytes > 0L) {
@@ -2022,7 +2058,7 @@ private fun UpdatesAboutSettingsContent(
                                     }
                                 }
                                 is UpdateState.Downloaded -> "Tap Install Update to upgrade this app"
-                                is UpdateState.Error -> updateState.message
+                                is UpdateState.Error -> friendlyErrorMessage(updateState.message, "Couldn't check for updates.")
                                 else -> "Checks releases on github.com/devxsaurav/mirror"
                             }
                             Text(
@@ -2041,14 +2077,14 @@ private fun UpdatesAboutSettingsContent(
                     }
 
                     if (updateState is UpdateState.Downloading) {
-                        LinearProgressIndicator(
-                            progress = { updateState.progress },
+                        ScaleProgressBar(
+                            progress = updateState.progress,
+                            color = MirrorColors.Accent,
+                            trackColor = MirrorColors.Surface3,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(5.dp)
                                 .clip(CircleShape),
-                            color = MirrorColors.Accent,
-                            trackColor = MirrorColors.Surface3,
                         )
                     }
 
@@ -2219,7 +2255,7 @@ private fun UpdatesAboutSettingsContent(
         }
 
         item(key = "upd_about") {
-            SettingsSectionGroup(label = "ABOUT") {
+            SettingsSectionGroup(label = "About") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2321,9 +2357,8 @@ private fun SettingsSectionGroup(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
+            style = MaterialTheme.typography.labelMedium.copy(
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.8.sp,
                 color = MirrorColors.TextTertiary,
             ),
             modifier = Modifier
@@ -2369,21 +2404,12 @@ private fun SettingsNavRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MirrorColors.Surface2)
-                .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(10.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(19.dp),
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(20.dp),
+        )
 
         Column(
             modifier = Modifier.weight(1f),
@@ -2523,8 +2549,8 @@ private fun SettingsToggleRow(
             checked = checked,
             onCheckedChange = null, // Handled by parent toggleable row for full-row accessibility
             colors = SwitchDefaults.colors(
-                checkedThumbColor = MirrorColors.Canvas,
-                checkedTrackColor = MirrorColors.Accent,
+                checkedThumbColor = MirrorColors.ActionPrimaryFg,
+                checkedTrackColor = MirrorColors.ActionPrimaryBg,
                 checkedBorderColor = Color.Transparent,
                 uncheckedThumbColor = MirrorColors.TextSecondary,
                 uncheckedTrackColor = MirrorColors.Surface3,
@@ -2864,13 +2890,13 @@ private fun SettingsConfirmDialog(
                 shape = RoundedCornerShape(MirrorDimens.ControlRadius),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (destructive) MirrorColors.Danger else MirrorColors.ActionPrimaryBg,
-                    contentColor = if (destructive) MirrorColors.TextPrimary else MirrorColors.ActionPrimaryFg,
+                    contentColor = if (destructive) MirrorColors.DangerFg else MirrorColors.ActionPrimaryFg,
                 ),
             ) {
                 Text(
                     text = confirmLabel,
                     style = MaterialTheme.typography.labelLarge.copy(
-                        color = if (destructive) MirrorColors.TextPrimary else MirrorColors.ActionPrimaryFg,
+                        color = if (destructive) MirrorColors.DangerFg else MirrorColors.ActionPrimaryFg,
                     ),
                 )
             }

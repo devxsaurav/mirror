@@ -113,7 +113,7 @@ object WidgetDataFormatter {
 
         val isUpNext = top.isSeries && TrackLogic.isCompleted(top.positionMs, top.durationMs)
         val subtitle = formatHistorySubtitle(top, isUpNext)
-        val metaLabel = if (isUpNext) "" else TrackLogic.remainingLabel(top.positionMs, top.durationMs)
+        val metaLabel = if (isUpNext || top.durationMs <= 0L) "" else top.ott.displayName
         val showProgress = !isUpNext && top.durationMs > 0L
         val progressPercent = if (showProgress) clampProgressPercent(top.positionMs, top.durationMs) else 0
         val ctaLabel = if (isUpNext) "Play Next" else "Resume"
@@ -346,15 +346,12 @@ object WidgetDataFormatter {
         entry.isSeries && entry.lastEpisodeNum > 0 -> {
             val sTag = if (entry.lastSeasonNum > 0) "S${entry.lastSeasonNum} · " else ""
             val epTag = "E${entry.lastEpisodeNum}"
-            val posTag = if (entry.durationMs > 0L) {
-                " · ${TrackLogic.formatTimeMs(entry.positionMs)}"
-            } else {
-                ""
-            }
+            val rem = TrackLogic.remainingLabel(entry.positionMs, entry.durationMs)
+            val posTag = if (rem.isNotEmpty()) " · $rem" else ""
             "$sTag$epTag$posTag"
         }
         entry.durationMs > 0L -> {
-            "${TrackLogic.formatTimeMs(entry.positionMs)} / ${TrackLogic.formatTimeMs(entry.durationMs)}"
+            TrackLogic.remainingLabel(entry.positionMs, entry.durationMs).ifEmpty { entry.ott.displayName }
         }
         else -> entry.ott.displayName
     }

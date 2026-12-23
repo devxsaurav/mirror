@@ -12,6 +12,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -75,6 +83,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -150,7 +160,9 @@ import com.personal.mirror.player.VideoQualityOption
 import com.personal.mirror.player.VideoTrackCandidate
 import com.personal.mirror.player.VttCue
 import com.personal.mirror.tv.TvMirrorApp
+import com.personal.mirror.tv.TvMotion
 import com.personal.mirror.tv.acceleratedSeekDeltaMs
+import com.personal.mirror.tv.friendlyTvError
 import com.personal.mirror.tv.previousEpisodeInList
 import com.personal.mirror.tv.shouldAutoDismissOtpDialog
 import com.personal.mirror.tv.ui.components.TvActionButton
@@ -158,6 +170,7 @@ import com.personal.mirror.tv.ui.components.TvFilterChip
 import com.personal.mirror.tv.ui.components.TvFocusableSurface
 import com.personal.mirror.tv.ui.components.TvOtpDialog
 import com.personal.mirror.tv.ui.components.TvStatusBanner
+import com.personal.mirror.tv.ui.components.rememberTvAnimationsEnabled
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
 import com.personal.mirror.tv.ui.theme.TvMirrorTheme
@@ -422,56 +435,55 @@ class TvPlayerActivity : ComponentActivity() {
                     onExit = { finish() },
                 )
 
-                if (showOtpDialog) {
-                    val lanAddr = lanAddresses.firstOrNull()?.let { ip ->
-                        if (boundPort > 0) "$ip:$boundPort" else ip
-                    } ?: "Same Wi-Fi"
-                    val pairingQrUrl = remember(castRunning, lanAddresses, boundPort, currentPin, tvDeviceName) {
-                        if (castRunning && lanAddresses.isNotEmpty() && boundPort > 0 && currentPin.length == 4) {
-                            CastPairingUri.buildQrUrl(
-                                hosts = lanAddresses,
-                                port = boundPort,
-                                pin = currentPin,
-                                deviceId = app.castController.store.deviceId,
-                                deviceName = tvDeviceName,
-                            )
-                        } else {
-                            ""
-                        }
+                val lanAddr = lanAddresses.firstOrNull()?.let { ip ->
+                    if (boundPort > 0) "$ip:$boundPort" else ip
+                } ?: "Same Wi-Fi"
+                val pairingQrUrl = remember(castRunning, lanAddresses, boundPort, currentPin, tvDeviceName) {
+                    if (castRunning && lanAddresses.isNotEmpty() && boundPort > 0 && currentPin.length == 4) {
+                        CastPairingUri.buildQrUrl(
+                            hosts = lanAddresses,
+                            port = boundPort,
+                            pin = currentPin,
+                            deviceId = app.castController.store.deviceId,
+                            deviceName = tvDeviceName,
+                        )
+                    } else {
+                        ""
                     }
-                    TvOtpDialog(
-                        imageUrl = otpImageUrl,
-                        loadingImage = otpLoading,
-                        submitting = otpSubmitting,
-                        error = otpError,
-                        pairingPin = currentPin,
-                        pairingAddress = lanAddr,
-                        pairingQrUrl = pairingQrUrl,
-                        castRunning = castRunning,
-                        onRefreshImage = { loadOtpImage() },
-                        onSubmit = { code ->
-                            otpSubmitting = true
-                            otpError = null
-                            lifecycleScope.launch {
-                                runCatching { app.api.login(code) }
-                                    .onSuccess { token ->
-                                        app.prefs.saveToken(token)
-                                        showOtpDialog = false
-                                        isOtpError = false
-                                        errorMessage = null
-                                        currentRequest?.let { req ->
-                                            startPlayback(req.copy(startPositionMs = bestKnownPositionMs()))
-                                        }
-                                    }
-                                    .onFailure { err ->
-                                        otpError = err.message ?: "Invalid OTP code"
-                                    }
-                                otpSubmitting = false
-                            }
-                        },
-                        onDismiss = { showOtpDialog = false },
-                    )
                 }
+                TvOtpDialog(
+                    visible = showOtpDialog,
+                    imageUrl = otpImageUrl,
+                    loadingImage = otpLoading,
+                    submitting = otpSubmitting,
+                    error = otpError,
+                    pairingPin = currentPin,
+                    pairingAddress = lanAddr,
+                    pairingQrUrl = pairingQrUrl,
+                    castRunning = castRunning,
+                    onRefreshImage = { loadOtpImage() },
+                    onSubmit = { code ->
+                        otpSubmitting = true
+                        otpError = null
+                        lifecycleScope.launch {
+                            runCatching { app.api.login(code) }
+                                .onSuccess { token ->
+                                    app.prefs.saveToken(token)
+                                    showOtpDialog = false
+                                    isOtpError = false
+                                    errorMessage = null
+                                    currentRequest?.let { req ->
+                                        startPlayback(req.copy(startPositionMs = bestKnownPositionMs()))
+                                    }
+                                }
+                                .onFailure { err ->
+                                    otpError = friendlyTvError(err, "That code didn't match. Try again.")
+                                }
+                            otpSubmitting = false
+                        }
+                    },
+                    onDismiss = { showOtpDialog = false },
+                )
             }
         }
     }
@@ -499,7 +511,7 @@ class TvPlayerActivity : ComponentActivity() {
         lifecycleScope.launch {
             runCatching { app.api.loginImage() }
                 .onSuccess { otpImageUrl = it }
-                .onFailure { otpError = it.message ?: "Unable to fetch OTP image" }
+                .onFailure { otpError = friendlyTvError(it, "Couldn't load the verification picture. Try again.") }
             otpLoading = false
         }
     }
@@ -1206,10 +1218,10 @@ class TvPlayerActivity : ComponentActivity() {
                     if (err is NetMirrorException.NoToken && req.ott.requiresToken) {
                         isOtpError = true
                         tokenAtOtpError = app.prefs.currentToken()
-                        errorMessage = "Playback token missing or expired. Sign in below or on your paired device."
+                        errorMessage = "Verification needed. Verify playback below or from a paired phone."
                     } else {
                         isOtpError = false
-                        errorMessage = err.message ?: "Unable to resolve video stream"
+                        errorMessage = friendlyTvError(err, "This source isn't responding. Try again.")
                     }
                     updateKeepScreenOn()
                     publishCastStatus()
@@ -1416,7 +1428,7 @@ class TvPlayerActivity : ComponentActivity() {
                     animeAudioSwitchTracker.onPlaybackFailed(req.contentId)
                     isLoading = false
                     isOtpError = false
-                    errorMessage = err.message ?: "No working anime sources available for this episode."
+                    errorMessage = friendlyTvError(err, "This source isn't responding. Try again.")
                     osdVisible = true
                     updateKeepScreenOn()
                     publishCastStatus()
@@ -1530,7 +1542,7 @@ class TvPlayerActivity : ComponentActivity() {
                         isLoading = false
                         isBuffering = false
                         isOtpError = false
-                        errorMessage = error.message ?: "Anime playback error (${error.errorCodeName})"
+                        errorMessage = friendlyTvError(error, "This source isn't responding. Try again.")
                         osdVisible = true
                         updateKeepScreenOn()
                         publishCastStatus()
@@ -1552,10 +1564,10 @@ class TvPlayerActivity : ComponentActivity() {
                     if (isHttpExpired) {
                         isOtpError = true
                         tokenAtOtpError = app.prefs.currentToken()
-                        errorMessage = "Playback session expired. Sign in below or on your paired device."
+                        errorMessage = "Verification needed. Verify playback below or from a paired phone."
                     } else {
                         isOtpError = false
-                        errorMessage = error.message ?: "Playback error (${error.errorCodeName})"
+                        errorMessage = friendlyTvError(error, "This source isn't responding. Try again.")
                     }
                     osdVisible = true
                     updateKeepScreenOn()
@@ -2249,6 +2261,14 @@ private fun TvPlayerScreen(
 ) {
     val playFocus = remember { FocusRequester() }
     val scrubberFocus = remember { FocusRequester() }
+    val skipFocus = remember { FocusRequester() }
+    val animationsEnabled = rememberTvAnimationsEnabled()
+    var lastEpisodeQueue by remember { mutableStateOf<List<EpisodeItem>>(emptyList()) }
+    if (episodeQueue.isNotEmpty()) {
+        lastEpisodeQueue = episodeQueue
+    }
+    val tracksFocus = remember { FocusRequester() }
+    val episodesFocus = remember { FocusRequester() }
     var subAppearanceActive by remember { mutableStateOf(false) }
 
     LaunchedEffect(showTracksDrawer) {
@@ -2384,15 +2404,21 @@ private fun TvPlayerScreen(
                     if (bufFraction > 0f) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(bufFraction)
-                                .height(5.dp)
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                    scaleX = bufFraction
+                                }
                                 .background(Color(0x55FFFFFF)),
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(fraction)
-                            .height(5.dp)
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                scaleX = fraction
+                            }
                             .background(TvColors.Accent),
                     )
                 }
@@ -2432,7 +2458,7 @@ private fun TvPlayerScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    text = if (isOtpError) "Session Expired" else "Playback Unavailable",
+                    text = if (isOtpError) "Verification needed" else "This source isn't responding",
                     style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.semantics { heading() },
                 )
@@ -2454,13 +2480,13 @@ private fun TvPlayerScreen(
                 ) {
                     if (isOtpError) {
                         TvActionButton(
-                            label = "Sign In / OTP",
+                            label = "Verify playback",
                             icon = Icons.Rounded.Key,
                             primary = true,
                             onClick = onOpenOtp,
                             modifier = Modifier.focusRequester(primaryErrorFocus),
                         )
-                        TvActionButton(label = "Retry", onClick = onRetry)
+                        TvActionButton(label = "Try again", onClick = onRetry)
                     } else if (altAnimeAudio != null) {
                         TvActionButton(
                             label = AnimeEpisodeUxLogic.switchToAudioActionLabel(altAnimeAudio),
@@ -2468,16 +2494,16 @@ private fun TvPlayerScreen(
                             onClick = { onSwitchAnimeAudio(altAnimeAudio) },
                             modifier = Modifier.focusRequester(primaryErrorFocus),
                         )
-                        TvActionButton(label = "Retry", onClick = onRetry)
+                        TvActionButton(label = "Try again", onClick = onRetry)
                     } else {
                         TvActionButton(
-                            label = "Retry",
+                            label = "Try again",
                             primary = true,
                             onClick = onRetry,
                             modifier = Modifier.focusRequester(primaryErrorFocus),
                         )
                     }
-                    TvActionButton(label = "Exit Player", onClick = onExit)
+                    TvActionButton(label = "Back", onClick = onExit)
                 }
             }
         }
@@ -2500,6 +2526,12 @@ private fun TvPlayerScreen(
                         icon = Icons.Rounded.SkipNext,
                         primary = true,
                         onClick = onSkipSegment,
+                        modifier = Modifier
+                            .focusRequester(skipFocus)
+                            .focusProperties {
+                                up = scrubberFocus
+                                down = tracksFocus
+                            },
                     )
                 }
             } else {
@@ -2556,7 +2588,7 @@ private fun TvPlayerScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "UP NEXT IN ${upNextCountdown}s",
+                    text = "Up next in ${upNextCountdown}s",
                     style = MaterialTheme.typography.labelMedium,
                     color = TvColors.Accent,
                 )
@@ -2720,15 +2752,21 @@ private fun TvPlayerScreen(
                             if (bufFraction > 0f) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(bufFraction)
-                                        .height(barHeight)
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            transformOrigin = TransformOrigin(0f, 0.5f)
+                                            scaleX = bufFraction
+                                        }
                                         .background(Color(0x55FFFFFF)),
                                 )
                             }
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(fraction)
-                                    .height(barHeight)
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                        scaleX = fraction
+                                    }
                                     .background(if (scrubberFocused) TvColors.FocusRing else TvColors.Accent),
                             )
                         }
@@ -2769,6 +2807,10 @@ private fun TvPlayerScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     val upToScrubber = Modifier.focusProperties { up = scrubberFocus }
+                    // T1: Route Up from right-hand buttons to Skip Intro/Outro while it is visible.
+                    val upFromRight = Modifier.focusProperties {
+                        up = if (activeSkipSegment != null) skipFocus else scrubberFocus
+                    }
                     TvActionButton(
                         label = "-10s",
                         icon = Icons.Rounded.Replay10,
@@ -2804,21 +2846,29 @@ private fun TvPlayerScreen(
                             label = "Episodes (${episodeQueue.size})",
                             icon = Icons.AutoMirrored.Rounded.List,
                             onClick = onOpenEpisodes,
-                            modifier = upToScrubber,
+                            modifier = Modifier
+                                .focusRequester(episodesFocus)
+                                .then(upFromRight),
                         )
                     }
                     TvActionButton(
                         label = "Audio / Subs / Quality",
                         icon = Icons.Rounded.Subtitles,
                         onClick = onOpenTracks,
-                        modifier = upToScrubber,
+                        modifier = Modifier
+                            .focusRequester(tracksFocus)
+                            .then(upFromRight),
                     )
                 }
             }
         }
 
         // D-pad Audio / Subtitles / Quality / Speed Side Drawer
-        if (showTracksDrawer) {
+        AnimatedVisibility(
+            visible = showTracksDrawer,
+            enter = if (animationsEnabled) fadeIn(tween(TvMotion.DRAWER_ENTER_MS)) else EnterTransition.None,
+            exit = if (animationsEnabled) fadeOut(tween(TvMotion.DRAWER_EXIT_MS)) else ExitTransition.None,
+        ) {
             val drawerFirstOptionFocus = remember { FocusRequester() }
             val clearSubPreviewMod = remember {
                 Modifier.onFocusChanged { if (it.hasFocus) subAppearanceActive = false }
@@ -2826,11 +2876,14 @@ private fun TvPlayerScreen(
             val showSubPreviewMod = remember {
                 Modifier.onFocusChanged { if (it.hasFocus) subAppearanceActive = true }
             }
-            LaunchedEffect(Unit) { runCatching { drawerFirstOptionFocus.requestFocus() } }
+            LaunchedEffect(showTracksDrawer) {
+                if (showTracksDrawer) runCatching { drawerFirstOptionFocus.requestFocus() }
+            }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(if (!showTracksDrawer) Modifier.focusProperties { canFocus = false } else Modifier)
                     .background(
                         Brush.horizontalGradient(
                             colors = listOf(Color(0x24000000), Color(0x88000000)),
@@ -2858,6 +2911,10 @@ private fun TvPlayerScreen(
                 LazyColumn(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
+                        .animateEnterExit(
+                            enter = if (animationsEnabled) slideInHorizontally(tween(TvMotion.DRAWER_ENTER_MS)) { it } else EnterTransition.None,
+                            exit = if (animationsEnabled) slideOutHorizontally(tween(TvMotion.DRAWER_EXIT_MS)) { it } else ExitTransition.None,
+                        )
                         .width(440.dp)
                         .fillMaxHeight()
                         .background(TvColors.Surface1)
@@ -3032,18 +3089,18 @@ private fun TvPlayerScreen(
                                     .fillMaxWidth()
                                     .then(clearSubPreviewMod),
                                 backgroundColor = if (opt.selected) TvColors.Surface3 else TvColors.Surface2,
-                                focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                                focusedBackgroundColor = if (opt.selected) TvColors.Surface3 else TvColors.Surface2,
                                 borderColor = if (opt.selected) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
                                 focusedBorderColor = TvColors.FocusRing,
                                 scaleOnFocus = 1.015f,
                                 role = Role.RadioButton,
                                 selected = opt.selected,
                                 contentDescription = opt.label,
-                            ) { focused ->
+                            ) {
                                 Text(
                                     text = if (opt.selected) "${opt.label}  ✓" else opt.label,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                    color = TvColors.TextPrimary,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                 )
                             }
@@ -3065,18 +3122,18 @@ private fun TvPlayerScreen(
                                 .fillMaxWidth()
                                 .then(clearSubPreviewMod),
                             backgroundColor = if (isOff) TvColors.Surface3 else TvColors.Surface2,
-                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                            focusedBackgroundColor = if (isOff) TvColors.Surface3 else TvColors.Surface2,
                             borderColor = if (isOff) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
                             focusedBorderColor = TvColors.FocusRing,
                             scaleOnFocus = 1.015f,
                             role = Role.RadioButton,
                             selected = isOff,
                             contentDescription = "Subtitles Off",
-                        ) { focused ->
+                        ) {
                             Text(
                                 text = if (isOff) "Off  ✓" else "Off",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                color = TvColors.TextPrimary,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             )
                         }
@@ -3106,18 +3163,18 @@ private fun TvPlayerScreen(
                                 .fillMaxWidth()
                                 .then(clearSubPreviewMod),
                             backgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
-                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                            focusedBackgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
                             borderColor = if (selected) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
                             focusedBorderColor = TvColors.FocusRing,
                             scaleOnFocus = 1.015f,
                             role = Role.RadioButton,
                             selected = selected,
                             contentDescription = sub.label,
-                        ) { focused ->
+                        ) {
                             Text(
                                 text = if (selected) "${sub.label}  ✓" else sub.label,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                color = TvColors.TextPrimary,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             )
                         }
@@ -3300,23 +3357,37 @@ private fun TvPlayerScreen(
         }
 
         // D-pad Series Episodes Quick-Switcher Side Drawer (auto-scrolls & focuses currently playing episode)
-        if (showEpisodesDrawer && episodeQueue.isNotEmpty()) {
-            val currentIdx = remember(episodeQueue, request?.contentId) {
-                episodeQueue.indexOfFirst { it.id == request?.contentId }.coerceAtLeast(0)
+        val episodesDrawerVisible = showEpisodesDrawer && episodeQueue.isNotEmpty()
+        AnimatedVisibility(
+            visible = episodesDrawerVisible,
+            enter = if (animationsEnabled) fadeIn(tween(TvMotion.DRAWER_ENTER_MS)) else EnterTransition.None,
+            exit = if (animationsEnabled) fadeOut(tween(TvMotion.DRAWER_EXIT_MS)) else ExitTransition.None,
+        ) {
+            val activeQueue = if (episodeQueue.isNotEmpty()) episodeQueue else lastEpisodeQueue
+            if (activeQueue.isEmpty()) return@AnimatedVisibility
+            val currentIdx = remember(activeQueue, request?.contentId) {
+                activeQueue.indexOfFirst { it.id == request?.contentId }.coerceAtLeast(0)
             }
             val epListState = rememberLazyListState(initialFirstVisibleItemIndex = currentIdx)
             val epDrawerFocus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { runCatching { epDrawerFocus.requestFocus() } }
+            LaunchedEffect(episodesDrawerVisible) {
+                if (episodesDrawerVisible) runCatching { epDrawerFocus.requestFocus() }
+            }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(if (!episodesDrawerVisible) Modifier.focusProperties { canFocus = false } else Modifier)
                     .background(Color(0x99000000)),
             ) {
                 LazyColumn(
                     state = epListState,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
+                        .animateEnterExit(
+                            enter = if (animationsEnabled) slideInHorizontally(tween(TvMotion.DRAWER_ENTER_MS)) { it } else EnterTransition.None,
+                            exit = if (animationsEnabled) slideOutHorizontally(tween(TvMotion.DRAWER_EXIT_MS)) { it } else ExitTransition.None,
+                        )
                         .width(440.dp)
                         .fillMaxHeight()
                         .background(TvColors.Surface1)
@@ -3342,7 +3413,7 @@ private fun TvPlayerScreen(
                             )
                         }
                     }
-                    itemsIndexed(episodeQueue, key = { _, it -> "qep_${it.id}" }) { idx, ep ->
+                    itemsIndexed(activeQueue, key = { _, it -> "qep_${it.id}" }) { idx, ep ->
                         val isCurrent = ep.id == request?.contentId
                         val isInitialFocus = idx == currentIdx
                         TvFocusableSurface(
@@ -3351,8 +3422,8 @@ private fun TvPlayerScreen(
                                 .fillMaxWidth()
                                 .then(if (isInitialFocus) Modifier.focusRequester(epDrawerFocus) else Modifier),
                             backgroundColor = if (isCurrent) TvColors.Surface3 else TvColors.Surface2,
-                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
-                            borderColor = if (isCurrent) TvColors.Accent.copy(alpha = 0.6f) else TvColors.HairlineSubtle,
+                            focusedBackgroundColor = if (isCurrent) TvColors.Surface3 else TvColors.Surface2,
+                            borderColor = if (isCurrent) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
                             focusedBorderColor = TvColors.FocusRing,
                             scaleOnFocus = 1.015f,
                             role = Role.RadioButton,
@@ -3362,7 +3433,7 @@ private fun TvPlayerScreen(
                                 if (isCurrent) append(", Currently playing")
                                 else if (ep.runtime.isNotBlank()) append(", ${ep.runtime}")
                             },
-                        ) { focused ->
+                        ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -3377,22 +3448,22 @@ private fun TvPlayerScreen(
                                     Text(
                                         text = "E${ep.num} · ${ep.title.ifBlank { "Episode ${ep.num}" }}",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                                        color = TvColors.TextPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
                                     if (isCurrent) {
                                         Text(
-                                            text = "PLAYING",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                                            text = "Playing",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = TvColors.Accent,
                                         )
                                     } else if (ep.runtime.isNotBlank()) {
                                         Text(
                                             text = ep.runtime,
                                             style = MaterialTheme.typography.labelSmall.merge(TvTabularStyle),
-                                            color = if (focused) TvColors.ActionPrimaryFg.copy(alpha = 0.72f) else TvColors.TextTertiary,
+                                            color = TvColors.TextTertiary,
                                         )
                                     }
                                 }
@@ -3400,7 +3471,7 @@ private fun TvPlayerScreen(
                                     Text(
                                         text = ep.desc,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = if (focused) TvColors.ActionPrimaryFg.copy(alpha = 0.75f) else TvColors.TextSecondary,
+                                        color = TvColors.TextSecondary,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -3609,18 +3680,14 @@ private fun DrawerSubtitleOptionChip(
         modifier = modifier.height(38.dp),
         shape = RoundedCornerShape(9.dp),
         backgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
-        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+        focusedBackgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
         borderColor = if (selected) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
         focusedBorderColor = TvColors.FocusRing,
         scaleOnFocus = 1.03f,
         role = Role.RadioButton,
         selected = selected,
     ) { focused ->
-        val contentColor = when {
-            focused -> TvColors.ActionPrimaryFg
-            selected -> TvColors.TextPrimary
-            else -> TvColors.TextSecondary
-        }
+        val contentColor = if (selected || focused) TvColors.TextPrimary else TvColors.TextSecondary
         Row(
             modifier = Modifier
                 .fillMaxHeight()
@@ -3633,7 +3700,7 @@ private fun DrawerSubtitleOptionChip(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = null,
                     tint = contentColor,
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
             Text(
@@ -3661,18 +3728,14 @@ private fun DrawerSubtitleColorChip(
         modifier = modifier.height(38.dp),
         shape = RoundedCornerShape(9.dp),
         backgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
-        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+        focusedBackgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
         borderColor = if (selected) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
         focusedBorderColor = TvColors.FocusRing,
         scaleOnFocus = 1.03f,
         role = Role.RadioButton,
         selected = selected,
     ) { focused ->
-        val contentColor = when {
-            focused -> TvColors.ActionPrimaryFg
-            selected -> TvColors.TextPrimary
-            else -> TvColors.TextSecondary
-        }
+        val contentColor = if (selected || focused) TvColors.TextPrimary else TvColors.TextSecondary
         Row(
             modifier = Modifier
                 .fillMaxHeight()
@@ -3685,7 +3748,7 @@ private fun DrawerSubtitleColorChip(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = null,
                     tint = contentColor,
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
             Box(
@@ -3695,7 +3758,7 @@ private fun DrawerSubtitleColorChip(
                     .background(swatchColor)
                     .border(
                         width = 1.dp,
-                        color = if (focused) Color(0x9909090B) else Color(0x55FFFFFF),
+                        color = Color(0x55FFFFFF),
                         shape = CircleShape,
                     ),
             )

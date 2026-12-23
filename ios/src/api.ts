@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { setMirrorTransport, type MirrorTransport } from "@mirror/client";
-import { parseWidgetActionEnvelope, type WidgetActionEnvelope } from "./widgetActions";
 
 const tauriTransport: MirrorTransport = {
   invoke: <T,>(command: string, args?: Record<string, unknown>) => invoke<T>(command, args),
@@ -12,15 +11,6 @@ const tauriTransport: MirrorTransport = {
 };
 
 export const api = setMirrorTransport(tauriTransport);
-
-export async function takePendingWidgetAction(): Promise<WidgetActionEnvelope | null> {
-  const raw = await invoke<unknown>("take_pending_widget_action");
-  return parseWidgetActionEnvelope(raw);
-}
-
-export async function syncWidgets(force = true): Promise<void> {
-  await invoke<void>("sync_widgets", { force });
-}
 
 /**
  * Registers multiple event listeners without leaking successful subscriptions if one fails

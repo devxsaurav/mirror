@@ -315,6 +315,12 @@ pub struct PlayerAudioSwitchEvent {
     pub duration_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenExternalUrlRequest {
+    pub url: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlayerEvent {
     Progress {

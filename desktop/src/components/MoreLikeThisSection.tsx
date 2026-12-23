@@ -1,3 +1,4 @@
+import { viewerError as mapFriendlyError } from "../viewerError";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
@@ -18,6 +19,7 @@ import type {
   TitleDetail,
   TitleRecommendationsResponse,
 } from "../types";
+import { useExitPresence } from "./DownloadPickerModal";
 import { MediaImage } from "./MediaImage";
 import { Select, SelectOption } from "./Select";
 
@@ -43,7 +45,7 @@ const RATING_OPTIONS: {
   {
     value: 0,
     label: "Okayish",
-    activeClass: "bg-white/[0.1] text-[#e4e4ec] border border-white/[0.14]",
+    activeClass: "bg-white/[0.1] text-[var(--ink-primary)] border border-white/[0.14]",
   },
   {
     value: 1,
@@ -53,7 +55,7 @@ const RATING_OPTIONS: {
   {
     value: 2,
     label: "Liked a lot",
-    activeClass: "bg-[#f4f4f6] text-[#08080a] border border-[#f4f4f6] font-semibold",
+    activeClass: "bg-[var(--ink-primary)] text-[var(--canvas)] border border-[var(--ink-primary)] font-semibold",
   },
 ];
 
@@ -312,7 +314,7 @@ export function MoreLikeThisSection(props: MoreLikeThisSectionProps) {
     }
     return (
       <section className="space-y-3.5">
-        <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
+        <h2 className="font-display text-[17px] font-semibold text-[var(--ink-primary)]">
           More like this
         </h2>
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
@@ -322,11 +324,11 @@ export function MoreLikeThisSection(props: MoreLikeThisSectionProps) {
               type="button"
               onMouseEnter={() => api.prefetchTitle(s.ott, s.id)}
               onClick={() => props.onOpenTitle(s.ott, s.id)}
-              className="card-tile btn-press relative aspect-video rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer"
+              className="card-tile btn-press relative aspect-video rounded-xl overflow-hidden bg-[var(--surface-1)] border border-[var(--hairline)] cursor-pointer"
             >
               <MediaImage proxyBaseUrl={props.proxyBaseUrl} src={s.poster} />
               <div className="card-overlay absolute inset-0 bg-black/30 flex items-end justify-end p-2">
-                <span className="card-overlay-pill h-7 w-7 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
+                <span className="card-overlay-pill h-7 w-7 rounded-full bg-[var(--ink-primary)] text-[var(--canvas)] flex items-center justify-center">
                   <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
                 </span>
               </div>
@@ -368,6 +370,14 @@ function RefineMoreLikeThisSection({
   const [mode, setMode] = useState<"default" | "refine">("default");
   const [panelOpen, setPanelOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const { rendered: panelRendered, exiting: panelExiting } = useExitPresence(
+    mode === "refine" && panelOpen,
+    130,
+  );
+  const { rendered: moreRendered, exiting: moreExiting } = useExitPresence(
+    moreOpen,
+    130,
+  );
   const [running, setRunning] = useState(false);
   const [response, setResponse] = useState<TitleRecommendationsResponse | null>(null);
 
@@ -483,12 +493,12 @@ function RefineMoreLikeThisSection({
       setResponse(res);
       setPanelOpen(false);
       if (res.items.length === 0) {
-        onToast("No playable Mirror matches for those exact filters — try widening genre or era");
+        onToast("No playable matches for those filters — try widening genre or era");
         setPanelOpen(true);
       }
     } catch (e) {
       if (reqSeqRef.current !== seq) return;
-      onToast(`Could not load refined matches: ${e}`);
+      onToast(mapFriendlyError(e, "Couldn't load refined matches. Try again."));
     } finally {
       if (reqSeqRef.current === seq) {
         setRunning(false);
@@ -576,14 +586,14 @@ function RefineMoreLikeThisSection({
       {/* Native Mirror section header with quiet segmented mode switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
+          <h2 className="font-display text-[17px] font-semibold text-[var(--ink-primary)]">
             More like this
           </h2>
 
           <div
             role="tablist"
             aria-label="Recommendation mode"
-            className="inline-flex items-center p-0.5 rounded-lg bg-[#111115] border border-white/[0.07]"
+            className="inline-flex items-center p-0.5 rounded-lg bg-[var(--surface-1)] border border-[var(--hairline)]"
           >
             <button
               type="button"
@@ -592,8 +602,8 @@ function RefineMoreLikeThisSection({
               onClick={() => handleSelectMode("default")}
               className={`btn-press h-6.5 px-2.5 rounded-md text-[12px] font-medium cursor-pointer ${
                 mode === "default"
-                  ? "bg-[#f4f4f6] text-[#08080a]"
-                  : "text-[#8a8a98] hover:text-[#f4f4f6]"
+                  ? "bg-white/[0.14] text-[var(--ink-primary)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               }`}
             >
               Default
@@ -605,8 +615,8 @@ function RefineMoreLikeThisSection({
               onClick={() => handleSelectMode("refine")}
               className={`btn-press h-6.5 px-2.5 rounded-md text-[12px] font-medium cursor-pointer ${
                 mode === "refine"
-                  ? "bg-[#f4f4f6] text-[#08080a]"
-                  : "text-[#8a8a98] hover:text-[#f4f4f6]"
+                  ? "bg-white/[0.14] text-[var(--ink-primary)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               }`}
             >
               Refine
@@ -614,7 +624,7 @@ function RefineMoreLikeThisSection({
           </div>
 
           {running && (
-            <span className="text-[12px] text-[#858593] inline-flex items-center gap-1.5">
+            <span className="text-[12px] text-[var(--ink-muted)] inline-flex items-center gap-1.5">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               <span>Finding playable matches…</span>
             </span>
@@ -623,13 +633,13 @@ function RefineMoreLikeThisSection({
 
         {mode === "refine" && !panelOpen && response && (
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-[12px] text-[#858593] truncate max-w-[420px]">
+            <span className="text-[12px] text-[var(--ink-muted)] truncate max-w-[420px]">
               {activeSummary.join(" · ")}
             </span>
             <button
               type="button"
               onClick={() => setPanelOpen(true)}
-              className="btn-press h-7 px-2.5 rounded-md bg-white/[0.06] hover:bg-white/[0.11] text-[12px] font-medium text-[#e4e4ec] cursor-pointer shrink-0"
+              className="btn-press h-7 px-2.5 rounded-md bg-white/[0.06] hover:bg-white/[0.11] text-[12px] font-medium text-[var(--ink-primary)] cursor-pointer shrink-0"
             >
               Edit
             </button>
@@ -638,12 +648,18 @@ function RefineMoreLikeThisSection({
       </div>
 
       {/* Minimal inline Refine panel — zero external calls until Done */}
-      {mode === "refine" && panelOpen && (
-        <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
+      {panelRendered && (
+        <div
+          className={`rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] divide-y divide-white/[0.06] origin-top transition-[opacity,transform] duration-[130ms] ease-out ${
+            panelExiting
+              ? "opacity-0 -translate-y-1 pointer-events-none"
+              : "animate-popover opacity-100 translate-y-0"
+          }`}
+        >
           {/* Row 1: Quick presets + Genre lock */}
           <div className="px-4 py-3 space-y-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11.5px] text-[#858593] mr-1">Presets</span>
+              <span className="text-[12px] text-[var(--ink-muted)] mr-1">Presets</span>
               {presets.map((p) => {
                 const selected = activePreset === p.id;
                 return (
@@ -651,10 +667,10 @@ function RefineMoreLikeThisSection({
                     key={p.id}
                     type="button"
                     onClick={() => applyPreset(p)}
-                    className={`btn-press h-6.5 px-2.5 rounded-md text-[11.5px] cursor-pointer border ${
+                    className={`btn-press h-6.5 px-2.5 rounded-md text-[12px] cursor-pointer border ${
                       selected
-                        ? "bg-white/[0.14] text-[#f4f4f6] border-white/[0.22]"
-                        : "bg-white/[0.03] hover:bg-white/[0.07] text-[#a4a4b2] hover:text-[#f4f4f6] border-white/[0.06]"
+                        ? "bg-white/[0.14] text-[var(--ink-primary)] border-white/[0.22]"
+                        : "bg-white/[0.03] hover:bg-white/[0.07] text-[#a4a4b2] hover:text-[var(--ink-primary)] border-white/[0.06]"
                     }`}
                   >
                     {p.label}
@@ -664,7 +680,7 @@ function RefineMoreLikeThisSection({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11.5px] text-[#858593] mr-1">Genres</span>
+              <span className="text-[12px] text-[var(--ink-muted)] mr-1">Genres</span>
               {genreChoices.map((g) => {
                 const active = selectedGenres.includes(g);
                 return (
@@ -673,10 +689,10 @@ function RefineMoreLikeThisSection({
                     type="button"
                     aria-pressed={active}
                     onClick={() => toggleGenre(g)}
-                    className={`btn-press h-6.5 px-2.5 rounded-md text-[11.5px] font-medium cursor-pointer border ${
+                    className={`btn-press h-6.5 px-2.5 rounded-md text-[12px] font-medium cursor-pointer border ${
                       active
-                        ? "bg-[#f4f4f6] text-[#08080a] border-[#f4f4f6]"
-                        : "bg-transparent hover:bg-white/[0.05] text-[#858593] hover:text-[#d4d4dc] border-white/[0.08]"
+                        ? "bg-[var(--ink-primary)] text-[var(--canvas)] border-[var(--ink-primary)]"
+                        : "bg-transparent hover:bg-white/[0.05] text-[var(--ink-muted)] hover:text-[#d4d4dc] border-white/[0.08]"
                     }`}
                   >
                     {g}
@@ -697,13 +713,13 @@ function RefineMoreLikeThisSection({
                   key={aspect.id}
                   className={`px-4 py-2.5 flex items-center justify-between gap-3 ${topBorder} ${leftBorder}`}
                 >
-                  <span className="text-[13px] font-medium text-[#e4e4ec] shrink-0">
+                  <span className="text-[13px] font-medium text-[var(--ink-primary)] shrink-0">
                     {aspect.label}
                   </span>
                   <div
                     role="radiogroup"
                     aria-label={aspect.label}
-                    className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#08080a] border border-white/[0.07]"
+                    className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--canvas)] border border-[var(--hairline)]"
                   >
                     {RATING_OPTIONS.map((opt) => {
                       const active = current === opt.value;
@@ -714,10 +730,10 @@ function RefineMoreLikeThisSection({
                           role="radio"
                           aria-checked={active}
                           onClick={() => setAspectRating(aspect.id, opt.value)}
-                          className={`btn-press h-6.5 px-2.5 rounded-md text-[11.5px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                          className={`btn-press h-6.5 px-2.5 rounded-md text-[12px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                             active
                               ? opt.activeClass
-                              : "text-[#858593] hover:text-[#d4d4dc] border border-transparent"
+                              : "text-[var(--ink-muted)] hover:text-[#d4d4dc] border border-transparent"
                           }`}
                         >
                           {opt.label}
@@ -735,7 +751,7 @@ function RefineMoreLikeThisSection({
             <button
               type="button"
               onClick={() => setMoreOpen((v) => !v)}
-              className="w-full px-4 py-2.5 flex items-center justify-between text-[12px] text-[#8a8a98] hover:text-[#f4f4f6] cursor-pointer"
+              className="w-full px-4 py-2.5 flex items-center justify-between text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
               <span>More parameters (mood, language, industry, era)</span>
               {moreOpen ? (
@@ -745,12 +761,18 @@ function RefineMoreLikeThisSection({
               )}
             </button>
 
-            {moreOpen && (
-              <div className="border-t border-white/[0.06] divide-y divide-white/[0.06]">
+            {moreRendered && (
+              <div
+                className={`border-t border-white/[0.06] divide-y divide-white/[0.06] transition-[opacity,transform] duration-[130ms] ease-out ${
+                  moreExiting
+                    ? "opacity-0 -translate-y-1 pointer-events-none"
+                    : "animate-view opacity-100 translate-y-0"
+                }`}
+              >
                 {/* 4 compact filter dropdowns in symmetric 2×2 */}
                 <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div className="space-y-1">
-                    <span className="block text-[11px] text-[#858593]">Mood &amp; Tone</span>
+                    <span className="block text-[11px] text-[var(--ink-muted)]">Mood &amp; Tone</span>
                     <Select
                       ariaLabel="Mood and tone"
                       value={mood}
@@ -760,7 +782,7 @@ function RefineMoreLikeThisSection({
                     />
                   </div>
                   <div className="space-y-1">
-                    <span className="block text-[11px] text-[#858593]">Language</span>
+                    <span className="block text-[11px] text-[var(--ink-muted)]">Language</span>
                     <Select
                       ariaLabel="Language"
                       value={language}
@@ -770,7 +792,7 @@ function RefineMoreLikeThisSection({
                     />
                   </div>
                   <div className="space-y-1">
-                    <span className="block text-[11px] text-[#858593]">Country / Industry</span>
+                    <span className="block text-[11px] text-[var(--ink-muted)]">Country / Industry</span>
                     <Select
                       ariaLabel="Country or industry"
                       value={country}
@@ -780,7 +802,7 @@ function RefineMoreLikeThisSection({
                     />
                   </div>
                   <div className="space-y-1">
-                    <span className="block text-[11px] text-[#858593]">Era</span>
+                    <span className="block text-[11px] text-[var(--ink-muted)]">Era</span>
                     <Select
                       ariaLabel="Era"
                       value={era}
@@ -808,7 +830,7 @@ function RefineMoreLikeThisSection({
                         <div
                           role="radiogroup"
                           aria-label={aspect.label}
-                          className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#08080a] border border-white/[0.07]"
+                          className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--canvas)] border border-[var(--hairline)]"
                         >
                           {RATING_OPTIONS.map((opt) => {
                             const active = current === opt.value;
@@ -819,10 +841,10 @@ function RefineMoreLikeThisSection({
                                 role="radio"
                                 aria-checked={active}
                                 onClick={() => setAspectRating(aspect.id, opt.value)}
-                                className={`btn-press h-6.5 px-2.5 rounded-md text-[11.5px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                                className={`btn-press h-6.5 px-2.5 rounded-md text-[12px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                                   active
                                     ? opt.activeClass
-                                    : "text-[#858593] hover:text-[#d4d4dc] border border-transparent"
+                                    : "text-[var(--ink-muted)] hover:text-[#d4d4dc] border border-transparent"
                                 }`}
                               >
                                 {opt.label}
@@ -845,15 +867,15 @@ function RefineMoreLikeThisSection({
               role="switch"
               aria-checked={personalize}
               onClick={() => setPersonalize((v) => !v)}
-              className="inline-flex items-center gap-2 text-[12px] text-[#8a8a98] hover:text-[#f4f4f6] cursor-pointer"
+              className="inline-flex items-center gap-2 text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
               <span
                 className={`relative w-7.5 h-4 rounded-full transition-colors duration-150 ${
-                  personalize ? "bg-[#f4f4f6]" : "bg-white/[0.14]"
+                  personalize ? "bg-[var(--ink-primary)]" : "bg-white/[0.14]"
                 }`}
               >
                 <span
-                  className={`absolute top-0.5 left-0.5 h-3 w-3 rounded-full bg-[#08080a] transition-transform duration-150 ${
+                  className={`absolute top-0.5 left-0.5 h-3 w-3 rounded-full bg-[var(--canvas)] transition-transform duration-150 ${
                     personalize ? "translate-x-3.5" : "translate-x-0"
                   }`}
                 />
@@ -876,7 +898,7 @@ function RefineMoreLikeThisSection({
                 type="button"
                 disabled={running}
                 onClick={handleDone}
-                className="btn-press h-8 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="btn-press h-8 px-4 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 {running && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 <span>{running ? "Matching…" : "Done"}</span>
@@ -896,7 +918,7 @@ function RefineMoreLikeThisSection({
           {response!.items.slice(0, 12).map((item) => (
             <div
               key={`${item.ott}:${item.id}`}
-              className="card-tile group relative rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] flex flex-col"
+              className="card-tile group relative rounded-xl overflow-hidden bg-[var(--surface-1)] border border-[var(--hairline)] flex flex-col"
             >
               <button
                 type="button"
@@ -904,7 +926,7 @@ function RefineMoreLikeThisSection({
                 onClick={() => handleOpenRec(item)}
                 className="block w-full text-left cursor-pointer flex-1 flex flex-col"
               >
-                <div className="relative aspect-video w-full overflow-hidden bg-[#0c0c10]">
+                <div className="relative aspect-video w-full overflow-hidden bg-[var(--surface-inset)]">
                   <MediaImage
                     proxyBaseUrl={proxyBaseUrl}
                     src={item.poster}
@@ -913,31 +935,31 @@ function RefineMoreLikeThisSection({
                   />
                   <div className="absolute top-2 left-2 flex items-center gap-1.5">
                     {item.imdbRating > 0 && (
-                      <span className="px-1.5 py-0.5 rounded bg-[#08080a]/85 border border-white/[0.1] font-mono-num text-[10px] text-amber-200 inline-flex items-center gap-0.5">
-                        <Star className="h-2.5 w-2.5 fill-amber-300 text-amber-300" />
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--canvas)]/85 border border-white/[0.1] tabular-nums text-[11px] text-[var(--ink-primary)] inline-flex items-center gap-0.5">
+                        <Star className="h-2.5 w-2.5 fill-[var(--accent)] text-[var(--accent)]" />
                         {item.imdbRating.toFixed(1)}
                       </span>
                     )}
                   </div>
                   <div className="card-overlay absolute inset-0 bg-black/35 flex items-end justify-end p-2.5">
-                    <span className="card-overlay-pill h-8 w-8 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
+                    <span className="card-overlay-pill h-8 w-8 rounded-full bg-[var(--ink-primary)] text-[var(--canvas)] flex items-center justify-center">
                       <Play className="h-3.5 w-3.5 fill-current translate-x-[0.5px]" />
                     </span>
                   </div>
                 </div>
                 <div className="px-3 py-2.5 space-y-0.5 min-w-0">
                   <div className="flex items-baseline justify-between gap-2">
-                    <p className="text-[13px] font-medium text-[#f4f4f6] truncate">
+                    <p className="text-[13px] font-medium text-[var(--ink-primary)] truncate">
                       {item.title}
                     </p>
                     {item.year && (
-                      <span className="font-mono-num text-[11px] text-[#858593] shrink-0">
+                      <span className="tabular-nums text-[11px] text-[var(--ink-muted)] shrink-0">
                         {item.year.slice(0, 4)}
                       </span>
                     )}
                   </div>
                   {item.reasons.length > 0 && (
-                    <p className="text-[11.5px] text-[#8a8a98] truncate">
+                    <p className="text-[12px] text-[var(--ink-secondary)] truncate">
                       {item.reasons.slice(0, 2).join(" · ")}
                     </p>
                   )}
@@ -948,7 +970,7 @@ function RefineMoreLikeThisSection({
                 title="Not for me"
                 aria-label={`Hide ${item.title}`}
                 onClick={() => handleDismiss(item)}
-                className="card-overlay absolute top-2 right-2 h-6 w-6 rounded-full bg-[#08080a]/90 text-[#9b9ba8] hover:text-white flex items-center justify-center cursor-pointer"
+                className="card-overlay absolute top-2 right-2 h-6 w-6 rounded-full bg-[var(--canvas)]/90 text-[var(--ink-secondary)] hover:text-white flex items-center justify-center cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -970,7 +992,7 @@ function RefineMoreLikeThisSection({
                   onClick={() => onOpenTitle(s.ott, s.id)}
                   className={`card-tile btn-press relative ${
                     isAnimeCard ? "aspect-[2/3]" : "aspect-video"
-                  } rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer`}
+                  } rounded-xl overflow-hidden bg-[var(--surface-1)] border border-[var(--hairline)] cursor-pointer`}
                 >
                   <MediaImage
                     proxyBaseUrl={proxyBaseUrl}
@@ -979,14 +1001,14 @@ function RefineMoreLikeThisSection({
                     className={isAnimeCard ? "object-top" : undefined}
                   />
                   {isAnimeCard && s.title && (
-                    <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#08080a]/95 via-[#08080a]/65 to-transparent px-2.5 pt-7 pb-2 text-left">
-                      <p className="text-[12px] font-medium leading-snug text-[#f4f4f6] line-clamp-2">
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[var(--canvas)]/95 via-[var(--canvas)]/65 to-transparent px-2.5 pt-7 pb-2 text-left">
+                      <p className="text-[12px] font-medium leading-snug text-[var(--ink-primary)] line-clamp-2">
                         {s.title}
                       </p>
                     </div>
                   )}
                   <div className="card-overlay absolute inset-0 bg-black/30 flex items-end justify-end p-2">
-                    <span className="card-overlay-pill h-7 w-7 rounded-full bg-[#f4f4f6] text-[#08080a] flex items-center justify-center">
+                    <span className="card-overlay-pill h-7 w-7 rounded-full bg-[var(--ink-primary)] text-[var(--canvas)] flex items-center justify-center">
                       <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
                     </span>
                   </div>

@@ -124,7 +124,7 @@ describe("@mirror/ui components", () => {
       />,
     );
 
-    const input = screen.getByLabelText(/6-digit code/i);
+    const input = screen.getByLabelText(/type the 6 digits in the picture/i);
     fireEvent.change(input, { target: { value: "654321" } });
     expect(onCodeChange).toHaveBeenCalledWith("654321");
 

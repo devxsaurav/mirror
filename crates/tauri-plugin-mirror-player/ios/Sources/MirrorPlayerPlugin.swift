@@ -69,6 +69,14 @@ private struct AudioSwitchFeedbackArgs: Decodable {
   let errorMessage: String?
 }
 
+private struct OpenExternalUrlArgs: Decodable {
+  let url: String
+}
+
+private struct ForegroundPayload: Encodable {
+  let event: String
+}
+
 private enum NativeSkipMode: String {
   case manual
   case auto
@@ -230,6 +238,28 @@ private final class SkipOverlayPassthroughView: UIView {
       }
     }
     return nil
+  }
+}
+
+private final class MenuTrackingButton: UIButton {
+  var onMenuVisibilityChanged: ((Bool) -> Void)?
+
+  override func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction,
+    willDisplayMenuFor configuration: UIContextMenuConfiguration,
+    animator: UIContextMenuInteractionAnimating?
+  ) {
+    super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+    onMenuVisibilityChanged?(true)
+  }
+
+  override func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction,
+    willEndFor configuration: UIContextMenuConfiguration,
+    animator: UIContextMenuInteractionAnimating?
+  ) {
+    super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+    onMenuVisibilityChanged?(false)
   }
 }
 
@@ -624,7 +654,7 @@ private enum WebVTTParser {
   }
 }
 
-class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
+class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecognizerDelegate {
   private var player: AVPlayer?
   private var playerItem: AVPlayerItem?
   private var playerVC: MirrorPlayerViewController?
@@ -639,6 +669,8 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private var failObserver: NSObjectProtocol?
   private var errorLogObserver: NSObjectProtocol?
   private var backgroundObserver: NSObjectProtocol?
+  private var voiceOverObserver: NSObjectProtocol?
+  private var switchControlObserver: NSObjectProtocol?
   private var artworkTask: URLSessionDataTask?
   private var subtitleTask: URLSessionDataTask?
   private var resourceSessionStorage: URLSession?
@@ -668,16 +700,30 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private var skipButton: UIButton?
   private var leadingControlsStack: UIStackView?
   private var animeAudioPillContainer: UIView?
-  private var animeAudioButton: UIButton?
+  private var animeAudioButton: MenuTrackingButton?
   private var externalSubtitlePillContainer: UIView?
-  private var externalSubtitleButton: UIButton?
+  private var externalSubtitleButton: MenuTrackingButton?
   private var externalSubtitleContainer: UIView?
   private var externalSubtitleLabel: UILabel?
+  private var subtitleRestingBottomConstraint: NSLayoutConstraint?
+  private var subtitleLiftedBottomConstraint: NSLayoutConstraint?
+  private var subtitleLiftedAboveLeadingConstraint: NSLayoutConstraint?
+  private var subtitleLiftedAboveSkipConstraint: NSLayoutConstraint?
+  private var overlayInteractionRecognizer: UITapGestureRecognizer?
+  private var overlayPanRecognizer: UIPanGestureRecognizer?
+  private var overlayControlsFadeWorkItem: DispatchWorkItem?
+  private var controlsOverlayVisible = true
+  private var openPillMenus = Set<ObjectIdentifier>()
   private var audioStatusBannerContainer: UIView?
   private var audioStatusBannerLabel: UILabel?
   private var audioStatusDismissWorkItem: DispatchWorkItem?
 
   private static let maxPresentationRetries = 6
+  private static let overlayControlsAutoHideDelay: TimeInterval = 3.5
+  private static let overlayAnimationDuration: TimeInterval = 0.22
+  private static let subtitleRestingBottomOffset: CGFloat = -32
+  private static let subtitleLiftedMinBottomOffset: CGFloat = -92
+  private static let subtitlePillClearance: CGFloat = 12
 
   private var hasActiveSession = false
   private var didStartInitialSeek = false
@@ -691,12 +737,49 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private var isClosingProgrammatically = false
   private var isRestoringFromPiP = false
   private var pendingOpenGeneration: UInt64 = 0
+  private var foregroundObserver: NSObjectProtocol?
 
   deinit {
+    if let foregroundObserver = foregroundObserver {
+      NotificationCenter.default.removeObserver(foregroundObserver)
+      self.foregroundObserver = nil
+    }
     removeObserversAndTasks()
     removeRemoteCommands()
     resourceSessionStorage?.finishTasksAndInvalidate()
     resourceSessionStorage = nil
+  }
+
+  func installForegroundObserver() {
+    guard foregroundObserver == nil else { return }
+    foregroundObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didBecomeActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      try? self?.trigger("didBecomeActive", data: ForegroundPayload(event: "didBecomeActive"))
+    }
+  }
+
+  @objc public func openExternalUrl(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(OpenExternalUrlArgs.self)
+    let trimmed = args.url.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let url = URL(string: trimmed),
+          let scheme = url.scheme?.lowercased(),
+          ["https", "sidestore", "altstore"].contains(scheme) else {
+      invoke.reject("Unsupported or invalid external URL")
+      return
+    }
+
+    DispatchQueue.main.async {
+      UIApplication.shared.open(url, options: [:]) { success in
+        if success {
+          invoke.resolve()
+        } else {
+          invoke.reject("Could not open \(scheme):// link — make sure the app is installed")
+        }
+      }
+    }
   }
 
   private func getResourceSession() -> URLSession {
@@ -749,6 +832,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
         self.currentAnimeAudioEdition = normalized
       }
       self.updateAnimeAudioControl()
+      if self.controlsOverlayVisible {
+        self.scheduleOverlayControlsFade()
+      }
       if let message = args.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
          !message.isEmpty {
         self.showAudioStatusBanner(message)
@@ -854,8 +940,12 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
     installObservers(player: existingPlayer, item: item)
     refreshSkipObserver()
+    openPillMenus.removeAll()
+    controlsOverlayVisible = true
     updateAnimeAudioControl(announceSwitch: true)
     configureExternalSubtitles(args.subtitles)
+    updateSubtitlePosition(animated: false)
+    scheduleOverlayControlsFade()
     updateNowPlayingInfo()
     loadArtworkIfNeeded(urlString: args.artworkUrl)
     invoke.resolve()
@@ -1007,8 +1097,12 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
     installObservers(player: avPlayer, item: item)
     installSkipOverlay(in: vc)
+    openPillMenus.removeAll()
+    controlsOverlayVisible = true
     updateAnimeAudioControl()
     configureExternalSubtitles(args.subtitles)
+    updateSubtitlePosition(animated: false)
+    scheduleOverlayControlsFade()
     refreshSkipObserver()
     installRemoteCommands()
     updateNowPlayingInfo()
@@ -1061,6 +1155,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
         if avPlayer.timeControlStatus == .paused && self.didFinishInitialSeek && !self.didPlayToEnd {
           self.emitProgress(reason: "pause")
         }
+        self.handleTimeControlStatusChange(avPlayer.timeControlStatus)
       }
     }
 
@@ -1127,6 +1222,22 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       if self.didFinishInitialSeek && !self.didPlayToEnd {
         self.emitProgress(reason: "background")
       }
+    }
+
+    voiceOverObserver = nc.addObserver(
+      forName: UIAccessibility.voiceOverStatusDidChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.handleAccessibilityAssistiveStatusChanged()
+    }
+
+    switchControlObserver = nc.addObserver(
+      forName: UIAccessibility.switchControlStatusDidChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.handleAccessibilityAssistiveStatusChanged()
     }
   }
 
@@ -1333,7 +1444,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       return outgoing
     }
 
-    let audioBtn = UIButton(configuration: audioBtnConfig)
+    let audioBtn = MenuTrackingButton(configuration: audioBtnConfig)
     audioBtn.translatesAutoresizingMaskIntoConstraints = false
     audioBtn.showsMenuAsPrimaryAction = true
     audioBtn.titleLabel?.adjustsFontForContentSizeCategory = true
@@ -1342,6 +1453,10 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     audioBtn.accessibilityLabel = "Anime audio"
     audioBtn.accessibilityHint = "Switches between Subtitled and English dub while keeping your place"
     audioBtn.accessibilityTraits = [.button]
+    audioBtn.onMenuVisibilityChanged = { [weak self, weak audioBtn] isOpen in
+      guard let self = self, let audioBtn = audioBtn else { return }
+      self.handlePillMenuVisibilityChanged(for: audioBtn, isOpen: isOpen)
+    }
 
     audioPill.addSubview(audioBlur)
     audioPill.addSubview(audioBtn)
@@ -1372,7 +1487,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       return outgoing
     }
 
-    let subBtn = UIButton(configuration: subBtnConfig)
+    let subBtn = MenuTrackingButton(configuration: subBtnConfig)
     subBtn.translatesAutoresizingMaskIntoConstraints = false
     subBtn.showsMenuAsPrimaryAction = true
     subBtn.titleLabel?.adjustsFontForContentSizeCategory = true
@@ -1381,6 +1496,10 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     subBtn.accessibilityLabel = "Subtitles"
     subBtn.accessibilityHint = "Choose an external subtitle track or turn subtitles off"
     subBtn.accessibilityTraits = [.button]
+    subBtn.onMenuVisibilityChanged = { [weak self, weak subBtn] isOpen in
+      guard let self = self, let subBtn = subBtn else { return }
+      self.handlePillMenuVisibilityChanged(for: subBtn, isOpen: isOpen)
+    }
 
     subPill.addSubview(subBlur)
     subPill.addSubview(subBtn)
@@ -1461,6 +1580,32 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     let subMinWidth = subPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 64)
     subMinWidth.priority = UILayoutPriority(999)
 
+    let restingBottom = subContainer.bottomAnchor.constraint(
+      equalTo: vc.view.safeAreaLayoutGuide.bottomAnchor,
+      constant: Self.subtitleRestingBottomOffset
+    )
+    let liftedBottom = subContainer.bottomAnchor.constraint(
+      equalTo: vc.view.safeAreaLayoutGuide.bottomAnchor,
+      constant: Self.subtitleLiftedMinBottomOffset
+    )
+    liftedBottom.priority = .defaultHigh
+    let liftedAboveLeading = subContainer.bottomAnchor.constraint(
+      lessThanOrEqualTo: leadingStack.topAnchor,
+      constant: -Self.subtitlePillClearance
+    )
+    liftedAboveLeading.priority = UILayoutPriority(999)
+    let liftedAboveSkip = subContainer.bottomAnchor.constraint(
+      lessThanOrEqualTo: pill.topAnchor,
+      constant: -Self.subtitlePillClearance
+    )
+    liftedAboveSkip.priority = UILayoutPriority(999)
+
+    let subTopLimit = subContainer.topAnchor.constraint(
+      greaterThanOrEqualTo: vc.view.safeAreaLayoutGuide.topAnchor,
+      constant: 16
+    )
+    subTopLimit.priority = UILayoutPriority(999)
+
     NSLayoutConstraint.activate([
       container.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
       container.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
@@ -1511,7 +1656,8 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       subBtn.bottomAnchor.constraint(equalTo: subPill.bottomAnchor),
 
       subContainer.centerXAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.centerXAnchor),
-      subContainer.bottomAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.bottomAnchor, constant: -32),
+      restingBottom,
+      subTopLimit,
       subContainer.leadingAnchor.constraint(greaterThanOrEqualTo: vc.view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
       subContainer.trailingAnchor.constraint(lessThanOrEqualTo: vc.view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
 
@@ -1536,6 +1682,21 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       statusLabel.bottomAnchor.constraint(equalTo: statusBanner.bottomAnchor, constant: -9),
     ])
 
+    let tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleOverlayTap(_:)))
+    tapRecognizer.numberOfTapsRequired = 1
+    tapRecognizer.cancelsTouchesInView = false
+    tapRecognizer.delaysTouchesBegan = false
+    tapRecognizer.delaysTouchesEnded = false
+    tapRecognizer.delegate = self
+    vc.view.addGestureRecognizer(tapRecognizer)
+
+    let panRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handleOverlayPan(_:)))
+    panRecognizer.cancelsTouchesInView = false
+    panRecognizer.delaysTouchesBegan = false
+    panRecognizer.delaysTouchesEnded = false
+    panRecognizer.delegate = self
+    vc.view.addGestureRecognizer(panRecognizer)
+
     skipOverlayContainer = container
     skipPillContainer = pill
     skipButton = button
@@ -1546,12 +1707,35 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     externalSubtitleButton = subBtn
     externalSubtitleContainer = subContainer
     externalSubtitleLabel = subLabel
+    subtitleRestingBottomConstraint = restingBottom
+    subtitleLiftedBottomConstraint = liftedBottom
+    subtitleLiftedAboveLeadingConstraint = liftedAboveLeading
+    subtitleLiftedAboveSkipConstraint = liftedAboveSkip
+    overlayInteractionRecognizer = tapRecognizer
+    overlayPanRecognizer = panRecognizer
+    controlsOverlayVisible = true
+    openPillMenus.removeAll()
     audioStatusBannerContainer = statusBanner
     audioStatusBannerLabel = statusLabel
+    updateSubtitlePosition(animated: false)
   }
 
   private func removeSkipOverlay() {
+    cancelOverlayControlsFade()
     hideAudioStatusBanner()
+    if let tap = overlayInteractionRecognizer {
+      tap.view?.removeGestureRecognizer(tap)
+      overlayInteractionRecognizer = nil
+    }
+    if let pan = overlayPanRecognizer {
+      pan.view?.removeGestureRecognizer(pan)
+      overlayPanRecognizer = nil
+    }
+    openPillMenus.removeAll()
+    subtitleRestingBottomConstraint = nil
+    subtitleLiftedBottomConstraint = nil
+    subtitleLiftedAboveLeadingConstraint = nil
+    subtitleLiftedAboveSkipConstraint = nil
     skipButton?.removeFromSuperview()
     skipButton = nil
     skipPillContainer?.removeFromSuperview()
@@ -1580,6 +1764,266 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     activeSkipSegment = nil
   }
 
+  private var shouldKeepOverlayControlsVisible: Bool {
+    if isSwitchingAudioEdition { return true }
+    if !openPillMenus.isEmpty { return true }
+    if UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning { return true }
+    if let player = player, player.timeControlStatus == .paused { return true }
+    return false
+  }
+
+  private var hasAvailableAnimeAudioPill: Bool {
+    currentOtt == "anime" && currentAnimeAudioEdition != nil && playerVC?.isPictureInPictureActive != true
+  }
+
+  private var hasAvailableExternalSubtitlePill: Bool {
+    !externalSubtitles.isEmpty && playerVC?.isPictureInPictureActive != true
+  }
+
+  private var hasVisibleLeadingPill: Bool {
+    guard let audioPill = animeAudioPillContainer, let subPill = externalSubtitlePillContainer else {
+      return false
+    }
+    return !audioPill.isHidden || !subPill.isHidden
+  }
+
+  private func animateOverlay(
+    duration: TimeInterval,
+    animations: @escaping () -> Void,
+    completion: ((Bool) -> Void)? = nil
+  ) {
+    if UIAccessibility.isReduceMotionEnabled || duration <= 0 {
+      animations()
+      completion?(true)
+      return
+    }
+    UIView.animate(
+      withDuration: duration,
+      delay: 0,
+      options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut],
+      animations: animations,
+      completion: completion
+    )
+  }
+
+  private func cancelOverlayControlsFade() {
+    overlayControlsFadeWorkItem?.cancel()
+    overlayControlsFadeWorkItem = nil
+  }
+
+  private func scheduleOverlayControlsFade() {
+    cancelOverlayControlsFade()
+    guard hasActiveSession,
+          player?.timeControlStatus == .playing,
+          playerVC?.isPictureInPictureActive != true,
+          !shouldKeepOverlayControlsVisible else {
+      return
+    }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self = self,
+            self.hasActiveSession,
+            self.player?.timeControlStatus == .playing,
+            self.playerVC?.isPictureInPictureActive != true,
+            !self.shouldKeepOverlayControlsVisible else {
+        return
+      }
+      self.setOverlayControlsVisible(false, animated: true)
+    }
+    overlayControlsFadeWorkItem = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.overlayControlsAutoHideDelay, execute: work)
+  }
+
+  private func revealOverlayControls(scheduleFade: Bool, animated: Bool = true) {
+    guard hasActiveSession, playerVC?.isPictureInPictureActive != true else { return }
+    setOverlayControlsVisible(true, animated: animated)
+    if scheduleFade {
+      scheduleOverlayControlsFade()
+    } else {
+      cancelOverlayControlsFade()
+    }
+  }
+
+  private func setOverlayControlsVisible(_ visible: Bool, animated: Bool) {
+    if playerVC?.isPictureInPictureActive == true {
+      cancelOverlayControlsFade()
+      controlsOverlayVisible = false
+      animeAudioPillContainer?.alpha = 0
+      animeAudioPillContainer?.isHidden = true
+      externalSubtitlePillContainer?.alpha = 0
+      externalSubtitlePillContainer?.isHidden = true
+      updateSubtitlePosition(animated: false)
+      return
+    }
+
+    let targetVisible = visible || shouldKeepOverlayControlsVisible
+    controlsOverlayVisible = targetVisible
+
+    let animeAvailable = hasAvailableAnimeAudioPill
+    let subAvailable = hasAvailableExternalSubtitlePill
+    let animePill = animeAudioPillContainer
+    let subPill = externalSubtitlePillContainer
+
+    if targetVisible {
+      if animeAvailable {
+        animePill?.isHidden = false
+      } else {
+        animePill?.alpha = 0
+        animePill?.isHidden = true
+      }
+      if subAvailable {
+        subPill?.isHidden = false
+      } else {
+        subPill?.alpha = 0
+        subPill?.isHidden = true
+      }
+    }
+
+    let duration = animated ? Self.overlayAnimationDuration : 0
+    applySubtitlePositionConstraints(lifted: targetVisible)
+    let shouldLayout = animated && skipOverlayContainer?.window != nil && !UIAccessibility.isReduceMotionEnabled
+
+    animateOverlay(duration: duration, animations: { [weak self] in
+      guard let self = self else { return }
+      if targetVisible {
+        if animeAvailable { animePill?.alpha = 1 }
+        if subAvailable { subPill?.alpha = 1 }
+      } else {
+        animePill?.alpha = 0
+        subPill?.alpha = 0
+      }
+      if shouldLayout {
+        self.skipOverlayContainer?.layoutIfNeeded()
+      }
+    }) { [weak self] _ in
+      guard let self = self, !self.controlsOverlayVisible else { return }
+      if (animePill?.alpha ?? 0) < 0.05 {
+        animePill?.isHidden = true
+      }
+      if (subPill?.alpha ?? 0) < 0.05 {
+        subPill?.isHidden = true
+      }
+    }
+  }
+
+  private func syncPillVisibility(_ pill: UIView, available: Bool, animated: Bool) {
+    guard available else {
+      pill.alpha = 0
+      pill.isHidden = true
+      return
+    }
+    let show = controlsOverlayVisible || shouldKeepOverlayControlsVisible
+    if show {
+      if pill.isHidden {
+        pill.isHidden = false
+        let duration = animated ? Self.overlayAnimationDuration : 0
+        animateOverlay(duration: duration, animations: {
+          pill.alpha = 1
+        })
+      } else {
+        pill.alpha = 1
+      }
+    } else {
+      pill.alpha = 0
+      pill.isHidden = true
+    }
+  }
+
+  private func applySubtitlePositionConstraints(lifted: Bool) {
+    guard let resting = subtitleRestingBottomConstraint,
+          let liftedMin = subtitleLiftedBottomConstraint,
+          let liftedLeading = subtitleLiftedAboveLeadingConstraint,
+          let liftedSkip = subtitleLiftedAboveSkipConstraint else {
+      return
+    }
+    if lifted && playerVC?.isPictureInPictureActive != true {
+      resting.isActive = false
+      liftedMin.isActive = true
+      liftedLeading.isActive = hasVisibleLeadingPill
+      liftedSkip.isActive = activeSkipSegment != nil
+    } else {
+      liftedLeading.isActive = false
+      liftedSkip.isActive = false
+      liftedMin.isActive = false
+      resting.isActive = true
+    }
+  }
+
+  private func updateSubtitlePosition(animated: Bool) {
+    let lifted = (controlsOverlayVisible || shouldKeepOverlayControlsVisible)
+      && playerVC?.isPictureInPictureActive != true
+    applySubtitlePositionConstraints(lifted: lifted)
+    guard animated,
+          skipOverlayContainer?.window != nil,
+          !UIAccessibility.isReduceMotionEnabled else {
+      return
+    }
+    animateOverlay(duration: Self.overlayAnimationDuration, animations: { [weak self] in
+      self?.skipOverlayContainer?.layoutIfNeeded()
+    })
+  }
+
+  private func handleTimeControlStatusChange(_ status: AVPlayer.TimeControlStatus) {
+    guard hasActiveSession, playerVC?.isPictureInPictureActive != true else { return }
+    switch status {
+    case .paused:
+      revealOverlayControls(scheduleFade: false)
+    case .playing:
+      if controlsOverlayVisible {
+        scheduleOverlayControlsFade()
+      }
+    default:
+      break
+    }
+  }
+
+  private func handleAccessibilityAssistiveStatusChanged() {
+    guard hasActiveSession, playerVC?.isPictureInPictureActive != true else { return }
+    if UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning {
+      revealOverlayControls(scheduleFade: false)
+    } else if controlsOverlayVisible && player?.timeControlStatus == .playing {
+      scheduleOverlayControlsFade()
+    }
+  }
+
+  private func handlePillMenuVisibilityChanged(for button: UIButton, isOpen: Bool) {
+    let id = ObjectIdentifier(button)
+    if isOpen {
+      openPillMenus.insert(id)
+      revealOverlayControls(scheduleFade: false)
+    } else {
+      openPillMenus.remove(id)
+      if openPillMenus.isEmpty && controlsOverlayVisible {
+        scheduleOverlayControlsFade()
+      }
+    }
+  }
+
+  @objc private func handleOverlayTap(_ recognizer: UITapGestureRecognizer) {
+    guard recognizer.state == .ended else { return }
+    revealOverlayControls(scheduleFade: true)
+  }
+
+  @objc private func handleOverlayPan(_ recognizer: UIPanGestureRecognizer) {
+    switch recognizer.state {
+    case .began, .changed:
+      revealOverlayControls(scheduleFade: false)
+    case .ended, .cancelled, .failed:
+      revealOverlayControls(scheduleFade: true)
+    default:
+      break
+    }
+  }
+
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+  ) -> Bool {
+    guard gestureRecognizer === overlayInteractionRecognizer || gestureRecognizer === overlayPanRecognizer else {
+      return false
+    }
+    return true
+  }
+
   private func buildAnimeAudioMenu(activeEdition: String) -> UIMenu {
     let subAction = UIAction(
       title: "Subtitled",
@@ -1603,8 +2047,8 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     guard currentOtt == "anime",
           let edition = currentAnimeAudioEdition,
           playerVC?.isPictureInPictureActive != true else {
-      pill.isHidden = true
-      pill.alpha = 0
+      syncPillVisibility(pill, available: false, animated: false)
+      updateSubtitlePosition(animated: false)
       return
     }
 
@@ -1625,14 +2069,8 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       button.accessibilityValue = isDub ? "English dub" : "Subtitled"
     }
 
-    if pill.isHidden {
-      pill.isHidden = false
-      UIView.animate(withDuration: 0.2) {
-        pill.alpha = 1
-      }
-    } else {
-      pill.alpha = 1
-    }
+    syncPillVisibility(pill, available: true, animated: true)
+    updateSubtitlePosition(animated: false)
 
     if announceSwitch {
       let spoken = edition == "dub" ? "English dub" : "Subtitled"
@@ -1651,7 +2089,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     let (curPosMs, durMs) = currentPositionAndDurationMs()
     let effectivePosMs = (!didFinishInitialSeek && curPosMs == 0 && startMs > 0) ? startMs : curPosMs
     isSwitchingAudioEdition = true
+    cancelOverlayControlsFade()
     hideAudioStatusBanner()
+    revealOverlayControls(scheduleFade: false)
     updateAnimeAudioControl()
     let spoken = targetEdition == "dub" ? "English dub" : "Subtitled"
     UIAccessibility.post(notification: .announcement, argument: "Switching to \(spoken)")
@@ -1825,8 +2265,8 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
   private func updateExternalSubtitleControl() {
     guard let pill = externalSubtitlePillContainer, let button = externalSubtitleButton else { return }
     guard !externalSubtitles.isEmpty, playerVC?.isPictureInPictureActive != true else {
-      pill.isHidden = true
-      pill.alpha = 0
+      syncPillVisibility(pill, available: false, animated: false)
+      updateSubtitlePosition(animated: false)
       return
     }
 
@@ -1849,14 +2289,8 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     button.configuration = config
     button.menu = buildExternalSubtitleMenu()
 
-    if pill.isHidden {
-      pill.isHidden = false
-      UIView.animate(withDuration: 0.2) {
-        pill.alpha = 1
-      }
-    } else {
-      pill.alpha = 1
-    }
+    syncPillVisibility(pill, available: true, animated: true)
+    updateSubtitlePosition(animated: false)
   }
 
   private func selectExternalSubtitle(at index: Int?, announce: Bool) {
@@ -1988,11 +2422,13 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       button.setTitle(seg.buttonTitle, for: .normal)
       button.accessibilityLabel = seg.buttonTitle
       pill.isHidden = false
-      UIView.animate(withDuration: 0.2) {
+      updateSubtitlePosition(animated: true)
+      animateOverlay(duration: 0.2, animations: {
         pill.alpha = 1
-      }
+      })
     } else {
-      UIView.animate(withDuration: 0.18, animations: {
+      updateSubtitlePosition(animated: true)
+      animateOverlay(duration: 0.18, animations: {
         pill.alpha = 0
       }) { [weak self] _ in
         if self?.activeSkipSegment == nil {
@@ -2190,6 +2626,8 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     if let obs = failObserver { nc.removeObserver(obs); failObserver = nil }
     if let obs = errorLogObserver { nc.removeObserver(obs); errorLogObserver = nil }
     if let obs = backgroundObserver { nc.removeObserver(obs); backgroundObserver = nil }
+    if let obs = voiceOverObserver { nc.removeObserver(obs); voiceOverObserver = nil }
+    if let obs = switchControlObserver { nc.removeObserver(obs); switchControlObserver = nil }
   }
 
   private func teardownPlayerResources(deactivateAudioSession: Bool = true) {
@@ -2371,6 +2809,9 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
   func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
     playerVC?.isPictureInPictureActive = true
+    cancelOverlayControlsFade()
+    openPillMenus.removeAll()
+    controlsOverlayVisible = false
     activeSkipSegment = nil
     skipPillContainer?.isHidden = true
     skipPillContainer?.alpha = 0
@@ -2378,6 +2819,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     animeAudioPillContainer?.alpha = 0
     externalSubtitlePillContainer?.isHidden = true
     externalSubtitlePillContainer?.alpha = 0
+    updateSubtitlePosition(animated: false)
     renderExternalSubtitleText(nil)
     hideAudioStatusBanner()
   }
@@ -2387,6 +2829,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
     failedToStartPictureInPictureWithError error: Error
   ) {
     playerVC?.isPictureInPictureActive = false
+    revealOverlayControls(scheduleFade: true, animated: false)
     updateAnimeAudioControl()
     updateExternalSubtitleControl()
     updateExternalSubtitleCueNow()
@@ -2401,6 +2844,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
       emitFinalCloseIfNeeded()
       teardownPlayerResources()
     } else {
+      revealOverlayControls(scheduleFade: true, animated: false)
       updateAnimeAudioControl()
       updateExternalSubtitleControl()
       updateExternalSubtitleCueNow()
@@ -2433,5 +2877,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate {
 
 @_cdecl("init_plugin_mirror_player")
 public func initPlugin() -> Plugin {
-  return MirrorPlayerPlugin()
+  let plugin = MirrorPlayerPlugin()
+  plugin.installForegroundObserver()
+  return plugin
 }

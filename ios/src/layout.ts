@@ -210,6 +210,17 @@ export function getOfflineHlsPlaybackUrl(proxyBaseUrl: string, downloadId: strin
   return `${base}/offline/${encodeURIComponent(downloadId)}/master.m3u8`;
 }
 
+export function formatRemainingLabel(positionMs: number, durationMs: number): string {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    const mins = Math.floor(Math.max(0, positionMs) / 60000);
+    return mins > 0 ? `${mins} min watched` : "In progress";
+  }
+  const remainingMs = Math.max(0, durationMs - Math.max(0, positionMs));
+  const remainingMin = Math.ceil(remainingMs / 60000);
+  if (remainingMin <= 0) return "Almost done";
+  return `${remainingMin} min left`;
+}
+
 export function formatPlaybackSubtitle(target: ActivePlaybackTarget): string {
   const parts = [target.epLabel, target.epTitle].map((s) => s.trim()).filter(Boolean);
   if (isAnimeOtt(target.ott)) {

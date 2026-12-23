@@ -153,16 +153,17 @@ data class DownloadEntry(
             ""
         }
 
-    /** True when this download stopped because the playback session expired and needs OTP verification. */
+    /** True when this download stopped because playback verification expired and needs re-verification. */
     val needsOtpVerification: Boolean
         get() = ott.requiresToken &&
             (status == DownloadStatus.PAUSED || status == DownloadStatus.FAILED) &&
             (errorMessage.contains("OTP", ignoreCase = true) ||
                 errorMessage.contains("Session expired", ignoreCase = true) ||
-                errorMessage.contains("Stream token expired", ignoreCase = true))
+                errorMessage.contains("Stream token expired", ignoreCase = true) ||
+                errorMessage.contains("Verification needed", ignoreCase = true))
 
     companion object {
-        const val SESSION_EXPIRED_ERROR = "Session expired · Tap to verify"
+        const val SESSION_EXPIRED_ERROR = "Verification needed · Tap to verify"
 
         fun downloadKey(ott: Ott, contentId: String): String = "${ott.code}:$contentId"
     }

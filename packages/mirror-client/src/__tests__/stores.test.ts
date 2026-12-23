@@ -36,6 +36,19 @@ describe("mirror-client stores & bridge", () => {
     useCastStore.getState().reset();
   });
 
+  it("backs through related titles and clears history on a tab change", () => {
+    const { openDetail, closeDetail, clearDetails } = useCatalogStore.getState();
+    openDetail("nf", "a");
+    openDetail("pv", "b");
+    openDetail("pv", "b");
+    closeDetail();
+    expect(useCatalogStore.getState().detailTarget).toEqual({ ott: "nf", id: "a" });
+    clearDetails();
+    closeDetail();
+    expect(useCatalogStore.getState().detailTarget).toBeNull();
+    expect(useCatalogStore.getState().detailStack).toEqual([]);
+  });
+
   it("loads and caches catalog home per OTT and deduplicates prefetch calls", async () => {
     const fakeHome: Home = { ott: "nf", slider: [], rows: [] };
     const { transport, invoke } = makeMockTransport({

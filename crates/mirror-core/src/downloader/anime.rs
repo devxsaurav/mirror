@@ -17,7 +17,7 @@ use crate::anime::{
 };
 use crate::db::{DownloadRecord, DownloadedSubtitleTrack};
 use crate::events::emit_typed;
-use crate::hls::{parse_hls_master, parse_hls_media_playlist, HlsMediaTrack};
+use crate::hls::{parse_hls_master_for_quality, parse_hls_media_playlist, HlsMediaTrack};
 use crate::proxy::apply_session_headers;
 use crate::tracks::clean_track_label;
 
@@ -659,9 +659,19 @@ struct AnimeHlsPlan {
     headers: HashMap<String, String>,
 }
 
+fn anime_preferred_audio_lang(raw: &str) -> &str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "sub" => "ja",
+        "dub" => "en",
+        _ => raw.trim(),
+    }
+}
+
 async fn resolve_anime_hls_plan(
     mgr: &DownloadManager,
     stream: &AnimeStream,
+    preferred_audio_lang: &str,
+    preferred_quality: &str,
 ) -> Result<AnimeHlsPlan, String> {
     let (master_text, master_final) = fetch_playlist_text_with_headers(
         mgr.client.http_client(),
@@ -678,7 +688,12 @@ async fn resolve_anime_hls_plan(
         FetchErr::Other(msg) => format!("Source '{}' playlist failed: {msg}", stream.provider),
     })?;
 
-    let Some(parsed_master) = parse_hls_master(&master_text, &master_final, "") else {
+    let Some(parsed_master) = parse_hls_master_for_quality(
+        &master_text,
+        &master_final,
+        preferred_audio_lang,
+        preferred_quality,
+    ) else {
         return Err(format!(
             "Source '{}' returned an unsupported or invalid playlist.",
             stream.provider
@@ -801,8 +816,9 @@ async fn download_anime_hls(
     stage_dir: &Path,
     ctrl_rx: &mut tokio::sync::watch::Receiver<ControlSignal>,
 ) -> AnimeAttempt {
+    let anime_audio_pref = anime_preferred_audio_lang(&rec_task.audio_lang);
     let plan = tokio::select! {
-        res = resolve_anime_hls_plan(mgr, stream) => match res {
+        res = resolve_anime_hls_plan(mgr, stream, anime_audio_pref, &rec_task.quality) => match res {
             Ok(p) => p,
             Err(reason) => return AnimeAttempt::Retryable(reason),
         },
@@ -1089,6 +1105,8 @@ async fn download_anime_hls(
 
     let provider_name = stream.provider.clone();
     let content_id_owned = rec_task.content_id.clone();
+    let audio_pref_owned = anime_preferred_audio_lang(&rec_task.audio_lang).to_string();
+    let quality_owned = rec_task.quality.clone();
     let ctrl_for_stream = ctrl_rx.clone();
     let mut work = stream::iter(pending_jobs)
         .map(|job| {
@@ -1114,6 +1132,8 @@ async fn download_anime_hls(
             let events = Arc::clone(&mgr.events);
             let prov_name = provider_name.clone();
             let content_id = content_id_owned.clone();
+            let audio_pref = audio_pref_owned.clone();
+            let quality = quality_owned.clone();
             let mut ctrl = ctrl_for_stream.clone();
 
             async move {
@@ -1209,7 +1229,7 @@ async fn download_anime_hls(
                                     };
                                     if let Ok((_m, fresh_stream)) = refresh_res {
                                         if let Ok(fresh_plan) =
-                                            resolve_anime_hls_plan(&mgr_c, &fresh_stream).await
+                                            resolve_anime_hls_plan(&mgr_c, &fresh_stream, &audio_pref, &quality).await
                                         {
                                             if let Ok((combined, dropped_audio)) =
                                                 merge_refreshed_segment_urls_with_maps(
@@ -1929,6 +1949,145 @@ mod tests {
         assert!(done.error.contains("HTTP 403"));
         assert!(!done.error.to_ascii_lowercase().contains("session expired"));
         assert!(!needs_otp_verification(&done));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_anime_hls_download_honors_quality_and_audio_edition() {
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        use axum::Router;
+        use std::sync::atomic::AtomicUsize;
+
+        let hits_720 = Arc::new(AtomicUsize::new(0));
+        let hits_720_c = Arc::clone(&hits_720);
+        let hits_1080 = Arc::new(AtomicUsize::new(0));
+        let hits_1080_c = Arc::clone(&hits_1080);
+
+        let app = Router::new()
+            .route(
+                "/master.m3u8",
+                get(|| async {
+                    "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"eng\",NAME=\"English\",DEFAULT=YES,URI=\"audio_en.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"jpn\",NAME=\"Japanese\",DEFAULT=NO,URI=\"audio_ja.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=600000,AUDIO=\"aac\",RESOLUTION=854x480\n\
+480p.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1200000,AUDIO=\"aac\",RESOLUTION=1280x720\n\
+720p.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=2800000,AUDIO=\"aac\",RESOLUTION=1920x1080\n\
+1080p.m3u8\n"
+                }),
+            )
+            .route(
+                "/480p.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:4.0,\nv480.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route(
+                "/720p.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:4.0,\nv720.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route(
+                "/1080p.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:4.0,\nv1080.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route(
+                "/audio_en.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:4.0,\naen.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route(
+                "/audio_ja.m3u8",
+                get(|| async { "#EXTM3U\n#EXTINF:4.0,\naja.ts\n#EXT-X-ENDLIST\n" }),
+            )
+            .route(
+                "/v720.ts",
+                get(move || {
+                    let hits = Arc::clone(&hits_720_c);
+                    async move {
+                        let n = hits.fetch_add(1, Ordering::Relaxed);
+                        if n == 0 {
+                            (StatusCode::FORBIDDEN, "expired")
+                        } else {
+                            (StatusCode::OK, "ANIME720")
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1080.ts",
+                get(move || {
+                    let hits = Arc::clone(&hits_1080_c);
+                    async move {
+                        hits.fetch_add(1, Ordering::Relaxed);
+                        (StatusCode::OK, "ANIME1080")
+                    }
+                }),
+            )
+            .route("/v480.ts", get(|| async { "ANIME480" }))
+            .route("/aen.ts", get(|| async { "AEN" }))
+            .route("/aja.ts", get(|| async { "AJA" }));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let provider = Arc::new(StubAnimeProvider {
+            name: "stub-q",
+            supports_dub: true,
+            stream: AnimeStream {
+                url: format!("http://127.0.0.1:{port}/master.m3u8"),
+                referer: String::new(),
+                headers: HashMap::new(),
+                mime_type: MIME_HLS.into(),
+                subtitles: Vec::new(),
+                skip_ranges: SkipRanges::default(),
+                chapter_url: None,
+                provider: String::new(),
+                failed_providers: Vec::new(),
+            },
+        });
+
+        let tmp = std::env::temp_dir().join(format!("mirror-anime-q-{}", Uuid::new_v4()));
+        let (db, mgr) = setup_mgr(&tmp, vec![provider], true).await;
+
+        let mut req = anime_req("21:sub:1", Some("stub-q"));
+        req.quality = "720p".into();
+        let dl = mgr.enqueue(req).await.unwrap();
+        let done = wait_terminal(&db, &dl.id).await;
+        assert_eq!(done.status, "completed", "err={}", done.error);
+        assert!(hits_720.load(Ordering::Relaxed) >= 2);
+        assert_eq!(hits_1080.load(Ordering::Relaxed), 0);
+        let out_dir = Path::new(&done.file_path).parent().unwrap();
+        assert_eq!(std::fs::read(out_dir.join("v_00000.ts")).unwrap(), b"ANIME720");
+        assert_eq!(done.audio_tracks[0].lang, "jpn");
+        assert!(done.audio_tracks[0].is_default);
+
+        // Best preserves highest tier and dub prefers English
+        let stream = AnimeStream {
+            url: format!("http://127.0.0.1:{port}/master.m3u8"),
+            referer: String::new(),
+            headers: HashMap::new(),
+            mime_type: MIME_HLS.into(),
+            subtitles: Vec::new(),
+            skip_ranges: SkipRanges::default(),
+            chapter_url: None,
+            provider: "stub-q".into(),
+            failed_providers: Vec::new(),
+        };
+        let best_plan = resolve_anime_hls_plan(
+            &mgr,
+            &stream,
+            anime_preferred_audio_lang("dub"),
+            "best",
+        )
+        .await
+        .unwrap();
+        assert!(best_plan.video_segs[0].1.ends_with("/v1080.ts"));
+        assert_eq!(best_plan.audio_tracks[0].track.lang, "eng");
+        assert!(best_plan.audio_tracks[0].track.is_default);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

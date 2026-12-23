@@ -114,7 +114,7 @@ fun DownloadStatusButton(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Key,
-                        contentDescription = "Verify session to resume",
+                        contentDescription = "Verify playback to resume",
                         tint = MirrorColors.Accent,
                         modifier = Modifier.size(17.dp),
                     )
@@ -318,7 +318,7 @@ fun downloadStatusInlineSummary(
         }
         DownloadStatus.MUXING -> {
             val pct = metrics?.muxProgressPercent ?: 0
-            if (pct > 0) "Finalizing MP4 $pct%" else "Finalizing MP4…"
+            if (pct > 0) "Finishing download… $pct%" else "Finishing download…"
         }
         DownloadStatus.PAUSED -> {
             val pct = (entry.progressFraction * 100f).toInt().coerceIn(0, 99)
@@ -326,7 +326,7 @@ fun downloadStatusInlineSummary(
         }
         DownloadStatus.WAITING_WIFI -> "Waiting for Wi-Fi"
         DownloadStatus.WAITING_NETWORK -> "Waiting for network"
-        DownloadStatus.FAILED -> entry.errorMessage.ifBlank { "Download failed" }
+        DownloadStatus.FAILED -> friendlyErrorMessage(entry.errorMessage, "Download failed. Try again.")
         DownloadStatus.COMPLETED -> buildString {
             append("Downloaded · ${entry.qualityLabel}")
             if (entry.downloadedBytes > 0L) {
@@ -373,7 +373,7 @@ fun SessionExpiredDownloadBanner(
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
-                text = "Playback session expired",
+                text = "Verification needed",
                 style = MaterialTheme.typography.labelLarge.copy(
                     color = MirrorColors.TextPrimary,
                     fontWeight = FontWeight.SemiBold,
@@ -381,9 +381,9 @@ fun SessionExpiredDownloadBanner(
             )
             Text(
                 text = if (pausedCount <= 1) {
-                    "Verify once to resume this download."
+                    "Verify playback once to resume this download."
                 } else {
-                    "Verify once to resume $pausedCount paused downloads."
+                    "Verify playback once to resume $pausedCount paused downloads."
                 },
                 style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.TextSecondary),
                 maxLines = 2,
@@ -504,7 +504,7 @@ fun DownloadOptionsBottomSheet(
             }
 
             // Quality selection
-            Text("VIDEO QUALITY", style = MaterialTheme.typography.labelSmall)
+            Text("Video quality", style = MaterialTheme.typography.labelSmall)
             if (loading) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -540,7 +540,7 @@ fun DownloadOptionsBottomSheet(
                     } else {
                         if (!probeError.isNullOrBlank()) {
                             Text(
-                                text = "Couldn’t check qualities (${probeError}). Using default options.",
+                                text = "Couldn’t check qualities. Using default options.",
                                 style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.Danger),
                             )
                         }
@@ -559,7 +559,7 @@ fun DownloadOptionsBottomSheet(
             // Audio selection (if multiple tracks available or explicit edition choices provided)
             val audioTracks = audioChoicesOverride.ifEmpty { probeResult?.audioTracks.orEmpty() }
             if (audioTracks.size > 1) {
-                Text("AUDIO LANGUAGE", style = MaterialTheme.typography.labelSmall)
+                Text("Audio language", style = MaterialTheme.typography.labelSmall)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -800,10 +800,10 @@ fun DownloadItemActionSheet(
                 }
 
                 DownloadStatus.MUXING -> {
-                    SheetActionRow(Icons.Rounded.Info, "Finalizing MP4 file — almost done…", MirrorColors.TextSecondary) {
+                    SheetActionRow(Icons.Rounded.Info, "Finishing download…", MirrorColors.TextSecondary) {
                         onDismiss()
                     }
-                    SheetActionRow(Icons.Rounded.Close, "Cancel & Remove", MirrorColors.Danger) {
+                    SheetActionRow(Icons.Rounded.Close, "Cancel & remove", MirrorColors.Danger) {
                         onDismiss()
                         onDelete()
                     }
@@ -811,17 +811,17 @@ fun DownloadItemActionSheet(
 
                 DownloadStatus.PAUSED, DownloadStatus.WAITING_WIFI, DownloadStatus.WAITING_NETWORK, DownloadStatus.FAILED -> {
                     if (entry.needsOtpVerification) {
-                        SheetActionRow(Icons.Rounded.Key, "Verify session & resume", MirrorColors.Accent) {
+                        SheetActionRow(Icons.Rounded.Key, "Verify playback & resume", MirrorColors.Accent) {
                             onDismiss()
                             onVerifyOtp()
                         }
                     } else {
-                        SheetActionRow(Icons.Rounded.PlayArrow, if (entry.status == DownloadStatus.FAILED) "Retry Download" else "Resume Download", MirrorColors.Accent) {
+                        SheetActionRow(Icons.Rounded.PlayArrow, if (entry.status == DownloadStatus.FAILED) "Try again" else "Resume download", MirrorColors.Accent) {
                             onDismiss()
                             onResume()
                         }
                     }
-                    SheetActionRow(Icons.Rounded.DeleteOutline, "Cancel & Delete Partial Data", MirrorColors.Danger) {
+                    SheetActionRow(Icons.Rounded.DeleteOutline, "Cancel & remove", MirrorColors.Danger) {
                         onDismiss()
                         onDelete()
                     }

@@ -12,10 +12,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,6 +67,7 @@ fun TvLibraryScreen(
     onResumeHistory: (WatchHistoryEntry) -> Unit,
     onOpenHistoryActions: (WatchHistoryEntry) -> Unit = {},
     onClearHistory: () -> Unit,
+    onBrowseHome: () -> Unit = {},
 ) {
     var confirmClearHistory by remember { mutableStateOf(false) }
 
@@ -133,30 +138,36 @@ fun TvLibraryScreen(
                             onClick = { onTabChange(itemTab) },
                             modifier = tabMod,
                             shape = RoundedCornerShape(8.dp),
-                            backgroundColor = if (selected) Color(0x26FFFFFF) else Color.Transparent,
-                            focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                            backgroundColor = if (selected) TvColors.Surface3 else Color.Transparent,
+                            focusedBackgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
                             borderColor = Color.Transparent,
                             focusedBorderColor = TvColors.FocusRing,
-                            scaleOnFocus = 1.0f,
+                            scaleOnFocus = 1.02f,
                             role = Role.Tab,
                             selected = selected,
                         ) { focused ->
-                            Box(
+                            val contentColor = if (selected || focused) TvColors.TextPrimary else TvColors.TextSecondary
+                            Row(
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .padding(horizontal = 16.dp),
-                                contentAlignment = Alignment.Center,
+                                    .padding(horizontal = 15.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = contentColor,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelMedium.merge(TvTabularStyle).copy(
                                         fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
-                                    color = when {
-                                        focused -> TvColors.ActionPrimaryFg
-                                        selected -> TvColors.TextPrimary
-                                        else -> TvColors.TextSecondary
-                                    },
+                                    color = contentColor,
                                 )
                             }
                         }
@@ -199,6 +210,8 @@ fun TvLibraryScreen(
                     TvStateMessage(
                         title = "Watchlist is empty",
                         subtitle = "Save movies and shows from any catalog to find them here.",
+                        actionLabel = "Browse Home",
+                        onAction = onBrowseHome,
                     )
                 } else {
                     LazyVerticalGrid(
@@ -265,17 +278,18 @@ fun TvLibraryScreen(
         }
     }
 
-    if (confirmClearHistory) {
-        TvConfirmDialog(
-            title = "Clear Watch History?",
-            message = "This removes all Continue Watching progress and episode history on this TV.",
-            confirmLabel = "Clear History",
-            onConfirm = {
-                onClearHistory()
-                // Clear History button unmounts once history is empty — restore focus to active tab cleanly
-                runCatching { entryFocusRequester.requestFocus() }
-            },
-            onDismiss = { confirmClearHistory = false },
-        )
-    }
+    TvConfirmDialog(
+        visible = confirmClearHistory,
+        title = "Clear Watch History?",
+        message = "This removes all Continue Watching progress and episode history on this TV.",
+        confirmLabel = "Clear History",
+        onConfirm = {
+            onClearHistory()
+        },
+        onAfterConfirm = {
+            // Clear History button unmounts once history is empty — restore focus to active tab cleanly
+            runCatching { entryFocusRequester.requestFocus() }
+        },
+        onDismiss = { confirmClearHistory = false },
+    )
 }

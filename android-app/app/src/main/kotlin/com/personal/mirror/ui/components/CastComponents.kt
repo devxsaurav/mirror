@@ -203,19 +203,14 @@ fun CastMiniBar(
             .background(MirrorColors.Surface2),
     ) {
         if (progress > 0f) {
-            Box(
+            ScaleProgressBar(
+                progress = progress,
+                color = MirrorColors.Accent,
+                trackColor = MirrorColors.Surface3,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.dp)
-                    .background(MirrorColors.Surface3),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress)
-                        .height(2.dp)
-                        .background(MirrorColors.Accent),
-                )
-            }
+                    .height(2.dp),
+            )
         }
 
         Row(
@@ -241,7 +236,7 @@ fun CastMiniBar(
             ) {
                 val titleText = when {
                     isAutoSyncing -> "Unlocking ${tv.name}…"
-                    needsPhoneSignIn -> "Sign in to watch on ${tv.name}"
+                    needsPhoneSignIn -> "Verify playback for ${tv.name}"
                     else -> status.title.ifBlank { tv.name }
                 }
                 Text(
@@ -271,7 +266,7 @@ fun CastMiniBar(
                         )
                     }
                     val subtitle = when {
-                        isAutoSyncing -> "Syncing your session automatically"
+                        isAutoSyncing -> "Syncing verification with ${tv.name}…"
                         needsPhoneSignIn -> "Verify once on your phone"
                         isHardError -> status.errorMessage.ifBlank { "${tv.name} · Playback failed" }
                         status.state == CastPlaybackStatus.STATE_BUFFERING -> "${tv.name} · Buffering…"
@@ -322,7 +317,7 @@ fun CastMiniBar(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "Sign in",
+                                text = "Verify playback",
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     color = MirrorColors.ActionPrimaryFg,
                                     fontWeight = FontWeight.SemiBold,
@@ -847,8 +842,8 @@ private fun TvRemoteControllerView(
                     }
                     val stateLabel = when {
                         !reachable -> "Offline"
-                        isAutoSyncing -> "Syncing session…"
-                        needsOtpUnlock -> "Sign-in needed"
+                        isAutoSyncing -> "Syncing with TV…"
+                        needsOtpUnlock -> "Verification needed"
                         status.state == CastPlaybackStatus.STATE_PLAYING -> "Playing on TV"
                         status.state == CastPlaybackStatus.STATE_PAUSED -> "Paused on TV"
                         status.state == CastPlaybackStatus.STATE_BUFFERING -> "Buffering…"
@@ -911,7 +906,7 @@ private fun TvRemoteControllerView(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "Syncing your session to ${tv.name}…",
+                    text = "Syncing verification to ${tv.name}…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MirrorColors.TextPrimary,
                 )
@@ -949,7 +944,7 @@ private fun TvRemoteControllerView(
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Sign in to unlock TV",
+                            text = "Verify playback for TV",
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
@@ -971,7 +966,7 @@ private fun TvRemoteControllerView(
                         .height(48.dp),
                 ) {
                     Text(
-                        text = "Sign in",
+                        text = "Verify playback",
                         style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.ActionPrimaryFg),
                     )
                 }
@@ -1751,10 +1746,9 @@ private fun TvDevicePickerView(
         if (savedTvs.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "YOUR TVS",
-                    style = MaterialTheme.typography.labelSmall.copy(
+                    text = "Your TVs",
+                    style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.8.sp,
                     ),
                     color = MirrorColors.TextTertiary,
                 )
@@ -1781,10 +1775,9 @@ private fun TvDevicePickerView(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "NEARBY TVS",
-                    style = MaterialTheme.typography.labelSmall.copy(
+                    text = "Nearby TVs",
+                    style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.8.sp,
                     ),
                     color = MirrorColors.TextTertiary,
                 )

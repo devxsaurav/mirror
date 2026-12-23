@@ -11,7 +11,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: (event: string, handler: unknown) => listenMock(event, handler),
 }));
 
-import { registerListenersSafely, syncWidgets } from "../api.ts";
+import { registerListenersSafely } from "../api.ts";
 
 describe("iOS lifecycle and listener safety helpers", () => {
   it("retains and cleans up successful listeners even if one registration rejects", async () => {
@@ -45,14 +45,5 @@ describe("iOS lifecycle and listener safety helpers", () => {
     expect(active).toHaveLength(0);
     expect(unsubA).toHaveBeenCalledTimes(1);
     expect(unsubB).toHaveBeenCalledTimes(1);
-  });
-
-  it("forwards force flag to sync_widgets with true default", async () => {
-    invokeMock.mockClear();
-    await syncWidgets();
-    await syncWidgets(false);
-
-    expect(invokeMock).toHaveBeenNthCalledWith(1, "sync_widgets", { force: true });
-    expect(invokeMock).toHaveBeenNthCalledWith(2, "sync_widgets", { force: false });
   });
 });

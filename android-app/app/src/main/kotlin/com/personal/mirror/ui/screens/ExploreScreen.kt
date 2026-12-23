@@ -66,6 +66,7 @@ import com.personal.mirror.ui.components.DiscoveryInlineMessageCard
 import com.personal.mirror.ui.components.DiscoveryMovieCard
 import com.personal.mirror.ui.components.DiscoveryMoviePreviewSheet
 import com.personal.mirror.ui.components.DiscoveryRailShimmer
+import com.personal.mirror.ui.components.friendlyErrorMessage
 import com.personal.mirror.ui.discovery.DiscoveryQueryKey
 import com.personal.mirror.ui.discovery.DiscoveryRequestGate
 import com.personal.mirror.ui.discovery.MovieDiscoveryLogic
@@ -156,7 +157,7 @@ fun ExploreScreen(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "Explore",
+                        text = "Movies",
                         style = MaterialTheme.typography.headlineMedium,
                         modifier = Modifier.semantics { heading() },
                     )
@@ -479,7 +480,7 @@ private fun ExploreShelfSection(
                     errorMessage = if (!isOnline || MovieDiscoveryLogic.isNetworkLikeError(err)) {
                         "Connect to browse movie picks."
                     } else {
-                        err.message?.takeIf { it.isNotBlank() } ?: "Couldn't load ${shelf.title.lowercase()}."
+                        friendlyErrorMessage(err.message, "Couldn't load ${shelf.title.lowercase()}. Try again.")
                     }
                 }
             }

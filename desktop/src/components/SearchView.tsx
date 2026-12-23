@@ -1,3 +1,4 @@
+import { useExitPresence } from "@mirror/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { OttBadge, useProviderSearch } from "@mirror/ui";
 import { Clock, CornerDownLeft, Loader2, Play, Search, X } from "lucide-react";
@@ -213,29 +214,29 @@ export function SearchView({
     <div className="h-full overflow-y-auto">
       <div
         data-tauri-drag-region={isMac && !isWindowFullscreen ? true : undefined}
-        className="sticky top-0 z-20 bg-[#08080a]/92 backdrop-blur-md border-b border-white/[0.065] px-6 sm:px-8 pt-6 pb-4 space-y-4"
+        className="sticky top-0 z-20 bg-[var(--canvas)]/92 backdrop-blur-md border-b border-[var(--hairline)] px-6 sm:px-8 pt-6 pb-4 space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-baseline gap-2.5">
-            <h1 className="font-display text-[22px] font-semibold text-[#f3f2ee]">
+            <h1 className="font-display text-[22px] font-semibold text-[var(--ink-primary)]">
               Search
             </h1>
             {showCount && (
-              <span className="font-mono-num text-[12.5px] text-[#858593]">
+              <span className="tabular-nums text-[13px] text-[var(--ink-muted)]">
                 {results.length}
               </span>
             )}
           </div>
-          <div className="inline-flex items-center p-1 rounded-lg bg-[#111115] border border-white/[0.07]">
+          <div className="inline-flex items-center p-1 rounded-lg bg-[var(--surface-1)] border border-[var(--hairline)]">
             {FILTERS.map((f) => (
               <button
                 key={f.id}
                 type="button"
                 onClick={() => setFilter(f.id)}
-                className={`btn-press h-7 px-3 rounded-md text-[12.5px] font-medium cursor-pointer transition-colors ${
+                className={`btn-press h-7 px-3 rounded-md text-[13px] font-medium cursor-pointer transition-colors ${
                   filter === f.id
-                    ? "bg-[#f3f2ee] text-[#08080a]"
-                    : "text-[#8a8a98] hover:text-[#f3f2ee]"
+                    ? "bg-[var(--ink-primary)] text-[var(--canvas)]"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 {f.label}
@@ -264,10 +265,10 @@ export function SearchView({
               }
             }}
             placeholder="Search movies, series, and anime…"
-            className="flex-1 min-w-0 bg-transparent text-[14px] text-[#f3f2ee] placeholder-[#858593] outline-none"
+            className="flex-1 min-w-0 bg-transparent text-[14px] text-[var(--ink-primary)] placeholder-[var(--ink-muted)] outline-none"
           />
           {loading ? (
-            <Loader2 className="h-4 w-4 text-[#e5a93c] animate-spin shrink-0" />
+            <Loader2 className="h-4 w-4 text-[var(--accent)] animate-spin shrink-0" />
           ) : query ? (
             <button
               type="button"
@@ -276,12 +277,12 @@ export function SearchView({
                 inputRef.current?.focus();
               }}
               aria-label="Clear search"
-              className="btn-press h-6.5 w-6.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[#9b9ba8] hover:text-[#f3f2ee] flex items-center justify-center cursor-pointer shrink-0"
+              className="btn-press h-6.5 w-6.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] flex items-center justify-center cursor-pointer shrink-0"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           ) : (
-            <kbd className="font-mono-num text-[10.5px] px-1.5 py-0.5 rounded bg-white/[0.05] text-[#858593] shrink-0">
+            <kbd className="tabular-nums text-[11px] px-1.5 py-0.5 rounded bg-white/[0.05] text-[var(--ink-muted)] shrink-0">
               /
             </kbd>
           )}
@@ -294,7 +295,7 @@ export function SearchView({
         recent.length > 0 ? (
           <section className="animate-view space-y-3 pt-1">
             <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium text-[#858593]">
+              <span className="text-[12px] font-medium text-[var(--ink-muted)]">
                 Recent searches
               </span>
               <button
@@ -307,7 +308,7 @@ export function SearchView({
                   }
                   setRecent([]);
                 }}
-                className="text-[11.5px] text-[#858593] hover:text-[#9b9ba8] cursor-pointer transition-colors"
+                className="text-[12px] text-[var(--ink-muted)] hover:text-[var(--ink-secondary)] cursor-pointer transition-colors"
               >
                 Clear
               </button>
@@ -316,7 +317,7 @@ export function SearchView({
               {recent.map((term) => (
                 <div
                   key={term}
-                  className="inline-flex items-center rounded-lg bg-[#111115] border border-white/[0.07] hover:border-white/[0.14] transition-colors overflow-hidden"
+                  className="inline-flex items-center rounded-lg bg-[var(--surface-1)] border border-[var(--hairline)] hover:border-white/[0.14] transition-colors overflow-hidden"
                 >
                   <button
                     type="button"
@@ -324,16 +325,16 @@ export function SearchView({
                       setQuery(term);
                       inputRef.current?.focus();
                     }}
-                    className="h-8 pl-2.5 pr-2 text-[12.5px] text-[#d4d4dc] hover:text-[#f3f2ee] inline-flex items-center gap-1.5 cursor-pointer"
+                    className="h-8 pl-2.5 pr-2 text-[13px] text-[#d4d4dc] hover:text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Clock className="h-3 w-3 text-[#858593]" />
+                    <Clock className="h-3 w-3 text-[var(--ink-muted)]" />
                     <span>{term}</span>
                   </button>
                   <button
                     type="button"
                     aria-label={`Remove ${term}`}
                     onClick={() => setRecent(removeRecentSearch(term))}
-                    className="h-8 w-7 text-[#858593] hover:text-[#f3f2ee] hover:bg-white/[0.06] flex items-center justify-center cursor-pointer transition-colors"
+                    className="h-8 w-7 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-white/[0.06] flex items-center justify-center cursor-pointer transition-colors"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -342,7 +343,7 @@ export function SearchView({
             </div>
           </section>
         ) : (
-          <div className="py-24 flex flex-col items-center gap-2.5 text-center text-[#858593]">
+          <div className="py-24 flex flex-col items-center gap-2.5 text-center text-[var(--ink-muted)]">
             <Search className="h-5 w-5 text-[#454552]" />
             <p className="text-[13px]">Type a title to search across all platforms</p>
           </div>
@@ -353,31 +354,31 @@ export function SearchView({
           className="animate-view p-5 rounded-xl bg-rose-500/10 border border-rose-500/25 flex flex-wrap items-center justify-between gap-4"
         >
           <div className="space-y-0.5 min-w-0">
-            <p className="text-[13.5px] font-medium text-rose-100">
+            <p className="text-[14px] font-medium text-rose-100">
               Search couldn&apos;t reach {failedLabel}
             </p>
-            <p className="text-[12.5px] text-rose-200/85 break-words">
+            <p className="text-[13px] text-rose-200/85 break-words">
               Check your connection and try again.
             </p>
           </div>
           <button
             type="button"
             onClick={() => setRetryNonce((n) => n + 1)}
-            className="btn-press h-8.5 px-4 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-[12.5px] font-medium text-rose-100 cursor-pointer shrink-0"
+            className="btn-press h-8.5 px-4 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-[13px] font-medium text-rose-100 cursor-pointer shrink-0"
           >
             Retry
           </button>
         </div>
       ) : mode === "empty" ? (
         <div className="animate-view py-24 text-center space-y-2">
-          <p className="text-[13.5px] text-[#8a8a98]">
+          <p className="text-[14px] text-[var(--ink-secondary)]">
             No titles matched &quot;{trimmedQuery}&quot;.
           </p>
           {filter !== "all" && (
             <button
               type="button"
               onClick={() => setFilter("all")}
-              className="btn-press h-8 px-3 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-[#f3f2ee] cursor-pointer"
+              className="btn-press h-8 px-3 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-[var(--ink-primary)] cursor-pointer"
             >
               Search all platforms
             </button>
@@ -390,7 +391,7 @@ export function SearchView({
               role="alert"
               className="animate-view px-4 py-3 rounded-xl bg-rose-500/10 border border-rose-500/25 flex flex-wrap items-center justify-between gap-3"
             >
-              <p className="text-[12.5px] text-rose-100 min-w-0 break-words">
+              <p className="text-[13px] text-rose-100 min-w-0 break-words">
                 Couldn&apos;t load {failedLabel}.
               </p>
               <button
@@ -417,7 +418,7 @@ export function SearchView({
                 type="button"
                 onMouseEnter={() => api.prefetchTitle(item.ott, item.id)}
                 onClick={() => openResult(item)}
-                className="card-tile btn-press text-left rounded-xl overflow-hidden bg-[#111115] border border-white/[0.07] cursor-pointer"
+                className="card-tile btn-press text-left rounded-xl overflow-hidden bg-[var(--surface-1)] border border-[var(--hairline)] cursor-pointer"
               >
                 <div
                   className={`relative ${
@@ -432,15 +433,16 @@ export function SearchView({
                     className={item.ott === "anime" ? "object-top" : undefined}
                   />
                   <div className="card-overlay absolute inset-0 bg-black/35 flex items-end justify-end p-2.5">
-                    <span className="card-overlay-pill h-7.5 w-7.5 rounded-full bg-[#f3f2ee] text-[#08080a] flex items-center justify-center">
+                    <span className="card-overlay-pill h-7.5 w-7.5 rounded-full bg-[var(--ink-primary)] text-[var(--canvas)] flex items-center justify-center">
                       <Play className="h-3 w-3 fill-current translate-x-[0.5px]" />
                     </span>
                   </div>
                 </div>
                 <div className="px-3 py-2.5">
-                  <p className="text-[13px] font-medium text-[#f3f2ee] truncate">
+                  <p className="text-[13px] font-medium text-[var(--ink-primary)] truncate">
                     {item.title}
                   </p>
+                  <OttBadge ott={item.ott} compact />
                 </div>
               </button>
             ))}
@@ -455,7 +457,7 @@ export function SearchView({
                     : undefined
                 }
                 aria-hidden={slot.showLabel ? undefined : true}
-                className="rounded-xl overflow-hidden bg-[#111115] border border-white/[0.06]"
+                className="rounded-xl overflow-hidden bg-[var(--surface-1)] border border-white/[0.06]"
               >
                 <div
                   className={`${
@@ -477,6 +479,7 @@ export function SearchView({
 }
 
 export function SearchPalette({
+  initialQuery = "",
   open,
   proxyBaseUrl,
   onClose,
@@ -484,9 +487,11 @@ export function SearchPalette({
 }: {
   open: boolean;
   proxyBaseUrl: string;
+  initialQuery?: string;
   onClose: () => void;
   onOpenTitle: (ott: Ott, id: string) => void;
 }) {
+  const present = useExitPresence(open);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | Ott>("all");
   const [retryNonce, setRetryNonce] = useState(0);
@@ -500,7 +505,7 @@ export function SearchPalette({
   const { results, pending, failed, loading } = useProviderSearch(
     api.searchCatalog,
     filter,
-    open ? query : "",
+    present ? query : "",
     180,
     retryNonce,
   );
@@ -511,7 +516,7 @@ export function SearchPalette({
     visibleResults.length,
   );
   const { mode, pendingProviders } = deriveSearchViewState({
-    query: open ? query : "",
+    query: present ? query : "",
     filter,
     results: visibleResults,
     pending,
@@ -522,6 +527,7 @@ export function SearchPalette({
 
   useEffect(() => {
     if (!open) {
+      if (present) return;
       setQuery("");
       setSelectedIdx(0);
       setRetryNonce(0);
@@ -529,13 +535,14 @@ export function SearchPalette({
     }
     const prevFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setQuery(initialQuery);
     setRecent(readRecentSearches());
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     return () => {
       cancelAnimationFrame(frame);
       prevFocus?.focus?.();
     };
-  }, [open]);
+  }, [open, initialQuery, present]);
 
   useEffect(() => {
     keyboardNavRef.current = true;
@@ -549,7 +556,7 @@ export function SearchPalette({
     el?.scrollIntoView({ block: "nearest" });
   }, [open, clampedSelectedIdx]);
 
-  if (!open) return null;
+  if (!present) return null;
 
   const pickResult = (item: SearchItem) => {
     if (query.trim()) {
@@ -622,6 +629,8 @@ export function SearchPalette({
 
   return (
     <div
+      data-closing={!open}
+      inert={!open}
       className="animate-backdrop fixed inset-0 z-50 bg-black/72 flex items-start justify-center pt-[10vh] px-4"
       onClick={onClose}
     >
@@ -649,7 +658,7 @@ export function SearchPalette({
             className="search-palette-input flex-1 min-w-0 bg-transparent text-[15px] text-[var(--ink-primary)] placeholder-[var(--ink-muted)] outline-none"
           />
           {loading ? (
-            <Loader2 className="h-4 w-4 text-[#e5a93c] animate-spin shrink-0" />
+            <Loader2 className="h-4 w-4 text-[var(--accent)] animate-spin shrink-0" />
           ) : query ? (
             <button
               type="button"
@@ -694,7 +703,7 @@ export function SearchPalette({
           {mode === "idle" ? (
             recent.length > 0 ? (
               <div className="p-2 space-y-2">
-                <div className="px-1.5 text-[11px] font-medium text-[#858593]">
+                <div className="px-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
                   Recent
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -706,16 +715,16 @@ export function SearchPalette({
                         setQuery(term);
                         inputRef.current?.focus();
                       }}
-                      className="btn-press h-7.5 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[12px] text-[#d4d4dc] hover:text-[#f3f2ee] inline-flex items-center gap-1.5 cursor-pointer"
+                      className="btn-press h-7.5 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[12px] text-[#d4d4dc] hover:text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Clock className="h-3 w-3 text-[#858593]" />
+                      <Clock className="h-3 w-3 text-[var(--ink-muted)]" />
                       <span>{term}</span>
                     </button>
                   ))}
                 </div>
               </div>
             ) : (
-              <div className="py-10 text-center text-[12.5px] text-[#858593]">
+              <div className="py-10 text-center text-[13px] text-[var(--ink-muted)]">
                 Start typing to jump straight to any title
               </div>
             )
@@ -738,7 +747,7 @@ export function SearchPalette({
               </button>
             </div>
           ) : mode === "empty" ? (
-            <div className="py-12 text-center text-[13px] text-[#858593]">
+            <div className="py-12 text-center text-[13px] text-[var(--ink-muted)]">
               No matches for &quot;{query.trim()}&quot;
             </div>
           ) : (
@@ -772,11 +781,11 @@ export function SearchPalette({
                             className={item.ott === "anime" ? "object-[50%_20%]" : undefined}
                           />
                         </div>
-                        <span className="flex-1 text-[13.5px] font-medium truncate">
+                        <span className="flex-1 text-[14px] font-medium truncate">
                           {item.title}
                         </span>
                         {selected && (
-                          <CornerDownLeft className="h-3.5 w-3.5 text-[#858593] shrink-0" />
+                          <CornerDownLeft className="h-3.5 w-3.5 text-[var(--ink-muted)] shrink-0" />
                         )}
                       </button>
                     );
@@ -817,7 +826,7 @@ export function SearchPalette({
             <button
               type="button"
               onClick={() => setRetryNonce((n) => n + 1)}
-              className="btn-press h-6.5 px-2.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-[11.5px] font-medium text-rose-100 cursor-pointer shrink-0"
+              className="btn-press h-6.5 px-2.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 text-[12px] font-medium text-rose-100 cursor-pointer shrink-0"
             >
               Retry
             </button>

@@ -364,3 +364,19 @@
     transform: translate3d(-50%, 0, 0);
   }
 }
+
+@keyframes overlayExit {
+  to { opacity: 0; }
+}
+@keyframes drawerExit {
+  to { transform: translate3d(16px, 0, 0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-closing="true"] {
+    animation: overlayExit 130ms ease-in both;
+    pointer-events: none;
+  }
+  [data-closing="true"] > .animate-drawer {
+    animation: drawerExit 130ms ease-in both;
+  }
+}

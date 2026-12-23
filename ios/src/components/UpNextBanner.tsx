@@ -13,6 +13,7 @@ interface UpNextBannerProps {
   proxyBaseUrl: string;
   autoNext: boolean;
   isRegular?: boolean;
+  exiting?: boolean;
   onPlayNow: (target: ActivePlaybackTarget) => void;
   onDismiss: () => void;
 }
@@ -24,6 +25,7 @@ export function UpNextBanner({
   proxyBaseUrl,
   autoNext,
   isRegular = false,
+  exiting = false,
   onPlayNow,
   onDismiss,
 }: UpNextBannerProps) {
@@ -64,7 +66,9 @@ export function UpNextBanner({
       <div
         role="region"
         aria-label="Up next"
-        className="pointer-events-auto surface-popover animate-modal w-full max-w-[460px] rounded-2xl p-3 sm:p-3.5 flex items-center gap-2.5 sm:gap-3.5"
+        className={`pointer-events-auto surface-popover w-full max-w-[460px] rounded-2xl p-3 sm:p-3.5 flex items-center gap-2.5 sm:gap-3.5 ${
+          exiting ? "animate-modal-out" : "animate-modal"
+        }`}
       >
         <span className="sr-only" role="status" aria-live="polite">
           Up next: {labelText}
@@ -80,7 +84,7 @@ export function UpNextBanner({
         </div>
 
         <div className="flex-1 min-w-0">
-          <div className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#e5a93b] tabular-nums">
+          <div className="text-[12px] font-medium text-[#e5a93b] tabular-nums">
             {autoNext ? `Up next in ${secondsLeft}s` : "Up next"}
             {animeAudio ? ` · ${getAnimeAudioLabel(animeAudio, true)}` : ""}
           </div>

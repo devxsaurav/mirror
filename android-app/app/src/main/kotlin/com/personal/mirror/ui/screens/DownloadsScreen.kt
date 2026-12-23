@@ -29,12 +29,18 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -42,12 +48,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +74,7 @@ import com.personal.mirror.data.download.LiveDownloadMetrics
 import com.personal.mirror.data.download.StorageStats
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.player.TrackLogic
+import com.personal.mirror.ui.components.ScaleProgressBar
 import com.personal.mirror.ui.components.SessionExpiredDownloadBanner
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.components.downloadStatusInlineSummary
@@ -102,8 +114,17 @@ fun DownloadsScreen(
     onBrowseHome: () -> Unit,
     contentPadding: PaddingValues,
 ) {
+    val needsAttentionItems = remember(downloads) {
+        downloads.filter { it.status == DownloadStatus.FAILED || it.needsOtpVerification }
+            .sortedByDescending { it.updatedAt }
+    }
+
     val queueItems = remember(downloads) {
-        downloads.filter { it.status != DownloadStatus.COMPLETED }
+        downloads.filter {
+            it.status != DownloadStatus.COMPLETED &&
+                it.status != DownloadStatus.FAILED &&
+                !it.needsOtpVerification
+        }
             .sortedWith(
                 compareBy<DownloadEntry> {
                     when {
@@ -148,8 +169,19 @@ fun DownloadsScreen(
     }
 
     val expandedSeries = remember { mutableStateMapOf<String, Boolean>() }
+    var pendingDeleteSeries by remember { mutableStateOf<CompletedSeriesGroup?>(null) }
+    var pendingCancelEntry by remember { mutableStateOf<DownloadEntry?>(null) }
+
+    fun requestCancelOrDelete(entry: DownloadEntry) {
+        if (entry.status != DownloadStatus.COMPLETED && entry.progressFraction > 0.10f) {
+            pendingCancelEntry = entry
+        } else {
+            onCancelOrDelete(entry)
+        }
+    }
+
     val hasActiveOrQueued = queueItems.any { it.status.isPendingOrActive || it.status.isWaiting }
-    val hasResumable = queueItems.any { it.status.isResumable }
+    val hasResumable = (queueItems + needsAttentionItems).any { it.status.isResumable }
 
     Column(
         modifier = Modifier
@@ -222,14 +254,15 @@ fun DownloadsScreen(
             ) {
                 StateMessageBlock(
                     title = "No offline downloads yet",
-                    subtitle = "Save movies or whole seasons from any title page. Downloaded videos are exported as MP4s to Movies/Mirror so you can watch them in Mirror or any media player.",
+                    subtitle = "Save movies or whole seasons from any title page to watch offline.",
                     actionLabel = "Browse Home",
+                    actionIcon = Icons.Rounded.Home,
                     onAction = onBrowseHome,
                 )
             }
         } else {
-            val otpPausedCount = remember(queueItems) {
-                queueItems.count { it.needsOtpVerification }
+            val otpPausedCount = remember(needsAttentionItems) {
+                needsAttentionItems.count { it.needsOtpVerification }
             }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -258,12 +291,43 @@ fun DownloadsScreen(
                     }
                 }
 
+                // Needs attention (failed or verification needed) kept separate from Offline library
+                if (needsAttentionItems.isNotEmpty()) {
+                    item(key = "attention_header") {
+                        Text(
+                            text = "Needs attention (${needsAttentionItems.size})",
+                            style = MaterialTheme.typography.labelMedium.merge(TabularNumberStyle).copy(
+                                color = MirrorColors.Accent,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                    items(
+                        items = needsAttentionItems,
+                        key = { "attn_${it.key}" },
+                    ) { entry ->
+                        ActiveDownloadCard(
+                            entry = entry,
+                            metrics = liveMetrics[entry.key],
+                            onPause = { onPause(entry) },
+                            onResume = { onResume(entry) },
+                            onCancel = { requestCancelOrDelete(entry) },
+                            onVerifyOtp = onVerifyOtp,
+                            onManage = { onManageDownload(entry) },
+                        )
+                    }
+                }
+
                 // Active / Queued / Paused downloads
                 if (queueItems.isNotEmpty()) {
                     item(key = "queue_header") {
                         Text(
-                            text = "QUEUE (${queueItems.size})",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "Queue (${queueItems.size})",
+                            style = MaterialTheme.typography.labelMedium.merge(TabularNumberStyle).copy(
+                                color = MirrorColors.TextSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
                             modifier = Modifier.padding(top = 6.dp),
                         )
                     }
@@ -276,7 +340,7 @@ fun DownloadsScreen(
                             metrics = liveMetrics[entry.key],
                             onPause = { onPause(entry) },
                             onResume = { onResume(entry) },
-                            onCancel = { onCancelOrDelete(entry) },
+                            onCancel = { requestCancelOrDelete(entry) },
                             onVerifyOtp = onVerifyOtp,
                             onManage = { onManageDownload(entry) },
                         )
@@ -287,9 +351,12 @@ fun DownloadsScreen(
                 if (completedMovies.isNotEmpty() || completedSeries.isNotEmpty()) {
                     item(key = "completed_header") {
                         Text(
-                            text = "READY TO WATCH (${completedItems.size})",
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(top = if (queueItems.isNotEmpty()) 10.dp else 4.dp),
+                            text = "Offline library (${completedItems.size})",
+                            style = MaterialTheme.typography.labelMedium.merge(TabularNumberStyle).copy(
+                                color = MirrorColors.TextSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            modifier = Modifier.padding(top = if (queueItems.isNotEmpty() || needsAttentionItems.isNotEmpty()) 10.dp else 4.dp),
                         )
                     }
 
@@ -321,7 +388,7 @@ fun DownloadsScreen(
                             },
                             onOpenExternal = onOpenExternal,
                             onManageEpisode = onManageDownload,
-                            onDeleteSeries = { onDeleteSeries(group.ott, group.titleId) },
+                            onDeleteSeries = { pendingDeleteSeries = group },
                         )
                     }
 
@@ -342,6 +409,89 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
+
+    pendingDeleteSeries?.let { group ->
+        val count = group.episodes.size
+        val sizeText = DownloadFormatters.formatBytes(group.totalBytes)
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSeries = null },
+            containerColor = MirrorColors.Surface1,
+            shape = RoundedCornerShape(MirrorDimens.SheetRadius),
+            title = {
+                Text(
+                    text = "Delete $count ${if (count == 1) "episode" else "episodes"}?",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Text(
+                    text = "This frees $sizeText from ${group.title}.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSeries = null }) {
+                    Text("Cancel", color = MirrorColors.TextSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteSeries = null
+                        onDeleteSeries(group.ott, group.titleId)
+                    },
+                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MirrorColors.Danger,
+                        contentColor = MirrorColors.DangerFg,
+                    ),
+                ) {
+                    Text("Delete", color = MirrorColors.DangerFg)
+                }
+            },
+        )
+    }
+
+    pendingCancelEntry?.let { entry ->
+        val downloadedText = DownloadFormatters.formatBytes(entry.downloadedBytes)
+        AlertDialog(
+            onDismissRequest = { pendingCancelEntry = null },
+            containerColor = MirrorColors.Surface1,
+            shape = RoundedCornerShape(MirrorDimens.SheetRadius),
+            title = {
+                Text(
+                    text = "Cancel download?",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Text(
+                    text = "${(entry.progressFraction * 100f).toInt()}% ($downloadedText) of ${entry.title} will be removed.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCancelEntry = null }) {
+                    Text("Keep", color = MirrorColors.TextSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingCancelEntry = null
+                        onCancelOrDelete(entry)
+                    },
+                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MirrorColors.Danger,
+                        contentColor = MirrorColors.DangerFg,
+                    ),
+                ) {
+                    Text("Cancel download", color = MirrorColors.DangerFg)
+                }
+            },
+        )
     }
 }
 
@@ -388,14 +538,20 @@ private fun StorageMeterCard(
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(usedDeviceFrac)
-                    .height(5.dp)
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = usedDeviceFrac
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
                     .background(MirrorColors.TextTertiary.copy(alpha = 0.45f)),
             )
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(mirrorFrac.coerceAtLeast(if (stats.usedByMirrorBytes > 0L) 0.02f else 0f))
-                    .height(5.dp)
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = mirrorFrac.coerceAtLeast(if (stats.usedByMirrorBytes > 0L) 0.02f else 0f)
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
                     .background(MirrorColors.Accent),
             )
         }
@@ -518,7 +674,7 @@ private fun ActiveDownloadCard(
                         IconButton(onClick = onVerifyOtp) {
                             Icon(
                                 imageVector = Icons.Rounded.Key,
-                                contentDescription = "Verify OTP",
+                                contentDescription = "Verify playback",
                                 tint = MirrorColors.Accent,
                             )
                         }
@@ -563,8 +719,8 @@ private fun ActiveDownloadCard(
                     .clip(CircleShape),
             )
         } else {
-            LinearProgressIndicator(
-                progress = { progress.coerceIn(0f, 1f) },
+            ScaleProgressBar(
+                progress = progress.coerceIn(0f, 1f),
                 color = if (entry.status == DownloadStatus.FAILED && !needsOtp) MirrorColors.Danger else MirrorColors.Accent,
                 trackColor = MirrorColors.Surface3,
                 modifier = Modifier
@@ -646,20 +802,15 @@ private fun CompletedMovieCard(
                 )
             }
             if (frac > 0.01f) {
-                Box(
+                ScaleProgressBar(
+                    progress = frac,
+                    color = MirrorColors.Accent,
+                    trackColor = Color(0x44FFFFFF),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .height(3.dp)
-                        .background(Color(0x44FFFFFF)),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(frac)
-                            .height(3.dp)
-                            .background(MirrorColors.Accent),
-                    )
-                }
+                        .height(3.dp),
+                )
             }
         }
 
@@ -776,13 +927,42 @@ private fun CompletedSeriesCard(
                 )
             }
 
-            IconButton(onClick = onDeleteSeries) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Delete all episodes",
-                    tint = MirrorColors.TextTertiary,
-                    modifier = Modifier.size(19.dp),
-                )
+            var menuExpanded by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Series options",
+                        tint = MirrorColors.TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = MirrorColors.Surface2,
+                ) {
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MirrorColors.Danger,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = "Delete all episodes",
+                                color = MirrorColors.Danger,
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onDeleteSeries()
+                        },
+                    )
+                }
             }
             Icon(
                 imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,

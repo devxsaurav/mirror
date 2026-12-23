@@ -56,6 +56,9 @@ import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -76,6 +79,7 @@ import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.isContinueWatchingVisible
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.tv.accessiblePosterLabel
+import com.personal.mirror.tv.friendlyTvError
 import com.personal.mirror.tv.shouldAutoRotateHero
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvContinueWatchingCard
@@ -125,6 +129,7 @@ fun TvHomeScreen(
     var loadJob by remember { mutableStateOf<Job?>(null) }
     var hasAutoFocusedHero by remember { mutableStateOf(false) }
     var topBarHasFocus by remember { mutableStateOf(false) }
+    var userHasInteracted by remember { mutableStateOf(false) }
 
     fun load(force: Boolean) {
         val targetOtt = selectedOtt
@@ -142,7 +147,7 @@ fun TvHomeScreen(
                 }
                 .onFailure {
                     if (selectedOtt == targetOtt) {
-                        error = it.message ?: "Unable to load catalog"
+                        error = friendlyTvError(it, "This catalog isn't responding. Try again.")
                     }
                 }
             if (selectedOtt == targetOtt) {
@@ -194,7 +199,13 @@ fun TvHomeScreen(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .background(TvColors.Canvas),
+            .background(TvColors.Canvas)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    userHasInteracted = true
+                }
+                false
+            },
         contentPadding = PaddingValues(bottom = 52.dp),
         verticalArrangement = Arrangement.spacedBy(TvDimens.SectionGap),
     ) {
@@ -227,6 +238,7 @@ fun TvHomeScreen(
                             topBarHasFocus,
                             listState.firstVisibleItemIndex,
                             talkBackEnabled,
+                            userHasInteracted,
                         ) {
                             if (
                                 shouldAutoRotateHero(
@@ -235,6 +247,7 @@ fun TvHomeScreen(
                                     topBarHasFocus = topBarHasFocus,
                                     firstVisibleItemIndex = listState.firstVisibleItemIndex,
                                     talkBackEnabled = talkBackEnabled,
+                                    userHasInteracted = userHasInteracted,
                                 )
                             ) {
                                 delay(10_000L)
@@ -465,7 +478,7 @@ private fun HomeTopOverlayBar(
                     .then(downToHero),
                 shape = CircleShape,
                 backgroundColor = TvColors.GlassBg,
-                focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                focusedBackgroundColor = TvColors.Surface3,
                 borderColor = TvColors.Hairline,
                 focusedBorderColor = TvColors.FocusRing,
                 scaleOnFocus = 1.05f,
@@ -474,7 +487,7 @@ private fun HomeTopOverlayBar(
             ) { focused ->
                 if (isLoading) {
                     CircularProgressIndicator(
-                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                        color = TvColors.Accent,
                         strokeWidth = 2.dp,
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -484,7 +497,7 @@ private fun HomeTopOverlayBar(
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = null,
-                        tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextSecondary,
+                        tint = if (focused) TvColors.TextPrimary else TvColors.TextSecondary,
                         modifier = Modifier
                             .align(Alignment.Center)
                             .size(18.dp),
@@ -493,8 +506,7 @@ private fun HomeTopOverlayBar(
             }
         }
 
-        // Only surface a single understated sign-in chip when streaming isn't unlocked yet
-        // and the active catalog requires a NetMirror token (Anime is 100% keyless).
+        // Show verification chip only when playback needs verification on this catalog.
         if (com.personal.mirror.tv.shouldShowTvSignInChip(hasToken, selectedOtt)) {
             TvFocusableSurface(
                 onClick = onOpenAuth,
@@ -503,12 +515,12 @@ private fun HomeTopOverlayBar(
                     .then(downToHero),
                 shape = RoundedCornerShape(10.dp),
                 backgroundColor = TvColors.GlassBg,
-                focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                focusedBackgroundColor = TvColors.Surface3,
                 borderColor = TvColors.Hairline,
                 focusedBorderColor = TvColors.FocusRing,
                 scaleOnFocus = 1.03f,
                 role = Role.Button,
-            ) { focused ->
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxHeight()
@@ -519,13 +531,13 @@ private fun HomeTopOverlayBar(
                     Icon(
                         imageVector = Icons.Rounded.LockOpen,
                         contentDescription = null,
-                        tint = if (focused) TvColors.ActionPrimaryFg else TvColors.Accent,
+                        tint = TvColors.Accent,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = "Sign in to stream",
+                        text = "Verify playback",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                        color = TvColors.TextPrimary,
                     )
                 }
             }
@@ -622,28 +634,12 @@ private fun TvCinemaHeroBackdropAndSpotlight(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "FEATURED",
+                    text = if (slide.rating.isNotBlank()) "Featured · ${slide.rating}" else "Featured",
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        color = TvColors.Accent,
+                        fontWeight = FontWeight.Medium,
+                        color = TvColors.TextSecondary,
                     ),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(TvColors.AccentMuted)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
-                if (slide.rating.isNotBlank()) {
-                    Text(
-                        text = slide.rating,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = TvColors.TextSecondary,
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0x26FFFFFF))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
             }
 
             if (slide.logo.isNotBlank()) {
@@ -703,17 +699,17 @@ private fun TvCinemaHeroBackdropAndSpotlight(
                         modifier = Modifier.size(44.dp),
                         shape = CircleShape,
                         backgroundColor = Color(0x881C1C24),
-                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        focusedBackgroundColor = TvColors.Surface3,
                         borderColor = TvColors.Hairline,
                         focusedBorderColor = TvColors.FocusRing,
                         scaleOnFocus = 1.05f,
                         role = Role.Button,
                         contentDescription = "Previous featured title",
-                    ) { focused ->
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.ChevronLeft,
                             contentDescription = null,
-                            tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                            tint = TvColors.TextPrimary,
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .size(22.dp),
@@ -724,17 +720,17 @@ private fun TvCinemaHeroBackdropAndSpotlight(
                         modifier = Modifier.size(44.dp),
                         shape = CircleShape,
                         backgroundColor = Color(0x881C1C24),
-                        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+                        focusedBackgroundColor = TvColors.Surface3,
                         borderColor = TvColors.Hairline,
                         focusedBorderColor = TvColors.FocusRing,
                         scaleOnFocus = 1.05f,
                         role = Role.Button,
                         contentDescription = "Next featured title",
-                    ) { focused ->
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
-                            tint = if (focused) TvColors.ActionPrimaryFg else TvColors.TextPrimary,
+                            tint = TvColors.TextPrimary,
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .size(22.dp),

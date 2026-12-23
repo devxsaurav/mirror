@@ -1,7 +1,6 @@
 pub mod device_name;
 pub mod events_tauri;
 pub mod playback_progress;
-pub mod widgets;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -11,8 +10,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
-use tauri::Emitter;
 use tauri::{AppHandle, Manager, State};
 
 use mirror_core::anime::{
@@ -49,9 +46,9 @@ use mirror_core::resume::{
     ResolveResumeRequest, ResolveSeriesCtaRequest, ResolvedPlaybackTarget, SeriesPrimaryCta,
 };
 use tauri_plugin_mirror_player::{
-    AudioSwitchFeedbackRequest, MirrorPlayerExt, PlayerEvent, SetSkipRangesRequest,
+    AudioSwitchFeedbackRequest, MirrorPlayerExt, OpenExternalUrlRequest, PlayerEvent,
+    SetSkipRangesRequest,
 };
-use tauri_plugin_mirror_widgets::{MirrorWidgetsExt, OpenExternalUrlRequest, WidgetLifecycleEvent};
 
 use crate::device_name::IosDeviceNameProvider;
 use crate::events_tauri::TauriEventSink;
@@ -59,9 +56,6 @@ use crate::playback_progress::{
     build_open_player_request_with_skips, direct_mp4_native_subtitles, is_no_token_player_error,
     merge_native_skip_ranges, persist_native_player_event_with_anime,
     resolve_offline_playback_source, PlayNativeRequest,
-};
-use crate::widgets::{
-    WidgetActionEnvelope, WidgetActionQueue, WidgetSyncCoordinator, WidgetSyncEventSink,
 };
 
 #[derive(Debug, Clone)]
@@ -98,8 +92,6 @@ pub struct AppState {
     pub prefetch_inflight: Arc<Mutex<HashSet<String>>>,
     pub up_next_inflight: Arc<Mutex<HashSet<String>>>,
     pub native_skip_session: Arc<Mutex<Option<ActiveNativeSkipSession>>>,
-    pub widgets: Arc<WidgetSyncCoordinator>,
-    pub widget_actions: Arc<WidgetActionQueue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1055,7 +1047,6 @@ async fn save_progress(state: State<'_, AppState>, progress: WatchProgress) -> R
     )
     .map_err(|e| e.to_string())?;
     state.recommender.invalidate_shelves_cache();
-    state.widgets.trigger(false);
     Ok(())
 }
 
@@ -1086,7 +1077,6 @@ async fn remove_continue_watching(
         .remove_continue_watching(&ott, &title_id)
         .map_err(|e| e.to_string())?;
     state.recommender.invalidate_shelves_cache();
-    state.widgets.trigger(false);
     Ok(())
 }
 
@@ -1097,19 +1087,12 @@ async fn get_watchlist(state: State<'_, AppState>) -> Result<Vec<WatchlistItem>,
 
 #[tauri::command]
 async fn add_watchlist(state: State<'_, AppState>, item: WatchlistItem) -> Result<bool, String> {
-    let added = state.db.add_watchlist(&item).map_err(|e| e.to_string())?;
-    state.widgets.trigger(false);
-    Ok(added)
+    state.db.add_watchlist(&item).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn toggle_watchlist(state: State<'_, AppState>, item: WatchlistItem) -> Result<bool, String> {
-    let added = state
-        .db
-        .toggle_watchlist(&item)
-        .map_err(|e| e.to_string())?;
-    state.widgets.trigger(false);
-    Ok(added)
+    state.db.toggle_watchlist(&item).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1165,7 +1148,6 @@ async fn resume_download(state: State<'_, AppState>, id: String) -> Result<Downl
 #[tauri::command]
 async fn cancel_download(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.downloader.cancel(&id).await;
-    state.widgets.trigger(false);
     Ok(())
 }
 
@@ -1175,9 +1157,7 @@ async fn delete_download(
     id: String,
     delete_file: bool,
 ) -> Result<(), String> {
-    state.downloader.delete(&id, delete_file).await?;
-    state.widgets.trigger(false);
-    Ok(())
+    state.downloader.delete(&id, delete_file).await
 }
 
 #[tauri::command]
@@ -1316,18 +1296,6 @@ async fn get_system_theme() -> Option<serde_json::Value> {
 }
 
 #[tauri::command]
-async fn take_pending_widget_action(
-    state: State<'_, AppState>,
-) -> Result<Option<WidgetActionEnvelope>, String> {
-    Ok(state.widget_actions.take_pending())
-}
-
-#[tauri::command]
-async fn sync_widgets(state: State<'_, AppState>, force: Option<bool>) -> Result<(), String> {
-    state.widgets.sync_now(force.unwrap_or(true)).await
-}
-
-#[tauri::command]
 async fn check_for_updates() -> Result<mirror_core::updater::UpdateInfo, String> {
     mirror_core::updater::check_for_ios_updates(env!("CARGO_PKG_VERSION")).await
 }
@@ -1374,7 +1342,7 @@ pub fn validate_ios_external_url(raw: &str) -> Result<url::Url, String> {
 #[tauri::command]
 async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
     let parsed = validate_ios_external_url(&url)?;
-    app.mirror_widgets()
+    app.mirror_player()
         .open_external_url_async(OpenExternalUrlRequest {
             url: parsed.to_string(),
         })
@@ -1469,7 +1437,6 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_mirror_player::init())
-        .plugin(tauri_plugin_mirror_widgets::init())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -1504,24 +1471,12 @@ pub fn run() {
             let anime = Arc::new(AnimeService::default());
             let images_dir = cache_dir.join("images");
             let images = Arc::new(ImageCache::new(
-                images_dir.clone(),
+                images_dir,
                 client.stream_client().clone(),
             ));
 
-            let widgets = Arc::new(WidgetSyncCoordinator::new(
-                app.handle().clone(),
-                Arc::clone(&db),
-                Arc::clone(&images),
-                images_dir,
-            ));
-            let widget_actions = Arc::new(WidgetActionQueue::new());
-
-            let base_event_sink: Arc<dyn EventSink> =
+            let event_sink: Arc<dyn EventSink> =
                 Arc::new(TauriEventSink::new(app.handle().clone()));
-            let event_sink: Arc<dyn EventSink> = Arc::new(WidgetSyncEventSink::new(
-                base_event_sink,
-                Arc::clone(&widgets),
-            ));
             let device_name: Arc<dyn DeviceNameProvider> = Arc::new(IosDeviceNameProvider);
 
             let mut proxy_cfg = ProxyConfig::default()
@@ -1595,9 +1550,8 @@ pub fn run() {
             }
 
             // Hook native AVPlayer progress/closed/ended events into core watch_progress + Up Next,
-            // refresh WidgetKit snapshots when progress changes, enrich anime skip intro/outro
-            // ranges once AVPlayer reports media duration, and immediately dismiss AVPlayer on
-            // NetMirror NO_TOKEN / 401 / 403 auth errors.
+            // enrich anime skip intro/outro ranges once AVPlayer reports media duration, and
+            // immediately dismiss AVPlayer on NetMirror NO_TOKEN / 401 / 403 auth errors.
             let db_hook = Arc::clone(&db);
             let client_hook = Arc::clone(&client);
             let anime_hook = Arc::clone(&anime);
@@ -1606,10 +1560,9 @@ pub fn run() {
             let inflight_hook = Arc::clone(&up_next_inflight);
             let skip_session_hook = Arc::clone(&native_skip_session);
             let sink_hook = Arc::clone(&event_sink);
-            let widgets_hook = Arc::clone(&widgets);
             let app_for_player = app.handle().clone();
             app.mirror_player().set_event_handler(Arc::new(move |ev| {
-                let persisted = persist_native_player_event_with_anime(
+                let _ = persist_native_player_event_with_anime(
                     &db_hook,
                     &client_hook,
                     Some(&anime_hook),
@@ -1618,18 +1571,6 @@ pub fn run() {
                     &sink_hook,
                     ev,
                 );
-                if persisted {
-                    let is_periodic_tick = matches!(
-                        ev,
-                        PlayerEvent::Progress { event, .. }
-                            if event.reason.eq_ignore_ascii_case("periodic")
-                    );
-                    if is_periodic_tick {
-                        widgets_hook.trigger_periodic();
-                    } else {
-                        widgets_hook.trigger(false);
-                    }
-                }
 
                 match ev {
                     PlayerEvent::Closed { context, .. } | PlayerEvent::Ended { context, .. } => {
@@ -1738,20 +1679,11 @@ pub fn run() {
                 }
             }));
 
-            // Flush WidgetKit snapshots on native iOS resign-active / background / foreground
-            // transitions using signature dedup (`force = false`) so unchanged transitions avoid
-            // redundant NSFileCoordinator writes and WidgetCenter XPC reloads.
-            let widgets_lifecycle = Arc::clone(&widgets);
+            // Recover the local proxy listener when iOS returns the app to the foreground.
             let foreground_proxy = proxy.clone();
-            app.mirror_widgets()
-                .set_lifecycle_handler(Arc::new(move |ev| match ev {
-                    WidgetLifecycleEvent::WillResignActive
-                    | WidgetLifecycleEvent::DidEnterBackground => widgets_lifecycle.trigger(false),
-                    WidgetLifecycleEvent::DidBecomeActive => {
-                        recover_foreground_proxy(foreground_proxy.clone());
-                        widgets_lifecycle.trigger(false);
-                    }
-                }));
+            app.mirror_player().set_foreground_handler(Arc::new(move || {
+                recover_foreground_proxy(foreground_proxy.clone());
+            }));
 
             let images_warm = Arc::clone(&images);
             let db_prune = Arc::clone(&db);
@@ -1759,9 +1691,6 @@ pub fn run() {
                 let _ = images_warm.stats();
                 let _ = db_prune.prune_expired_catalog_cache();
             });
-
-            // Initial non-blocking widget snapshot sync on startup
-            widgets.trigger(true);
 
             tracing::info!("Mirror iOS initialized on {}", device_name.client_name());
 
@@ -1779,8 +1708,6 @@ pub fn run() {
                 prefetch_inflight: Arc::new(Mutex::new(HashSet::new())),
                 up_next_inflight,
                 native_skip_session,
-                widgets,
-                widget_actions,
             });
 
             Ok(())
@@ -1842,8 +1769,6 @@ pub fn run() {
             get_semantic_model_status,
             download_semantic_model,
             get_system_theme,
-            take_pending_widget_action,
-            sync_widgets,
             check_for_updates,
             open_external_url,
         ])
@@ -1851,8 +1776,8 @@ pub fn run() {
         .expect("error while building Mirror iOS application");
 
     app.run(|app_handle, event| {
-        // Check the listener and widget snapshot on focus gain as a fallback for native
-        // lifecycle notifications. RunEvent::Resumed fires on every tao poll on iOS.
+        // Check the proxy listener on focus gain as a fallback for native foreground
+        // notifications. RunEvent::Resumed fires on every tao poll on iOS.
         #[cfg(any(target_os = "ios", target_os = "android"))]
         if matches!(
             event,
@@ -1863,20 +1788,9 @@ pub fn run() {
         ) {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 recover_foreground_proxy(state.proxy.clone());
-                state.widgets.trigger(false);
             }
         }
-        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
-        if let tauri::RunEvent::Opened { urls } = event {
-            for url in urls {
-                if let Some(action) = crate::widgets::parse_widget_url(url.as_str()) {
-                    let state = app_handle.state::<AppState>();
-                    let envelope = state.widget_actions.enqueue(action);
-                    let _ = app_handle.emit(crate::widgets::EVENT_WIDGET_ACTION, &envelope);
-                }
-            }
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let _ = (app_handle, event);
         }

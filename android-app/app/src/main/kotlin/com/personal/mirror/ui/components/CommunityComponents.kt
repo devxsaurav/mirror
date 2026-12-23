@@ -179,14 +179,6 @@ fun DiscordInviteBottomSheet(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "STAY CONNECTED",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = MirrorColors.Accent,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.8.sp,
-                            ),
-                        )
-                        Text(
                             text = "Mirror community",
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.semantics { heading() },
@@ -261,7 +253,7 @@ fun DiscordInviteBottomSheet(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "Copy Invite Link",
+                            text = "Copy invite link",
                             style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.TextPrimary),
                         )
                     }
@@ -335,6 +327,104 @@ fun DiscordInviteBottomSheet(
                         style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.TextSecondary),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun CommunityHomeCard(
+    inviteUrl: String?,
+    onJoinDiscord: (String) -> Unit,
+    onJoinTelegram: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = MirrorDimens.ScreenHorizontal)
+            .clip(RoundedCornerShape(MirrorDimens.SheetRadius))
+            .background(MirrorColors.Surface1)
+            .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(MirrorDimens.SheetRadius))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "Mirror community",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = "Get release notes on Telegram or chat and report bugs on Discord.",
+                    style = MaterialTheme.typography.bodySmall.copy(color = MirrorColors.TextSecondary),
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss community card",
+                    tint = MirrorColors.TextSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (inviteUrl != null) {
+                Button(
+                    onClick = { onJoinDiscord(inviteUrl) },
+                    shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MirrorColors.ActionPrimaryBg,
+                        contentColor = MirrorColors.ActionPrimaryFg,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                ) {
+                    Icon(DiscordMarkIcon, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Discord",
+                        style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.ActionPrimaryFg),
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = onJoinTelegram,
+                shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                border = BorderStroke(0.75.dp, MirrorColors.Hairline),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = MirrorColors.Surface2,
+                    contentColor = MirrorColors.TextPrimary,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Send, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Telegram",
+                    style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.TextPrimary),
+                )
             }
         }
     }

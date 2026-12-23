@@ -139,19 +139,31 @@ class UpdateManifestTests(unittest.TestCase):
         self.assertEqual(src1["name"], "Mirror")
         self.assertEqual(src1["identifier"], "com.netmirror.ios.source")
         self.assertEqual(src1["sourceURL"], update_manifest.ALTSTORE_SOURCE_URL)
+        self.assertEqual(src1["iconURL"], update_manifest.ALTSTORE_ICON_URL)
+        self.assertEqual(src1["website"], update_manifest.ALTSTORE_WEBSITE_URL)
+        self.assertEqual(src1["tintColor"], "#E5A93B")
         self.assertEqual(src1["news"], [])
         self.assertEqual(len(src1["apps"]), 1)
         app = src1["apps"][0]
         self.assertEqual(app["bundleIdentifier"], "com.netmirror.ios")
         self.assertEqual(app["developerName"], "devxsaurav")
         self.assertEqual(app["tintColor"], "#E5A93B")
+        self.assertEqual(app["category"], "entertainment")
         self.assertEqual(app["iconURL"], update_manifest.ALTSTORE_ICON_URL)
+        self.assertEqual(app["version"], "0.1.0")
+        self.assertEqual(
+            app["downloadURL"],
+            "https://github.com/devxsaurav/mirror/releases/download/ios-v0.1.0/Mirror-v0.1.0-ios-unsigned.ipa",
+        )
+        self.assertEqual(app["size"], 18_000_000)
+        self.assertEqual(app["versionDescription"], "Initial iOS release")
         self.assertEqual(
             app["appPermissions"],
-            {"entitlements": ["com.apple.security.application-groups"], "privacy": {}},
+            {"entitlements": [], "privacy": {}},
         )
         self.assertEqual(len(app["versions"]), 1)
         self.assertEqual(app["versions"][0]["version"], "0.1.0")
+        self.assertEqual(app["versions"][0]["buildVersion"], "0.1.0")
         self.assertEqual(app["versions"][0]["minOSVersion"], "15.0")
         self.assertEqual(app["versions"][0]["sha256"], IOS_SHA)
 
@@ -196,7 +208,70 @@ class UpdateManifestTests(unittest.TestCase):
         assert src4 is not None
         entries = src4["apps"][0]["versions"]
         self.assertEqual([v["version"] for v in entries], ["0.2.0", "0.1.5", "0.1.0"])
+        self.assertEqual([v["buildVersion"] for v in entries], ["0.2.0", "0.1.5", "0.1.0"])
         self.assertEqual(entries[0]["localizedDescription"], "Updated 0.2.0 notes")
+        self.assertEqual(src4["apps"][0]["version"], "0.2.0")
+        self.assertEqual(src4["apps"][0]["versionDescription"], "Updated 0.2.0 notes")
+
+    def test_altstore_source_sanitizes_multiplatform_release_body_and_backfills_build_version(
+        self,
+    ) -> None:
+        noisy_body = (
+            "### Downloads\n"
+            "- **Linux:** `.AppImage`, `.deb`\n"
+            "- **Windows:** `*-setup.exe`\n"
+            "- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa`\n\n"
+            "> **Third-Party API Notice:** Mirror is strictly a client.\n\n"
+            "**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.1...v0.5.2\n"
+        )
+        legacy_existing = {
+            "apps": [
+                {
+                    "bundleIdentifier": "com.netmirror.ios",
+                    "versions": [
+                        {
+                            "version": "0.5.1",
+                            "date": "2026-12-19T14:45:35Z",
+                            "localizedDescription": "Older release",
+                            "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror-v0.5.1-ios-unsigned.ipa",
+                            "size": 7_480_942,
+                        }
+                    ],
+                }
+            ]
+        }
+        rel = sample_release(
+            "v0.5.2",
+            "0.5.2",
+            [
+                {
+                    "name": "Mirror-v0.5.2-ios-unsigned.ipa",
+                    "browser_download_url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror-v0.5.2-ios-unsigned.ipa",
+                    "size": 7_493_497,
+                }
+            ],
+            body=noisy_body,
+        )
+        merged = update_manifest.merge_altstore_source(legacy_existing, rel, "0.5.2")
+        assert merged is not None
+        latest = merged["apps"][0]["versions"][0]
+        older = merged["apps"][0]["versions"][1]
+        self.assertEqual(latest["buildVersion"], "0.5.2")
+        self.assertEqual(older["buildVersion"], "0.5.1")
+        self.assertNotIn("Linux", latest["localizedDescription"])
+        self.assertNotIn("Third-Party API Notice", latest["localizedDescription"])
+        self.assertIn("Full Changelog", latest["localizedDescription"])
+
+        # Pure boilerplate body falls back to a concise iOS release summary
+        boilerplate_only = (
+            "### Downloads\n"
+            "- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa`\n\n"
+            "> **Third-Party API Notice:** Mirror is strictly a client.\n"
+        )
+        self.assertEqual(
+            update_manifest.sanitize_ios_release_notes(boilerplate_only, "0.5.3"),
+            "Mirror v0.5.3 for iOS & iPadOS.",
+        )
 
     def test_cli_end_to_end_writes_manifest_and_altstore_source(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

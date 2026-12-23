@@ -61,3 +61,5 @@ export {
   type TitleScoreBadge,
 } from "./imdbRating.ts";
 export { useProviderSearch } from "./useProviderSearch.ts";
+export { useExitPresence } from "./useExitPresence.ts";
+export { useContinueWatching } from "./useContinueWatching.ts";

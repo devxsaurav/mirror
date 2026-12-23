@@ -10,10 +10,6 @@ html {
   color-scheme: dark;
 }
 
-html[data-dynamic-theme="light"] {
-  color-scheme: light;
-}
-
 ::selection {
   background: rgba(229, 169, 59, 0.28);
   color: var(--ink-primary);
@@ -184,7 +180,7 @@ video::cue {
 
 /*
  * Dynamic Caelestia + HyprGlass Liquid Glass Theme Layer (Linux desktop)
- * - Syncs live with ~/.local/state/caelestia/scheme.json (dark & light)
+ * - Syncs live with ~/.local/state/caelestia/scheme.json (dark palettes only)
  * - Syncs live with ~/.local/state/xlr8-glass-disabled (SUPER+SHIFT+G)
  * - Leaves Windows/non-Linux untouched and keeps VideoPlayer cinema-dark
  */
@@ -196,41 +192,6 @@ html[data-dynamic-theme] #root {
 
 html[data-dynamic-theme] :focus-visible {
   outline-color: rgba(var(--accent-rgb), 0.85);
-}
-
-/* Primary app canvas & structural surfaces (excluding isolated VideoPlayer) */
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#08080a\] {
-  background-color: var(--canvas) !important;
-}
-
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0b0b0e\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0b0b0f\] {
-  background-color: var(--rail) !important;
-}
-
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#111115\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#111115\]\/95,
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#111115\]\/90,
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0e0e13\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0e0e13\]\/92,
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#121217\]\/90,
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#121217\]\/95,
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#131318\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#14141a\]\/90 {
-  background-color: var(--surface-1) !important;
-}
-
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#17171d\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#17171d\]\/65,
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#17171d\]\/50 {
-  background-color: var(--surface-2) !important;
-}
-
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0c0c10\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0a0a0d\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#08080b\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#0d0d12\] {
-  background-color: var(--surface-inset) !important;
 }
 
 /* Dynamic Liquid Glass surfaces when HyprGlass is active */
@@ -293,103 +254,6 @@ html[data-dynamic-theme][data-glass="off"] .input-shell {
   border-color: var(--hairline);
 }
 
-/* Dynamic accent for primary buttons, active switches & highlights */
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#f4f4f6\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#f3f2ee\] {
-  background-color: var(--accent) !important;
-  color: var(--on-accent) !important;
-}
-
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#e5a93b\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#e5a93c\] {
-  background-color: var(--accent) !important;
-}
-
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#e5a93b\]\/10,
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#e5a93b\]\/14,
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#e5a93b\]\/15,
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).bg-\[\#e5a93b\]\/18 {
-  background-color: rgba(var(--accent-rgb), 0.14) !important;
-}
-
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-\[\#e5a93b\]\/30,
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-\[\#e5a93b\]\/35,
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-\[\#e5a93b\]\/40,
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-\[\#e5a93b\]\/45 {
-  border-color: rgba(var(--accent-rgb), 0.42) !important;
-}
-
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).text-\[\#e5a93b\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).text-\[\#e5a93c\] {
-  color: var(--accent) !important;
-}
-
-/* Dynamic typography tokens (exclude hero-spotlight so text over dark poster artwork stays crisp white) */
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#f4f4f6\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#f3f2ee\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#e4e4ec\] {
-  color: var(--ink-primary) !important;
-}
-
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#d4d4dc\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#c8c8d2\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#9b9ba8\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#8e8e9c\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#8a8a98\] {
-  color: var(--ink-secondary) !important;
-}
-
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#858593\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#6d6d7b\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#636370\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).text-\[\#5c5c69\] {
-  color: var(--ink-muted) !important;
-}
-
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).text-\[\#08080a\] {
-  color: var(--on-accent) !important;
-}
-
-/* Hairlines & subtle surface tints adapt in both dark and light modes */
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-white\/\[0\.06\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-white\/\[0\.065\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-white\/\[0\.07\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-white\/\[0\.08\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-white\/\[0\.1\],
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).border-white\/\[0\.12\] {
-  border-color: var(--hairline) !important;
-}
-
-html[data-dynamic-theme] :not(.mirror-video-stage):not(.mirror-video-stage *).divide-white\/\[0\.06\] > :not(:last-child) {
-  border-color: var(--hairline) !important;
-}
-
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.04\],
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.045\],
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.05\],
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.06\],
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.07\],
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.08\],
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.09\],
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.1\],
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.12\],
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *):not(.hero-spotlight):not(.hero-spotlight *).bg-white\/\[0\.15\] {
-  background-color: rgba(var(--ink-rgb), 0.09) !important;
-}
-
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *).text-rose-200,
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *).text-rose-300,
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *).text-rose-400 {
-  color: #be123c !important;
-}
-
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *).text-emerald-300,
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *).text-emerald-300\/90,
-html[data-dynamic-theme="light"] :not(.mirror-video-stage):not(.mirror-video-stage *).text-emerald-400 {
-  color: #047857 !important;
-}
-
-/* Smooth hero bottom fade into dynamic canvas */
 html[data-dynamic-theme] .hero-spotlight::after {
   content: "";
   position: absolute;

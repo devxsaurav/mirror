@@ -1,11 +1,13 @@
-import { Download, ExternalLink, Sparkles, X } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, Sparkles, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { formatBytes, type UpdateInfo } from "@mirror/client";
-import { buildAltStoreInstallUrl, buildSideStoreInstallUrl } from "../updates";
+import { buildSideStoreSourceUrl, copyToClipboard } from "../updates";
 
 interface UpdateBannerProps {
   updateInfo: UpdateInfo;
   isRegular?: boolean;
   onOpenExternalUrl: (url: string, fallbackMessage?: string) => void;
+  onToast?: (msg: string) => void;
   onDismiss: () => void;
 }
 
@@ -16,9 +18,31 @@ export function UpdateBanner({
   updateInfo,
   isRegular = false,
   onOpenExternalUrl,
+  onToast,
   onDismiss,
 }: UpdateBannerProps) {
   const ipaUrl = updateInfo.assetUrl;
+  const [copiedIpa, setCopiedIpa] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyIpa = async () => {
+    if (!ipaUrl) return;
+    const ok = await copyToClipboard(ipaUrl);
+    if (ok) {
+      setCopiedIpa(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedIpa(false), 1800);
+      onToast?.("IPA link copied for SideStore, Feather, ESign, or LiveContainer");
+    } else {
+      onToast?.("Couldn't copy IPA link");
+    }
+  };
 
   return (
     <div
@@ -40,13 +64,13 @@ export function UpdateBanner({
             </div>
             <div className="min-w-0">
               <div className="text-[14px] font-semibold text-[#f4f4f6] leading-snug">
-                Mirror v{updateInfo.latestVersion} available
+                Mirror {updateInfo.latestVersion} is ready
               </div>
-              <div className="font-mono-num text-[12px] text-[#9b9ba8] leading-snug">
+              <div className="tabular-nums text-[12px] text-[#9b9ba8] leading-snug">
                 {ipaUrl
                   ? updateInfo.assetSize
-                    ? `${formatBytes(updateInfo.assetSize)} · Update via SideStore or AltStore`
-                    : "Update via SideStore, AltStore, or direct IPA"
+                    ? `${formatBytes(updateInfo.assetSize)} · Connect LocalDevVPN before updating in SideStore`
+                    : "Connect LocalDevVPN before updating in SideStore"
                   : "New iOS release published on GitHub"}
               </div>
             </div>
@@ -68,27 +92,15 @@ export function UpdateBanner({
               type="button"
               onClick={() =>
                 onOpenExternalUrl(
-                  buildSideStoreInstallUrl(ipaUrl),
-                  "SideStore isn't installed — tap Download IPA or AltStore instead",
+                  buildSideStoreSourceUrl(),
+                  "SideStore isn't installed — tap Download IPA or Copy IPA Link instead",
                 )
               }
               className={`btn-press w-full min-h-[44px] px-3.5 rounded-xl bg-[#e5a93b] text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
             >
-              <span>Update in SideStore</span>
+              <span>Update via SideStore Source</span>
             </button>
             <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenExternalUrl(
-                    buildAltStoreInstallUrl(ipaUrl),
-                    "AltStore isn't installed — tap Download IPA or SideStore instead",
-                  )
-                }
-                className={`btn-press min-h-[44px] px-3 rounded-xl bg-white/[0.1] text-[#f4f4f6] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 text-center cursor-pointer ${FOCUS_RING}`}
-              >
-                <span>AltStore</span>
-              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -97,10 +109,22 @@ export function UpdateBanner({
                     "Could not open download link in Safari",
                   )
                 }
-                className={`btn-press min-h-[44px] px-3 rounded-xl bg-white/[0.06] text-[#d4d4dc] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 text-center cursor-pointer ${FOCUS_RING}`}
+                className={`btn-press min-h-[44px] px-3 rounded-xl bg-white/[0.1] text-[#f4f4f6] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 text-center cursor-pointer ${FOCUS_RING}`}
               >
                 <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Download IPA</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyIpa()}
+                className={`btn-press min-h-[44px] px-3 rounded-xl bg-white/[0.06] text-[#d4d4dc] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 text-center cursor-pointer ${FOCUS_RING}`}
+              >
+                {copiedIpa ? (
+                  <Check className="h-4 w-4 shrink-0 text-[#e5a93b]" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>{copiedIpa ? "Copied" : "Copy IPA Link"}</span>
               </button>
             </div>
           </div>

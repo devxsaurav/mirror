@@ -12,12 +12,12 @@ import java.util.Locale
 
 enum class SettingsRoute(val title: String) {
     HUB("Settings"),
-    PLAYBACK("Playback & Quality"),
-    AUDIO_SUBTITLES("Audio & Subtitles"),
-    DOWNLOADS("Offline Downloads"),
-    NETWORK("Server & Endpoint"),
-    STORAGE("Storage & Privacy"),
-    UPDATES("Updates & About"),
+    PLAYBACK("Playback & quality"),
+    AUDIO_SUBTITLES("Audio & subtitles"),
+    DOWNLOADS("Offline downloads"),
+    NETWORK("Custom server"),
+    STORAGE("Storage & privacy"),
+    UPDATES("Updates & about"),
 }
 
 data class SettingsOption<T>(
@@ -42,20 +42,9 @@ object SettingsCatalog {
         SettingsOption(2.0f, "2x"),
     )
 
-    val audioLanguages: List<SettingsOption<String>> = listOf(
-        SettingsOption("", "Default", "Use the stream's default audio track"),
-        SettingsOption("en", "English", "en"),
-        SettingsOption("hi", "Hindi", "hi"),
-        SettingsOption("ta", "Tamil", "ta"),
-        SettingsOption("te", "Telugu", "te"),
-        SettingsOption("ml", "Malayalam", "ml"),
-        SettingsOption("kn", "Kannada", "kn"),
-        SettingsOption("bn", "Bengali", "bn"),
-        SettingsOption("ja", "Japanese", "ja"),
-        SettingsOption("ko", "Korean", "ko"),
-        SettingsOption("es", "Spanish", "es"),
-        SettingsOption("fr", "French", "fr"),
-    )
+    val audioLanguages = com.personal.mirror.data.api.audioLanguageOptions.map { (code, name) ->
+        SettingsOption(code, name, code.ifEmpty { "Use the stream's default audio track" })
+    }
 
     val subtitleLanguages: List<SettingsOption<String>> = listOf(
         SettingsOption("off", "Off", "Keep subtitles hidden by default"),
@@ -147,9 +136,9 @@ object SettingsCatalog {
     }
 
     fun endpointHostSummary(config: ApiConfig): String {
-        if (!isCustomApiConfig(config)) return "Default endpoint"
+        if (!isCustomApiConfig(config)) return "Default server"
         val host = runCatching { URI(config.baseUrl.trim()).host }.getOrNull().orEmpty()
-        return if (host.isNotBlank()) "Custom · $host" else "Custom endpoint"
+        return if (host.isNotBlank()) "Custom · $host" else "Custom server"
     }
 
     fun validateUrlField(raw: String, fieldName: String): String? {

@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ALTSTORE_SOURCE_URL,
   buildAltStoreInstallUrl,
   buildAltStoreSourceUrl,
   buildSideStoreInstallUrl,
   buildSideStoreSourceUrl,
+  copyToClipboard,
 } from "../updates";
 
 describe("iOS sideload update URL helpers", () => {
@@ -37,5 +38,17 @@ describe("iOS sideload update URL helpers", () => {
     expect(decodeURIComponent(altStoreSource.slice("altstore://source?url=".length))).toBe(
       ALTSTORE_SOURCE_URL,
     );
+  });
+
+  it("copies trimmed URLs via navigator.clipboard when available", async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(globalThis, "navigator", {
+      value: { clipboard: { writeText } },
+      configurable: true,
+    });
+
+    expect(await copyToClipboard(`  ${ALTSTORE_SOURCE_URL}  `)).toBe(true);
+    expect(writeText).toHaveBeenCalledWith(ALTSTORE_SOURCE_URL);
+    expect(await copyToClipboard("   ")).toBe(false);
   });
 });

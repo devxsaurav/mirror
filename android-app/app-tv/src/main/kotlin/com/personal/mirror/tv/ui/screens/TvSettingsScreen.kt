@@ -1,5 +1,13 @@
 package com.personal.mirror.tv.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +38,8 @@ import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -77,12 +87,15 @@ import com.personal.mirror.player.SubtitleSize
 import com.personal.mirror.player.SubtitleStyle
 import com.personal.mirror.player.SubtitleWeight
 import com.personal.mirror.tv.BuildConfig
+import com.personal.mirror.tv.TV_AUDIO_LANGUAGE_OPTIONS
+import com.personal.mirror.tv.TvMotion
 import com.personal.mirror.tv.formatPairedAgo
 import com.personal.mirror.tv.remote.TvCastController
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvConfirmDialog
 import com.personal.mirror.tv.ui.components.TvFilterChip
 import com.personal.mirror.tv.ui.components.TvFocusableSurface
+import com.personal.mirror.tv.ui.components.rememberTvAnimationsEnabled
 import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
 import com.personal.mirror.tv.ui.theme.TvTabularStyle
@@ -121,12 +134,18 @@ fun TvSettingsScreen(
     var confirmClearToken by remember { mutableStateOf(false) }
     var confirmRevokeAll by remember { mutableStateOf(false) }
     var clientToRevoke by remember { mutableStateOf<PairedMobileClient?>(null) }
+    var lastClientToRevoke by remember { mutableStateOf<PairedMobileClient?>(null) }
+    if (clientToRevoke != null) {
+        lastClientToRevoke = clientToRevoke
+    }
+    var advancedExpanded by remember { mutableStateOf(false) }
+    val animationsEnabled = rememberTvAnimationsEnabled()
     val autoNextFocus = remember { FocusRequester() }
     val updateActionFocus = remember { FocusRequester() }
 
     val qualities = remember { listOf(0 to "Auto", 9999 to "Best", 1080 to "1080p", 720 to "720p", 480 to "480p") }
     val speeds = remember { listOf(0.75f to "0.75×", 1.0f to "1.0×", 1.25f to "1.25×", 1.5f to "1.5×", 2.0f to "2.0×") }
-    val audioOpts = remember { listOf("" to "Default", "en" to "English", "hi" to "Hindi", "ta" to "Tamil", "te" to "Telugu") }
+    val audioOpts = remember { TV_AUDIO_LANGUAGE_OPTIONS }
     val subOpts = remember { listOf("" to "Auto", "en" to "English", "hi" to "Hindi", "off" to "Off") }
     val isCustomApi = apiConfig != ApiConfig()
 
@@ -155,32 +174,23 @@ fun TvSettingsScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.semantics { heading() },
                 )
-                Text(
-                    text = "v${BuildConfig.VERSION_NAME} · ${streamingProfile.name} · ${streamingProfile.minBufferMs / 1000}–${streamingProfile.maxBufferMs / 1000}s buffer (${streamingProfile.targetBufferBytes / (1024 * 1024)} MB cap)",
-                    style = MaterialTheme.typography.labelMedium.merge(TvTabularStyle),
-                    color = TvColors.TextTertiary,
-                )
             }
         }
 
-        // 1. Streaming Session
+        // 1. Playback verification
         item(key = "sec_session") {
-            SettingsSectionLabel("STREAMING SESSION")
+            SettingsSectionLabel("Playback verification")
         }
         item(key = "row_session") {
             SettingsCardRow(
                 position = SettingsCardPosition.SINGLE,
-                title = "Playback Access",
-                detail = if (userToken.isNotBlank()) {
-                    "Signed in · syncs automatically from paired devices"
-                } else {
-                    "Sign in with Mirror Mobile/Desktop or 6-digit OTP"
-                },
+                title = "Playback verification",
+                detail = if (userToken.isNotBlank()) "Verified" else "Verification needed",
                 statusDotColor = if (userToken.isNotBlank()) TvColors.Success else TvColors.Accent,
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvActionButton(
-                        label = if (userToken.isNotBlank()) "Refresh Session" else "Sign In",
+                        label = if (userToken.isNotBlank()) "Verify again" else "Verify playback",
                         icon = Icons.Rounded.Key,
                         primary = userToken.isBlank(),
                         onClick = onOpenOtp,
@@ -190,7 +200,7 @@ fun TvSettingsScreen(
                     )
                     if (userToken.isNotBlank()) {
                         TvActionButton(
-                            label = "Sign Out",
+                            label = "Clear verification",
                             danger = true,
                             onClick = { confirmClearToken = true },
                         )
@@ -202,12 +212,12 @@ fun TvSettingsScreen(
         // 2. Playback & Tracks (each row is its own LazyColumn item for crisp D-pad scrolling)
         item(key = "sec_playback") {
             Spacer(Modifier.height(20.dp))
-            SettingsSectionLabel("PLAYBACK & QUALITY")
+            SettingsSectionLabel("Playback and quality")
         }
         item(key = "row_quality") {
             SettingsCardRow(
                 position = SettingsCardPosition.TOP,
-                title = "Max Video Quality",
+                title = "Max video quality",
                 detail = "Auto adapts to network speed; Best locks highest stream",
             ) {
                 FlowRow(
@@ -228,7 +238,7 @@ fun TvSettingsScreen(
         item(key = "row_speed") {
             SettingsCardRow(
                 position = SettingsCardPosition.MIDDLE,
-                title = "Playback Speed",
+                title = "Playback speed",
                 detail = "Default speed for movies and episodes",
             ) {
                 FlowRow(
@@ -249,7 +259,7 @@ fun TvSettingsScreen(
         item(key = "row_audio") {
             SettingsCardRow(
                 position = SettingsCardPosition.MIDDLE,
-                title = "Audio Language",
+                title = "Audio language",
             ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -266,22 +276,40 @@ fun TvSettingsScreen(
                 }
             }
         }
+        // T4: Separate Skip intro and Skip outro rows so neither overwrites the other.
         item(key = "row_skip_intro") {
             SettingsCardRow(
                 position = SettingsCardPosition.MIDDLE,
-                title = "Intro & Outro Skip",
-                detail = "Show skip pill or auto-skip intros and outros when detected",
+                title = "Skip intro",
+                detail = "Show a button, skip automatically, or turn off",
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SkipMode.entries.forEachIndexed { idx, mode ->
-                        val active = trackPrefs.introSkipMode == mode
                         TvFilterChip(
                             label = mode.label,
-                            selected = active,
+                            selected = trackPrefs.introSkipMode == mode,
                             onClick = {
-                                prefs.updateTrackPrefs {
-                                    it.copy(introSkipMode = mode, outroSkipMode = mode)
-                                }
+                                prefs.updateTrackPrefs { it.copy(introSkipMode = mode) }
+                            },
+                            modifier = if (idx == 0) leftToRail else Modifier,
+                        )
+                    }
+                }
+            }
+        }
+        item(key = "row_skip_outro") {
+            SettingsCardRow(
+                position = SettingsCardPosition.MIDDLE,
+                title = "Skip outro",
+                detail = "Show a button, skip automatically, or turn off",
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SkipMode.entries.forEachIndexed { idx, mode ->
+                        TvFilterChip(
+                            label = mode.label,
+                            selected = trackPrefs.outroSkipMode == mode,
+                            onClick = {
+                                prefs.updateTrackPrefs { it.copy(outroSkipMode = mode) }
                             },
                             modifier = if (idx == 0) leftToRail else Modifier,
                         )
@@ -292,8 +320,8 @@ fun TvSettingsScreen(
         item(key = "row_autonext") {
             SettingsCardRow(
                 position = SettingsCardPosition.BOTTOM,
-                title = "Auto-Play Next Episode",
-                detail = "10-second Up Next countdown when an episode ends",
+                title = "Auto-play next episode",
+                detail = "Plays the next episode after 10 seconds",
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TvFilterChip(
@@ -316,7 +344,7 @@ fun TvSettingsScreen(
         // 3. Subtitles & Appearance (side-by-side studio card keeps preview visible while adjusting)
         item(key = "sec_subtitles") {
             Spacer(Modifier.height(20.dp))
-            SettingsSectionLabel("SUBTITLES")
+            SettingsSectionLabel("Subtitles")
         }
         item(key = "row_subtitles_studio") {
             SubtitleSettingsCard(
@@ -340,11 +368,11 @@ fun TvSettingsScreen(
             )
         }
 
-        // 3. Paired Devices (LAN Remote management)
+        // 3. Paired devices
         item(key = "sec_paired") {
             Spacer(Modifier.height(20.dp))
             SettingsSectionLabel(
-                if (pairedClients.isEmpty()) "PAIRED DEVICES" else "PAIRED DEVICES (${pairedClients.size})",
+                if (pairedClients.isEmpty()) "Paired devices" else "Paired devices (${pairedClients.size})",
             )
         }
         if (pairedClients.isEmpty()) {
@@ -352,10 +380,10 @@ fun TvSettingsScreen(
                 SettingsCardRow(
                     position = SettingsCardPosition.SINGLE,
                     title = "No devices paired",
-                    detail = "Open Phone Remote to scan the QR code or pair with the 4-digit PIN.",
+                    detail = "Open Phone remote to scan the QR code or pair with the 4-digit PIN.",
                 ) {
                     TvActionButton(
-                        label = "Pair Device",
+                        label = "Pair device",
                         icon = Icons.Rounded.CastConnected,
                         onClick = onOpenRemote,
                         modifier = leftToRail,
@@ -407,24 +435,24 @@ fun TvSettingsScreen(
             }
         }
 
-        // 4. App, Storage & Updates
+        // 4. App, cache & updates
         item(key = "sec_updates") {
             Spacer(Modifier.height(20.dp))
-            SettingsSectionLabel("APP, CACHE & UPDATES")
+            SettingsSectionLabel("App and updates")
         }
         item(key = "row_updates") {
             val statusText = when (updateState) {
-                is UpdateState.Idle -> "Current version v${BuildConfig.VERSION_NAME}"
-                is UpdateState.Checking -> "Checking GitHub Releases…"
-                is UpdateState.UpToDate -> "Up to date (v${updateState.currentVersion})"
-                is UpdateState.Available -> "Update v${updateState.info.latestVersion} available"
+                is UpdateState.Idle -> "Version ${BuildConfig.VERSION_NAME}"
+                is UpdateState.Checking -> "Checking for updates…"
+                is UpdateState.UpToDate -> "Up to date (${updateState.currentVersion})"
+                is UpdateState.Available -> "Mirror ${updateState.info.latestVersion} is ready."
                 is UpdateState.Downloading -> "Downloading… ${(updateState.progress * 100).toInt()}%"
-                is UpdateState.Downloaded -> "v${updateState.info.latestVersion} ready to install"
+                is UpdateState.Downloaded -> "Mirror ${updateState.info.latestVersion} is ready to install."
                 is UpdateState.Error -> updateState.message
             }
             SettingsCardRow(
                 position = SettingsCardPosition.TOP,
-                title = "Mirror TV Updates",
+                title = "Mirror TV updates",
                 detail = statusText,
             ) {
                 Row(
@@ -436,9 +464,9 @@ fun TvSettingsScreen(
                     val actionLabel = when (updateState) {
                         is UpdateState.Checking -> "Checking…"
                         is UpdateState.Downloading -> "${(updateState.progress * 100).toInt()}%"
-                        is UpdateState.Available -> "Download v${updateState.info.latestVersion}"
-                        is UpdateState.Downloaded -> "Install Update"
-                        else -> "Check Updates"
+                        is UpdateState.Available -> "Download ${updateState.info.latestVersion}"
+                        is UpdateState.Downloaded -> "Install update"
+                        else -> "Check updates"
                     }
                     val actionPrimary = updateState is UpdateState.Available || updateState is UpdateState.Downloaded
                     TvActionButton(
@@ -463,7 +491,7 @@ fun TvSettingsScreen(
                             .then(leftToRail),
                     )
                     TvFilterChip(
-                        label = if (autoUpdate) "Auto-Check: On" else "Auto-Check: Off",
+                        label = if (autoUpdate) "Auto-check: On" else "Auto-check: Off",
                         selected = autoUpdate,
                         onClick = { prefs.setAutoUpdate(!autoUpdate) },
                     )
@@ -472,82 +500,127 @@ fun TvSettingsScreen(
         }
         item(key = "row_cache") {
             SettingsCardRow(
-                position = SettingsCardPosition.MIDDLE,
-                title = "Catalog & Image Cache",
-                detail = "Clear cached posters and refresh home feeds",
+                position = SettingsCardPosition.BOTTOM,
+                title = "Catalog and image cache",
+                detail = "Clear saved posters and refresh home rows",
             ) {
                 TvActionButton(
-                    label = "Clear Cache",
+                    label = "Clear cache",
                     icon = Icons.Rounded.CleaningServices,
                     onClick = onClearCaches,
                     modifier = leftToRail,
                 )
             }
         }
-        item(key = "row_endpoint") {
+
+        // 5. Advanced (closed by default per A1)
+        item(key = "sec_advanced") {
+            Spacer(Modifier.height(20.dp))
+            SettingsSectionLabel("Advanced")
+        }
+        item(key = "row_advanced_toggle") {
             SettingsCardRow(
-                position = SettingsCardPosition.BOTTOM,
-                title = "Upstream API Endpoint",
-                detail = apiConfig.baseUrl,
+                position = if (advancedExpanded) SettingsCardPosition.TOP else SettingsCardPosition.SINGLE,
+                title = "Advanced",
+                detail = "Custom server and app info",
             ) {
-                if (isCustomApi) {
-                    TvActionButton(
-                        label = "Reset Default",
-                        icon = Icons.Rounded.RestartAlt,
-                        onClick = onResetApiConfig,
-                        modifier = leftToRail,
-                    )
+                TvActionButton(
+                    label = if (advancedExpanded) "Hide" else "Show",
+                    icon = if (advancedExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    onClick = { advancedExpanded = !advancedExpanded },
+                    modifier = leftToRail,
+                )
+            }
+        }
+        item(key = "row_advanced_body") {
+            AnimatedVisibility(
+                visible = advancedExpanded,
+                enter = if (animationsEnabled) {
+                    fadeIn(tween(TvMotion.OVERLAY_ENTER_MS)) + expandVertically(tween(TvMotion.OVERLAY_ENTER_MS))
                 } else {
-                    TvFilterChip(
-                        label = "Default",
-                        selected = true,
-                        onClick = { onInspectEndpoint(apiConfig.baseUrl) },
-                        modifier = leftToRail,
-                    )
+                    EnterTransition.None
+                },
+                exit = if (animationsEnabled) {
+                    fadeOut(tween(TvMotion.OVERLAY_EXIT_MS)) + shrinkVertically(tween(TvMotion.OVERLAY_EXIT_MS))
+                } else {
+                    ExitTransition.None
+                },
+            ) {
+                Column {
+                    SettingsCardRow(
+                        position = SettingsCardPosition.MIDDLE,
+                        title = "Custom server",
+                        detail = apiConfig.baseUrl,
+                    ) {
+                        if (isCustomApi) {
+                            TvActionButton(
+                                label = "Reset default",
+                                icon = Icons.Rounded.RestartAlt,
+                                onClick = onResetApiConfig,
+                                modifier = leftToRail,
+                            )
+                        } else {
+                            TvFilterChip(
+                                label = "Default",
+                                selected = true,
+                                onClick = { onInspectEndpoint(apiConfig.baseUrl) },
+                                modifier = leftToRail,
+                            )
+                        }
+                    }
+                    SettingsCardRow(
+                        position = SettingsCardPosition.BOTTOM,
+                        title = "Playback diagnostics",
+                        detail = "v${BuildConfig.VERSION_NAME} · ${streamingProfile.name} · ${streamingProfile.minBufferMs / 1000}–${streamingProfile.maxBufferMs / 1000}s buffer (${streamingProfile.targetBufferBytes / (1024 * 1024)} MB cap)",
+                    ) { }
                 }
             }
         }
     }
 
-    if (confirmClearToken) {
-        TvConfirmDialog(
-            title = "Sign Out of Playback Session?",
-            message = "You will need to verify OTP or sync from a paired device before streaming.",
-            confirmLabel = "Sign Out",
-            onConfirm = {
-                prefs.clearToken()
-                // Sign Out button unmounts immediately -> move focus cleanly to Sign In button
-                runCatching { entryFocusRequester.requestFocus() }
-            },
-            onDismiss = { confirmClearToken = false },
-        )
-    }
+    TvConfirmDialog(
+        visible = confirmClearToken,
+        title = "Clear playback verification?",
+        message = "You'll need to verify playback again before streaming.",
+        confirmLabel = "Clear",
+        onConfirm = {
+            prefs.clearToken()
+        },
+        onAfterConfirm = {
+            runCatching { entryFocusRequester.requestFocus() }
+        },
+        onDismiss = { confirmClearToken = false },
+    )
 
-    if (confirmRevokeAll) {
-        TvConfirmDialog(
-            title = "Revoke All Paired Devices?",
-            message = "All ${pairedClients.size} paired devices will need to scan the QR code or enter the PIN again.",
-            confirmLabel = "Revoke All",
-            onConfirm = {
-                castController.revokeAllClients()
-                // Paired rows unmount -> move focus to a nearby surviving control
-                if (runCatching { updateActionFocus.requestFocus() }.isFailure) {
-                    if (runCatching { autoNextFocus.requestFocus() }.isFailure) {
-                        runCatching { entryFocusRequester.requestFocus() }
-                    }
+    TvConfirmDialog(
+        visible = confirmRevokeAll,
+        title = "Revoke All Paired Devices?",
+        message = "All ${pairedClients.size} paired devices will need to scan the QR code or enter the PIN again.",
+        confirmLabel = "Revoke All",
+        onConfirm = {
+            castController.revokeAllClients()
+        },
+        onAfterConfirm = {
+            // Paired rows unmount -> move focus to a nearby surviving control
+            if (runCatching { updateActionFocus.requestFocus() }.isFailure) {
+                if (runCatching { autoNextFocus.requestFocus() }.isFailure) {
+                    runCatching { entryFocusRequester.requestFocus() }
                 }
-            },
-            onDismiss = { confirmRevokeAll = false },
-        )
-    }
+            }
+        },
+        onDismiss = { confirmRevokeAll = false },
+    )
 
-    clientToRevoke?.let { client ->
+    lastClientToRevoke?.let { client ->
         TvConfirmDialog(
+            visible = clientToRevoke != null,
             title = "Remove ${client.name}?",
             message = "This device will be disconnected and will need to pair again to control this TV.",
             confirmLabel = "Remove",
             onConfirm = {
                 castController.revokeClient(client.token)
+            },
+            onAfterConfirm = {
                 if (runCatching { updateActionFocus.requestFocus() }.isFailure) {
                     if (runCatching { autoNextFocus.requestFocus() }.isFailure) {
                         runCatching { entryFocusRequester.requestFocus() }
@@ -564,8 +637,7 @@ private fun SettingsSectionLabel(label: String) {
     Text(
         text = label,
         style = MaterialTheme.typography.labelSmall.copy(
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.1.sp,
+            fontWeight = FontWeight.SemiBold,
         ),
         color = TvColors.TextTertiary,
         modifier = Modifier
@@ -891,10 +963,9 @@ private fun SubtitlePreviewPanel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "PREVIEW",
+                text = "Preview",
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.0.sp,
+                    fontWeight = FontWeight.SemiBold,
                 ),
                 color = TvColors.TextTertiary,
             )
@@ -995,18 +1066,14 @@ private fun SubtitleOptionChip(
         modifier = modifier.height(38.dp),
         shape = RoundedCornerShape(9.dp),
         backgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface1,
-        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+        focusedBackgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
         borderColor = if (selected) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
         focusedBorderColor = TvColors.FocusRing,
         scaleOnFocus = 1.03f,
         role = Role.RadioButton,
         selected = selected,
     ) { focused ->
-        val contentColor = when {
-            focused -> TvColors.ActionPrimaryFg
-            selected -> TvColors.TextPrimary
-            else -> TvColors.TextSecondary
-        }
+        val contentColor = if (selected || focused) TvColors.TextPrimary else TvColors.TextSecondary
         Row(
             modifier = Modifier
                 .fillMaxHeight()
@@ -1019,7 +1086,7 @@ private fun SubtitleOptionChip(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = null,
                     tint = contentColor,
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
             Text(
@@ -1047,18 +1114,14 @@ private fun SubtitleColorChip(
         modifier = modifier.height(38.dp),
         shape = RoundedCornerShape(9.dp),
         backgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface1,
-        focusedBackgroundColor = TvColors.ActionPrimaryBg,
+        focusedBackgroundColor = if (selected) TvColors.Surface3 else TvColors.Surface2,
         borderColor = if (selected) Color(0x55FFFFFF) else TvColors.HairlineSubtle,
         focusedBorderColor = TvColors.FocusRing,
         scaleOnFocus = 1.03f,
         role = Role.RadioButton,
         selected = selected,
     ) { focused ->
-        val contentColor = when {
-            focused -> TvColors.ActionPrimaryFg
-            selected -> TvColors.TextPrimary
-            else -> TvColors.TextSecondary
-        }
+        val contentColor = if (selected || focused) TvColors.TextPrimary else TvColors.TextSecondary
         Row(
             modifier = Modifier
                 .fillMaxHeight()
@@ -1071,7 +1134,7 @@ private fun SubtitleColorChip(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = null,
                     tint = contentColor,
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
             Box(
@@ -1081,7 +1144,7 @@ private fun SubtitleColorChip(
                     .background(swatchColor)
                     .border(
                         width = 1.dp,
-                        color = if (focused) Color(0x9909090B) else Color(0x55FFFFFF),
+                        color = Color(0x55FFFFFF),
                         shape = CircleShape,
                     ),
             )

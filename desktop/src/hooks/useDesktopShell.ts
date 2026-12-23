@@ -35,9 +35,14 @@ function hexToRgbTriplet(hex: string): string {
   return `${r}, ${g}, ${b}`;
 }
 
+const themeProperties = new Set<string>();
+
 export function applySystemTheme(theme: SystemTheme | null) {
   const root = document.documentElement;
-  if (!theme) {
+  // Keep artwork overlays and controls on a consistent dark palette.
+  if (!theme || theme.mode === "light") {
+    for (const name of themeProperties) root.style.removeProperty(name);
+    themeProperties.clear();
     delete root.dataset.dynamicTheme;
     delete root.dataset.glass;
     root.style.colorScheme = "dark";
@@ -48,7 +53,6 @@ export function applySystemTheme(theme: SystemTheme | null) {
   root.dataset.glass = theme.glassEnabled ? "on" : "off";
   root.style.colorScheme = theme.mode;
 
-  const isLight = theme.mode === "light";
   const vars: Record<string, string> = {
     "--canvas": theme.canvas,
     "--rail": theme.rail,
@@ -75,14 +79,11 @@ export function applySystemTheme(theme: SystemTheme | null) {
     "--accent-rgb": hexToRgbTriplet(theme.accent),
     "--tertiary-rgb": hexToRgbTriplet(theme.tertiary),
     "--outline-rgb": hexToRgbTriplet(theme.outlineVariant),
-    "--hairline": isLight
-      ? `rgba(${hexToRgbTriplet(theme.outlineVariant)}, 0.34)`
-      : `rgba(${hexToRgbTriplet(theme.outlineVariant)}, 0.42)`,
-    "--hairline-strong": isLight
-      ? `rgba(${hexToRgbTriplet(theme.outline)}, 0.45)`
-      : `rgba(${hexToRgbTriplet(theme.outline)}, 0.38)`,
+    "--hairline": `rgba(${hexToRgbTriplet(theme.outlineVariant)}, 0.42)`,
+    "--hairline-strong": `rgba(${hexToRgbTriplet(theme.outline)}, 0.38)`,
   };
   for (const [k, v] of Object.entries(vars)) {
+    themeProperties.add(k);
     root.style.setProperty(k, v);
   }
 }
@@ -387,7 +388,7 @@ export function useDesktopShortcuts(params: {
           onToggleSidebar();
           return;
         }
-        if (!otpOpen && e.key === "," && onOpenSettings) {
+        if (!activePlaybackOpen && !otpOpen && e.key === "," && onOpenSettings) {
           e.preventDefault();
           onOpenSettings();
           return;

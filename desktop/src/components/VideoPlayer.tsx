@@ -1,3 +1,4 @@
+import { useExitPresence } from "@mirror/ui";
 import { Fragment, ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
@@ -47,6 +48,7 @@ import {
   Loader2,
   Maximize,
   Minimize,
+  MoreHorizontal,
   Pause,
   PictureInPicture2,
   Play,
@@ -56,7 +58,6 @@ import {
   Server,
   Settings,
   SkipForward,
-  SlidersHorizontal,
   Tv,
   Upload,
   Volume1,
@@ -103,6 +104,7 @@ interface VideoPlayerProps {
   onExit: () => void;
   onRetry: (target: ActivePlaybackTarget, currentTime: number) => Promise<void> | void;
   onReplaceSession?: (nextTarget: ActivePlaybackTarget, nextSession: PlaybackSession) => void;
+  onSearchPlatforms?: () => void;
   onOpenSettings?: () => void;
   onPlayNext: (next: ActivePlaybackTarget, prefetched?: PlaybackSession) => void;
   onHandoffMpv: (target: ActivePlaybackTarget, currentTime: number) => void;
@@ -116,7 +118,7 @@ interface VideoPlayerProps {
   onToast: (msg: string) => void;
 }
 
-type PopoverKind = "source" | "audio" | "subs" | "quality" | "speed" | "timing" | "shortcuts" | null;
+type PopoverKind = "tracks" | "settings" | "more" | "shortcuts" | null;
 
 type HudPayload =
   | { kind: "text"; text: string; subtext?: string }
@@ -207,6 +209,7 @@ export function VideoPlayer({
   onExit,
   onRetry,
   onReplaceSession,
+  onSearchPlatforms,
   onOpenSettings,
   onPlayNext,
   onHandoffMpv,
@@ -292,6 +295,10 @@ export function VideoPlayer({
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [popover, setPopover] = useState<PopoverKind>(null);
+  const menuPresent = useExitPresence(Boolean(popover));
+  const lastMenu = useRef<PopoverKind>(null);
+  if (popover) lastMenu.current = popover;
+  const displayedMenu = popover ?? lastMenu.current;
   const [dragOver, setDragOver] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(initialError);
   const [retrying, setRetrying] = useState(false);
@@ -314,6 +321,10 @@ export function VideoPlayer({
   const [subOffsetMs, setSubOffsetMs] = useState<number>(
     target.trackPref?.subOffsetMs ?? 0,
   );
+  const subOffsetSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const subOffsetDirtyRef = useRef(false);
+  const subOffsetLatestRef = useRef(target.trackPref?.subOffsetMs ?? 0);
+  const trackPrefTargetRef = useRef({ ott: target.ott, titleId: target.titleId });
   const [skipRange, setSkipRange] = useState<SkipRange | null>(
     target.skipRange ?? null,
   );
@@ -565,31 +576,74 @@ export function VideoPlayer({
     };
   }, [isAnime, target.offlineDownloadId]);
 
-  // Keep SegmentSkipper synchronized with resolved skip ranges and user skip modes
+  // D3: Persist subtitle sync offset changes (debounced + flush on unmount or title switch)
+  const flushSubOffsetSave = useCallback(() => {
+    if (subOffsetSaveTimerRef.current) {
+      clearTimeout(subOffsetSaveTimerRef.current);
+      subOffsetSaveTimerRef.current = null;
+    }
+    if (!subOffsetDirtyRef.current) return;
+    subOffsetDirtyRef.current = false;
+    const { ott, titleId } = trackPrefTargetRef.current;
+    api
+      .saveTrackPref({
+        ott,
+        titleId,
+        audioLang: null,
+        subLang: null,
+        subOffsetMs: subOffsetLatestRef.current,
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const prev = trackPrefTargetRef.current;
+    if (prev.ott !== target.ott || prev.titleId !== target.titleId) {
+      flushSubOffsetSave();
+      trackPrefTargetRef.current = { ott: target.ott, titleId: target.titleId };
+      const initial = target.trackPref?.subOffsetMs ?? 0;
+      subOffsetLatestRef.current = initial;
+      subOffsetDirtyRef.current = false;
+      setSubOffsetMs(initial);
+    }
+  }, [target.ott, target.titleId, target.trackPref?.subOffsetMs, flushSubOffsetSave]);
+
+  useEffect(() => {
+    return () => {
+      flushSubOffsetSave();
+    };
+  }, [flushSubOffsetSave]);
+
+  const updateSubOffsetMs = useCallback(
+    (nextOrUpdater: number | ((prev: number) => number)) => {
+      const raw = typeof nextOrUpdater === "function" ? nextOrUpdater(subOffsetLatestRef.current) : nextOrUpdater;
+      const clamped = Math.max(-5000, Math.min(5000, raw));
+      subOffsetLatestRef.current = clamped;
+      setSubOffsetMs(clamped);
+      subOffsetDirtyRef.current = true;
+      if (subOffsetSaveTimerRef.current) clearTimeout(subOffsetSaveTimerRef.current);
+      subOffsetSaveTimerRef.current = setTimeout(flushSubOffsetSave, 250);
+    },
+    [flushSubOffsetSave],
+  );
+
+  // Keep SegmentSkipper synchronized with resolved skip ranges and unified user skip modes (D15)
   useEffect(() => {
     const segments = resolveSkipSegments(
       animeSkipRanges,
       skipRange,
       durationRef.current > 0 ? durationRef.current : undefined,
     );
-    const introMode = isAnime
-      ? animePrefs.skipIntroMode
-      : settings.skipIntro
-        ? "manual"
-        : "off";
-    const outroMode = isAnime ? animePrefs.skipOutroMode : "off";
     segmentSkipperRef.current.load(target.contentId, segments, {
-      intro: introMode,
-      outro: outroMode,
+      intro: animePrefs.skipIntroMode,
+      outro: animePrefs.skipOutroMode,
     });
   }, [
     target.contentId,
     animeSkipRanges,
     skipRange,
-    isAnime,
     animePrefs.skipIntroMode,
     animePrefs.skipOutroMode,
-    settings.skipIntro,
   ]);
 
   const fetchAnimeSkipTimesForDuration = useCallback(
@@ -960,7 +1014,7 @@ export function VideoPlayer({
   }, [subOffsetMs]);
 
   useEffect(() => {
-    if (popover !== "timing") return;
+    if (popover !== "settings") return;
     const syncSec = () => {
       const sec = Math.floor(videoRef.current?.currentTime ?? currentTimeRef.current);
       setTimingPopoverSec((prev) => (prev === sec ? prev : sec));
@@ -1186,6 +1240,17 @@ export function VideoPlayer({
     };
   }, []);
 
+  const restorePlayerWindow = useCallback(async () => {
+    const win = getCurrentWindow();
+    const previous = savedWindowSizeRef.current;
+    miniModeRef.current = false;
+    await win.setAlwaysOnTop(false).catch(() => {});
+    await win.setMinSize(new LogicalSize(760, 480)).catch(() => {});
+    if (previous) {
+      await win.setSize(new LogicalSize(previous.width, previous.height)).catch(() => {});
+    }
+  }, []);
+
   // Always restore native fullscreen / PiP / always-on-top / window size on unmount
   // (covers Cast handoff, mpv handoff, OTP modal exit, and OS media stop).
   useEffect(() => {
@@ -1197,17 +1262,7 @@ export function VideoPlayer({
         exitVideoPip(webKitVideo, doc).catch(() => {});
       }
       const win = getCurrentWindow();
-      if (miniModeRef.current) {
-        win.setAlwaysOnTop(false).catch(() => {});
-        const prev = savedWindowSizeRef.current;
-        if (prev) {
-          win
-            .setSize(
-              new LogicalSize(Math.max(960, prev.width), Math.max(640, prev.height)),
-            )
-            .catch(() => {});
-        }
-      }
+      if (miniModeRef.current) void restorePlayerWindow();
       if (enteredFullscreenByPlayerRef.current && fullscreenRef.current) {
         win.setFullscreen(false).catch(() => {});
         enteredFullscreenByPlayerRef.current = false;
@@ -1219,7 +1274,7 @@ export function VideoPlayer({
         exitElementFullscreen(doc, webKitVideo).catch(() => {});
       }
     };
-  }, []);
+  }, [restorePlayerWindow]);
 
   const toggleMiniMode = useCallback(async () => {
     const videoEl = videoRef.current as unknown as WebKitVideoLike | null;
@@ -1245,28 +1300,20 @@ export function VideoPlayer({
         savedWindowSizeRef.current = { width: logical.width, height: logical.height };
         await win.setFullscreen(false);
         enteredFullscreenByPlayerRef.current = false;
+        await win.setMinSize(new LogicalSize(420, 240));
         await win.setAlwaysOnTop(true);
         await win.setSize(new LogicalSize(480, 270));
         setFullscreen(false);
         setMiniMode(true);
       } catch {
-        setMiniMode(true);
+        await restorePlayerWindow();
+        onToast("Couldn’t open the mini player. Try again.");
       }
     } else {
-      try {
-        await win.setAlwaysOnTop(false);
-        const prev = savedWindowSizeRef.current;
-        if (prev) {
-          await win.setSize(
-            new LogicalSize(Math.max(960, prev.width), Math.max(640, prev.height)),
-          );
-        }
-      } catch {
-        // ignore
-      }
+      await restorePlayerWindow();
       setMiniMode(false);
     }
-  }, [isMac, miniMode]);
+  }, [isMac, miniMode, onToast, restorePlayerWindow]);
 
   const handleExit = useCallback(async () => {
     const win = getCurrentWindow();
@@ -1275,19 +1322,7 @@ export function VideoPlayer({
     if (videoEl) {
       await exitVideoPip(videoEl, doc).catch(() => {});
     }
-    if (miniMode) {
-      try {
-        await win.setAlwaysOnTop(false);
-        const prev = savedWindowSizeRef.current;
-        if (prev) {
-          await win.setSize(
-            new LogicalSize(Math.max(960, prev.width), Math.max(640, prev.height)),
-          );
-        }
-      } catch {
-        // ignore
-      }
-    }
+    if (miniMode) await restorePlayerWindow();
     if (enteredFullscreenByPlayerRef.current && fullscreen) {
       try {
         await win.setFullscreen(false);
@@ -1303,7 +1338,7 @@ export function VideoPlayer({
       await exitElementFullscreen(doc, videoEl).catch(() => {});
     }
     onExit();
-  }, [miniMode, fullscreen, onExit]);
+  }, [miniMode, fullscreen, onExit, restorePlayerWindow]);
 
   useEffect(() => {
     const unlistenPromise = listen<string>("os-media-control", (ev) => {
@@ -1807,7 +1842,7 @@ export function VideoPlayer({
       }
       case "s":
       case "S":
-        if (activeSkipKind) {
+        if (activeSkipKind && !(upNextCountdown !== null && Boolean(target.nextEpisode) && !miniMode)) {
           e.preventDefault();
           handleSkipSegment(activeSkipKind);
         }
@@ -1840,6 +1875,8 @@ export function VideoPlayer({
   const showTopBar = controlsVisible || !playing || Boolean(popover);
   const showBottomBar = controlsVisible || !playing || Boolean(popover) || scrubbing;
   const hideCursor = !controlsVisible && playing && !popover && !scrubbing;
+  const showUpNext = upNextCountdown !== null && Boolean(target.nextEpisode) && !miniMode;
+  const showSkipButton = Boolean(activeSkipKind) && !showUpNext && !miniMode;
   const qualityLabel =
     activeLevel === -1
       ? autoLevelHeight
@@ -2192,11 +2229,11 @@ export function VideoPlayer({
           <div className="px-4 py-2.5 rounded-2xl bg-[#111116]/90 border border-white/[0.12] shadow-2xl flex flex-col items-center gap-0.5 min-w-[92px]">
             <div className="flex items-center gap-1.5 text-[#f4f4f6]">
               <RotateCcw className="h-4 w-4 text-[#d4d4dc]" />
-              <span className="font-mono-num text-[14.5px] font-semibold tracking-tight">
+              <span className="tabular-nums text-[14.5px] font-semibold tracking-tight">
                 {seekHud.delta}s
               </span>
             </div>
-            <span className="font-mono-num text-[11px] text-[#8a8a98]">
+            <span className="tabular-nums text-[11px] text-[#8a8a98]">
               {seekHud.timeText}
             </span>
           </div>
@@ -2212,11 +2249,11 @@ export function VideoPlayer({
           <div className="px-4 py-2.5 rounded-2xl bg-[#111116]/90 border border-white/[0.12] shadow-2xl flex flex-col items-center gap-0.5 min-w-[92px]">
             <div className="flex items-center gap-1.5 text-[#f4f4f6]">
               <RotateCw className="h-4 w-4 text-[#d4d4dc]" />
-              <span className="font-mono-num text-[14.5px] font-semibold tracking-tight">
+              <span className="tabular-nums text-[14.5px] font-semibold tracking-tight">
                 +{seekHud.delta}s
               </span>
             </div>
-            <span className="font-mono-num text-[11px] text-[#8a8a98]">
+            <span className="tabular-nums text-[11px] text-[#8a8a98]">
               {seekHud.timeText}
             </span>
           </div>
@@ -2246,7 +2283,7 @@ export function VideoPlayer({
                     }}
                   />
                 </div>
-                <span className="font-mono-num text-[12px] font-medium w-9 text-right">
+                <span className="tabular-nums text-[12px] font-medium w-9 text-right">
                   {hudPayload.muted ? "Mute" : `${Math.round(hudPayload.value * 100)}%`}
                 </span>
               </>
@@ -2260,11 +2297,11 @@ export function VideoPlayer({
               </div>
             ) : (
               <div className="flex flex-col items-center">
-                <span className="font-mono-num text-[13.5px] font-medium">
+                <span className="tabular-nums text-[13.5px] font-medium">
                   {hudPayload.text}
                 </span>
                 {hudPayload.subtext && (
-                  <span className="font-mono-num text-[11px] text-[#8a8a98]">
+                  <span className="tabular-nums text-[11px] text-[#8a8a98]">
                     {hudPayload.subtext}
                   </span>
                 )}
@@ -2298,7 +2335,7 @@ export function VideoPlayer({
             <div className="flex flex-col items-center gap-3">
               <MirrorLogo size={44} className="shadow-2xl" />
               <div className="w-24 h-[2px] rounded-full bg-white/[0.1] overflow-hidden">
-                <div className="splash-bar h-full w-1/2 rounded-full bg-[#e5a93c]" />
+                <div className="splash-bar h-full w-1/2 rounded-full bg-[#e5a93b]" />
               </div>
               <span className="text-[12px] text-[#9b9ba8] font-medium">
                 {target.offlineDownloadId ? "Opening offline file…" : "Loading stream…"}
@@ -2306,7 +2343,7 @@ export function VideoPlayer({
             </div>
           ) : (
             <div className="h-12 w-12 rounded-full bg-[#0c0c10]/85 border border-white/[0.1] flex items-center justify-center">
-              <Loader2 className="h-5 w-5 text-[#f4f4f6] animate-spin" />
+              <Loader2 className="h-5 w-5 text-[#f4f4f6] motion-safe:animate-spin" />
             </div>
           )}
         </div>
@@ -2343,7 +2380,7 @@ export function VideoPlayer({
                         {formatted.detail}
                       </p>
                       {session?.provider && (
-                        <p className="font-mono-num text-[11px] text-[#858593]">
+                        <p className="tabular-nums text-[11px] text-[#858593]">
                           Last source: {formatAnimeProviderName(session.provider)}
                         </p>
                       )}
@@ -2376,7 +2413,7 @@ export function VideoPlayer({
                           }}
                           className="btn-press h-9 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white disabled:opacity-60 text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          <RefreshCw className={`h-3.5 w-3.5 ${switchingSource ? "animate-spin" : ""}`} />
+                          <RefreshCw className={`h-3.5 w-3.5 ${switchingSource ? "motion-safe:animate-spin" : ""}`} />
                           <span>{switchingSource ? "Switching…" : "Try another source"}</span>
                         </button>
                       )}
@@ -2416,7 +2453,7 @@ export function VideoPlayer({
                         }}
                         className="btn-press h-9 px-3.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-60 text-[#d4d4dc] text-[13px] font-medium cursor-pointer"
                       >
-                        {retrying ? "Retrying…" : "Retry"}
+                        {retrying ? "Retrying…" : "Try again"}
                       </button>
 
                       {mpvAvailable && (
@@ -2457,7 +2494,19 @@ export function VideoPlayer({
               })()
             ) : (
               <div className="animate-modal max-w-md rounded-xl surface-popover p-6 space-y-4 text-center">
-                <p className="text-[13.5px] text-rose-200">{streamError}</p>
+                <p role="alert" className="text-[14px] text-white">
+                  {target.offlineDownloadId ? "Couldn’t play this download. Download it again." : "This source isn’t responding. Try again, or check another platform."}
+                </p>
+                <details className="text-[13px] text-white/70">
+                  <summary className="cursor-pointer">Show details</summary>
+                  <p className="mt-2 max-h-28 overflow-auto break-all select-text">{streamError}</p>
+                </details>
+                {!target.offlineDownloadId && onSearchPlatforms && (
+                  <button type="button" className="btn-press cursor-pointer text-[13px] underline" onClick={async () => {
+                    await handleExit();
+                    onSearchPlatforms();
+                  }}>Search other platforms</button>
+                )}
                 <div className="flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
@@ -2481,7 +2530,7 @@ export function VideoPlayer({
                       className="btn-press h-9 px-4 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] disabled:opacity-60 text-[#f4f4f6] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${retrying ? "animate-spin" : ""}`} />
-                      <span>{retrying ? "Retrying…" : "Retry"}</span>
+                      <span>{retrying ? "Retrying…" : "Try again"}</span>
                     </button>
                   )}
                   {!target.offlineDownloadId && (
@@ -2491,7 +2540,7 @@ export function VideoPlayer({
                       className="btn-press h-9 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <KeyRound className="h-3.5 w-3.5" />
-                      <span>Verify &amp; Resume</span>
+                      <span>Verify playback</span>
                     </button>
                   )}
                   {mpvAvailable && !target.offlineDownloadId && (
@@ -2522,26 +2571,26 @@ export function VideoPlayer({
           </div>
         )}
 
-        {/* Skip Intro / Skip Outro Button */}
-        {activeSkipKind && !miniMode && (
+        {/* Skip Intro / Skip Outro Button (D5: hidden while Up next card is visible) */}
+        {showSkipButton && activeSkipKind && (
           <button
             type="button"
             onClick={() => handleSkipSegment(activeSkipKind)}
-            className="btn-press absolute right-8 bottom-28 z-30 h-9.5 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold text-[13px] inline-flex items-center gap-2 cursor-pointer shadow-lg"
+            className="animate-popover origin-bottom-right btn-press absolute right-8 bottom-28 z-30 h-9.5 px-4 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] font-semibold text-[13px] inline-flex items-center gap-2 cursor-pointer shadow-lg"
           >
             <FastForward className="h-4 w-4" />
             <span>{activeSkipKind === "intro" ? "Skip intro" : "Skip outro"}</span>
-            <kbd className="font-mono-num text-[10.5px] px-1.5 py-0.5 rounded bg-black/10 text-[#08080a]/80">
+            <kbd className="tabular-nums text-[11px] px-1.5 py-0.5 rounded bg-black/10 text-[#08080a]/80">
               S
             </kbd>
           </button>
         )}
 
         {/* Up Next Countdown Card */}
-        {upNextCountdown !== null && target.nextEpisode && !miniMode && (
+        {showUpNext && target.nextEpisode && (
           <div className="animate-popover origin-bottom-right absolute right-8 bottom-28 z-30 w-[300px] rounded-xl surface-popover p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <span className="font-mono-num text-[11.5px] text-[#e5a93b]">
+              <span className="tabular-nums text-[12px] font-medium text-[#e5a93b]">
                 Up next in {upNextCountdown}s
               </span>
               <button
@@ -2555,13 +2604,13 @@ export function VideoPlayer({
                 Cancel
               </button>
             </div>
-            <p className="text-[13.5px] font-semibold text-[#f4f4f6] truncate">
+            <p className="text-[14px] font-semibold text-[#f4f4f6] truncate">
               {target.nextEpisode.epLabel} · {target.nextEpisode.epTitle}
             </p>
             <button
               type="button"
               onClick={triggerPlayNext}
-              className="btn-press w-full h-8.5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="btn-press w-full h-8.5 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <SkipForward className="h-3.5 w-3.5" />
               <span>Play next now</span>
@@ -2650,122 +2699,24 @@ export function VideoPlayer({
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {!miniMode && discord.settings.enabled && (
+          {(miniMode || nativePip) && (
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                aria-pressed={discord.privateSession}
-                aria-label={
-                  discord.privateSession
-                    ? "Disable private session"
-                    : "Enable private session"
-                }
+                onClick={toggleMiniMode}
+                className="btn-press h-8 px-2.5 rounded-lg bg-[#f4f4f6] text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 title={
-                  discord.privateSession
-                    ? "Private session on — Discord activity hidden"
-                    : "Hide activity from Discord for this session"
+                  isMac
+                    ? "Exit Picture-in-Picture / Mini-player (P)"
+                    : "Exit mini-player (P)"
                 }
-                onClick={() => {
-                  const next = !discord.privateSession;
-                  discord.setPrivateSession(next);
-                  flashTextHud(
-                    next ? "Private session on" : "Discord sharing on",
-                    undefined,
-                    900,
-                  );
-                }}
-                className={`btn-press h-8 px-2.5 rounded-lg border text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
-                  discord.privateSession
-                    ? "bg-[#f4f4f6] border-[#f4f4f6] text-[#08080a] font-semibold"
-                    : "bg-[#14141a]/90 hover:bg-[#1f1f28] border-white/[0.1] text-[#d4d4dc]"
-                }`}
+                aria-label={miniMode ? "Exit mini-player" : "Exit Picture-in-Picture"}
               >
-                <EyeOff className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Private</span>
+                <PictureInPicture2 className="h-3.5 w-3.5" />
+                <span>{miniMode ? "Expand" : "PiP"}</span>
               </button>
-            )}
-            {!miniMode && (
-              <button
-                type="button"
-                onClick={() =>
-                  setPopover((p) => (p === "shortcuts" ? null : "shortcuts"))
-                }
-                className={`btn-press h-8 w-8 rounded-lg border flex items-center justify-center cursor-pointer ${
-                  popover === "shortcuts"
-                    ? "bg-[#f4f4f6] border-[#f4f4f6] text-[#08080a]"
-                    : "bg-[#14141a]/90 hover:bg-[#1f1f28] border-white/[0.1] text-[#d4d4dc]"
-                }`}
-                title="Keyboard shortcuts (?)"
-                aria-label="Keyboard shortcuts"
-              >
-                <Keyboard className="h-3.5 w-3.5" />
-              </button>
-            )}
-            {!miniMode && !isOffline && (
-              <button
-                type="button"
-                onClick={() => {
-                  videoRef.current?.pause();
-                  onCastHandoff(target, currentTimeRef.current, buildLiveTrackOverride());
-                }}
-                className={`btn-press h-8 px-3 rounded-lg border text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
-                  activeTv && tvReachable
-                    ? "bg-[#e5a93b]/18 hover:bg-[#e5a93b]/28 border-[#e5a93b]/45 text-[#f4f4f6]"
-                    : "bg-[#14141a]/90 hover:bg-[#1f1f28] border-white/[0.1] text-[#f4f4f6]"
-                }`}
-                title={
-                  activeTv
-                    ? `Hand off playback to ${activeTv.name}`
-                    : "Cast to Mirror TV on LAN"
-                }
-              >
-                <Cast
-                  className={`h-3.5 w-3.5 ${
-                    activeTv && tvReachable ? "text-[#e5a93b]" : ""
-                  }`}
-                />
-                <span className="max-w-[110px] truncate">
-                  {activeTv ? activeTv.name : "Cast"}
-                </span>
-              </button>
-            )}
-            {mpvAvailable && !target.offlineDownloadId && !miniMode && (
-              <button
-                type="button"
-                onClick={() => onHandoffMpv(target, currentTimeRef.current)}
-                className="btn-press h-8 px-3 rounded-lg bg-[#14141a]/90 hover:bg-[#1f1f28] border border-white/[0.1] text-[12px] text-[#f4f4f6] inline-flex items-center gap-1.5 cursor-pointer"
-                title="Hand off to hardware-accelerated mpv"
-              >
-                <Tv className="h-3.5 w-3.5" />
-                <span>mpv</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={toggleMiniMode}
-              className={`btn-press h-8 px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
-                miniMode || nativePip
-                  ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
-                  : "bg-[#14141a]/90 hover:bg-[#1f1f28] border border-white/[0.1] text-[#f4f4f6]"
-              }`}
-              title={
-                isMac
-                  ? "Picture-in-Picture / Mini-Player (P)"
-                  : "Always-on-top Mini-Player (P)"
-              }
-              aria-label={
-                miniMode
-                  ? "Exit mini-player"
-                  : isMac
-                    ? "Picture-in-Picture or mini-player"
-                    : "Always-on-top mini-player"
-              }
-            >
-              <PictureInPicture2 className="h-3.5 w-3.5" />
-              {miniMode && <span>Expand</span>}
-              {!miniMode && nativePip && <span>PiP</span>}
-            </button>
-          </div>
+            </div>
+          )}
         </div>
 
         {/* Bottom OSD Controls (always mounted, GPU-pinned) */}
@@ -2793,7 +2744,7 @@ export function VideoPlayer({
             aria-valuemin={0}
             aria-valuemax={Math.round(durationRef.current)}
             aria-valuenow={Math.round(currentTimeRef.current)}
-            className="group/bar relative h-5 flex items-center cursor-pointer touch-none rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93c]/70"
+            className="group/bar relative h-5 flex items-center cursor-pointer touch-none rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/70"
             onKeyDown={(e) => {
               if (e.key === "ArrowLeft") {
                 e.preventDefault();
@@ -2839,7 +2790,7 @@ export function VideoPlayer({
           >
             <div
               ref={hoverTipRef}
-              className="pointer-events-none absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded bg-[#141419] border border-white/[0.14] font-mono-num text-[11px] text-[#f4f4f6] transition-opacity duration-100"
+              className="pointer-events-none absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded bg-[#141419] border border-white/[0.14] tabular-nums text-[11px] text-[#f4f4f6] transition-opacity duration-100"
               style={{ opacity: 0, left: "0%" }}
             >
               0:00
@@ -2871,13 +2822,13 @@ export function VideoPlayer({
             />
           </div>
 
-          {/* Control row */}
+          {/* Control row (D13: play, seek, volume, time, audio & subtitles, settings, more, fullscreen) */}
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
                 onClick={() => togglePlay(false)}
-                className="btn-press h-8.5 w-8.5 rounded-lg bg-white/[0.12] hover:bg-white/[0.2] text-white flex items-center justify-center cursor-pointer"
+                className="btn-press h-8.5 w-8.5 rounded-lg bg-white/[0.12] hover:bg-white/[0.2] text-white flex items-center justify-center cursor-pointer shrink-0"
                 title="Play/Pause (Space)"
                 aria-label={playing ? "Pause" : "Play"}
               >
@@ -2889,70 +2840,38 @@ export function VideoPlayer({
               </button>
 
               {!miniMode && (
-                <>
+                <div className="flex items-center gap-1.5 ml-1">
                   <button
                     type="button"
-                    onClick={() => seekBy(-10, false)}
+                    onClick={() =>
+                      applyVolume(volume === 0 && muted ? 0.5 : volume, !muted, false)
+                    }
                     className="btn-press h-8.5 w-8.5 rounded-lg hover:bg-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
-                    title="Rewind 10s (←)"
-                    aria-label="Rewind 10 seconds"
+                    title="Mute (M)"
+                    aria-label={muted || volume === 0 ? "Unmute" : "Mute"}
                   >
-                    <RotateCcw className="h-4 w-4" />
+                    {muted || volume === 0 ? (
+                      <VolumeX className="h-4 w-4" />
+                    ) : volume < 0.5 ? (
+                      <Volume1 className="h-4 w-4" />
+                    ) : (
+                      <Volume2 className="h-4 w-4" />
+                    )}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => seekBy(10, false)}
-                    className="btn-press h-8.5 w-8.5 rounded-lg hover:bg-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
-                    title="Forward 10s (→)"
-                    aria-label="Forward 10 seconds"
-                  >
-                    <RotateCw className="h-4 w-4" />
-                  </button>
-                  {target.nextEpisode && (
-                    <button
-                      type="button"
-                      onClick={triggerPlayNext}
-                      className="btn-press h-8.5 w-8.5 rounded-lg hover:bg-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
-                      title={`Next: ${target.nextEpisode.epLabel} (Shift+N)`}
-                      aria-label={`Play next episode ${target.nextEpisode.epLabel}`}
-                    >
-                      <SkipForward className="h-4 w-4" />
-                    </button>
-                  )}
-
-                  <div className="flex items-center gap-1.5 ml-1">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        applyVolume(volume === 0 && muted ? 0.5 : volume, !muted, false)
-                      }
-                      className="btn-press h-8.5 w-8.5 rounded-lg hover:bg-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
-                      title="Mute (M)"
-                      aria-label={muted || volume === 0 ? "Unmute" : "Mute"}
-                    >
-                      {muted || volume === 0 ? (
-                        <VolumeX className="h-4 w-4" />
-                      ) : volume < 0.5 ? (
-                        <Volume1 className="h-4 w-4" />
-                      ) : (
-                        <Volume2 className="h-4 w-4" />
-                      )}
-                    </button>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={muted ? 0 : volume}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        applyVolume(val, val === 0, false);
-                      }}
-                      className="player-range hidden md:block w-20"
-                      aria-label="Volume"
-                    />
-                  </div>
-                </>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      applyVolume(val, val === 0, false);
+                    }}
+                    className="player-range hidden sm:block w-20"
+                    aria-label="Volume"
+                  />
+                </div>
               )}
 
               <button
@@ -2962,7 +2881,7 @@ export function VideoPlayer({
                   syncTimelineDom(currentTimeRef.current, durationRef.current);
                 }}
                 title="Click to toggle remaining time"
-                className="font-mono-num tabular-nums text-[12px] text-[#e4e4ec] hover:text-white ml-1 sm:ml-2 px-1.5 py-0.5 rounded hover:bg-white/[0.08] cursor-pointer transition-colors shrink-0"
+                className="tabular-nums text-[12px] text-[#e4e4ec] hover:text-white ml-1 sm:ml-2 px-1.5 py-0.5 rounded hover:bg-white/[0.08] cursor-pointer transition-colors motion-reduce:transition-none shrink-0"
               >
                 <span ref={timeTextRef}>{formatTime(target.startSec || 0)}</span>
                 <span ref={durTextRef} className="text-[#858593]">
@@ -2974,525 +2893,637 @@ export function VideoPlayer({
 
             {!miniMode && (
               <div className="relative flex items-center gap-1 shrink-0">
-                {isAnime && !target.offlineDownloadId && (
-                  <button
-                    type="button"
-                    onClick={() => setPopover(popover === "source" ? null : "source")}
-                    className={`btn-press h-8 px-2 md:px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
-                      popover === "source"
-                        ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
-                        : "hover:bg-white/[0.1] text-[#e4e4ec]"
-                    }`}
-                    title="Anime audio edition & stream source"
-                    aria-label="Anime audio edition and stream source"
-                  >
-                    <Server className="h-3.5 w-3.5" />
-                    <span className="hidden md:inline">
-                      {switchingSource
-                        ? "Switching…"
-                        : session?.provider
-                          ? formatAnimeProviderName(session.provider)
-                          : animeAudio
-                            ? getAnimeAudioLabel(animeAudio, true)
-                            : "Source"}
-                    </span>
-                  </button>
-                )}
-
-                {audioTracks.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setPopover(popover === "audio" ? null : "audio")}
-                    className={`btn-press h-8 px-2 md:px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
-                      popover === "audio"
-                        ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
-                        : "hover:bg-white/[0.1] text-[#e4e4ec]"
-                    }`}
-                    title="Audio tracks"
-                    aria-label="Audio tracks"
-                  >
-                    <Languages className="h-3.5 w-3.5" />
-                    <span className="hidden md:inline">Audio</span>
-                  </button>
-                )}
-
                 <button
                   type="button"
-                  onClick={() => setPopover(popover === "subs" ? null : "subs")}
-                  className={`btn-press h-8 px-2 md:px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${
-                    popover === "subs"
+                  onClick={() => setPopover(popover === "tracks" ? null : "tracks")}
+                  aria-expanded={popover === "tracks"}
+                  className={`btn-press h-8.5 px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer transition-colors motion-reduce:transition-none ${
+                    popover === "tracks"
                       ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
                       : activeSub >= 0 || externalSubUrl
                         ? "bg-white/[0.14] text-[#f4f4f6]"
                         : "hover:bg-white/[0.1] text-[#e4e4ec]"
                   }`}
-                  title="Subtitles (C)"
-                  aria-label="Subtitles"
+                  title="Audio & subtitles (C to toggle subtitles)"
+                  aria-label="Audio and subtitles"
                 >
-                  <Captions className="h-3.5 w-3.5" />
-                  <span className="hidden md:inline">Subs</span>
+                  <Captions className="h-4 w-4" />
+                  <span className="hidden md:inline">Audio &amp; subs</span>
                 </button>
-
-                {levels.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPopover(popover === "quality" ? null : "quality")
-                    }
-                    className={`btn-press h-8 px-2 md:px-2.5 rounded-lg font-mono-num tabular-nums text-[11.5px] cursor-pointer ${
-                      popover === "quality"
-                        ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
-                        : "hover:bg-white/[0.1] text-[#e4e4ec]"
-                    }`}
-                    title="Video quality"
-                    aria-label={`Video quality: ${qualityLabel}`}
-                  >
-                    {qualityLabel}
-                  </button>
-                )}
 
                 <button
                   type="button"
-                  onClick={() => setPopover(popover === "speed" ? null : "speed")}
-                  className={`btn-press h-8 px-2 md:px-2.5 rounded-lg font-mono-num tabular-nums text-[11.5px] inline-flex items-center gap-1 cursor-pointer ${
-                    popover === "speed"
-                      ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
-                      : speed !== 1
+                  onClick={() => setPopover(popover === "settings" ? null : "settings")}
+                  aria-expanded={popover === "settings"}
+                  className={`btn-press h-8.5 w-8.5 rounded-lg flex items-center justify-center cursor-pointer transition-colors motion-reduce:transition-none ${
+                    popover === "settings"
+                      ? "bg-[#f4f4f6] text-[#08080a]"
+                      : speed !== 1 || subOffsetMs !== 0
                         ? "bg-white/[0.14] text-[#f4f4f6]"
                         : "hover:bg-white/[0.1] text-[#e4e4ec]"
                   }`}
-                  title="Playback speed ([ / ])"
-                  aria-label={`Playback speed: ${speed}x`}
+                  title="Playback settings"
+                  aria-label="Playback settings"
                 >
-                  <Gauge className="h-3.5 w-3.5" />
-                  <span>{speed}×</span>
+                  <Settings className="h-4 w-4" />
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setPopover(popover === "timing" ? null : "timing")}
-                  className={`btn-press h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer ${
-                    popover === "timing"
+                  onClick={() =>
+                    setPopover(
+                      popover === "more" || popover === "shortcuts" ? null : "more",
+                    )
+                  }
+                  aria-expanded={popover === "more" || popover === "shortcuts"}
+                  className={`btn-press h-8.5 w-8.5 rounded-lg flex items-center justify-center cursor-pointer transition-colors motion-reduce:transition-none ${
+                    popover === "more" || popover === "shortcuts"
                       ? "bg-[#f4f4f6] text-[#08080a]"
                       : "hover:bg-white/[0.1] text-[#e4e4ec]"
                   }`}
-                  title="Subtitle sync & Skip Intro"
-                  aria-label="Subtitle sync and intro skip"
+                  title="More controls"
+                  aria-label="More controls"
                 >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <MoreHorizontal className="h-4 w-4" />
                 </button>
 
                 <button
                   type="button"
                   onClick={toggleFullscreen}
-                  className="btn-press h-8 w-8 rounded-lg hover:bg-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
+                  className="btn-press h-8.5 w-8.5 rounded-lg hover:bg-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer"
                   title="Fullscreen (F)"
                   aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
                 >
                   {fullscreen ? (
-                    <Minimize className="h-3.5 w-3.5" />
+                    <Minimize className="h-4 w-4" />
                   ) : (
-                    <Maximize className="h-3.5 w-3.5" />
+                    <Maximize className="h-4 w-4" />
                   )}
                 </button>
 
-                {popover && (
-                  <div className="animate-popover origin-bottom-right absolute bottom-12 right-0 w-[276px] max-h-[380px] overflow-y-auto rounded-xl surface-popover p-1.5 space-y-0.5 z-50">
-                    {popover === "source" && isAnime && (
+                {menuPresent && (
+                  <div inert={!popover} data-closing={!popover} className="animate-popover origin-bottom-right absolute bottom-12 right-0 w-[292px] max-h-[min(440px,70vh)] overflow-y-auto rounded-xl surface-popover p-2 space-y-2 z-50">
+                    {displayedMenu === "tracks" && (
                       <>
-                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#858593] border-b border-white/[0.06] mb-1">
-                          Audio edition
-                        </div>
-                        <div
-                          role="group"
-                          aria-label="Audio edition"
-                          className="grid grid-cols-2 gap-1 px-1 pb-2 mb-1 border-b border-white/[0.06]"
-                        >
-                          {(
-                            [
-                              ["sub", "Subtitled"],
-                              ["dub", "English dub"],
-                            ] as const
-                          ).map(([code, label]) => {
-                            const active = animeAudio === code;
-                            return (
+                        {isAnime && !target.offlineDownloadId && (
+                          <div className="space-y-1.5 pb-2 border-b border-white/[0.08]">
+                            <div className="px-2 pt-0.5 text-[11px] font-medium text-[#8a8a98]">
+                              Edition
+                            </div>
+                            <div
+                              role="group"
+                              aria-label="Audio edition"
+                              className="grid grid-cols-2 gap-1 px-1"
+                            >
+                              {(
+                                [
+                                  ["sub", "Subtitled"],
+                                  ["dub", "English dub"],
+                                ] as const
+                              ).map(([code, label]) => {
+                                const active = animeAudio === code;
+                                return (
+                                  <button
+                                    key={code}
+                                    type="button"
+                                    aria-pressed={active}
+                                    disabled={switchingSource}
+                                    onClick={() => void handleSwitchAnimeAudioEdition(code, true)}
+                                    className={`btn-press h-8 rounded-lg text-[12px] font-medium cursor-pointer disabled:opacity-50 ${
+                                      active
+                                        ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
+                                        : "bg-white/[0.06] text-[#c8c8d2] hover:bg-white/[0.12] hover:text-[#f4f4f6]"
+                                    }`}
+                                  >
+                                    {label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {audioTracks.length > 0 && (
+                          <div className="space-y-0.5 pb-2 border-b border-white/[0.08]">
+                            <div className="px-2 py-1 text-[11px] font-medium text-[#8a8a98] flex items-center gap-1.5">
+                              <Languages className="h-3 w-3" />
+                              <span>Audio</span>
+                            </div>
+                            {audioTracks.map((t) => (
                               <button
-                                key={code}
+                                key={t.id}
                                 type="button"
-                                aria-pressed={active}
-                                disabled={switchingSource}
-                                onClick={() => void handleSwitchAnimeAudioEdition(code, true)}
-                                className={`btn-press h-8 rounded-lg text-[12px] font-medium cursor-pointer disabled:opacity-50 ${
-                                  active
-                                    ? "bg-[#e5a93b] text-[#08080a] font-semibold"
-                                    : "bg-white/[0.06] text-[#c8c8d2] hover:bg-white/[0.12] hover:text-[#f4f4f6]"
+                                onClick={() => selectAudioTrack(t.id)}
+                                className={`w-full px-2.5 py-2 rounded-lg text-left text-[13px] flex items-center justify-between gap-2 cursor-pointer transition-colors motion-reduce:transition-none ${
+                                  activeAudio === t.id
+                                    ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
+                                    : "text-[#c8c8d2] hover:bg-white/[0.06] hover:text-[#f4f4f6]"
                                 }`}
                               >
-                                {label}
+                                <span className="truncate">{t.name}</span>
+                                {activeAudio === t.id && (
+                                  <Check className="h-3.5 w-3.5 shrink-0 text-[#f4f4f6]" />
+                                )}
                               </button>
-                            );
-                          })}
-                        </div>
+                            ))}
+                          </div>
+                        )}
 
-                        <div className="px-2.5 py-1 text-[11px] font-medium text-[#858593]">
-                          Stream source
-                        </div>
-                        <button
-                          type="button"
-                          disabled={switchingSource}
-                          onClick={() => void handleSwitchAnimeProvider(null)}
-                          className={`w-full px-3 py-2 rounded-lg text-left text-[12.5px] flex items-center justify-between gap-2 cursor-pointer transition-colors disabled:opacity-50 ${
-                            !target.animeProvider || target.animeProvider === "auto"
-                              ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
-                              : "text-[#c8c8d2] hover:bg-white/[0.05] hover:text-[#f4f4f6]"
-                          }`}
-                        >
-                          <span className="truncate">
-                            Auto{session?.provider ? ` · ${formatAnimeProviderName(session.provider)}` : ""}
-                          </span>
-                          {(!target.animeProvider || target.animeProvider === "auto") && (
-                            <Check className="h-3.5 w-3.5 shrink-0 text-[#f4f4f6]" />
-                          )}
-                        </button>
-                        {filterAnimeProvidersForAudio(animeProviders, animeAudio).map((p) => {
-                          const isPinned = target.animeProvider === p.name;
-                          const isActive = session?.provider === p.name;
-                          const wasFailed = failedProvidersRef.current.includes(p.name);
-                          return (
-                            <button
-                              key={p.name}
-                              type="button"
-                              disabled={switchingSource}
-                              onClick={() => void handleSwitchAnimeProvider(p.name)}
-                              className={`w-full px-3 py-2 rounded-lg text-left text-[12.5px] flex items-center justify-between gap-2 cursor-pointer transition-colors disabled:opacity-50 ${
-                                isPinned || isActive
-                                  ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
-                                  : "text-[#c8c8d2] hover:bg-white/[0.05] hover:text-[#f4f4f6]"
-                              }`}
-                            >
-                              <span className="truncate">
-                                {p.label || formatAnimeProviderName(p.name)}
-                              </span>
-                              <span className="flex items-center gap-1.5 shrink-0">
-                                {wasFailed && !isActive && (
-                                  <span className="text-[10px] font-mono-num text-rose-300/80">
-                                    Failed
-                                  </span>
-                                )}
-                                {isActive && (
-                                  <Check className="h-3.5 w-3.5 text-[#e5a93b]" />
-                                )}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </>
-                    )}
-
-                    {popover === "audio" && (
-                      <>
-                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#858593] border-b border-white/[0.06] mb-1">
-                          Audio track
-                        </div>
-                        {audioTracks.map((t) => (
+                        <div className="space-y-0.5">
+                          <div className="px-2 py-1 text-[11px] font-medium text-[#8a8a98]">
+                            Subtitles
+                          </div>
                           <button
-                            key={t.id}
                             type="button"
-                            onClick={() => selectAudioTrack(t.id)}
-                            className={`w-full px-3 py-2 rounded-lg text-left text-[12.5px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                              activeAudio === t.id
+                            onClick={() => selectSubTrack(-1)}
+                            className={`w-full px-2.5 py-2 rounded-lg text-left text-[13px] flex items-center justify-between cursor-pointer transition-colors motion-reduce:transition-none ${
+                              activeSub === -1 && !externalSubUrl
                                 ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
-                                : "text-[#c8c8d2] hover:bg-white/[0.05] hover:text-[#f4f4f6]"
+                                : "text-[#c8c8d2] hover:bg-white/[0.06] hover:text-[#f4f4f6]"
                             }`}
                           >
-                            <span className="truncate">{t.name}</span>
-                            {activeAudio === t.id && (
-                              <Check className="h-3.5 w-3.5 shrink-0 text-[#f4f4f6]" />
-                            )}
-                          </button>
-                        ))}
-                      </>
-                    )}
-
-                    {popover === "subs" && (
-                      <>
-                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#858593] border-b border-white/[0.06] mb-1">
-                          Subtitles
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => selectSubTrack(-1)}
-                          className={`w-full px-3 py-2 rounded-lg text-left text-[12.5px] flex items-center justify-between cursor-pointer transition-colors ${
-                            activeSub === -1 && !externalSubUrl
-                              ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
-                              : "text-[#c8c8d2] hover:bg-white/[0.05] hover:text-[#f4f4f6]"
-                          }`}
-                        >
-                          <span>Off</span>
-                          {activeSub === -1 && !externalSubUrl && (
-                            <Check className="h-3.5 w-3.5 text-[#f4f4f6]" />
-                          )}
-                        </button>
-                        {subTracks.map((t) => (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => selectSubTrack(t.id)}
-                            className={`w-full px-3 py-2 rounded-lg text-left text-[12.5px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                              activeSub === t.id && !externalSubUrl
-                                ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
-                                : "text-[#c8c8d2] hover:bg-white/[0.05] hover:text-[#f4f4f6]"
-                            }`}
-                          >
-                            <span className="truncate">{t.name}</span>
-                            {activeSub === t.id && !externalSubUrl && (
-                              <Check className="h-3.5 w-3.5 shrink-0 text-[#f4f4f6]" />
-                            )}
-                          </button>
-                        ))}
-                        <label className="mt-1 pt-2 border-t border-white/[0.08] px-3 py-2 rounded-lg text-[12px] text-[#9b9ba8] hover:text-white hover:bg-white/[0.05] flex items-center gap-2 cursor-pointer transition-colors">
-                          <Upload className="h-3.5 w-3.5" />
-                          <span>Load local .srt / .vtt</span>
-                          <input
-                            type="file"
-                            accept=".srt,.vtt"
-                            className="hidden"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f) handleSubtitleFile(f);
-                              setPopover(null);
-                            }}
-                          />
-                        </label>
-                      </>
-                    )}
-
-                    {popover === "quality" && (
-                      <>
-                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#858593] border-b border-white/[0.06] mb-1">
-                          Video quality
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => selectQuality(-1)}
-                          className={`w-full px-3 py-2 rounded-lg text-left text-[12.5px] flex items-center justify-between cursor-pointer transition-colors ${
-                            activeLevel === -1
-                              ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
-                              : "text-[#c8c8d2] hover:bg-white/[0.05] hover:text-[#f4f4f6]"
-                          }`}
-                        >
-                          <span>
-                            Auto{autoLevelHeight ? ` (${autoLevelHeight}p)` : ""}
-                          </span>
-                          {activeLevel === -1 && (
-                            <Check className="h-3.5 w-3.5 text-[#f4f4f6]" />
-                          )}
-                        </button>
-                        {levels.map((l) => (
-                          <button
-                            key={l.id}
-                            type="button"
-                            onClick={() => selectQuality(l.id)}
-                            className={`w-full px-3 py-2 rounded-lg text-left text-[12.5px] flex items-center justify-between cursor-pointer transition-colors ${
-                              activeLevel === l.id
-                                ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
-                                : "text-[#c8c8d2] hover:bg-white/[0.05] hover:text-[#f4f4f6]"
-                            }`}
-                          >
-                            <span className="font-mono-num">{l.height}p</span>
-                            <span className="font-mono-num text-[11px] text-[#858593]">
-                              {Math.round(l.bitrate / 1000)} kbps
-                            </span>
-                          </button>
-                        ))}
-                      </>
-                    )}
-
-                    {popover === "speed" && (
-                      <>
-                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#858593] border-b border-white/[0.06] mb-1">
-                          Playback speed
-                        </div>
-                        {SPEEDS.map((s) => (
-                          <button
-                            key={s}
-                            type="button"
-                            onClick={() => changeSpeed(s)}
-                            className={`w-full px-3 py-2 rounded-lg text-left font-mono-num text-[12.5px] flex items-center justify-between cursor-pointer transition-colors ${
-                              speed === s
-                                ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
-                                : "text-[#c8c8d2] hover:bg-white/[0.05] hover:text-[#f4f4f6]"
-                            }`}
-                          >
-                            <span>{s}×</span>
-                            {speed === s && (
+                            <span>Off</span>
+                            {activeSub === -1 && !externalSubUrl && (
                               <Check className="h-3.5 w-3.5 text-[#f4f4f6]" />
                             )}
                           </button>
-                        ))}
+                          {subTracks.map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => selectSubTrack(t.id)}
+                              className={`w-full px-2.5 py-2 rounded-lg text-left text-[13px] flex items-center justify-between gap-2 cursor-pointer transition-colors motion-reduce:transition-none ${
+                                activeSub === t.id && !externalSubUrl
+                                  ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
+                                  : "text-[#c8c8d2] hover:bg-white/[0.06] hover:text-[#f4f4f6]"
+                              }`}
+                            >
+                              <span className="truncate">{t.name}</span>
+                              {activeSub === t.id && !externalSubUrl && (
+                                <Check className="h-3.5 w-3.5 shrink-0 text-[#f4f4f6]" />
+                              )}
+                            </button>
+                          ))}
+                          <label className="mt-1 pt-2 border-t border-white/[0.08] px-2.5 py-2 rounded-lg text-[12px] text-[#9b9ba8] hover:text-white hover:bg-white/[0.06] flex items-center gap-2 cursor-pointer transition-colors motion-reduce:transition-none">
+                            <Upload className="h-3.5 w-3.5" />
+                            <span>Load local .srt / .vtt</span>
+                            <input
+                              type="file"
+                              accept=".srt,.vtt"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) handleSubtitleFile(f);
+                                setPopover(null);
+                              }}
+                            />
+                          </label>
+                        </div>
                       </>
                     )}
 
-                    {popover === "timing" && (
-                      <div className="p-2 space-y-3">
-                        <div className="pb-1.5 border-b border-white/[0.06] text-[11px] font-medium text-[#858593]">
-                          Subtitles & Intro
-                        </div>
+                    {displayedMenu === "settings" && (
+                      <div className="space-y-3 p-1">
+                        {levels.length > 0 && (
+                          <div className="space-y-1 pb-2.5 border-b border-white/[0.08]">
+                            <div className="px-1.5 text-[11px] font-medium text-[#8a8a98] flex items-center justify-between">
+                              <span>Video quality</span>
+                              <span className="tabular-nums text-[#c8c8d2]">{qualityLabel}</span>
+                            </div>
+                            <div className="space-y-0.5 max-h-[140px] overflow-y-auto">
+                              <button
+                                type="button"
+                                onClick={() => selectQuality(-1)}
+                                className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between cursor-pointer transition-colors motion-reduce:transition-none ${
+                                  activeLevel === -1
+                                    ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
+                                    : "text-[#c8c8d2] hover:bg-white/[0.06] hover:text-[#f4f4f6]"
+                                }`}
+                              >
+                                <span>
+                                  Auto{autoLevelHeight ? ` (${autoLevelHeight}p)` : ""}
+                                </span>
+                                {activeLevel === -1 && (
+                                  <Check className="h-3.5 w-3.5 text-[#f4f4f6]" />
+                                )}
+                              </button>
+                              {levels.map((l) => (
+                                <button
+                                  key={l.id}
+                                  type="button"
+                                  onClick={() => selectQuality(l.id)}
+                                  className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between cursor-pointer transition-colors motion-reduce:transition-none ${
+                                    activeLevel === l.id
+                                      ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
+                                      : "text-[#c8c8d2] hover:bg-white/[0.06] hover:text-[#f4f4f6]"
+                                  }`}
+                                >
+                                  <span className="tabular-nums">{l.height}p</span>
+                                  <span className="tabular-nums text-[11px] text-[#858593]">
+                                    {Math.round(l.bitrate / 1000)} kbps
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
 
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between text-[12px]">
-                            <span className="text-[#d4d4dc]">Subtitle position</span>
-                            <span className="font-mono-num text-[#f4f4f6]">
-                              {settings.subtitleStyle.bottomOffset}px
+                        <div className="space-y-1.5 pb-2.5 border-b border-white/[0.08]">
+                          <div className="px-1.5 flex items-center justify-between text-[11px] font-medium text-[#8a8a98]">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Gauge className="h-3 w-3" />
+                              <span>Playback speed</span>
                             </span>
+                            <span className="tabular-nums text-[#f4f4f6]">{speed}×</span>
                           </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateSubtitleStyle({
-                                  bottomOffset: Math.max(
-                                    28,
-                                    settings.subtitleStyle.bottomOffset - 1,
-                                  ),
-                                })
-                              }
-                              className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] font-mono-num text-[11px] cursor-pointer"
-                            >
-                              Lower
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateSubtitleStyle({ bottomOffset: 76 })
-                              }
-                              className="btn-press h-7 px-2 rounded bg-white/[0.07] hover:bg-white/[0.12] font-mono-num text-[11px] cursor-pointer"
-                            >
-                              76px
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateSubtitleStyle({
-                                  bottomOffset: Math.min(
-                                    180,
-                                    settings.subtitleStyle.bottomOffset + 1,
-                                  ),
-                                })
-                              }
-                              className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] font-mono-num text-[11px] cursor-pointer"
-                            >
-                              Higher
-                            </button>
+                          <div className="grid grid-cols-4 gap-1 px-1">
+                            {SPEEDS.map((s) => (
+                              <button
+                                key={s}
+                                type="button"
+                                aria-pressed={speed === s}
+                                onClick={() => changeSpeed(s)}
+                                className={`btn-press h-7 rounded-md tabular-nums text-[12px] font-medium cursor-pointer transition-colors motion-reduce:transition-none ${
+                                  speed === s
+                                    ? "bg-[#f4f4f6] text-[#08080a] font-semibold"
+                                    : "bg-white/[0.06] text-[#c8c8d2] hover:bg-white/[0.12] hover:text-[#f4f4f6]"
+                                }`}
+                              >
+                                {s}×
+                              </button>
+                            ))}
                           </div>
                         </div>
 
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between text-[12px]">
-                            <span className="text-[#d4d4dc]">Subtitle size</span>
-                            <span className="font-mono-num text-[#f4f4f6]">
-                              {settings.subtitleStyle.fontSize}px
-                            </span>
+                        {isAnime && !target.offlineDownloadId && (
+                          <div className="space-y-1 pb-2.5 border-b border-white/[0.08]">
+                            <div className="px-1.5 text-[11px] font-medium text-[#8a8a98] flex items-center gap-1.5">
+                              <Server className="h-3 w-3" />
+                              <span>Stream source</span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={switchingSource}
+                              onClick={() => void handleSwitchAnimeProvider(null)}
+                              className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between gap-2 cursor-pointer transition-colors motion-reduce:transition-none disabled:opacity-50 ${
+                                !target.animeProvider || target.animeProvider === "auto"
+                                  ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
+                                  : "text-[#c8c8d2] hover:bg-white/[0.06] hover:text-[#f4f4f6]"
+                              }`}
+                            >
+                              <span className="truncate">
+                                Auto{session?.provider ? ` · ${formatAnimeProviderName(session.provider)}` : ""}
+                              </span>
+                              {(!target.animeProvider || target.animeProvider === "auto") && (
+                                <Check className="h-3.5 w-3.5 shrink-0 text-[#f4f4f6]" />
+                              )}
+                            </button>
+                            {filterAnimeProvidersForAudio(animeProviders, animeAudio).map((p) => {
+                              const isPinned = target.animeProvider === p.name;
+                              const isActive = session?.provider === p.name;
+                              const wasFailed = failedProvidersRef.current.includes(p.name);
+                              return (
+                                <button
+                                  key={p.name}
+                                  type="button"
+                                  disabled={switchingSource}
+                                  onClick={() => void handleSwitchAnimeProvider(p.name)}
+                                  className={`w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] flex items-center justify-between gap-2 cursor-pointer transition-colors motion-reduce:transition-none disabled:opacity-50 ${
+                                    isPinned || isActive
+                                      ? "bg-white/[0.1] text-[#f4f4f6] font-medium"
+                                      : "text-[#c8c8d2] hover:bg-white/[0.06] hover:text-[#f4f4f6]"
+                                  }`}
+                                >
+                                  <span className="truncate">
+                                    {p.label || formatAnimeProviderName(p.name)}
+                                  </span>
+                                  <span className="flex items-center gap-1.5 shrink-0">
+                                    {wasFailed && !isActive && (
+                                      <span className="text-[11px] text-rose-300/90">Failed</span>
+                                    )}
+                                    {isActive && (
+                                      <Check className="h-3.5 w-3.5 text-[#e5a93b]" />
+                                    )}
+                                  </span>
+                                </button>
+                              );
+                            })}
                           </div>
-                          <div className="flex items-center gap-1.5">
+                        )}
+
+                        {/* D4: 8px step for subtitle position, 2px step for subtitle size */}
+                        <div className="px-1 space-y-2.5">
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[12px]">
+                              <span className="text-[#d4d4dc]">Subtitle position</span>
+                              <span className="tabular-nums text-[#f4f4f6]">
+                                {settings.subtitleStyle.bottomOffset}px
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                aria-label="Lower subtitles by 8px"
+                                onClick={() =>
+                                  onUpdateSubtitleStyle({
+                                    bottomOffset: Math.max(
+                                      28,
+                                      settings.subtitleStyle.bottomOffset - 8,
+                                    ),
+                                  })
+                                }
+                                className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] tabular-nums text-[11px] cursor-pointer"
+                              >
+                                Lower (−8)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSubtitleStyle({ bottomOffset: 76 })
+                                }
+                                className="btn-press h-7 px-2 rounded bg-white/[0.07] hover:bg-white/[0.12] tabular-nums text-[11px] cursor-pointer"
+                              >
+                                76px
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Higher subtitles by 8px"
+                                onClick={() =>
+                                  onUpdateSubtitleStyle({
+                                    bottomOffset: Math.min(
+                                      180,
+                                      settings.subtitleStyle.bottomOffset + 8,
+                                    ),
+                                  })
+                                }
+                                className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] tabular-nums text-[11px] cursor-pointer"
+                              >
+                                Higher (+8)
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[12px]">
+                              <span className="text-[#d4d4dc]">Subtitle size</span>
+                              <span className="tabular-nums text-[#f4f4f6]">
+                                {settings.subtitleStyle.fontSize}px
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                aria-label="Decrease subtitle size by 2px"
+                                onClick={() =>
+                                  onUpdateSubtitleStyle({
+                                    fontSize: Math.max(
+                                      16,
+                                      settings.subtitleStyle.fontSize - 2,
+                                    ),
+                                  })
+                                }
+                                className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] tabular-nums text-[11px] cursor-pointer"
+                              >
+                                −2px
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onUpdateSubtitleStyle({ fontSize: 24 })}
+                                className="btn-press h-7 px-2 rounded bg-white/[0.07] hover:bg-white/[0.12] tabular-nums text-[11px] cursor-pointer"
+                              >
+                                24px
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Increase subtitle size by 2px"
+                                onClick={() =>
+                                  onUpdateSubtitleStyle({
+                                    fontSize: Math.min(
+                                      40,
+                                      settings.subtitleStyle.fontSize + 2,
+                                    ),
+                                  })
+                                }
+                                className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] tabular-nums text-[11px] cursor-pointer"
+                              >
+                                +2px
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* D3: Debounced persistent subtitle sync */}
+                          <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
+                            <div className="flex items-center justify-between text-[12px]">
+                              <span className="text-[#d4d4dc]">Subtitle sync</span>
+                              <span className="tabular-nums text-[#f4f4f6]">
+                                {subOffsetMs > 0 ? `+${subOffsetMs}` : subOffsetMs} ms
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => updateSubOffsetMs((v) => v - 200)}
+                                className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] tabular-nums text-[11px] cursor-pointer"
+                              >
+                                −200ms
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => updateSubOffsetMs(0)}
+                                className="btn-press h-7 px-2 rounded bg-white/[0.07] hover:bg-white/[0.12] tabular-nums text-[11px] cursor-pointer"
+                              >
+                                0
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => updateSubOffsetMs((v) => v + 200)}
+                                className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] tabular-nums text-[11px] cursor-pointer"
+                              >
+                                +200ms
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
+                            <div className="text-[12px] text-[#9b9ba8]">Intro skip marker</div>
                             <button
                               type="button"
-                              onClick={() =>
-                                onUpdateSubtitleStyle({
-                                  fontSize: Math.max(
-                                    16,
-                                    settings.subtitleStyle.fontSize - 1,
-                                  ),
-                                })
-                              }
-                              className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] font-mono-num text-[11px] cursor-pointer"
+                              disabled={timingPopoverSec < 15}
+                              title={timingPopoverSec < 15 ? "Available after 0:15" : undefined}
+                              onClick={handleMarkIntroEnd}
+                              className="btn-press w-full h-8 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-45 disabled:cursor-not-allowed text-[12px] text-[#f4f4f6] cursor-pointer"
                             >
-                              −1px
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onUpdateSubtitleStyle({ fontSize: 24 })}
-                              className="btn-press h-7 px-2 rounded bg-white/[0.07] hover:bg-white/[0.12] font-mono-num text-[11px] cursor-pointer"
-                            >
-                              24px
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateSubtitleStyle({
-                                  fontSize: Math.min(
-                                    40,
-                                    settings.subtitleStyle.fontSize + 1,
-                                  ),
-                                })
-                              }
-                              className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] font-mono-num text-[11px] cursor-pointer"
-                            >
-                              +1px
+                              Mark intro ends at{" "}
+                              <span className="tabular-nums">
+                                {formatTime(timingPopoverSec)}
+                              </span>
                             </button>
                           </div>
                         </div>
+                      </div>
+                    )}
 
-                        <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
-                          <div className="flex items-center justify-between text-[12px]">
-                            <span className="text-[#9b9ba8]">Subtitle sync</span>
-                            <span className="font-mono-num text-[#f4f4f6]">
-                              {subOffsetMs > 0 ? `+${subOffsetMs}` : subOffsetMs} ms
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setSubOffsetMs((v) => Math.max(-5000, v - 200))
-                              }
-                              className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] font-mono-num text-[11px] cursor-pointer"
-                            >
-                              -200ms
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setSubOffsetMs(0)}
-                              className="btn-press h-7 px-2 rounded bg-white/[0.07] hover:bg-white/[0.12] font-mono-num text-[11px] cursor-pointer"
-                            >
-                              0
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setSubOffsetMs((v) => Math.min(5000, v + 200))
-                              }
-                              className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] font-mono-num text-[11px] cursor-pointer"
-                            >
-                              +200ms
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
-                          <div className="text-[12px] text-[#9b9ba8]">
-                            Intro skip marker
-                          </div>
+                    {displayedMenu === "more" && (
+                      <div className="space-y-0.5">
+                        <div className="grid grid-cols-2 gap-1 pb-2 mb-1 border-b border-white/[0.08]">
                           <button
                             type="button"
-                            disabled={timingPopoverSec < 15}
-                            title={timingPopoverSec < 15 ? "Available after 0:15" : undefined}
-                            onClick={handleMarkIntroEnd}
-                            className="btn-press w-full h-8 rounded bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-45 disabled:cursor-not-allowed text-[12px] text-[#f4f4f6] cursor-pointer"
+                            onClick={() => {
+                              seekBy(-10, false);
+                              setPopover(null);
+                            }}
+                            className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[12px] text-[#f4f4f6] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                           >
-                            Mark intro ends at{" "}
-                            <span className="font-mono-num tabular-nums">
-                              {formatTime(timingPopoverSec)}
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            <span>Back 10s</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              seekBy(10, false);
+                              setPopover(null);
+                            }}
+                            className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[12px] text-[#f4f4f6] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <RotateCw className="h-3.5 w-3.5" />
+                            <span>Fwd 10s</span>
+                          </button>
+                        </div>
+
+                        {target.nextEpisode && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPopover(null);
+                              triggerPlayNext();
+                            }}
+                            className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#e4e4ec] hover:bg-white/[0.07] hover:text-white flex items-center justify-between gap-2 cursor-pointer transition-colors motion-reduce:transition-none"
+                          >
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              <SkipForward className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">
+                                Next: {target.nextEpisode.epLabel}
+                              </span>
                             </span>
+                            <kbd className="tabular-nums text-[11px] text-[#8a8a98] shrink-0">
+                              ⇧N
+                            </kbd>
+                          </button>
+                        )}
+
+                        {!isOffline && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPopover(null);
+                              videoRef.current?.pause();
+                              onCastHandoff(target, currentTimeRef.current, buildLiveTrackOverride());
+                            }}
+                            className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#e4e4ec] hover:bg-white/[0.07] hover:text-white flex items-center justify-between gap-2 cursor-pointer transition-colors motion-reduce:transition-none"
+                          >
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              <Cast
+                                className={`h-3.5 w-3.5 shrink-0 ${
+                                  activeTv && tvReachable ? "text-[#e5a93b]" : ""
+                                }`}
+                              />
+                              <span className="truncate">
+                                {activeTv ? `Play on ${activeTv.name}` : "Play on TV"}
+                              </span>
+                            </span>
+                            <kbd className="tabular-nums text-[11px] text-[#8a8a98] shrink-0">
+                              {isMac ? "⌘T" : "Ctrl T"}
+                            </kbd>
+                          </button>
+                        )}
+
+                        {mpvAvailable && !target.offlineDownloadId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPopover(null);
+                              onHandoffMpv(target, currentTimeRef.current);
+                            }}
+                            className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#e4e4ec] hover:bg-white/[0.07] hover:text-white flex items-center gap-2 cursor-pointer transition-colors motion-reduce:transition-none"
+                          >
+                            <Tv className="h-3.5 w-3.5 shrink-0" />
+                            <span>Open in mpv</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPopover(null);
+                            void toggleMiniMode();
+                          }}
+                          className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#e4e4ec] hover:bg-white/[0.07] hover:text-white flex items-center justify-between gap-2 cursor-pointer transition-colors motion-reduce:transition-none"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <PictureInPicture2 className="h-3.5 w-3.5 shrink-0" />
+                            <span>{isMac ? "Picture-in-Picture" : "Mini-player"}</span>
+                          </span>
+                          <kbd className="tabular-nums text-[11px] text-[#8a8a98] shrink-0">
+                            P
+                          </kbd>
+                        </button>
+
+                        {discord.settings.enabled && (
+                          <button
+                            type="button"
+                            aria-pressed={discord.privateSession}
+                            onClick={() => {
+                              const next = !discord.privateSession;
+                              discord.setPrivateSession(next);
+                              flashTextHud(
+                                next ? "Private mode on" : "Discord sharing on",
+                                undefined,
+                                900,
+                              );
+                            }}
+                            className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#e4e4ec] hover:bg-white/[0.07] hover:text-white flex items-center justify-between gap-2 cursor-pointer transition-colors motion-reduce:transition-none"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <EyeOff className="h-3.5 w-3.5 shrink-0" />
+                              <span>Discord private mode</span>
+                            </span>
+                            {discord.privateSession && (
+                              <Check className="h-3.5 w-3.5 text-[#f4f4f6]" />
+                            )}
+                          </button>
+                        )}
+
+                        <div className="pt-1 mt-1 border-t border-white/[0.08]">
+                          <button
+                            type="button"
+                            onClick={() => setPopover("shortcuts")}
+                            className="w-full px-2.5 py-2 rounded-lg text-left text-[13px] text-[#e4e4ec] hover:bg-white/[0.07] hover:text-white flex items-center justify-between gap-2 cursor-pointer transition-colors motion-reduce:transition-none"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <Keyboard className="h-3.5 w-3.5 shrink-0" />
+                              <span>Keyboard shortcuts</span>
+                            </span>
+                            <kbd className="tabular-nums text-[11px] text-[#8a8a98] shrink-0">
+                              ?
+                            </kbd>
                           </button>
                         </div>
                       </div>
                     )}
 
-                    {popover === "shortcuts" && (
-                      <div className="p-2 space-y-1">
-                        <div className="px-1.5 pb-1.5 mb-1 border-b border-white/[0.06] text-[11px] font-medium text-[#858593]">
-                          Player shortcuts
+                    {displayedMenu === "shortcuts" && (
+                      <div className="space-y-1">
+                        <div className="px-1.5 pb-1.5 mb-1 border-b border-white/[0.08] flex items-center justify-between">
+                          <span className="text-[11px] font-medium text-[#8a8a98]">
+                            Player shortcuts
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPopover("more")}
+                            className="text-[11px] text-[#c8c8d2] hover:text-white cursor-pointer"
+                          >
+                            Back
+                          </button>
                         </div>
                         {PLAYER_SHORTCUTS.map(([keys, desc]) => (
                           <div
@@ -3504,7 +3535,7 @@ export function VideoPlayer({
                                 ? "Picture-in-Picture / Mini-player"
                                 : desc}
                             </span>
-                            <kbd className="font-mono-num text-[10.5px] px-1.5 py-0.5 rounded bg-white/[0.07] text-[#f4f4f6] shrink-0">
+                            <kbd className="tabular-nums text-[11px] px-1.5 py-0.5 rounded bg-white/[0.07] text-[#f4f4f6] shrink-0">
                               {keys}
                             </kbd>
                           </div>

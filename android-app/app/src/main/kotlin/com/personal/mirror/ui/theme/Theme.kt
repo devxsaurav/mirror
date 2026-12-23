@@ -24,19 +24,21 @@ object MirrorColors {
     val Surface3 = Color(0xFF25252D)
     val Hairline = Color(0xFF272730)
 
-    val TextPrimary = Color(0xFFF3F2EE)
+    val TextPrimary = Color(0xFFF4F4F6)
     val TextSecondary = Color(0xFFA6A5AE)
     // Passes WCAG 2.1 AA >= 4.5:1 across Canvas (5.9:1), Surface1 (5.6:1), Surface2 (5.2:1)
     val TextTertiary = Color(0xFF8D8C96)
 
-    val ActionPrimaryBg = Color(0xFFF3F2EE)
+    val ActionPrimaryBg = Color(0xFFF4F4F6)
     val ActionPrimaryFg = Color(0xFF0B0B0D)
 
-    val Accent = Color(0xFFE5A93C)
-    val AccentMuted = Color(0x33E5A93C)
+    val Accent = Color(0xFFE5A93B)
+    val AccentMuted = Color(0x33E5A93B)
     val Success = Color(0xFF4CAF7D)
     // Lightened slightly so danger text/icons pass WCAG AA >= 4.5:1 even on Surface2
     val Danger = Color(0xFFE56460)
+    // Dark text on Danger solid buttons achieves 5.92:1 contrast (WCAG AA)
+    val DangerFg = Color(0xFF0B0B0D)
     val DangerMuted = Color(0x26E56460)
 
     // Restrained platform indicator dots (used at 6dp, never loud neon fills).
@@ -57,9 +59,9 @@ object MirrorDimens {
     val ScreenHorizontal = 16.dp
     val SectionGap = 24.dp
     val CardGap = 10.dp
-    val PosterRadius = 8.dp
+    val PosterRadius = 6.dp
     val ControlRadius = 10.dp
-    val SheetRadius = 18.dp
+    val SheetRadius = 14.dp
     val LandscapePosterWidth = 172.dp
     val LandscapePosterHeight = 97.dp
     val PortraitPosterWidth = 114.dp

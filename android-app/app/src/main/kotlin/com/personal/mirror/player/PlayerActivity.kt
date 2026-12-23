@@ -14,6 +14,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -121,7 +122,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -166,6 +173,9 @@ import com.personal.mirror.data.local.SavedPlaybackState
 import com.personal.mirror.data.local.loadSeasonQueueContaining
 import com.personal.mirror.ui.components.CastControlBottomSheet
 import com.personal.mirror.ui.components.OtpBottomSheet
+import com.personal.mirror.ui.components.friendlyErrorMessage
+import com.personal.mirror.ui.components.rememberAnimationsEnabled
+import com.personal.mirror.ui.components.rememberTalkBackEnabled
 import com.personal.mirror.ui.screens.PlayRequest
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorTheme
@@ -795,7 +805,7 @@ class PlayerActivity : ComponentActivity() {
                     isBuffering = false
                     if (err is NetMirrorException.NoToken && ott.requiresToken) {
                         isSessionExpiredError = true
-                        errorMessage = "Your playback session expired. Verify once to continue watching."
+                        errorMessage = "Verification needed to keep streaming."
                         if (!isInPip) openOtpPrompt()
                     } else {
                         isSessionExpiredError = false
@@ -1081,7 +1091,7 @@ class PlayerActivity : ComponentActivity() {
         lifecycleScope.launch {
             runCatching { app.api.loginImage() }
                 .onSuccess { otpImageUrl = it }
-                .onFailure { otpError = it.message ?: "Failed to load OTP image" }
+                .onFailure { otpError = friendlyErrorMessage(it.message, "Couldn't load the verification picture. Try again.") }
             otpLoadingImage = false
         }
     }
@@ -1101,7 +1111,7 @@ class PlayerActivity : ComponentActivity() {
                     loadCurrentStream(bestKnownPositionMs())
                 }
                 .onFailure { err ->
-                    otpError = err.message ?: "Invalid OTP"
+                    otpError = friendlyErrorMessage(err.message, "That code didn't work. Try again.")
                 }
             otpSubmitting = false
         }
@@ -1223,6 +1233,7 @@ class PlayerActivity : ComponentActivity() {
         val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: durationMs
         persistProgressNow(overridePosMs = dur.takeIf { it > 0L }, force = true)
         app.downloads.onContentWatchedCompleted(ott, currentContentId)
+        app.prefs.recordCompletedPlayback()
         val next = nextEpisode()
         val canPlayNext = next != null && (
             app.downloads.isOnline.value || app.downloads.findCompleted(ott, next.id) != null
@@ -1669,7 +1680,7 @@ class PlayerActivity : ComponentActivity() {
             isBuffering = false
             if (httpCode == 403 || httpCode == 410) {
                 isSessionExpiredError = true
-                errorMessage = "Your playback session expired. Verify once to resume where you left off."
+                errorMessage = "Verification needed to resume where you left off."
                 if (!isInPip && !showOtpSheet) {
                     openOtpPrompt()
                 }
@@ -1697,6 +1708,13 @@ class PlayerActivity : ComponentActivity() {
         var openPanel by remember { mutableStateOf(SidePanel.NONE) }
         var tracksTab by remember { mutableIntStateOf(0) }
         var showRemainingTime by remember { mutableStateOf(false) }
+        val talkBackEnabled = rememberTalkBackEnabled()
+        val animationsEnabled = rememberAnimationsEnabled()
+
+        // N2: Close open side panel on Back instead of leaving the player.
+        BackHandler(enabled = openPanel != SidePanel.NONE) {
+            openPanel = SidePanel.NONE
+        }
 
         // Gesture HUD states
         var gestureHudVisible by remember { mutableStateOf(false) }
@@ -1712,9 +1730,9 @@ class PlayerActivity : ComponentActivity() {
         var scrubStartMs by remember { mutableLongStateOf(0L) }
         var scrubMs by remember { mutableLongStateOf(0L) }
 
-        // Auto-hide controls after 4s while playing
-        LaunchedEffect(controlsVisible, isPlaying, locked, isScrubbing, openPanel) {
-            if (controlsVisible && isPlaying && !isScrubbing && openPanel == SidePanel.NONE) {
+        // N4: Auto-hide controls after 4s while playing, unless TalkBack is enabled
+        LaunchedEffect(controlsVisible, isPlaying, locked, isScrubbing, openPanel, talkBackEnabled) {
+            if (controlsVisible && isPlaying && !isScrubbing && openPanel == SidePanel.NONE && !talkBackEnabled) {
                 delay(4000L)
                 controlsVisible = false
             }
@@ -2035,8 +2053,8 @@ class PlayerActivity : ComponentActivity() {
             // Main Controls Overlay
             AnimatedVisibility(
                 visible = controlsVisible && !isInPip && errorMessage == null && openPanel == SidePanel.NONE,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(220)),
+                enter = fadeIn(tween(if (animationsEnabled) 180 else 0)),
+                exit = fadeOut(tween(if (animationsEnabled) 140 else 0)),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 if (locked) {
@@ -2243,7 +2261,7 @@ class PlayerActivity : ComponentActivity() {
                                     .size(68.dp)
                                     .clip(CircleShape)
                                     .background(Color(0xBF131317))
-                                    .border(1.dp, Color(0x44F3F2EE), CircleShape)
+                                    .border(1.dp, MirrorColors.TextPrimary.copy(alpha = 0.27f), CircleShape)
                                     .clickable {
                                         if (player.isPlaying) {
                                             persistProgressNow(force = true)
@@ -2370,7 +2388,7 @@ class PlayerActivity : ComponentActivity() {
                                     }
                                     PlayerPillButton(
                                         icon = Icons.Rounded.Subtitles,
-                                        label = if (subTag != null) "Audio · $subTag" else "Audio & Subs",
+                                        label = if (subTag != null) "Subtitles · $subTag" else "Audio & subtitles",
                                         highlighted = subTag != null,
                                         onClick = {
                                             tracksTab = 0
@@ -2555,8 +2573,8 @@ class PlayerActivity : ComponentActivity() {
             // Landscape Right-Hand Slide-In Panels (Tracks+Subs, Speed, Episodes)
             AnimatedVisibility(
                 visible = openPanel != SidePanel.NONE && !isInPip,
-                enter = fadeIn(tween(160)),
-                exit = fadeOut(tween(160)),
+                enter = fadeIn(tween(if (animationsEnabled) 160 else 0)),
+                exit = fadeOut(tween(if (animationsEnabled) 130 else 0)),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(
@@ -2583,8 +2601,8 @@ class PlayerActivity : ComponentActivity() {
 
             AnimatedVisibility(
                 visible = openPanel != SidePanel.NONE && !isInPip,
-                enter = slideInHorizontally(tween(220)) { it },
-                exit = slideOutHorizontally(tween(200)) { it },
+                enter = slideInHorizontally(tween(if (animationsEnabled) 200 else 0)) { it },
+                exit = slideOutHorizontally(tween(if (animationsEnabled) 140 else 0)) { it },
                 modifier = Modifier.align(Alignment.CenterEnd),
             ) {
                 Box(
@@ -2662,6 +2680,14 @@ class PlayerActivity : ComponentActivity() {
             if (errorMessage != null && !isInPip) {
                 val activeAnimeAudio = if (ott == Ott.ANIME) AnimeCanonicalId.audioOf(currentContentId) else null
                 val altAnimeAudio = activeAnimeAudio?.let { AnimeEpisodeUxLogic.alternateAudio(it) }
+                var showDetails by remember(errorMessage) { mutableStateOf(false) }
+                val rawErr = errorMessage.orEmpty()
+                val friendlyErr = if (isSessionExpiredError) {
+                    "Verification needed to keep streaming."
+                } else {
+                    friendlyErrorMessage(rawErr, "This source isn't responding. Try again.")
+                }
+                val hasDistinctDetail = rawErr.isNotBlank() && rawErr != friendlyErr && !isSessionExpiredError
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -2676,7 +2702,7 @@ class PlayerActivity : ComponentActivity() {
                             .padding(32.dp),
                     ) {
                         Text(
-                            if (isSessionExpiredError) "Session Expired" else "Playback Interrupted",
+                            if (isSessionExpiredError) "Verification needed" else "Playback interrupted",
                             style = MaterialTheme.typography.titleLarge,
                         )
                         if (activeAnimeAudio != null) {
@@ -2686,20 +2712,37 @@ class PlayerActivity : ComponentActivity() {
                             )
                         }
                         Text(
-                            text = errorMessage.orEmpty(),
+                            text = friendlyErr,
                             style = MaterialTheme.typography.bodyMedium,
                             textAlign = TextAlign.Center,
                         )
+                        if (hasDistinctDetail) {
+                            Text(
+                                text = if (showDetails) "Hide details" else "Show details",
+                                style = MaterialTheme.typography.labelMedium.copy(color = MirrorColors.TextSecondary),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { showDetails = !showDetails }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                            if (showDetails) {
+                                Text(
+                                    text = rawErr,
+                                    style = MaterialTheme.typography.labelSmall.copy(color = MirrorColors.TextTertiary),
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             OutlinedButton(onClick = { finish() }) {
-                                Text("Close", color = MirrorColors.TextPrimary)
+                                Text("Back", color = MirrorColors.TextPrimary)
                             }
                             if (isSessionExpiredError) {
                                 OutlinedButton(onClick = { loadCurrentStream(bestKnownPositionMs()) }) {
-                                    Text("Retry", color = MirrorColors.TextPrimary)
+                                    Text("Try again", color = MirrorColors.TextPrimary)
                                 }
                                 Button(
                                     onClick = { openOtpPrompt() },
@@ -2708,11 +2751,11 @@ class PlayerActivity : ComponentActivity() {
                                         contentColor = MirrorColors.ActionPrimaryFg,
                                     ),
                                 ) {
-                                    Text("Verify & Resume", color = MirrorColors.ActionPrimaryFg)
+                                    Text("Verify playback", color = MirrorColors.ActionPrimaryFg)
                                 }
                             } else if (altAnimeAudio != null) {
                                 OutlinedButton(onClick = { loadCurrentStream(bestKnownPositionMs()) }) {
-                                    Text("Retry", color = MirrorColors.TextPrimary)
+                                    Text("Try again", color = MirrorColors.TextPrimary)
                                 }
                                 Button(
                                     onClick = { switchAnimeAudio(altAnimeAudio) },
@@ -2729,7 +2772,7 @@ class PlayerActivity : ComponentActivity() {
                             } else {
                                 if (ott.requiresToken) {
                                     OutlinedButton(onClick = { openOtpPrompt() }) {
-                                        Text("Verify Session", color = MirrorColors.Accent)
+                                        Text("Verify playback", color = MirrorColors.Accent)
                                     }
                                 }
                                 Button(
@@ -2739,7 +2782,7 @@ class PlayerActivity : ComponentActivity() {
                                         contentColor = MirrorColors.ActionPrimaryFg,
                                     ),
                                 ) {
-                                    Text("Retry", color = MirrorColors.ActionPrimaryFg)
+                                    Text("Try again", color = MirrorColors.ActionPrimaryFg)
                                 }
                             }
                         }
@@ -2816,7 +2859,27 @@ class PlayerActivity : ComponentActivity() {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(32.dp),
+                .height(32.dp)
+                .semantics {
+                    contentDescription = "Seek timeline"
+                    stateDescription = if (durationMs > 0L) {
+                        "${TrackLogic.formatTimeMs(positionMs)} of ${TrackLogic.formatTimeMs(durationMs)}"
+                    } else {
+                        TrackLogic.formatTimeMs(positionMs)
+                    }
+                    progressBarRangeInfo = ProgressBarRangeInfo(
+                        current = playedFrac,
+                        range = 0f..1f,
+                    )
+                    if (durationMs > 0L) {
+                        setProgress { target ->
+                            val clamped = target.coerceIn(0f, 1f)
+                            onScrubStart(clamped)
+                            onScrubFinish()
+                            true
+                        }
+                    }
+                },
             contentAlignment = Alignment.CenterStart,
         ) {
             val widthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
@@ -3046,7 +3109,7 @@ class PlayerActivity : ComponentActivity() {
                     0 -> {
                         if (animeAudioCode != null) {
                             item {
-                                Text("ANIME EDITION", style = MaterialTheme.typography.labelSmall)
+                                Text("Anime edition", style = MaterialTheme.typography.labelSmall)
                                 Spacer(Modifier.height(6.dp))
                                 SidePanelOptionRow("Subtitled", animeAudioCode == "sub") {
                                     onSwitchAnimeAudio("sub")
@@ -3066,7 +3129,7 @@ class PlayerActivity : ComponentActivity() {
                                     Spacer(Modifier.height(6.dp))
                                     HorizontalDivider(color = MirrorColors.Hairline)
                                     Spacer(Modifier.height(8.dp))
-                                    Text("STREAM AUDIO TRACKS", style = MaterialTheme.typography.labelSmall)
+                                    Text("Stream audio tracks", style = MaterialTheme.typography.labelSmall)
                                     Spacer(Modifier.height(4.dp))
                                 }
                             }

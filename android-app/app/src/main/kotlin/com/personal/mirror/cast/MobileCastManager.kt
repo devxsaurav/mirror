@@ -463,7 +463,7 @@ class MobileCastManager(
         val tok = prefs.currentToken()
         if (tok.isBlank()) {
             _tokenSyncState.value = TvTokenSyncState.NEEDS_PHONE_OTP
-            return Result.failure(IllegalStateException("Sign in on your phone first"))
+            return Result.failure(IllegalStateException("Verify playback on your phone first"))
         }
         _tokenSyncState.value = TvTokenSyncState.AUTO_SYNCING
         val res = client.syncToken(tv.host, tv.port, tv.pairToken, tok, prefs.currentApiConfig())

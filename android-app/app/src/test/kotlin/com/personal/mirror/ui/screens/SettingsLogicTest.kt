@@ -63,7 +63,7 @@ class SettingsLogicTest {
     fun endpointCustomizationAndValidationWork() {
         val defaultCfg = ApiConfig()
         assertFalse(SettingsCatalog.isCustomApiConfig(defaultCfg))
-        assertEquals("Default endpoint", SettingsCatalog.endpointHostSummary(defaultCfg))
+        assertEquals("Default server", SettingsCatalog.endpointHostSummary(defaultCfg))
 
         val customCfg = defaultCfg.copy(baseUrl = "https://mirror.example.org/api/")
         assertTrue(SettingsCatalog.isCustomApiConfig(customCfg))

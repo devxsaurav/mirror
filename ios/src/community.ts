@@ -1,11 +1,14 @@
 /**
- * Centralized community links and release-scoped invitation tracking for Mirror iOS.
+ * Centralized community links and persistent prompt tracking for Mirror iOS.
  * Update `DISCORD_INVITE_URL` here to rotate or disable the Discord invitation across iOS.
  */
 export const DISCORD_INVITE_URL = "https://discord.gg/mx65pdSwA";
 export const TELEGRAM_URL = "https://t.me/getmirror";
 
-const DISCORD_INVITE_SEEN_VERSION_KEY = "mirror.ios.discordInviteSeenVersion";
+export const FINISHED_PLAYBACK_THRESHOLD = 3;
+
+const FINISHED_PLAYBACK_COUNT_KEY = "mirror.ios.finishedPlaybackCount";
+const COMMUNITY_CARD_DISMISSED_KEY = "mirror.ios.communityCardDismissed";
 
 export function getValidDiscordInviteUrl(raw: string = DISCORD_INVITE_URL): string | null {
   const trimmed = raw.trim();
@@ -20,22 +23,43 @@ export function getValidDiscordInviteUrl(raw: string = DISCORD_INVITE_URL): stri
   }
 }
 
-export function shouldShowDiscordInvite(version: string): boolean {
-  const cleanVersion = version.trim();
-  if (!cleanVersion) return false;
+export function getFinishedPlaybackCount(): number {
   try {
-    return localStorage.getItem(DISCORD_INVITE_SEEN_VERSION_KEY) !== cleanVersion;
+    const raw = localStorage.getItem(FINISHED_PLAYBACK_COUNT_KEY);
+    const parsed = raw ? Number.parseInt(raw, 10) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function recordFinishedPlayback(): number {
+  const next = getFinishedPlaybackCount() + 1;
+  try {
+    localStorage.setItem(FINISHED_PLAYBACK_COUNT_KEY, String(next));
+  } catch {
+    // Ignore storage quota or restricted storage environments
+  }
+  return next;
+}
+
+export function isCommunityCardDismissed(): boolean {
+  try {
+    return localStorage.getItem(COMMUNITY_CARD_DISMISSED_KEY) === "1";
   } catch {
     return false;
   }
 }
 
-export function markDiscordInviteSeen(version: string): void {
-  const cleanVersion = version.trim();
-  if (!cleanVersion) return;
+export function dismissCommunityCard(): void {
   try {
-    localStorage.setItem(DISCORD_INVITE_SEEN_VERSION_KEY, cleanVersion);
+    localStorage.setItem(COMMUNITY_CARD_DISMISSED_KEY, "1");
   } catch {
     // Ignore storage quota or restricted storage environments
   }
+}
+
+export function shouldShowCommunityCard(): boolean {
+  if (isCommunityCardDismissed()) return false;
+  return getFinishedPlaybackCount() >= FINISHED_PLAYBACK_THRESHOLD;
 }

@@ -1,9 +1,23 @@
+import { useExitPresence } from "@mirror/ui";
 import { AnimeArtwork } from "./AnimeArtwork";
-import { useMemo, useRef, useState } from "react";
-import { AlertCircle, Bookmark, ChevronRight, Info, Loader2, Play, RefreshCw, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Bookmark,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  Info,
+  Loader2,
+  MoreHorizontal,
+  Play,
+  RefreshCw,
+  Trash2,
+  WifiOff,
+  X,
+} from "lucide-react";
 import {
   buildContinueWatchingTarget,
-  formatTime,
   formatUpNextEpLabel,
   getAnimeAudioFromIds,
   getAnimeAudioLabel,
@@ -20,7 +34,13 @@ import {
   type WatchProgress,
 } from "@mirror/client";
 import { MediaImage, MediaRow, MirrorLogo, PosterCard } from "@mirror/ui";
-import { isPortraitPosterUrl, isVerticalMediaRow } from "../layout";
+import { formatUserError } from "../errors";
+import {
+  formatRemainingLabel,
+  isPortraitPosterUrl,
+  isVerticalMediaRow,
+} from "../layout";
+import { DiscordMark } from "./DiscordInviteModal";
 
 interface HomeViewProps {
   ott: Ott;
@@ -28,11 +48,19 @@ interface HomeViewProps {
   home: Home | null;
   loading: boolean;
   error: string | null;
+  isOnline?: boolean;
   proxyBaseUrl: string;
   continueWatching: WatchProgress[];
   watchlist: WatchlistItem[];
   discoverShelves: DiscoverShelf[];
   isRegular: boolean;
+  showCommunityCard?: boolean;
+  discordInviteAvailable?: boolean;
+  onOpenCommunity?: () => void;
+  onJoinDiscord?: () => void;
+  onDismissCommunityCard?: () => void;
+  onOpenDownloads?: () => void;
+  onOpenWatchlist?: () => void;
   onRefresh: () => Promise<void>;
   onOpenTitle: (ott: Ott, id: string) => void;
   onPrefetchTitle: (ott: Ott, id: string) => void;
@@ -58,11 +86,19 @@ export function HomeView({
   home,
   loading,
   error,
+  isOnline = true,
   proxyBaseUrl,
   continueWatching,
   watchlist,
   discoverShelves,
   isRegular,
+  showCommunityCard = false,
+  discordInviteAvailable = false,
+  onOpenCommunity,
+  onJoinDiscord,
+  onDismissCommunityCard,
+  onOpenDownloads,
+  onOpenWatchlist,
   onRefresh,
   onOpenTitle,
   onPrefetchTitle,
@@ -76,6 +112,9 @@ export function HomeView({
   const touchStartYRef = useRef<number | null>(null);
   const touchStartXRef = useRef<number | null>(null);
   const touchIgnoredRef = useRef<boolean>(false);
+  const heroTouchStartXRef = useRef<number | null>(null);
+  const heroTouchStartYRef = useRef<number | null>(null);
+  const heroSwipeLockedRef = useRef<boolean>(false);
   const [pullOffset, setPullOffset] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [heroIdx, setHeroIdx] = useState(0);
@@ -83,6 +122,30 @@ export function HomeView({
   const [togglingBookmarkKey, setTogglingBookmarkKey] = useState<string | null>(null);
   const [failedHeroImgKey, setFailedHeroImgKey] = useState<string | null>(null);
   const [failedHeroLogoKey, setFailedHeroLogoKey] = useState<string | null>(null);
+  const [openCwMenuKey, setOpenCwMenuKey] = useState<string | null>(null);
+  const menuPresent = useExitPresence(Boolean(openCwMenuKey));
+  const lastMenu = useRef<string | null>(null);
+  if (openCwMenuKey) lastMenu.current = openCwMenuKey;
+  const [showErrorDetails, setShowErrorDetails] = useState(false);
+
+  useEffect(() => {
+    if (!openCwMenuKey) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest("[data-cw-menu]")) {
+        setOpenCwMenuKey(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenCwMenuKey(null);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openCwMenuKey]);
 
   const animePosters = useMemo(() => {
     const posters = new Map<string, string>();
@@ -107,6 +170,9 @@ export function HomeView({
   const activeOttLabel = OTT_TABS.find((t) => t.id === ott)?.label ?? "Catalog";
   const activeSlideOttLabel =
     OTT_TABS.find((t) => t.id === activeSlide?.ott)?.label ?? "Featured";
+  const friendlyHomeError = error
+    ? formatUserError(error, `Couldn't load ${activeOttLabel}.`)
+    : null;
   const isCompletelyEmpty =
     !loading &&
     !error &&
@@ -116,6 +182,48 @@ export function HomeView({
     continueWatching.length === 0 &&
     watchlist.length === 0 &&
     discoverShelves.length === 0;
+
+  const stepHero = (delta: number) => {
+    if (slides.length <= 1) return;
+    setHeroIdx((i) => (i + delta + slides.length) % slides.length);
+  };
+
+  const handleHeroTouchStart = (e: React.TouchEvent) => {
+    if (slides.length <= 1 || e.touches.length !== 1) return;
+    heroTouchStartXRef.current = e.touches[0].clientX;
+    heroTouchStartYRef.current = e.touches[0].clientY;
+    heroSwipeLockedRef.current = false;
+  };
+
+  const handleHeroTouchMove = (e: React.TouchEvent) => {
+    if (
+      heroTouchStartXRef.current === null ||
+      heroTouchStartYRef.current === null ||
+      e.touches.length !== 1
+    ) {
+      return;
+    }
+    const dx = e.touches[0].clientX - heroTouchStartXRef.current;
+    const dy = e.touches[0].clientY - heroTouchStartYRef.current;
+    if (!heroSwipeLockedRef.current && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+      heroSwipeLockedRef.current = true;
+    }
+  };
+
+  const handleHeroTouchEnd = (e: React.TouchEvent) => {
+    const startX = heroTouchStartXRef.current;
+    const startY = heroTouchStartYRef.current;
+    heroTouchStartXRef.current = null;
+    heroTouchStartYRef.current = null;
+    const wasHorizontal = heroSwipeLockedRef.current;
+    heroSwipeLockedRef.current = false;
+    if (startX === null || startY === null || e.changedTouches.length === 0) return;
+    const dx = e.changedTouches[0].clientX - startX;
+    const dy = e.changedTouches[0].clientY - startY;
+    if ((wasHorizontal || Math.abs(dx) > Math.abs(dy)) && Math.abs(dx) >= 42) {
+      stepHero(dx < 0 ? 1 : -1);
+    }
+  };
 
   const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
     let nextIdx: number | null = null;
@@ -143,7 +251,7 @@ export function HomeView({
 
   const handleTouchStart = (e: React.TouchEvent) => {
     const target = e.target as HTMLElement | null;
-    const insideHorizontalCarousel = Boolean(target?.closest(".overflow-x-auto"));
+    const insideHorizontalCarousel = Boolean(target?.closest(".overflow-x-auto, [data-hero-swipe]"));
     if (
       !insideHorizontalCarousel &&
       (scrollRef.current?.scrollTop ?? 0) <= 0 &&
@@ -267,30 +375,65 @@ export function HomeView({
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchCancel}
-        className="flex-1 overflow-y-auto scroll-touch"
+        className="flex-1 overflow-y-auto scroll-touch relative"
       >
         {(pullOffset > 6 || refreshing) && (
           <div
             role={refreshing ? "status" : undefined}
             aria-live={refreshing ? "polite" : undefined}
-            className="flex items-center justify-center text-[12px] text-[#9b9ba8] gap-2 transition-[height] duration-150 overflow-hidden"
-            style={{ height: refreshing ? 40 : pullOffset }}
+            className="pointer-events-none sticky top-0 z-20 flex justify-center -mb-10 h-10 items-center"
+            style={{
+              transform: `translate3d(0, ${refreshing ? 8 : Math.max(-24, pullOffset - 32)}px, 0)`,
+              opacity: refreshing ? 1 : Math.min(1, pullOffset / 44),
+              transition: pullOffset === 0 || refreshing ? "transform 180ms var(--ease-out), opacity 160ms ease-out" : "none",
+            }}
           >
-            <Loader2
-              className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
-            <span>{refreshing ? "Refreshing…" : pullOffset >= 52 ? "Release to refresh" : "Pull to refresh"}</span>
+            <div className="inline-flex items-center gap-2 rounded-full bg-[#17171d]/95 border border-white/[0.12] px-3.5 py-1.5 text-[12px] text-[#d4d4dc] shadow-lg">
+              <Loader2
+                className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              <span>
+                {refreshing
+                  ? "Refreshing…"
+                  : pullOffset >= 52
+                    ? "Release to refresh"
+                    : "Pull to refresh"}
+              </span>
+            </div>
           </div>
         )}
 
-        {error && home && (
+        {!isOnline && (
+          <div
+            role="status"
+            className="ml-[calc(16px+env(safe-area-inset-left,0px))] mr-[calc(16px+env(safe-area-inset-right,0px))] sm:ml-[calc(24px+env(safe-area-inset-left,0px))] sm:mr-[calc(24px+env(safe-area-inset-right,0px))] mt-3 rounded-xl bg-[#e5a93b]/12 border border-[#e5a93b]/30 px-3.5 py-3 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <WifiOff className="h-4 w-4 text-[#e5a93b] shrink-0" aria-hidden="true" />
+              <span className="text-[13px] font-medium text-[#f4f4f6]">
+                You’re offline. Your downloads still work.
+              </span>
+            </div>
+            {onOpenDownloads && (
+              <button
+                type="button"
+                onClick={onOpenDownloads}
+                className={`btn-press shrink-0 min-h-[40px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[12.5px] font-semibold cursor-pointer ${FOCUS_RING}`}
+              >
+                Open Downloads
+              </button>
+            )}
+          </div>
+        )}
+
+        {error && home && friendlyHomeError && isOnline && (
           <div
             role="alert"
             className="ml-[calc(16px+env(safe-area-inset-left,0px))] mr-[calc(16px+env(safe-area-inset-right,0px))] sm:ml-[calc(24px+env(safe-area-inset-left,0px))] sm:mr-[calc(24px+env(safe-area-inset-right,0px))] mt-3 rounded-xl bg-rose-500/10 border border-rose-400/25 px-3.5 py-2.5 flex items-center justify-between gap-3"
           >
-            <span className="text-[12.5px] text-rose-200 line-clamp-2 min-w-0 break-words">
-              Refresh failed: {error}
+            <span className="text-[12.5px] text-rose-200 line-clamp-2 min-w-0">
+              {friendlyHomeError.summary}
             </span>
             <button
               type="button"
@@ -304,10 +447,21 @@ export function HomeView({
         )}
 
         {activeSlide && (
-          <section className="relative h-[340px] sm:h-[380px] w-full overflow-hidden bg-[#0c0c10]">
+          <section
+            data-hero-swipe
+            onTouchStart={handleHeroTouchStart}
+            onTouchMove={handleHeroTouchMove}
+            onTouchEnd={handleHeroTouchEnd}
+            onTouchCancel={handleHeroTouchEnd}
+            className="relative h-[min(360px,58dvh)] w-full overflow-hidden bg-[#0c0c10]"
+          >
             {isAnimeOtt(activeSlide.ott) ? (
-              <AnimeArtwork proxyBaseUrl={proxyBaseUrl} wide={activeSlide.img}
-                poster={animePosters.get(activeSlide.id) || ""} eager />
+              <AnimeArtwork
+                proxyBaseUrl={proxyBaseUrl}
+                wide={activeSlide.img}
+                poster={animePosters.get(activeSlide.id) || ""}
+                eager
+              />
             ) : activeSlide.img && failedHeroImgKey !== activeSlideKey ? (
               <img
                 key={activeSlideKey}
@@ -322,12 +476,10 @@ export function HomeView({
             )}
             <div className="absolute inset-0 bg-gradient-to-t from-[#08080a] via-[#08080a]/45 to-[#08080a]/25" />
 
-            <div className="absolute inset-x-0 bottom-0 pl-[calc(16px+env(safe-area-inset-left,0px))] sm:pl-[calc(24px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] sm:pr-[calc(24px+env(safe-area-inset-right,0px))] py-4 sm:py-6 flex flex-col gap-3">
+            <div className="absolute inset-x-0 bottom-0 pl-[calc(16px+env(safe-area-inset-left,0px))] sm:pl-[calc(24px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] sm:pr-[calc(24px+env(safe-area-inset-right,0px))] py-3 sm:py-5 flex flex-col gap-2 sm:gap-2.5">
               {activeSlide.rating && (
-                <div className="flex items-center gap-2">
-                  <span className="px-1.5 py-0.5 rounded text-[11px] font-mono-num bg-[#08080a]/85 border border-white/[0.1] text-[#d4d4dc]">
-                    {activeSlide.rating}
-                  </span>
+                <div className="text-[12px] text-[#d4d4dc] tabular-nums">
+                  {activeSlide.rating}
                 </div>
               )}
 
@@ -337,16 +489,16 @@ export function HomeView({
                   src={proxyImg(proxyBaseUrl, activeSlide.logo)}
                   alt={activeSlide.title?.trim() || `${activeSlideOttLabel} featured spotlight`}
                   onError={() => setFailedHeroLogoKey(activeSlideKey)}
-                  className="max-h-14 max-w-[260px] object-contain object-left"
+                  className="max-h-10 sm:max-h-14 max-w-[240px] sm:max-w-[260px] object-contain object-left"
                 />
               ) : (
-                <h1 className="font-display text-[22px] sm:text-[26px] font-semibold tracking-tight text-[#f4f4f6] line-clamp-2">
+                <h1 className="font-display text-[20px] sm:text-[26px] font-semibold tracking-tight text-[#f4f4f6] line-clamp-2 leading-tight">
                   {activeSlide.title?.trim() || `${activeSlideOttLabel} Spotlight`}
                 </h1>
               )}
 
               {activeSlide.desc && (
-                <p className="text-[13px] leading-[1.5] text-[#c8c8d2] line-clamp-2 max-w-[54ch]">
+                <p className="text-[12.5px] sm:text-[13px] leading-[1.45] text-[#c8c8d2] line-clamp-1 sm:line-clamp-2 max-w-[54ch]">
                   {activeSlide.desc}
                 </p>
               )}
@@ -389,7 +541,7 @@ export function HomeView({
                   aria-pressed={isActiveSlideBookmarked}
                   className={`btn-press min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center cursor-pointer disabled:opacity-60 ${FOCUS_RING} ${
                     isActiveSlideBookmarked
-                      ? "bg-[#e5a93b]/15 border-[#e5a93b]/45 text-[#e5a93b]"
+                      ? "bg-[#202028] border-white/[0.24] text-[#f4f4f6]"
                       : "bg-[#14141a]/90 border-white/[0.12] text-[#f4f4f6]"
                   }`}
                 >
@@ -406,39 +558,129 @@ export function HomeView({
                   <Info className="h-4 w-4" aria-hidden="true" />
                   <span>Details</span>
                 </button>
+
                 {slides.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setHeroIdx((i) => (i + 1) % slides.length)}
-                    aria-label={`Next spotlight, ${activeIdx + 1} of ${slides.length}`}
-                    className={`btn-press ml-auto min-h-[44px] min-w-[44px] rounded-xl bg-[#111115]/85 border border-white/[0.1] text-[#e4e4ec] flex items-center justify-center cursor-pointer ${FOCUS_RING}`}
-                  >
-                    <ChevronRight className="h-4.5 w-4.5" aria-hidden="true" />
-                  </button>
+                  <div className="ml-auto flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => stepHero(-1)}
+                      aria-label={`Previous spotlight, ${activeIdx + 1} of ${slides.length}`}
+                      className={`btn-press hidden sm:flex min-h-[40px] min-w-[40px] rounded-xl bg-[#111115]/85 border border-white/[0.1] text-[#e4e4ec] items-center justify-center cursor-pointer ${FOCUS_RING}`}
+                    >
+                      <ChevronLeft className="h-4.5 w-4.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => stepHero(1)}
+                      aria-label={`Next spotlight, ${activeIdx + 1} of ${slides.length}`}
+                      className={`btn-press hidden sm:flex min-h-[40px] min-w-[40px] rounded-xl bg-[#111115]/85 border border-white/[0.1] text-[#e4e4ec] items-center justify-center cursor-pointer ${FOCUS_RING}`}
+                    >
+                      <ChevronRight className="h-4.5 w-4.5" aria-hidden="true" />
+                    </button>
+                  </div>
                 )}
               </div>
+
+              {slides.length > 1 && (
+                <div
+                  className="flex items-center justify-center sm:justify-start gap-1.5 pt-0.5"
+                  role="group"
+                  aria-label="Spotlight slides"
+                >
+                  {slides.map((s, idx) => {
+                    const current = idx === activeIdx;
+                    return (
+                      <button
+                        key={`${s.ott}:${s.id}-${idx}`}
+                        type="button"
+                        aria-label={`Show spotlight ${idx + 1} of ${slides.length}`}
+                        aria-pressed={current}
+                        onClick={() => setHeroIdx(idx)}
+                        className={`p-1 -m-0.5 cursor-pointer rounded-full ${FOCUS_RING}`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`block h-1.5 rounded-full transition-[transform,opacity,background-color] duration-200 ${
+                            current
+                              ? "w-4 bg-[#f4f4f6] opacity-100"
+                              : "w-1.5 bg-white/45 opacity-75"
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </section>
         )}
 
         <div className="pl-[calc(16px+env(safe-area-inset-left,0px))] sm:pl-[calc(24px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] sm:pr-[calc(24px+env(safe-area-inset-right,0px))] py-5 space-y-7 pb-10">
+          {showCommunityCard && (
+            <section
+              aria-label="Mirror community"
+              className="rounded-xl bg-[#111115] border border-white/[0.08] p-4 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <div className="h-9 w-9 rounded-xl bg-[#17171d] border border-white/[0.08] text-[#f4f4f6] flex items-center justify-center shrink-0">
+                  <DiscordMark className="h-4.5 w-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[14px] font-semibold text-[#f4f4f6]">
+                    Enjoying Mirror?
+                  </div>
+                  <p className="text-[12.5px] text-[#9b9ba8] leading-snug">
+                    Join Discord or Telegram for updates and support.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (discordInviteAvailable && onJoinDiscord) {
+                      onJoinDiscord();
+                    } else if (onOpenCommunity) {
+                      onOpenCommunity();
+                    }
+                  }}
+                  className={`btn-press min-h-[40px] px-3.5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ${FOCUS_RING}`}
+                >
+                  <span>Join</span>
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                {onDismissCommunityCard && (
+                  <button
+                    type="button"
+                    onClick={onDismissCommunityCard}
+                    aria-label="Dismiss community card"
+                    className={`btn-press min-h-[40px] min-w-[40px] rounded-xl text-[#9b9ba8] flex items-center justify-center cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+
           {continueWatching.length > 0 && (
             <section className="space-y-3">
               <div className="flex items-baseline justify-between">
                 <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
                   Continue Watching
                 </h2>
-                <span className="font-mono-num text-[12px] text-[#838391]">
+                <span className="tabular-nums text-[12px] text-[#838391]">
                   {continueWatching.length}
                 </span>
               </div>
               <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
                 {continueWatching.map((item) => {
+                  const itemKey = `${item.ott}-${item.titleId}`;
                   const isUpNext = hasUpNextEpisode(item);
                   const { positionMs, durationMs } = resolveWatchProgressMs(item);
-                  const pct =
+                  const ratio =
                     !isUpNext && durationMs > 0
-                      ? Math.min(100, Math.round((positionMs / durationMs) * 100))
+                      ? Math.min(1, Math.max(0, positionMs / durationMs))
                       : 0;
                   const animeAudio = isAnimeOtt(item.ott)
                     ? getAnimeAudioFromIds(
@@ -447,23 +689,26 @@ export function HomeView({
                       )
                     : null;
                   const animeAudioTag = animeAudio ? ` · ${getAnimeAudioLabel(animeAudio, true)}` : "";
+                  const remainingText = formatRemainingLabel(positionMs, durationMs);
                   const subtitle = isUpNext
                     ? `Up next · ${formatUpNextEpLabel(item)}${animeAudioTag}`
                     : item.epLabel
-                      ? `${item.epLabel}${animeAudioTag} · ${formatTime(positionMs / 1000)}`
-                      : `${formatTime(positionMs / 1000)}${animeAudioTag}`;
+                      ? `${item.epLabel}${animeAudioTag} · ${remainingText}`
+                      : `${remainingText}${animeAudioTag}`;
                   const imgSrc =
                     isUpNext && item.nextStillUrl
                       ? item.nextStillUrl
                       : item.backdrop || item.poster;
                   const topCrop = isPortraitPosterUrl(imgSrc);
+                  const menuOpen = openCwMenuKey === itemKey;
 
                   return (
                     <div
-                      key={`${item.ott}-${item.titleId}`}
-                      className="w-[240px] shrink-0 rounded-xl bg-[#111115] border border-white/[0.08] overflow-hidden"
+                      key={itemKey}
+                      data-cw-menu
+                      className="relative w-[240px] shrink-0 rounded-xl bg-[#111115] border border-white/[0.08]"
                     >
-                      <div className="relative aspect-video bg-[#17171d]">
+                      <div className="relative aspect-video bg-[#17171d] rounded-t-xl overflow-hidden">
                         <button
                           type="button"
                           aria-label={`${isUpNext ? "Play next episode of" : "Resume"} ${item.title}${subtitle ? `, ${subtitle}` : ""}`}
@@ -471,8 +716,11 @@ export function HomeView({
                           className={`w-full h-full block cursor-pointer ${FOCUS_RING}`}
                         >
                           {isAnimeOtt(item.ott) ? (
-                            <AnimeArtwork proxyBaseUrl={proxyBaseUrl} wide={topCrop || imgSrc === item.poster ? "" : imgSrc}
-                              poster={animePosters.get(item.titleId) || item.poster || imgSrc} />
+                            <AnimeArtwork
+                              proxyBaseUrl={proxyBaseUrl}
+                              wide={topCrop || imgSrc === item.poster ? "" : imgSrc}
+                              poster={animePosters.get(item.titleId) || item.poster || imgSrc}
+                            />
                           ) : (
                             <MediaImage
                               proxyBaseUrl={proxyBaseUrl}
@@ -490,44 +738,83 @@ export function HomeView({
                             <Play className="h-3.5 w-3.5 fill-current translate-x-[0.5px]" />
                           </span>
                           {isUpNext && (
-                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-[#e5a93b] text-[#08080a]">
-                              Up Next
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[#e5a93b] text-[#08080a]">
+                              Up next
                             </span>
                           )}
-                          {pct > 0 && (
+                          {ratio > 0 && (
                             <div
                               aria-hidden="true"
-                              className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20"
+                              className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20 overflow-hidden"
                             >
-                              <div className="h-full bg-[#e5a93b]" style={{ width: `${pct}%` }} />
+                              <div
+                                className="h-full w-full bg-[#e5a93b] progress-bar-fill"
+                                style={{ transform: `scaleX(${ratio})` }}
+                              />
                             </div>
                           )}
                         </button>
+                      </div>
+
+                      <div className="flex items-center gap-1 pl-3 pr-1 py-1.5 min-h-[50px]">
                         <button
                           type="button"
-                          onClick={() => onRemoveContinueWatching(item.ott, item.titleId)}
-                          aria-label={`Remove ${item.title} from Continue Watching`}
-                          className={`btn-press absolute top-0.5 right-0.5 min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer rounded-lg ${FOCUS_RING}`}
+                          aria-label={`Open details for ${item.title}`}
+                          onClick={() => onOpenTitle(item.ott, item.titleId)}
+                          className={`flex-1 min-w-0 text-left cursor-pointer rounded-lg py-0.5 ${FOCUS_RING}`}
                         >
-                          <span className="h-7 w-7 rounded-full bg-black/70 text-[#d4d4dc] flex items-center justify-center">
-                            <X className="h-3.5 w-3.5" aria-hidden="true" />
-                          </span>
+                          <div className="text-[13.5px] font-medium text-[#f4f4f6] truncate">
+                            {item.title}
+                          </div>
+                          <div className="text-[12px] tabular-nums text-[#9b9ba8] truncate">
+                            {subtitle}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`More options for ${item.title}`}
+                          aria-expanded={menuOpen}
+                          aria-haspopup="menu"
+                          onClick={() => setOpenCwMenuKey((curr) => (curr === itemKey ? null : itemKey))}
+                          className={`btn-press shrink-0 min-h-[40px] min-w-[40px] rounded-lg text-[#9b9ba8] flex items-center justify-center cursor-pointer ${FOCUS_RING}`}
+                        >
+                          <MoreHorizontal className="h-4.5 w-4.5" aria-hidden="true" />
                         </button>
                       </div>
 
-                      <button
-                        type="button"
-                        aria-label={`Open details for ${item.title}`}
-                        onClick={() => onOpenTitle(item.ott, item.titleId)}
-                        className={`w-full min-h-[48px] px-3 py-2 text-left cursor-pointer rounded-b-xl ${FOCUS_RING}`}
-                      >
-                        <div className="text-[13.5px] font-medium text-[#f4f4f6] truncate">
-                          {item.title}
+                      {menuPresent && lastMenu.current === itemKey && (
+                        <div
+                          inert={!menuOpen}
+                          data-closing={!menuOpen}
+                          role="menu"
+                          className="animate-popover surface-popover absolute right-2 bottom-12 z-30 w-[212px] rounded-xl p-1.5 space-y-0.5 origin-bottom-right"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenCwMenuKey(null);
+                              onOpenTitle(item.ott, item.titleId);
+                            }}
+                            className={`btn-press w-full min-h-[42px] px-3 rounded-lg text-left text-[13px] text-[#f4f4f6] flex items-center gap-2.5 cursor-pointer hover:bg-white/[0.06] ${FOCUS_RING}`}
+                          >
+                            <Info className="h-4 w-4 text-[#9b9ba8] shrink-0" aria-hidden="true" />
+                            <span>Open details</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenCwMenuKey(null);
+                              onRemoveContinueWatching(item.ott, item.titleId);
+                            }}
+                            className={`btn-press w-full min-h-[42px] px-3 rounded-lg text-left text-[13px] text-rose-300 flex items-center gap-2.5 cursor-pointer hover:bg-white/[0.06] ${FOCUS_RING}`}
+                          >
+                            <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            <span>Remove from row</span>
+                          </button>
                         </div>
-                        <div className="text-[11.5px] font-mono-num text-[#9b9ba8] truncate">
-                          {subtitle}
-                        </div>
-                      </button>
+                      )}
                     </div>
                   );
                 })}
@@ -537,10 +824,25 @@ export function HomeView({
 
           {watchlist.length > 0 && (
             <section className="space-y-3">
-              <div className="flex items-center gap-2">
-                <Bookmark className="h-4 w-4 text-[#e5a93b]" aria-hidden="true" />
-                <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">Watchlist</h2>
-                <span className="font-mono-num text-[12px] text-[#838391]">{watchlist.length}</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Bookmark className="h-4 w-4 text-[#f4f4f6]" aria-hidden="true" />
+                  <h2 className="font-display text-[17px] font-semibold text-[#f4f4f6]">
+                    Watchlist
+                  </h2>
+                  <span className="tabular-nums text-[12px] text-[#838391]">
+                    {watchlist.length}
+                  </span>
+                </div>
+                {onOpenWatchlist && (
+                  <button
+                    type="button"
+                    onClick={onOpenWatchlist}
+                    className={`btn-press min-h-[36px] px-2.5 rounded-lg text-[13px] font-medium text-[#9b9ba8] cursor-pointer ${FOCUS_RING}`}
+                  >
+                    See all
+                  </button>
+                )}
               </div>
               <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
                 {watchlist.map((w) => (
@@ -565,7 +867,7 @@ export function HomeView({
                         {w.title}
                       </div>
                       {(w.year || w.kind) && (
-                        <div className="text-[11px] font-mono-num text-[#838391] truncate">
+                        <div className="text-[12px] tabular-nums text-[#838391] truncate">
                           {w.year || w.kind}
                         </div>
                       )}
@@ -623,7 +925,7 @@ export function HomeView({
             </div>
           )}
 
-          {error && !home && (
+          {error && !home && friendlyHomeError && (
             <div
               role="alert"
               className="rounded-xl bg-[#111115] border border-white/[0.08] p-5 flex flex-col items-center text-center gap-3"
@@ -635,23 +937,51 @@ export function HomeView({
                 <h2 className="font-display text-[16px] font-semibold text-[#f4f4f6]">
                   Couldn’t load {activeOttLabel}
                 </h2>
-                <p className="text-[13px] text-rose-300 break-words leading-relaxed">{error}</p>
-                <p className="text-[12.5px] text-[#838391]">
-                  Retry below or switch to another platform tab above.
+                <p className="text-[13px] text-[#9b9ba8] leading-relaxed">
+                  {isOnline
+                    ? friendlyHomeError.summary
+                    : "You're offline. Open Downloads to watch saved titles."}
                 </p>
+                {friendlyHomeError.detail && (
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowErrorDetails((v) => !v)}
+                      className="text-[12px] text-[#9b9ba8] underline underline-offset-2 cursor-pointer"
+                    >
+                      {showErrorDetails ? "Hide details" : "Show details"}
+                    </button>
+                    {showErrorDetails && (
+                      <p className="mt-1.5 rounded-lg bg-[#08080a] border border-white/[0.08] p-2.5 text-[11.5px] text-[#9b9ba8] break-words text-left">
+                        {friendlyHomeError.detail}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
-              <button
-                type="button"
-                disabled={refreshing}
-                onClick={() => void triggerRefresh()}
-                className={`btn-press min-h-[44px] px-5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-              >
-                <RefreshCw
-                  className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`}
-                  aria-hidden="true"
-                />
-                <span>Retry</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  disabled={refreshing}
+                  onClick={() => void triggerRefresh()}
+                  className={`btn-press min-h-[44px] px-5 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[13.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span>Retry</span>
+                </button>
+                {!isOnline && onOpenDownloads && (
+                  <button
+                    type="button"
+                    onClick={onOpenDownloads}
+                    className={`btn-press min-h-[44px] px-4 rounded-xl bg-white/[0.08] border border-white/[0.1] text-[#f4f4f6] text-[13.5px] font-medium cursor-pointer ${FOCUS_RING}`}
+                  >
+                    Open Downloads
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -662,7 +992,7 @@ export function HomeView({
                   No {activeOttLabel} titles available
                 </h2>
                 <p className="text-[13px] text-[#838391]">
-                  Try refreshing the catalog or pick another platform tab above.
+                  Try refreshing or pick another platform tab above.
                 </p>
               </div>
               <button

@@ -1,5 +1,19 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Cast, Check, Copy, Download, ExternalLink, FolderOpen, KeyRound, Loader2, RefreshCw, RotateCw, Terminal, Trash2 } from "lucide-react";
+import {
+  Cast,
+  Check,
+  ChevronDown,
+  Copy,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  RotateCw,
+  Terminal,
+  Trash2,
+} from "lucide-react";
 import {
   DEFAULT_ANIME_PROVIDER_OPTIONS,
   DEFAULT_API_CONFIG,
@@ -29,7 +43,7 @@ import type {
   UpdateInfo,
 } from "../types";
 import { Select, SelectOption } from "./Select";
-import { DiscordSettings, DiscordShortcut } from "./DiscordSettings";
+import { DiscordSettings } from "./DiscordSettings";
 import { MirrorLogo } from "./MirrorLogo";
 import { getManualUpdateOpenLabel } from "./UpdateBanners";
 
@@ -70,6 +84,25 @@ interface SettingsViewProps {
   onToast: (msg: string) => void;
 }
 
+type SectionId =
+  | "playback"
+  | "audio"
+  | "anime"
+  | "downloads"
+  | "tv"
+  | "updates"
+  | "advanced";
+
+const NAV_SECTIONS: { id: SectionId; label: string }[] = [
+  { id: "playback", label: "Playback" },
+  { id: "audio", label: "Audio & subtitles" },
+  { id: "anime", label: "Anime" },
+  { id: "downloads", label: "Downloads" },
+  { id: "tv", label: "TV" },
+  { id: "updates", label: "Updates" },
+  { id: "advanced", label: "Advanced" },
+];
+
 const SUB_COLORS = [
   { hex: "#ffffff", label: "White" },
   { hex: "#f4cf7e", label: "Warm cream" },
@@ -99,40 +132,52 @@ const SUB_LANG_OPTIONS: SelectOption[] = [
   { value: "fr", label: "French", hint: "fr" },
 ];
 
+const SKIP_MODE_OPTIONS: readonly [AnimeSkipMode, string][] = [
+  ["manual", "Button"],
+  ["auto", "Automatic"],
+  ["off", "Off"],
+];
+
 const IS_MAC =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 function buildShortcuts(isMac: boolean): [string, string][] {
   const mod = isMac ? "⌘" : "Ctrl ";
   return [
     [`${mod}K / /`, "Quick search"],
-    [`${mod}T`, "TV Remote / Cast"],
+    [`${mod}T`, "Play on TV"],
     [`${mod}B`, "Toggle sidebar"],
     [`${mod},`, "Settings"],
     ...(isMac
       ? ([
           ["⌘W", "Hide window"],
           ["⌘Q", "Quit Mirror"],
-          ["⌃⌘F", "Enter Full Screen"],
+          ["⌃⌘F", "Enter full screen"],
         ] as [string, string][])
       : []),
     [`${mod}+ / -`, "Zoom in / out"],
     [`${mod}0`, "Reset zoom"],
-    ["1 / 2 / 3 / 4", "Switch platform (incl. Anime)"],
-    ["Space / K", "Play or pause (local & TV)"],
-    ["← / →", "Seek ±10s (local & TV)"],
+    ["1 / 2 / 3 / 4", "Switch platform"],
+    ["Space / K", "Play or pause"],
+    ["← / →", "Seek ±10s"],
     ["J / L", "Seek ±15s"],
     ["0 – 9", "Jump 0% – 90%"],
     [", / .", "Frame step (paused)"],
     ["↑ / ↓", "Volume ±5%"],
     ["M", "Mute / unmute"],
     ["F", "Fullscreen"],
-    ["P", isMac ? "Picture-in-Picture / Mini-player" : "Mini-player"],
+    ["P", isMac ? "Picture-in-Picture" : "Mini-player"],
     ["C", "Toggle subtitles"],
     ["[ / ]", "Playback speed"],
     ["S", "Skip intro / outro"],
     ["Shift + N", "Next episode"],
-    ["Esc", "Close / Exit player"],
+    ["Esc", "Close / exit player"],
   ];
 }
 
@@ -172,6 +217,11 @@ export function SettingsView({
   onClearCaches,
   onToast,
 }: SettingsViewProps) {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const scrollLockRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [activeSection, setActiveSection] = useState<SectionId>("playback");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
   const [tmdbInput, setTmdbInput] = useState(settings.tmdbApiKey);
   const [dlDirInput, setDlDirInput] = useState(settings.downloadDir);
   const [apiDraft, setApiDraft] = useState<ApiConfig>(() =>
@@ -188,6 +238,8 @@ export function SettingsView({
   const [copiedBrewCmd, setCopiedBrewCmd] = useState(false);
   const copiedBrewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [animeProviders, setAnimeProviders] = useState<AnimeProviderInfo[]>([]);
+
+  const advancedPanelId = useId();
   const animePrefs = resolveAnimePreferences(settings);
   const isMac =
     isMacProp ?? (dependencies?.platform === "macos" || (!dependencies && IS_MAC));
@@ -195,14 +247,66 @@ export function SettingsView({
 
   const normalizedSavedApi = normalizeApiConfig(settings.apiConfig);
   const normalizedDraftApi = normalizeApiConfig(apiDraft);
-  const pathsDirty =
-    tmdbInput.trim() !== settings.tmdbApiKey.trim() ||
-    (dlDirInput.trim() || settings.downloadDir) !== settings.downloadDir;
+  const dlDirDirty = (dlDirInput.trim() || settings.downloadDir) !== settings.downloadDir;
+  const tmdbDirty = tmdbInput.trim() !== settings.tmdbApiKey.trim();
   const apiDirty =
     normalizedDraftApi.baseUrl !== normalizedSavedApi.baseUrl ||
     normalizedDraftApi.streamReferer !== normalizedSavedApi.streamReferer ||
     normalizedDraftApi.requestedWith !== normalizedSavedApi.requestedWith ||
     normalizedDraftApi.userAgent !== normalizedSavedApi.userAgent;
+
+  const scrollToSection = (id: SectionId) => {
+    setActiveSection(id);
+    if (id === "advanced") setAdvancedOpen(true);
+    if (scrollLockRef.current) clearTimeout(scrollLockRef.current);
+    scrollLockRef.current = setTimeout(() => {
+      scrollLockRef.current = null;
+    }, 600);
+    const el = document.getElementById(`settings-${id}`);
+    const root = scrollContainerRef.current;
+    if (!root || !el) return;
+    const inset = window.matchMedia("(min-width: 1024px)").matches ? 96 : 144;
+    const scroll = () => root.scrollTo({
+      top: root.scrollTop + el.getBoundingClientRect().top - root.getBoundingClientRect().top - inset,
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
+    // Wait for the disclosure to contribute its height before computing the scroll limit.
+    if (id === "advanced" && !advancedOpen && !prefersReducedMotion()) {
+      el.addEventListener("transitionend", scroll, { once: true });
+    } else {
+      requestAnimationFrame(scroll);
+    }
+  };
+
+  useEffect(() => {
+    const root = scrollContainerRef.current;
+    if (!root || typeof IntersectionObserver === "undefined") return;
+    const elements = NAV_SECTIONS.map((s) => document.getElementById(`settings-${s.id}`)).filter(
+      (el): el is HTMLElement => Boolean(el),
+    );
+    if (elements.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (scrollLockRef.current) return;
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible[0]?.target?.id) {
+          const next = visible[0].target.id.replace(/^settings-/, "") as SectionId;
+          setActiveSection(next);
+        }
+      },
+      {
+        root,
+        rootMargin: "-15% 0px -65% 0px",
+        threshold: 0,
+      },
+    );
+
+    elements.forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, []);
 
   const handleRunFfmpegInTerminal = async () => {
     if (launchingTerminal) return;
@@ -255,6 +359,7 @@ export function SettingsView({
       if (subSaveTimerRef.current) clearTimeout(subSaveTimerRef.current);
       if (copiedBrewTimerRef.current) clearTimeout(copiedBrewTimerRef.current);
       if (terminalTimerRef.current) clearTimeout(terminalTimerRef.current);
+      if (scrollLockRef.current) clearTimeout(scrollLockRef.current);
     };
   }, []);
 
@@ -272,9 +377,7 @@ export function SettingsView({
   }, []);
 
   useEffect(() => {
-    if (!settings.smartRecommendations) {
-      return;
-    }
+    if (!settings.smartRecommendations) return;
     api.getTasteStats().then(setTasteStats).catch(() => {});
     api.getSemanticModelStatus().then(setModelStatus).catch(() => {});
   }, [settings.smartRecommendations]);
@@ -284,9 +387,9 @@ export function SettingsView({
     try {
       const next = await api.clearTasteHistory();
       setTasteStats(next);
-      onToast("Recommendation taste history cleared");
+      onToast("Taste history cleared");
     } catch (e) {
-      onToast(`Failed to clear taste history: ${e}`);
+      onToast(`Couldn't clear taste history: ${e}`);
     }
   };
 
@@ -295,7 +398,7 @@ export function SettingsView({
     try {
       const st = await api.downloadSemanticModel();
       setModelStatus(st);
-      onToast("Local semantic model ready");
+      onToast("Local model ready");
     } catch (e) {
       onToast(`Model download failed: ${e}`);
     } finally {
@@ -313,7 +416,11 @@ export function SettingsView({
     skipIntroMode?: AnimeSkipMode;
     skipOutroMode?: AnimeSkipMode;
   }) => {
-    onUpdateSettings(patchAnimePreferencesInSettings(settings, partial));
+    const nextBase: AppSettings =
+      partial.skipIntroMode !== undefined
+        ? { ...settings, skipIntro: partial.skipIntroMode !== "off" }
+        : settings;
+    onUpdateSettings(patchAnimePreferencesInSettings(nextBase, partial));
   };
 
   const animeProviderOptions: SelectOption[] =
@@ -352,385 +459,550 @@ export function SettingsView({
     }
   };
 
-  const handleSavePaths = () => {
-    patch({
-      tmdbApiKey: tmdbInput.trim(),
-      downloadDir: dlDirInput.trim() || settings.downloadDir,
-    });
-    onToast("Settings saved");
-  };
+  const verificationLabel = tokenStatus.hasToken ? "Verified" : "Verification needed";
+  const verificationDetail = tokenStatus.hasToken
+    ? tokenStatus.ageHours != null && Number.isFinite(tokenStatus.ageHours)
+      ? `Verified · ${Math.floor(tokenStatus.ageHours)}h ago`
+      : "Verified"
+    : "Verification needed to unlock streams";
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div ref={scrollContainerRef} className="h-full overflow-y-auto">
       <div
         data-tauri-drag-region={isMac && !isWindowFullscreen ? true : undefined}
-        className="sticky top-0 z-20 bg-[#08080a]/92 backdrop-blur-md border-b border-white/[0.065] px-8 pt-6 pb-4 flex items-center justify-between gap-4"
+        className="sticky top-0 z-20 bg-[var(--canvas)] border-b border-[var(--hairline)] px-6 sm:px-8 pt-6 pb-4 flex items-center justify-between gap-4"
       >
         <div className="flex items-center gap-3 min-w-0">
-          <h1 className="font-display text-[22px] font-semibold text-[#f4f4f6]">
+          <h1 className="font-display text-[22px] font-semibold text-[var(--ink-primary)]">
             Settings
           </h1>
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] font-mono-num text-[11px] text-[#8a8a98] shrink-0">
+          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.05] border border-[var(--hairline)] tabular-nums text-[12px] text-[var(--ink-secondary)] shrink-0">
             <MirrorLogo size={14} />
-            <span>Mirror v{currentVersion}</span>
+            <span>v{currentVersion}</span>
           </span>
         </div>
-        <span className="font-mono-num tabular-nums text-[12px] text-[#858593] shrink-0">
+        <span className="tabular-nums text-[12px] text-[var(--ink-muted)] shrink-0">
           Zoom {Math.round(zoom * 100)}%
         </span>
       </div>
 
-      <div className="w-full px-8 pt-6 space-y-7 pb-16">
+      {/* Narrow-window horizontal section rail */}
+      <nav
+        aria-label="Settings sections"
+        className="lg:hidden sticky top-[73px] z-10 bg-[var(--canvas)] border-b border-[var(--hairline)] px-6 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+      >
+        {NAV_SECTIONS.map((sec) => {
+          const active = activeSection === sec.id;
+          return (
+            <button
+              key={sec.id}
+              type="button"
+              aria-current={active ? "location" : undefined}
+              onClick={() => scrollToSection(sec.id)}
+              className={`btn-press h-8 px-3 rounded-lg text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors motion-reduce:transition-none ${
+                active
+                  ? "bg-white/[0.1] text-[var(--ink-primary)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-white/[0.04]"
+              }`}
+            >
+              {sec.label}
+            </button>
+          );
+        })}
+      </nav>
 
-        {/* Full-width balanced 2-column primary settings */}
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
-          {/* Column 1: Playback & Interface */}
-          <div className="space-y-6">
-            <section className="space-y-2">
-              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
-                Playback
-              </h2>
-              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                      Player engine
-                    </div>
-                    {!embeddedCodecsReady ? (
-                      <div className="text-[11.5px] text-amber-300/90">
-                        Missing GStreamer codecs for embedded player (install gst-plugins-good & gst-libav); auto-using mpv
-                      </div>
-                    ) : !mpvAvailable ? (
-                      <div className="text-[11.5px] text-[#858593]">
-                        {isMac
-                          ? "Install mpv via Homebrew (brew install mpv) or mpv.app for external hardware decoding"
-                          : "Install mpv on PATH for external hardware decoding"}
-                      </div>
-                    ) : null}
-                  </div>
-                  <div className="inline-flex p-0.5 rounded-lg bg-[#08080a] border border-white/[0.08]">
-                    {(
-                      [
-                        ["embedded", "Embedded"],
-                        ["mpv", "mpv"],
-                      ] as const
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        disabled={val === "mpv" && !mpvAvailable}
-                        onClick={() => patch({ playerEngine: val })}
-                        className={`btn-press h-7 px-3 rounded-md text-[12.5px] font-medium cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
-                          settings.playerEngine === val
-                            ? "bg-[#f4f4f6] text-[#08080a]"
-                            : "text-[#8a8a98] hover:text-[#f4f4f6]"
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <ToggleRow
-                  label="Hardware video decoding"
-                  note="Uses --hwdec=auto-safe when playing in mpv"
-                  checked={settings.hwAccel}
-                  onChange={(v) => patch({ hwAccel: v })}
-                />
-                <ToggleRow
-                  label="Auto-play next episode"
-                  note="Pre-resolves next episode with a 10s countdown"
-                  checked={settings.autoNext}
-                  onChange={(v) => patch({ autoNext: v })}
-                />
-                <ToggleRow
-                  label="Skip intro button"
-                  checked={settings.skipIntro}
-                  onChange={(v) => patch({ skipIntro: v })}
-                />
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                      Interface zoom
-                    </div>
-                    <div className="text-[11.5px] text-[#858593]">
-                      Also adjustable anytime with {isMac ? "⌘" : "Ctrl "}+ / - / 0
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onChangeZoom(zoom - 0.1)}
-                      aria-label="Zoom out"
-                      className="btn-press h-7 w-7 rounded-md bg-white/[0.06] hover:bg-white/[0.12] font-mono-num text-[13px] text-[#f4f4f6] cursor-pointer"
-                    >
-                      −
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onChangeZoom(1)}
-                      aria-label={`Reset zoom (current ${Math.round(zoom * 100)}%)`}
-                      className="btn-press h-7 px-2.5 rounded-md bg-white/[0.04] hover:bg-white/[0.1] font-mono-num tabular-nums text-[12px] text-[#d4d4dc] min-w-[54px] cursor-pointer"
-                    >
-                      {Math.round(zoom * 100)}%
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onChangeZoom(zoom + 0.1)}
-                      aria-label="Zoom in"
-                      className="btn-press h-7 w-7 rounded-md bg-white/[0.06] hover:bg-white/[0.12] font-mono-num text-[13px] text-[#f4f4f6] cursor-pointer"
-                    >
-                      +
-                    </button>
-                  </div>
-                </div>
-                <DiscordShortcut />
-              </div>
-            </section>
-
-            {/* Anime */}
-            <section className="space-y-2">
-              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
-                Anime
-              </h2>
-              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                      Default audio edition
-                    </div>
-                    <div className="text-[11.5px] text-[#858593]">
-                      Used when opening an anime without watch history
-                    </div>
-                  </div>
-                  <div className="inline-flex p-0.5 rounded-lg bg-[#08080a] border border-white/[0.08]">
-                    {(
-                      [
-                        ["sub", "Subtitled"],
-                        ["dub", "English dub"],
-                      ] as const
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        aria-pressed={animePrefs.audioEdition === val}
-                        onClick={() => patchAnime({ audioEdition: val })}
-                        className={`btn-press h-7 px-3 rounded-md text-[12.5px] font-medium cursor-pointer ${
-                          animePrefs.audioEdition === val
-                            ? "bg-[#f4f4f6] text-[#08080a]"
-                            : "text-[#8a8a98] hover:text-[#f4f4f6]"
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                      Stream source
-                    </div>
-                    <div className="text-[11.5px] text-[#858593]">
-                      Auto races all keyless sources and falls back on errors
-                    </div>
-                  </div>
-                  <Select
-                    ariaLabel="Preferred anime stream source"
-                    value={animePrefs.provider}
-                    options={animeProviderOptions}
-                    onChange={(val) => patchAnime({ provider: val })}
-                    minWidth={176}
+      <div className="mx-auto w-full max-w-[1060px] px-6 sm:px-8 pt-6 pb-20 flex items-start gap-10">
+        {/* Desktop sticky vertical section rail */}
+        <nav
+          aria-label="Settings sections"
+          className="hidden lg:flex flex-col gap-0.5 w-44 shrink-0 sticky top-[96px]"
+        >
+          {NAV_SECTIONS.map((sec) => {
+            const active = activeSection === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                aria-current={active ? "location" : undefined}
+                onClick={() => scrollToSection(sec.id)}
+                className={`w-full text-left h-9 px-3 rounded-lg text-[13px] font-medium transition-colors duration-150 motion-reduce:transition-none cursor-pointer flex items-center justify-between gap-2 ${
+                  active
+                    ? "bg-white/[0.08] text-[var(--ink-primary)]"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-white/[0.04]"
+                }`}
+              >
+                <span className="truncate">{sec.label}</span>
+                {sec.id === "updates" && updateInfo?.updateAvailable && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] shrink-0"
+                    aria-label="Update available"
                   />
-                </div>
-
-                {(
-                  [
-                    ["skipIntroMode", "Skip intro", animePrefs.skipIntroMode],
-                    ["skipOutroMode", "Skip outro", animePrefs.skipOutroMode],
-                  ] as const
-                ).map(([key, label, current]) => (
-                  <div
-                    key={key}
-                    className="px-4 py-3.5 flex items-center justify-between gap-4"
-                  >
-                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                      {label}
-                    </div>
-                    <div className="inline-flex p-0.5 rounded-lg bg-[#08080a] border border-white/[0.08]">
-                      {(
-                        [
-                          ["manual", "Manual"],
-                          ["auto", "Auto"],
-                          ["off", "Off"],
-                        ] as const
-                      ).map(([mode, modeLabel]) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          aria-pressed={current === mode}
-                          onClick={() => patchAnime({ [key]: mode })}
-                          className={`btn-press h-7 px-2.5 rounded-md text-[12px] font-medium cursor-pointer ${
-                            current === mode
-                              ? "bg-[#f4f4f6] text-[#08080a]"
-                              : "text-[#8a8a98] hover:text-[#f4f4f6]"
-                          }`}
-                        >
-                          {modeLabel}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-
-                <MalImportSection
-                  api={api}
-                  variant="desktop"
-                  onWatchlistUpdated={() => useLibraryStore.getState().refreshLibrary(api)}
-                  onToast={onToast}
-                />
-              </div>
-            </section>
-
-            {/* Recommendations */}
-            <section className="space-y-2">
-              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
-                Recommendations
-              </h2>
-              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
-                <ToggleRow
-                  label="Smart suggestions (Refine)"
-                  note="Adds the Refine tuner on title pages and personalized Discover shelves"
-                  checked={settings.smartRecommendations}
-                  onChange={(v) => patch({ smartRecommendations: v })}
-                />
-
-                {settings.smartRecommendations && (
-                  <>
-                    <ToggleRow
-                      label="Personalize with watch history"
-                      note="Blends 20% watch & rating history with per-title tuning"
-                      checked={settings.personalizeRecommendations}
-                      onChange={(v) => patch({ personalizeRecommendations: v })}
-                    />
-
-                    <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                      <div className="min-w-0">
-                        <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                          Local semantic model
-                        </div>
-                        <div className="font-mono-num text-[11.5px] text-[#858593] truncate">
-                          {modelStatus?.ready
-                            ? `${modelStatus.modelName} · ${formatBytes(modelStatus.sizeBytes)}`
-                            : modelStatus?.downloading || downloadingModel
-                              ? "Downloading potion-base-8M (~29 MB)…"
-                              : "potion-base-8M (~29 MB, zero API keys)"}
-                        </div>
-                      </div>
-                      {modelStatus?.ready ? (
-                        <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 inline-flex items-center gap-1 shrink-0">
-                          <Check className="h-3 w-3" />
-                          Ready
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={downloadingModel || modelStatus?.downloading}
-                          onClick={handleDownloadModel}
-                          className="btn-press h-8 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
-                        >
-                          {downloadingModel || modelStatus?.downloading ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Download className="h-3.5 w-3.5" />
-                          )}
-                          <span>
-                            {downloadingModel || modelStatus?.downloading
-                              ? "Downloading…"
-                              : "Download"}
-                          </span>
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                      <div className="min-w-0">
-                        <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                          Taste history
-                        </div>
-                        <div className="font-mono-num text-[11.5px] text-[#858593] truncate">
-                          {tasteStats
-                            ? `${tasteStats.ratedTitles} rated · ${tasteStats.dismissedTitles} hidden · ${tasteStats.completedWatches} watched`
-                            : "Stored locally only"}
-                        </div>
-                      </div>
-                      {confirmClearTaste ? (
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmClearTaste(false)}
-                            className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-[#d4d4dc] cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleClearTaste}
-                            className="btn-press h-8 px-3 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/40 text-[12px] font-semibold text-rose-100 cursor-pointer"
-                          >
-                            Confirm clear
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmClearTaste(true)}
-                          className="btn-press h-8.5 px-3.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-[12.5px] font-medium text-rose-200 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>Clear history</span>
-                        </button>
-                      )}
-                    </div>
-                  </>
                 )}
-              </div>
-            </section>
-
-            {/* Metadata & Offline Folder */}
-            <section className="space-y-2">
-              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
-                Metadata & Offline Folder
-              </h2>
-              <div className="rounded-xl bg-[#111115] border border-white/[0.07] p-4 space-y-4">
-                <div className="space-y-1.5">
-                  <label htmlFor="tmdb-api-key" className="block text-[13px] font-medium text-[#f4f4f6]">
-                    TMDB API key or v4 read token
-                  </label>
-                  <input
-                    id="tmdb-api-key"
-                    name="tmdbApiKey"
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={tmdbInput}
-                    onChange={(e) => setTmdbInput(e.target.value)}
-                    placeholder="Optional — cast photos, taglines & trailers"
-                    className="input-shell w-full h-9.5 px-3 rounded-lg text-[13px] text-[#f4f4f6] placeholder-[#858593] outline-none"
+                {sec.id === "playback" && !tokenStatus.hasToken && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] shrink-0"
+                    aria-label="Verification needed"
                   />
-                </div>
+                )}
+              </button>
+            );
+          })}
+        </nav>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="download-folder" className="text-[13px] font-medium text-[#f4f4f6]">
-                      Offline download folder
-                    </label>
-                    <span className="font-mono-num text-[11px] text-[#858593]">
-                      ffmpeg: {ffmpegAvailable ? "ready" : "not found"}
+        {/* Single focused reading column */}
+        <div className="flex-1 min-w-0 max-w-[740px] space-y-8">
+          {/* 1. Playback */}
+          <section id="settings-playback" className="scroll-mt-28 space-y-2.5">
+            <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+              Playback
+            </h2>
+            <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] divide-y divide-[var(--hairline)]">
+              <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    Player engine
+                  </div>
+                  {!embeddedCodecsReady ? (
+                    <div className="text-[12px] text-[var(--accent)]">
+                      Built-in video support is missing; using mpv instead
+                    </div>
+                  ) : !mpvAvailable ? (
+                    <div className="text-[12px] text-[var(--ink-muted)]">
+                      Install mpv to play videos in an external window
+                    </div>
+                  ) : null}
+                </div>
+                <div
+                  role="group"
+                  aria-label="Player engine"
+                  className="inline-flex p-0.5 rounded-lg bg-[var(--surface-inset)] border border-[var(--hairline)] shrink-0"
+                >
+                  {(
+                    [
+                      ["embedded", "Embedded"],
+                      ["mpv", "mpv"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      aria-pressed={settings.playerEngine === val}
+                      disabled={val === "mpv" && !mpvAvailable}
+                      onClick={() => patch({ playerEngine: val })}
+                      className={`btn-press h-7.5 px-3 rounded-md text-[12px] font-medium cursor-pointer transition-colors motion-reduce:transition-none disabled:opacity-35 disabled:cursor-not-allowed ${
+                        settings.playerEngine === val
+                          ? "bg-[var(--ink-primary)] text-[var(--canvas)]"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <ToggleRow
+                label="Hardware video decoding"
+                note="Smoother video in mpv, using your graphics card"
+                checked={settings.hwAccel}
+                onChange={(v) => patch({ hwAccel: v })}
+              />
+
+              <ToggleRow
+                label="Auto-play next episode"
+                note="Plays the next episode after 10 seconds"
+                checked={settings.autoNext}
+                onChange={(v) => patch({ autoNext: v })}
+              />
+
+              {/* Unified Skip intro (D15: applies to movies, shows, and anime) */}
+              <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    Skip intro
+                  </div>
+                  <div className="text-[12px] text-[var(--ink-muted)]">
+                    Applies to movies, shows, and anime
+                  </div>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Skip intro"
+                  className="inline-flex p-0.5 rounded-lg bg-[var(--surface-inset)] border border-[var(--hairline)] shrink-0"
+                >
+                  {SKIP_MODE_OPTIONS.map(([mode, modeLabel]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={animePrefs.skipIntroMode === mode}
+                      onClick={() => patchAnime({ skipIntroMode: mode })}
+                      className={`btn-press h-7.5 px-2.5 rounded-md text-[12px] font-medium cursor-pointer transition-colors motion-reduce:transition-none ${
+                        animePrefs.skipIntroMode === mode
+                          ? "bg-[var(--ink-primary)] text-[var(--canvas)]"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {modeLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    Skip outro
+                  </div>
+                  <div className="text-[12px] text-[var(--ink-muted)]">
+                    Used when outro timestamps are available
+                  </div>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Skip outro"
+                  className="inline-flex p-0.5 rounded-lg bg-[var(--surface-inset)] border border-[var(--hairline)] shrink-0"
+                >
+                  {SKIP_MODE_OPTIONS.map(([mode, modeLabel]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={animePrefs.skipOutroMode === mode}
+                      onClick={() => patchAnime({ skipOutroMode: mode })}
+                      className={`btn-press h-7.5 px-2.5 rounded-md text-[12px] font-medium cursor-pointer transition-colors motion-reduce:transition-none ${
+                        animePrefs.skipOutroMode === mode
+                          ? "bg-[var(--ink-primary)] text-[var(--canvas)]"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {modeLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    Interface zoom
+                  </div>
+                  <div className="text-[12px] text-[var(--ink-muted)]">
+                    Shortcut: {isMac ? "⌘" : "Ctrl "}+ / - / 0
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onChangeZoom(zoom - 0.1)}
+                    aria-label="Zoom out"
+                    className="btn-press h-7.5 w-7.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] tabular-nums text-[14px] text-[var(--ink-primary)] cursor-pointer"
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeZoom(1)}
+                    aria-label={`Reset zoom (current ${Math.round(zoom * 100)}%)`}
+                    className="btn-press h-7.5 px-2.5 rounded-md bg-white/[0.04] hover:bg-white/[0.1] tabular-nums text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] min-w-[54px] cursor-pointer"
+                  >
+                    {Math.round(zoom * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeZoom(zoom + 0.1)}
+                    aria-label="Zoom in"
+                    className="btn-press h-7.5 w-7.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] tabular-nums text-[14px] text-[var(--ink-primary)] cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[14px] font-medium text-[var(--ink-primary)]">
+                      Playback verification
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium shrink-0 ${
+                        tokenStatus.hasToken
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "bg-amber-500/15 text-amber-300"
+                      }`}
+                    >
+                      {verificationLabel}
                     </span>
                   </div>
+                  <div className="text-[12px] text-[var(--ink-muted)] tabular-nums">
+                    {verificationDetail}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenOtp}
+                  className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[13px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-[var(--ink-secondary)]" aria-hidden="true" />
+                  <span>{tokenStatus.hasToken ? "Verify again" : "Verify playback"}</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. Audio & subtitles */}
+          <section id="settings-audio" className="scroll-mt-28 space-y-2.5">
+            <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+              Audio &amp; subtitles
+            </h2>
+            <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] divide-y divide-[var(--hairline)] overflow-hidden">
+              <div className="relative px-4 pt-5 bg-[var(--surface-inset)] flex flex-col items-center justify-end h-[128px] overflow-hidden">
+                <div
+                  className="px-3.5 py-1.5 rounded-lg text-center leading-[1.38] transition-[transform,opacity] duration-150 ease-[var(--ease-out)] motion-reduce:transition-none"
+                  style={{
+                    transform: `translate3d(0, ${-Math.round(subDraft.bottomOffset * 0.25)}px, 0)`,
+                    fontSize: `${Math.round(subDraft.fontSize * 0.78)}px`,
+                    color: subDraft.color,
+                    backgroundColor: `rgba(8, 8, 10, ${subDraft.bgOpacity})`,
+                    textShadow:
+                      "0 2px 6px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 0.95)",
+                  }}
+                >
+                  Subtitle preview
+                </div>
+                <div className="absolute bottom-0 inset-x-0 h-[2px] bg-white/[0.08]" />
+              </div>
+
+              <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    Preferred audio language
+                  </div>
+                  <div className="text-[12px] text-[var(--ink-muted)]">Also used on your TV</div>
+                </div>
+                <Select
+                  ariaLabel="Preferred audio language"
+                  value={settings.defaultAudioLang}
+                  options={AUDIO_LANG_OPTIONS}
+                  onChange={(val) => patch({ defaultAudioLang: val })}
+                  minWidth={154}
+                />
+              </div>
+
+              <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    Preferred subtitle language
+                  </div>
+                  <div className="text-[12px] text-[var(--ink-muted)]">Also used on your TV</div>
+                </div>
+                <Select
+                  ariaLabel="Preferred subtitle language"
+                  value={settings.defaultSubLang}
+                  options={SUB_LANG_OPTIONS}
+                  onChange={(val) => patch({ defaultSubLang: val })}
+                  minWidth={154}
+                />
+              </div>
+
+              <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                  Subtitle color
+                </div>
+                <div className="flex items-center gap-2.5">
+                  {SUB_COLORS.map((c) => {
+                    const selected = subDraft.color.toLowerCase() === c.hex;
+                    return (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        title={c.label}
+                        aria-label={`Subtitle color: ${c.label}`}
+                        aria-pressed={selected}
+                        onClick={() => patchSubStyle({ color: c.hex })}
+                        className={`h-5.5 w-5.5 rounded-full cursor-pointer transition-transform duration-150 motion-reduce:transition-none ${
+                          selected
+                            ? "ring-2 ring-[var(--ink-primary)] ring-offset-2 ring-offset-[var(--surface-1)] scale-105"
+                            : "ring-1 ring-white/25 hover:scale-105"
+                        }`}
+                        style={{ backgroundColor: c.hex }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                  Subtitle size
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <input
+                    type="range"
+                    aria-label="Subtitle size"
+                    min={16}
+                    max={40}
+                    step={2}
+                    value={subDraft.fontSize}
+                    onChange={(e) =>
+                      patchSubStyle({ fontSize: Number(e.target.value) }, true)
+                    }
+                    className="player-range w-32 sm:w-36"
+                  />
+                  <span className="tabular-nums text-[12px] text-[var(--ink-secondary)] w-11 text-right">
+                    {subDraft.fontSize}px
+                  </span>
+                </div>
+              </div>
+
+              <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                  Subtitle background
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <input
+                    type="range"
+                    aria-label="Subtitle background opacity"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={subDraft.bgOpacity}
+                    onChange={(e) =>
+                      patchSubStyle({ bgOpacity: Number(e.target.value) }, true)
+                    }
+                    className="player-range w-32 sm:w-36"
+                  />
+                  <span className="tabular-nums text-[12px] text-[var(--ink-secondary)] w-11 text-right">
+                    {Math.round(subDraft.bgOpacity * 100)}%
+                  </span>
+                </div>
+              </div>
+
+              <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    Subtitle height
+                  </div>
+                  <div className="text-[12px] text-[var(--ink-muted)]">
+                    Lifts automatically when controls are open
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <input
+                    type="range"
+                    aria-label="Subtitle bottom margin"
+                    min={28}
+                    max={180}
+                    step={8}
+                    value={subDraft.bottomOffset}
+                    onChange={(e) =>
+                      patchSubStyle({ bottomOffset: Number(e.target.value) }, true)
+                    }
+                    className="player-range w-32 sm:w-36"
+                  />
+                  <span className="tabular-nums text-[12px] text-[var(--ink-secondary)] w-11 text-right">
+                    {subDraft.bottomOffset}px
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 3. Anime */}
+          <section id="settings-anime" className="scroll-mt-28 space-y-2.5">
+            <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+              Anime
+            </h2>
+            <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] divide-y divide-[var(--hairline)]">
+              <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    Default audio
+                  </div>
+                  <div className="text-[12px] text-[var(--ink-muted)]">
+                    Used when an anime has no watch history yet
+                  </div>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Default anime audio"
+                  className="inline-flex p-0.5 rounded-lg bg-[var(--surface-inset)] border border-[var(--hairline)] shrink-0"
+                >
+                  {(
+                    [
+                      ["sub", "Subtitled"],
+                      ["dub", "English dub"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      aria-pressed={animePrefs.audioEdition === val}
+                      onClick={() => patchAnime({ audioEdition: val })}
+                      className={`btn-press h-7.5 px-3 rounded-md text-[12px] font-medium cursor-pointer transition-colors motion-reduce:transition-none ${
+                        animePrefs.audioEdition === val
+                          ? "bg-[var(--ink-primary)] text-[var(--canvas)]"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    Stream source
+                  </div>
+                  <div className="text-[12px] text-[var(--ink-muted)]">
+                    Picks the fastest source that works
+                  </div>
+                </div>
+                <Select
+                  ariaLabel="Preferred anime stream source"
+                  value={animePrefs.provider}
+                  options={animeProviderOptions}
+                  onChange={(val) => patchAnime({ provider: val })}
+                  minWidth={176}
+                />
+              </div>
+
+              <MalImportSection
+                api={api}
+                variant="desktop"
+                onWatchlistUpdated={() => useLibraryStore.getState().refreshLibrary(api)}
+                onToast={onToast}
+              />
+            </div>
+          </section>
+
+          {/* 4. Downloads */}
+          <section id="settings-downloads" className="scroll-mt-28 space-y-2.5">
+            <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+              Downloads
+            </h2>
+            <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] divide-y divide-[var(--hairline)]">
+              <div className="p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <label
+                    htmlFor="download-folder"
+                    className="text-[14px] font-medium text-[var(--ink-primary)]"
+                  >
+                    Download folder
+                  </label>
+                  <span
+                    className={`text-[11px] font-medium px-2 py-0.5 rounded-md inline-flex items-center gap-1 shrink-0 ${
+                      ffmpegAvailable
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : "bg-amber-500/15 text-amber-300"
+                    }`}
+                  >
+                    {ffmpegAvailable && <Check className="h-3 w-3" aria-hidden="true" />}
+                    <span>{ffmpegAvailable ? "Ready" : "Needs ffmpeg"}</span>
+                  </span>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                   <input
                     id="download-folder"
                     name="downloadDir"
@@ -739,781 +1011,821 @@ export function SettingsView({
                     spellCheck={false}
                     value={dlDirInput}
                     onChange={(e) => setDlDirInput(e.target.value)}
-                    className="input-shell w-full h-9.5 px-3 rounded-lg text-[12.5px] font-mono-num text-[#f4f4f6] outline-none"
-                  />
-                </div>
-
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    disabled={!pathsDirty}
-                    onClick={handleSavePaths}
-                    className={`btn-press h-8.5 px-4 rounded-lg text-[12.5px] font-semibold transition-colors ${
-                      pathsDirty
-                        ? "bg-[#f4f4f6] hover:bg-white text-[#08080a] cursor-pointer"
-                        : "bg-white/[0.06] text-[#858593] cursor-not-allowed"
-                    }`}
-                  >
-                    Save changes
-                  </button>
-                </div>
-              </div>
-            </section>
-          </div>
-
-          {/* Column 2: Audio & Subtitles + Storage/Session */}
-          <div className="space-y-6">
-            <section className="space-y-2">
-              <h2 className="text-[12.5px] font-medium text-[#b8b8c4]">
-                Audio & Subtitles
-              </h2>
-              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
-                {/* Live Subtitle Preview */}
-                <div className="relative px-4 pt-5 bg-[#0a0a0d] rounded-t-xl flex flex-col items-center justify-end h-[132px] overflow-hidden">
-                  <div
-                    className="px-3.5 py-1.5 rounded-lg text-center leading-[1.38] transition-[margin] duration-150"
-                    style={{
-                      marginBottom: `${subDraft.bottomOffset * 0.3}px`,
-                      fontSize: `${subDraft.fontSize * 0.75}px`,
-                      color: subDraft.color,
-                      backgroundColor: `rgba(8, 8, 10, ${subDraft.bgOpacity})`,
-                      textShadow:
-                        "0 2px 6px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 0.95)",
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && dlDirDirty) {
+                        patch({ downloadDir: dlDirInput.trim() || settings.downloadDir });
+                        onToast("Download folder saved");
+                      }
                     }}
-                  >
-                    Subtitle preview
-                  </div>
-                  <div className="absolute bottom-0 inset-x-0 h-[2px] bg-white/[0.08]" />
-                </div>
-
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                      Preferred audio language
-                    </div>
-                    <div className="text-[11.5px] text-[#b8b8c4]">
-                      Also forwarded when casting to Mirror TV
-                    </div>
-                  </div>
-                  <Select
-                    ariaLabel="Preferred audio language"
-                    value={settings.defaultAudioLang}
-                    options={AUDIO_LANG_OPTIONS}
-                    onChange={(val) => patch({ defaultAudioLang: val })}
-                    minWidth={154}
+                    className="input-shell flex-1 min-w-0 h-9.5 px-3 rounded-lg text-[13px] font-mono-num text-[var(--ink-primary)] outline-none"
                   />
-                </div>
-
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                      Preferred subtitle language
-                    </div>
-                    <div className="text-[11.5px] text-[#b8b8c4]">
-                      Also forwarded when casting to Mirror TV
-                    </div>
-                  </div>
-                  <Select
-                    ariaLabel="Preferred subtitle language"
-                    value={settings.defaultSubLang}
-                    options={SUB_LANG_OPTIONS}
-                    onChange={(val) => patch({ defaultSubLang: val })}
-                    minWidth={154}
-                  />
-                </div>
-
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                    Subtitle color
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {SUB_COLORS.map((c) => {
-                      const selected = subDraft.color.toLowerCase() === c.hex;
-                      return (
-                        <button
-                          key={c.hex}
-                          type="button"
-                          title={c.label}
-                          aria-label={`Subtitle color: ${c.label}`}
-                          aria-pressed={selected}
-                          onClick={() => patchSubStyle({ color: c.hex })}
-                          className={`h-5.5 w-5.5 rounded-full cursor-pointer ${
-                            selected
-                              ? "ring-2 ring-[#f4f4f6] ring-offset-2 ring-offset-[#111115]"
-                              : "ring-1 ring-white/20"
-                          }`}
-                          style={{ backgroundColor: c.hex }}
-                        />
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                    Subtitle size
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="range"
-                      aria-label="Subtitle size"
-                      min={16}
-                      max={40}
-                      step={1}
-                      value={subDraft.fontSize}
-                      onChange={(e) =>
-                        patchSubStyle({ fontSize: Number(e.target.value) }, true)
-                      }
-                      className="player-range w-36"
-                    />
-                    <span className="font-mono-num text-[12px] text-[#d4d4dc] w-10 text-right">
-                      {subDraft.fontSize}px
-                    </span>
-                  </div>
-                </div>
-
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                    Subtitle background
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="range"
-                      aria-label="Subtitle background opacity"
-                      min={0}
-                      max={1}
-                      step={0.01}
-                      value={subDraft.bgOpacity}
-                      onChange={(e) =>
-                        patchSubStyle({ bgOpacity: Number(e.target.value) }, true)
-                      }
-                      className="player-range w-36"
-                    />
-                    <span className="font-mono-num text-[12px] text-[#d4d4dc] w-10 text-right">
-                      {Math.round(subDraft.bgOpacity * 100)}%
-                    </span>
-                  </div>
-                </div>
-
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                      Subtitle bottom margin
-                    </div>
-                    <div className="text-[11.5px] text-[#b8b8c4]">
-                      Distance from bottom edge (auto-lifts above controls)
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="range"
-                      aria-label="Subtitle bottom margin"
-                      min={28}
-                      max={180}
-                      step={1}
-                      value={subDraft.bottomOffset}
-                      onChange={(e) =>
-                        patchSubStyle({ bottomOffset: Number(e.target.value) }, true)
-                      }
-                      className="player-range w-36"
-                    />
-                    <span className="font-mono-num text-[12px] text-[#d4d4dc] w-10 text-right">
-                      {subDraft.bottomOffset}px
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* Storage & Session */}
-            <section className="space-y-2">
-              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
-                Storage & Session
-              </h2>
-              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                      Mirror TV LAN cast
-                    </div>
-                    <div className="font-mono-num text-[11.5px] text-[#858593] truncate">
-                      {activeTv
-                        ? `${activeTv.name} · ${tvReachable ? "Connected" : "Offline"} (${activeTv.host}:${activeTv.port})`
-                        : savedTvCount > 0
-                          ? `${savedTvCount} paired ${savedTvCount === 1 ? "TV" : "TVs"} saved`
-                          : "No TV paired on LAN"}
-                    </div>
-                  </div>
                   <button
                     type="button"
-                    onClick={onOpenTvRemote}
-                    className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[12.5px] font-medium text-[#f4f4f6] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                  >
-                    <Cast className="h-3.5 w-3.5 text-[#e5a93b]" />
-                    <span>{activeTv ? "Open Remote" : "Connect TV"}</span>
-                  </button>
-                </div>
-
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                      Playback OTP session
-                    </div>
-                    <div className="font-mono-num text-[11.5px] text-[#858593]">
-                      {tokenStatus.hasToken
-                        ? tokenStatus.ageHours !== null
-                          ? `Active · ${Math.floor(tokenStatus.ageHours)}h old`
-                          : "Active"
-                        : "Not signed in"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onOpenOtp}
-                    className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[12.5px] font-medium text-[#f4f4f6] inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <KeyRound className="h-3.5 w-3.5" />
-                    <span>Refresh OTP</span>
-                  </button>
-                </div>
-
-                <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13.5px] font-medium text-[#f4f4f6]">
-                      Artwork & catalog cache
-                    </div>
-                    <div className="font-mono-num text-[11.5px] text-[#858593]">
-                      {cacheStats.fileCount} files · {formatBytes(cacheStats.totalBytes)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onClearCaches}
-                    className="btn-press h-8.5 px-3.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-[12.5px] font-medium text-rose-200 inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Clear cache</span>
-                  </button>
-                </div>
-              </div>
-            </section>
-
-            {/* App Updates */}
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
-                  Updates
-                </h2>
-                <button
-                  type="button"
-                  disabled={checkingUpdate}
-                  onClick={onCheckUpdates}
-                  className="text-[11.5px] text-[#858593] hover:text-[#d4d4dc] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3 w-3 ${checkingUpdate ? "animate-spin" : ""}`} />
-                  <span>{checkingUpdate ? "Checking…" : "Check now"}</span>
-                </button>
-              </div>
-              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
-                <ToggleRow
-                  label="Auto-check for updates"
-                  note="Check GitHub Releases automatically on startup"
-                  checked={settings.autoUpdate}
-                  onChange={(v) => patch({ autoUpdate: v })}
-                />
-                <div className="px-4 py-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-medium text-[#f4f4f6]">
-                        {installedUpdate?.needsRestart
-                          ? `Mirror v${installedUpdate.version} installed — restart to switch`
-                          : updateInfo?.updateAvailable
-                            ? `Mirror v${updateInfo.latestVersion} is available`
-                            : `Installed version v${currentVersion}`}
-                      </div>
-                      <div
-                        className={`font-mono-num text-[11.5px] mt-0.5 ${
-                          updateError
-                            ? "text-rose-300 leading-relaxed break-words"
-                            : installedUpdate
-                              ? "text-[#858593] leading-relaxed break-words"
-                              : "text-[#858593] truncate"
-                        }`}
-                      >
-                        {updateError
-                          ? updateError
-                          : installedUpdate
-                            ? installedUpdate.message
-                            : updateProgress?.stage === "installing"
-                              ? "Installing update in the background…"
-                              : updateInfo?.updateAvailable
-                                ? updateInfo.canInstallInPlace
-                                  ? `${updateInfo.assetSize ? `${formatBytes(updateInfo.assetSize)} · ` : ""}Installs in the background`
-                                  : updateInfo.assetName
-                                    ? `${updateInfo.assetName}${updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ""}`
-                                    : "Open GitHub Releases to download"
-                                : updateInfo
-                                  ? "Up to date with GitHub Releases"
-                                  : "Source: github.com/devxsaurav/mirror"}
-                      </div>
-                    </div>
-                    {installedUpdate?.needsRestart ? (
-                      <button
-                        type="button"
-                        disabled={restartingForUpdate}
-                        onClick={onRestartForUpdate}
-                        className="btn-press h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
-                      >
-                        {restartingForUpdate ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <RotateCw className="h-3.5 w-3.5" />
-                        )}
-                        <span>{restartingForUpdate ? "Restarting…" : "Restart now"}</span>
-                      </button>
-                    ) : updateInfo?.updateAvailable ? (
-                      <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
-                        {installedUpdate && !installedUpdate.needsRestart ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => onOpenUpdate(false)}
-                              className="btn-press h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              <span>{getManualUpdateOpenLabel(installedUpdate.filePath)}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onOpenUpdate(true)}
-                              className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[12px] inline-flex items-center cursor-pointer"
-                              title="Open folder"
-                              aria-label="Open update folder"
-                            >
-                              <FolderOpen className="h-3.5 w-3.5" />
-                            </button>
-                            {updateInfo.assetUrl && (
-                              <button
-                                type="button"
-                                disabled={updateProgress !== null}
-                                onClick={onDownloadUpdate}
-                                className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#d4d4dc] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                title="Re-download update file"
-                              >
-                                <RefreshCw className="h-3.5 w-3.5" />
-                                <span>Re-download</span>
-                              </button>
-                            )}
-                          </>
-                        ) : updateInfo.assetUrl ? (
-                          <button
-                            type="button"
-                            disabled={updateProgress !== null}
-                            onClick={onDownloadUpdate}
-                            className="btn-press h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                          >
-                            {updateProgress ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Download className="h-3.5 w-3.5" />
-                            )}
-                            <span>
-                              {updateProgress?.stage === "installing"
-                                ? "Installing…"
-                                : updateProgress
-                                  ? "Downloading…"
-                                  : updateInfo.canInstallInPlace
-                                    ? "Install update"
-                                    : "Download"}
-                            </span>
-                          </button>
-                        ) : null}
-                        <a
-                          href={updateInfo.releaseUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            void api
-                              .openExternalUrl(updateInfo.releaseUrl)
-                              .catch((err) => onToast(`Could not open link: ${err}`));
-                          }}
-                          className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[12px] inline-flex items-center gap-1"
-                          title="Open GitHub Release"
-                          aria-label="Open GitHub Release"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={checkingUpdate}
-                        onClick={onCheckUpdates}
-                        className="btn-press h-8 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
-                      >
-                        {checkingUpdate ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <RefreshCw className="h-3.5 w-3.5" />
-                        )}
-                        <span>Check for updates</span>
-                      </button>
-                    )}
-                  </div>
-                  {updateProgress && (
-                    <div className="space-y-1">
-                      <div className="h-1 rounded-full bg-white/[0.08] overflow-hidden">
-                        <div
-                          className={`h-full bg-[#f4f4f6] transition-[width] duration-150 ${
-                            updateProgress.stage === "installing" ? "animate-pulse" : ""
-                          }`}
-                          style={{
-                            width: `${
-                              updateProgress.stage === "installing"
-                                ? 100
-                                : Math.max(4, updateProgress.progress)
-                            }%`,
-                          }}
-                        />
-                      </div>
-                      <p className="font-mono-num text-[11px] text-[#8a8a98]">
-                        {updateProgress.stage === "installing"
-                          ? "Applying update in the background…"
-                          : `${formatBytes(updateProgress.downloadedBytes)}${
-                              updateProgress.totalBytes
-                                ? ` / ${formatBytes(updateProgress.totalBytes)} (${Math.round(updateProgress.progress)}%)`
-                                : ""
-                            }`}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </section>
-
-            {/* System & Requirements */}
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
-                  System & Requirements
-                </h2>
-                <button
-                  type="button"
-                  onClick={onRecheckDeps}
-                  className="text-[11.5px] text-[#858593] hover:text-[#d4d4dc] inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                  <span>Recheck</span>
-                </button>
-              </div>
-              <div className="rounded-xl bg-[#111115] border border-white/[0.07] divide-y divide-white/[0.06]">
-                <div className="px-4 py-3 flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-medium text-[#f4f4f6]">
-                      Embedded video codecs
-                    </div>
-                    <div className="text-[11.5px] text-[#858593] truncate">
-                      {embeddedCodecsReady
-                        ? dependencies?.platform === "windows"
-                          ? "WebView2 + Windows Media Foundation"
-                          : dependencies?.platform === "macos"
-                            ? "WKWebView + macOS AVFoundation"
-                            : "GStreamer MP4 & AAC plugins ready"
-                        : "Install gst-plugins-good & gst-libav"}
-                    </div>
-                  </div>
-                  <span
-                    className={`font-mono-num text-[11px] px-2 py-0.5 rounded inline-flex items-center gap-1 shrink-0 ${
-                      embeddedCodecsReady
-                        ? "bg-emerald-500/15 text-emerald-300"
-                        : "bg-amber-500/15 text-amber-300"
+                    disabled={!dlDirDirty}
+                    onClick={() => {
+                      patch({ downloadDir: dlDirInput.trim() || settings.downloadDir });
+                      onToast("Download folder saved");
+                    }}
+                    className={`btn-press h-9.5 px-4 rounded-lg text-[13px] font-semibold transition-colors motion-reduce:transition-none shrink-0 ${
+                      dlDirDirty
+                        ? "bg-[var(--ink-primary)] hover:opacity-90 text-[var(--canvas)] cursor-pointer"
+                        : "bg-white/[0.06] text-[var(--ink-muted)] cursor-not-allowed"
                     }`}
                   >
-                    {embeddedCodecsReady && <Check className="h-3 w-3" />}
-                    {embeddedCodecsReady ? "Ready" : "Missing"}
-                  </span>
+                    Save
+                  </button>
                 </div>
+              </div>
 
-                <div className="px-4 py-3 space-y-2">
-                  <div className="flex items-center justify-between gap-4">
+              {!ffmpegAvailable && (
+                <div className="p-4 space-y-2.5 bg-[var(--surface-inset)]">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-[13px] font-medium text-[#f4f4f6]">
-                        ffmpeg (Offline downloads)
+                      <div className="text-[13px] font-medium text-[var(--ink-primary)]">
+                        Install download helper (ffmpeg)
                       </div>
-                      <div
-                        className="font-mono-num text-[11px] text-[#858593] truncate"
-                        title={dependencies?.ffmpegPath ?? undefined}
-                      >
-                        {ffmpegAvailable
-                          ? dependencies?.ffmpegPath || "Detected"
-                          : "Required for downloading MP4 files"}
+                      <div className="text-[12px] text-[var(--ink-muted)]">
+                        Needed to save episodes and movies as video files
                       </div>
                     </div>
-                    {ffmpegAvailable ? (
-                      <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 inline-flex items-center gap-1 shrink-0">
-                        <Check className="h-3 w-3" />
-                        Ready
-                      </span>
-                    ) : dependencies?.canAutoInstallFfmpeg && !isMac ? (
+                    {dependencies?.canAutoInstallFfmpeg && !isMac ? (
                       <button
                         type="button"
                         disabled={depProgress !== null}
                         onClick={onInstallFfmpeg}
-                        className="btn-press h-8 px-3 rounded-lg bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                        className="btn-press h-8.5 px-3.5 rounded-lg bg-[var(--ink-primary)] hover:opacity-90 text-[var(--canvas)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
                       >
                         {depProgress?.tool === "ffmpeg" ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
                         ) : (
-                          <Download className="h-3.5 w-3.5" />
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
-                        <span>
-                          {depProgress?.tool === "ffmpeg" ? "Installing…" : "Install"}
-                        </span>
+                        <span>{depProgress?.tool === "ffmpeg" ? "Installing…" : "Install"}</span>
                       </button>
-                    ) : (
-                      <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-white/[0.06] text-[#8a8a98] shrink-0">
-                        Not installed
-                      </span>
-                    )}
+                    ) : null}
                   </div>
+
                   {depProgress?.tool === "ffmpeg" && (
                     <div className="space-y-1">
                       <div className="h-1 rounded-full bg-white/[0.08] overflow-hidden">
                         <div
-                          className="h-full bg-[#f4f4f6] transition-[width] duration-200"
-                          style={{ width: `${Math.max(4, depProgress.progress)}%` }}
+                          className="h-full w-full bg-[var(--ink-primary)] origin-left transition-transform duration-200 ease-[var(--ease-out)] motion-reduce:transition-none"
+                          style={{ transform: `scaleX(${Math.max(0.04, depProgress.progress / 100)})` }}
                         />
                       </div>
-                      <p className="font-mono-num text-[11px] text-[#8a8a98]">
+                      <p className="tabular-nums text-[11px] text-[var(--ink-muted)]">
                         {depProgress.stage} ({Math.round(depProgress.progress)}%)
                       </p>
                     </div>
                   )}
-                  {!ffmpegAvailable && isMac && (
-                    <div className="pt-1 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#0a0a0d] border border-white/[0.07]">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Terminal className="h-3.5 w-3.5 text-[#858593] shrink-0" />
-                          <code className="font-mono-num text-[12px] text-[#f4f4f6] truncate select-all">
-                            brew install ffmpeg
-                          </code>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {dependencies?.canAutoInstallFfmpeg && (
-                            <button
-                              type="button"
-                              disabled={launchingTerminal}
-                              onClick={handleRunFfmpegInTerminal}
-                              className="btn-press h-7 px-2.5 rounded-md bg-[#f4f4f6] hover:bg-white text-[#08080a] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                            >
-                              {launchingTerminal ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              ) : (
-                                <Terminal className="h-3 w-3" />
-                              )}
-                              <span>{launchingTerminal ? "Opening…" : "Run in Terminal"}</span>
-                            </button>
-                          )}
+
+                  {isMac && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--surface-1)] border border-[var(--hairline)]">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Terminal className="h-3.5 w-3.5 text-[var(--ink-muted)] shrink-0" aria-hidden="true" />
+                        <code className="font-mono-num text-[12px] text-[var(--ink-primary)] truncate select-all">
+                          brew install ffmpeg
+                        </code>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {dependencies?.canAutoInstallFfmpeg && (
                           <button
                             type="button"
-                            onClick={handleCopyBrewFfmpeg}
-                            className="btn-press h-7 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                            disabled={launchingTerminal}
+                            onClick={handleRunFfmpegInTerminal}
+                            className="btn-press h-7.5 px-2.5 rounded-md bg-[var(--ink-primary)] hover:opacity-90 text-[var(--canvas)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                           >
-                            {copiedBrewCmd ? (
-                              <Check className="h-3 w-3 text-emerald-300" />
+                            {launchingTerminal ? (
+                              <Loader2 className="h-3 w-3 motion-safe:animate-spin" aria-hidden="true" />
                             ) : (
-                              <Copy className="h-3 w-3" />
+                              <Terminal className="h-3 w-3" aria-hidden="true" />
                             )}
-                            <span>{copiedBrewCmd ? "Copied" : "Copy"}</span>
+                            <span>{launchingTerminal ? "Opening…" : "Run in Terminal"}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleCopyBrewFfmpeg}
+                          className="btn-press h-7.5 px-2.5 rounded-md bg-white/[0.08] hover:bg-white/[0.14] text-[var(--ink-primary)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedBrewCmd ? (
+                            <Check className="h-3 w-3 text-emerald-300" aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-3 w-3" aria-hidden="true" />
+                          )}
+                          <span>{copiedBrewCmd ? "Copied" : "Copy"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 5. TV */}
+          <section id="settings-tv" className="scroll-mt-28 space-y-2.5">
+            <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+              TV
+            </h2>
+            <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] divide-y divide-[var(--hairline)]">
+              <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">Your TV</div>
+                  <div className="text-[12px] text-[var(--ink-muted)] truncate tabular-nums">
+                    {activeTv
+                      ? `${activeTv.name} · ${tvReachable ? "Connected" : "Offline"}`
+                      : savedTvCount > 0
+                        ? `${savedTvCount} paired ${savedTvCount === 1 ? "TV" : "TVs"} saved`
+                        : "No TV paired on your network"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenTvRemote}
+                  className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[13px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Cast className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                  <span>{activeTv ? "Open remote" : "Connect TV"}</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* 6. Updates */}
+          <section id="settings-updates" className="scroll-mt-28 space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+                Updates
+              </h2>
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={onCheckUpdates}
+                className="text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${checkingUpdate ? "motion-safe:animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>{checkingUpdate ? "Checking…" : "Check now"}</span>
+              </button>
+            </div>
+            <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] divide-y divide-[var(--hairline)]">
+              <ToggleRow
+                label="Auto-check for updates"
+                note="Checks automatically when Mirror starts"
+                checked={settings.autoUpdate}
+                onChange={(v) => patch({ autoUpdate: v })}
+              />
+              <div className="px-4 py-3.5 space-y-2.5">
+                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                      {installedUpdate?.needsRestart
+                        ? `Mirror v${installedUpdate.version} installed`
+                        : updateInfo?.updateAvailable
+                          ? `Mirror v${updateInfo.latestVersion} is ready`
+                          : `Mirror v${currentVersion}`}
+                    </div>
+                    <div
+                      className={`text-[12px] mt-0.5 tabular-nums ${
+                        updateError
+                          ? "text-rose-300 leading-relaxed break-words"
+                          : installedUpdate
+                            ? "text-[var(--ink-muted)] leading-relaxed break-words"
+                            : "text-[var(--ink-muted)] truncate"
+                      }`}
+                    >
+                      {updateError
+                        ? updateError
+                        : installedUpdate
+                          ? installedUpdate.message
+                          : updateProgress?.stage === "installing"
+                            ? "Installing update…"
+                            : updateInfo?.updateAvailable
+                              ? updateInfo.canInstallInPlace
+                                ? `${updateInfo.assetSize ? `${formatBytes(updateInfo.assetSize)} · ` : ""}Installs in the background`
+                                : updateInfo.assetName
+                                  ? `${updateInfo.assetName}${updateInfo.assetSize ? ` · ${formatBytes(updateInfo.assetSize)}` : ""}`
+                                  : "Open release page to download"
+                              : updateInfo
+                                ? "You're up to date"
+                                : "Updates come from GitHub Releases"}
+                    </div>
+                  </div>
+                  {installedUpdate?.needsRestart ? (
+                    <button
+                      type="button"
+                      disabled={restartingForUpdate}
+                      onClick={onRestartForUpdate}
+                      className="btn-press h-8.5 px-3.5 rounded-lg bg-[var(--ink-primary)] hover:opacity-90 text-[var(--canvas)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
+                    >
+                      {restartingForUpdate ? (
+                        <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                      ) : (
+                        <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>{restartingForUpdate ? "Restarting…" : "Restart now"}</span>
+                    </button>
+                  ) : updateInfo?.updateAvailable ? (
+                    <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                      {installedUpdate && !installedUpdate.needsRestart ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onOpenUpdate(false)}
+                            className="btn-press h-8.5 px-3.5 rounded-lg bg-[var(--ink-primary)] hover:opacity-90 text-[var(--canvas)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{getManualUpdateOpenLabel(installedUpdate.filePath)}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenUpdate(true)}
+                            className="btn-press h-8.5 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[var(--ink-primary)] text-[12px] inline-flex items-center cursor-pointer"
+                            title="Open folder"
+                            aria-label="Open update folder"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          {updateInfo.assetUrl && (
+                            <button
+                              type="button"
+                              disabled={updateProgress !== null}
+                              onClick={onDownloadUpdate}
+                              className="btn-press h-8.5 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[var(--ink-secondary)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              title="Re-download update file"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Re-download</span>
+                            </button>
+                          )}
+                        </>
+                      ) : updateInfo.assetUrl ? (
+                        <button
+                          type="button"
+                          disabled={updateProgress !== null}
+                          onClick={onDownloadUpdate}
+                          className="btn-press h-8.5 px-3.5 rounded-lg bg-[var(--ink-primary)] hover:opacity-90 text-[var(--canvas)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {updateProgress ? (
+                            <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>
+                            {updateProgress?.stage === "installing"
+                              ? "Installing…"
+                              : updateProgress
+                                ? "Downloading…"
+                                : updateInfo.canInstallInPlace
+                                  ? "Install update"
+                                  : "Download"}
+                          </span>
+                        </button>
+                      ) : null}
+                      <a
+                        href={updateInfo.releaseUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          void api
+                            .openExternalUrl(updateInfo.releaseUrl)
+                            .catch((err) => onToast(`Couldn't open link: ${err}`));
+                        }}
+                        className="btn-press h-8.5 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[var(--ink-primary)] text-[12px] inline-flex items-center"
+                        title="Open release page"
+                        aria-label="Open release page"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      </a>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={checkingUpdate}
+                      onClick={onCheckUpdates}
+                      className="btn-press h-8.5 px-3.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[var(--ink-primary)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      {checkingUpdate ? (
+                        <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>Check for updates</span>
+                    </button>
+                  )}
+                </div>
+                {updateProgress && (
+                  <div className="space-y-1">
+                    <div className="h-1 rounded-full bg-white/[0.08] overflow-hidden">
+                      <div
+                        className={`h-full w-full bg-[var(--ink-primary)] origin-left transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none ${
+                          updateProgress.stage === "installing" ? "motion-safe:animate-pulse" : ""
+                        }`}
+                        style={{
+                          transform: `scaleX(${
+                            updateProgress.stage === "installing"
+                              ? 1
+                              : Math.max(0.04, updateProgress.progress / 100)
+                          })`,
+                        }}
+                      />
+                    </div>
+                    <p className="tabular-nums text-[11px] text-[var(--ink-muted)]">
+                      {updateProgress.stage === "installing"
+                        ? "Applying update…"
+                        : `${formatBytes(updateProgress.downloadedBytes)}${
+                            updateProgress.totalBytes
+                              ? ` / ${formatBytes(updateProgress.totalBytes)} (${Math.round(updateProgress.progress)}%)`
+                              : ""
+                          }`}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* 7. Advanced (closed by default per A1 & D14) */}
+          <section id="settings-advanced" className="scroll-mt-28 space-y-2.5">
+            <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] overflow-hidden">
+              <button
+                type="button"
+                aria-expanded={advancedOpen}
+                aria-controls={advancedPanelId}
+                onClick={() => setAdvancedOpen((prev) => !prev)}
+                className="w-full px-4 py-4 flex items-center justify-between gap-4 hover:bg-white/[0.03] transition-colors duration-150 motion-reduce:transition-none cursor-pointer text-left"
+              >
+                <div className="min-w-0">
+                  <div className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+                    Advanced
+                  </div>
+                  <div className="text-[12px] text-[var(--ink-muted)]">
+                    Discord, recommendations, custom server, system checks, cache, shortcuts
+                  </div>
+                </div>
+                <ChevronDown
+                  className={`h-4.5 w-4.5 text-[var(--ink-secondary)] shrink-0 transition-transform duration-200 ease-[var(--ease-out)] motion-reduce:transition-none ${
+                    advancedOpen ? "rotate-180" : "rotate-0"
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              <div
+                id={advancedPanelId}
+                inert={!advancedOpen}
+                aria-hidden={!advancedOpen}
+                className={`grid transition-[grid-template-rows,opacity] duration-220 ease-[var(--ease-out)] motion-reduce:transition-none ${
+                  advancedOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+                }`}
+              >
+                <div className="overflow-hidden">
+                  <div className="px-4 pb-5 pt-4 border-t border-[var(--hairline)] bg-[var(--canvas)] space-y-7">
+                    {/* Discord Rich Presence */}
+                    <DiscordSettings onToast={onToast} />
+
+                    {/* Recommendations */}
+                    <div className="space-y-2.5">
+                      <h3 className="text-[13px] font-medium text-[var(--ink-primary)]">
+                        Recommendations
+                      </h3>
+                      <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] divide-y divide-[var(--hairline)]">
+                        <ToggleRow
+                          label="Smart suggestions"
+                          note="Adds the Refine tuner on title pages and Discover rows"
+                          checked={settings.smartRecommendations}
+                          onChange={(v) => patch({ smartRecommendations: v })}
+                        />
+
+                        {settings.smartRecommendations && (
+                          <>
+                            <ToggleRow
+                              label="Personalize with watch history"
+                              checked={settings.personalizeRecommendations}
+                              onChange={(v) => patch({ personalizeRecommendations: v })}
+                            />
+
+                            <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                              <div className="min-w-0">
+                                <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                                  Local recommendation model
+                                </div>
+                                <div className="text-[12px] text-[var(--ink-muted)] truncate tabular-nums">
+                                  {modelStatus?.ready
+                                    ? `${modelStatus.modelName} · ${formatBytes(modelStatus.sizeBytes)}`
+                                    : modelStatus?.downloading || downloadingModel
+                                      ? "Downloading model (~29 MB)…"
+                                      : "~29 MB, runs locally"}
+                                </div>
+                              </div>
+                              {modelStatus?.ready ? (
+                                <span className="text-[11px] px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 font-medium inline-flex items-center gap-1 shrink-0">
+                                  <Check className="h-3 w-3" aria-hidden="true" />
+                                  Ready
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={downloadingModel || modelStatus?.downloading}
+                                  onClick={handleDownloadModel}
+                                  className="btn-press h-8.5 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[var(--ink-primary)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                                >
+                                  {downloadingModel || modelStatus?.downloading ? (
+                                    <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                                  ) : (
+                                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                                  )}
+                                  <span>
+                                    {downloadingModel || modelStatus?.downloading
+                                      ? "Downloading…"
+                                      : "Download"}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                              <div className="min-w-0">
+                                <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                                  Taste history
+                                </div>
+                                <div className="text-[12px] text-[var(--ink-muted)] truncate tabular-nums">
+                                  {tasteStats
+                                    ? `${tasteStats.ratedTitles} rated · ${tasteStats.dismissedTitles} hidden · ${tasteStats.completedWatches} watched`
+                                    : "Stored locally only"}
+                                </div>
+                              </div>
+                              {confirmClearTaste ? (
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmClearTaste(false)}
+                                    className="btn-press h-8 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleClearTaste}
+                                    className="btn-press h-8 px-3 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/40 text-[12px] font-semibold text-rose-100 cursor-pointer"
+                                  >
+                                    Confirm clear
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmClearTaste(true)}
+                                  className="btn-press h-8.5 px-3.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-[12px] font-medium text-rose-200 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Clear history</span>
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Metadata key */}
+                    <div className="space-y-2.5">
+                      <h3 className="text-[13px] font-medium text-[var(--ink-primary)]">
+                        TMDB metadata
+                      </h3>
+                      <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] p-4 space-y-2.5">
+                        <label
+                          htmlFor="tmdb-api-key"
+                          className="block text-[13px] font-medium text-[var(--ink-secondary)]"
+                        >
+                          API key or read token
+                        </label>
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                          <input
+                            id="tmdb-api-key"
+                            name="tmdbApiKey"
+                            type="password"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={tmdbInput}
+                            onChange={(e) => setTmdbInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && tmdbDirty) {
+                                patch({ tmdbApiKey: tmdbInput.trim() });
+                                onToast("TMDB key saved");
+                              }
+                            }}
+                            placeholder="Optional — cast photos, taglines, trailers"
+                            className="input-shell flex-1 min-w-0 h-9.5 px-3 rounded-lg text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={!tmdbDirty}
+                            onClick={() => {
+                              patch({ tmdbApiKey: tmdbInput.trim() });
+                              onToast("TMDB key saved");
+                            }}
+                            className={`btn-press h-9.5 px-4 rounded-lg text-[13px] font-semibold transition-colors motion-reduce:transition-none shrink-0 ${
+                              tmdbDirty
+                                ? "bg-[var(--ink-primary)] hover:opacity-90 text-[var(--canvas)] cursor-pointer"
+                                : "bg-white/[0.06] text-[var(--ink-muted)] cursor-not-allowed"
+                            }`}
+                          >
+                            Save
                           </button>
                         </div>
                       </div>
-                      <p className="text-[11px] text-[#858593]">
-                        {dependencies?.canAutoInstallFfmpeg
-                          ? "Homebrew detected. Launch in Terminal or copy the command, then click Recheck. "
-                          : "Install Homebrew (brew.sh), run the command in Terminal, then click Recheck. "}
-                        Mirror checks{" "}
-                        <span className="font-mono-num text-[#9b9ba8]">/opt/homebrew/bin</span>,{" "}
-                        <span className="font-mono-num text-[#9b9ba8]">/usr/local/bin</span>, and PATH.
-                      </p>
                     </div>
-                  )}
-                </div>
 
-                <div className="px-4 py-3 flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-medium text-[#f4f4f6]">
-                      mpv (Optional external player)
+                    {/* Custom server */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <h3 className="text-[13px] font-medium text-[var(--ink-primary)]">
+                          Custom server
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const defaults = { ...DEFAULT_API_CONFIG };
+                            setApiDraft(defaults);
+                            onUpdateSettings({ ...settings, apiConfig: defaults });
+                            onToast("Server settings reset");
+                          }}
+                          className="btn-press h-7.5 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer shrink-0"
+                        >
+                          Reset defaults
+                        </button>
+                      </div>
+                      <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] p-4 space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <label className="space-y-1 block">
+                            <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                              Base URL
+                            </span>
+                            <input
+                              type="text"
+                              value={apiDraft.baseUrl}
+                              onChange={(e) =>
+                                setApiDraft((prev) => ({ ...prev, baseUrl: e.target.value }))
+                              }
+                              placeholder={DEFAULT_API_CONFIG.baseUrl}
+                              spellCheck={false}
+                              className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
+                            />
+                          </label>
+                          <label className="space-y-1 block">
+                            <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                              Stream Referer
+                            </span>
+                            <input
+                              type="text"
+                              value={apiDraft.streamReferer}
+                              onChange={(e) =>
+                                setApiDraft((prev) => ({ ...prev, streamReferer: e.target.value }))
+                              }
+                              placeholder={DEFAULT_API_CONFIG.streamReferer}
+                              spellCheck={false}
+                              className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
+                            />
+                          </label>
+                          <label className="space-y-1 block">
+                            <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                              X-Requested-With
+                            </span>
+                            <input
+                              type="text"
+                              value={apiDraft.requestedWith}
+                              onChange={(e) =>
+                                setApiDraft((prev) => ({ ...prev, requestedWith: e.target.value }))
+                              }
+                              placeholder={DEFAULT_API_CONFIG.requestedWith}
+                              spellCheck={false}
+                              className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
+                            />
+                          </label>
+                          <label className="space-y-1 block">
+                            <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                              User-Agent
+                            </span>
+                            <input
+                              type="text"
+                              value={apiDraft.userAgent}
+                              onChange={(e) =>
+                                setApiDraft((prev) => ({ ...prev, userAgent: e.target.value }))
+                              }
+                              placeholder={DEFAULT_API_CONFIG.userAgent}
+                              spellCheck={false}
+                              className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
+                            />
+                          </label>
+                        </div>
+                        <div className="flex items-center justify-end pt-1">
+                          <button
+                            type="button"
+                            disabled={!apiDirty}
+                            onClick={() => {
+                              const normalized = normalizeApiConfig(apiDraft);
+                              setApiDraft(normalized);
+                              onUpdateSettings({ ...settings, apiConfig: normalized });
+                              onToast("Server settings saved");
+                            }}
+                            className={`btn-press h-8.5 px-4 rounded-lg text-[12px] font-semibold transition-colors motion-reduce:transition-none ${
+                              apiDirty
+                                ? "bg-[var(--ink-primary)] hover:opacity-90 text-[var(--canvas)] cursor-pointer"
+                                : "bg-white/[0.06] text-[var(--ink-muted)] cursor-not-allowed"
+                            }`}
+                          >
+                            Save server settings
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                    <div
-                      className="font-mono-num text-[11px] text-[#858593] truncate"
-                      title={dependencies?.mpvPath ?? undefined}
-                    >
-                      {mpvAvailable
-                        ? dependencies?.mpvPath || "Detected"
-                        : isMac
-                          ? "Optional — install via brew install mpv or mpv.app"
-                          : "Optional hardware-accelerated external window"}
+
+                    {/* System checks */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-[13px] font-medium text-[var(--ink-primary)]">
+                          System checks
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={onRecheckDeps}
+                          className="text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Recheck</span>
+                        </button>
+                      </div>
+                      <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] divide-y divide-[var(--hairline)]">
+                        <div className="px-4 py-3 flex items-center justify-between gap-4">
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-medium text-[var(--ink-primary)]">
+                              Built-in video codecs
+                            </div>
+                            <div className="text-[12px] text-[var(--ink-muted)] truncate">
+                              {embeddedCodecsReady
+                                ? dependencies?.platform === "windows"
+                                  ? "WebView2 + Windows Media Foundation"
+                                  : dependencies?.platform === "macos"
+                                    ? "WKWebView + macOS AVFoundation"
+                                    : "GStreamer MP4 and AAC ready"
+                                : "Install gst-plugins-good and gst-libav"}
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[11px] font-medium px-2 py-0.5 rounded-md inline-flex items-center gap-1 shrink-0 ${
+                              embeddedCodecsReady
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : "bg-amber-500/15 text-amber-300"
+                            }`}
+                          >
+                            {embeddedCodecsReady && <Check className="h-3 w-3" aria-hidden="true" />}
+                            {embeddedCodecsReady ? "Ready" : "Missing"}
+                          </span>
+                        </div>
+
+                        <div className="px-4 py-3 flex items-center justify-between gap-4">
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-medium text-[var(--ink-primary)]">
+                              ffmpeg
+                            </div>
+                            <div
+                              className="font-mono-num text-[11px] text-[var(--ink-muted)] truncate"
+                              title={dependencies?.ffmpegPath ?? undefined}
+                            >
+                              {ffmpegAvailable
+                                ? dependencies?.ffmpegPath || "Detected"
+                                : "Not installed"}
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[11px] font-medium px-2 py-0.5 rounded-md inline-flex items-center gap-1 shrink-0 ${
+                              ffmpegAvailable
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : "bg-white/[0.06] text-[var(--ink-secondary)]"
+                            }`}
+                          >
+                            {ffmpegAvailable && <Check className="h-3 w-3" aria-hidden="true" />}
+                            {ffmpegAvailable ? "Ready" : "Missing"}
+                          </span>
+                        </div>
+
+                        <div className="px-4 py-3 flex items-center justify-between gap-4">
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-medium text-[var(--ink-primary)]">
+                              mpv
+                            </div>
+                            <div
+                              className="font-mono-num text-[11px] text-[var(--ink-muted)] truncate"
+                              title={dependencies?.mpvPath ?? undefined}
+                            >
+                              {mpvAvailable
+                                ? dependencies?.mpvPath || "Detected"
+                                : "Optional external player"}
+                            </div>
+                          </div>
+                          {mpvAvailable ? (
+                            <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 inline-flex items-center gap-1 shrink-0">
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                              Ready
+                            </span>
+                          ) : dependencies?.canAutoInstallMpv ? (
+                            <button
+                              type="button"
+                              disabled={depProgress !== null}
+                              onClick={onInstallMpv}
+                              className="btn-press h-8 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[var(--ink-primary)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              {depProgress?.tool === "mpv" ? (
+                                <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              <span>{depProgress?.tool === "mpv" ? "Installing…" : "Install"}</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-white/[0.06] text-[var(--ink-secondary)] shrink-0">
+                              Optional
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Cache (isolated destructive action) */}
+                    <div className="space-y-2.5">
+                      <h3 className="text-[13px] font-medium text-[var(--ink-primary)]">
+                        Cache
+                      </h3>
+                      <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                        <div className="min-w-0">
+                          <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                            Artwork and catalog cache
+                          </div>
+                          <div className="text-[12px] text-[var(--ink-muted)] tabular-nums">
+                            {cacheStats.fileCount} files · {formatBytes(cacheStats.totalBytes)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onClearCaches}
+                          className="btn-press h-8.5 px-3.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-[12px] font-medium text-rose-200 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Clear cache</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Keyboard shortcuts */}
+                    <div className="space-y-2.5">
+                      <h3 className="text-[13px] font-medium text-[var(--ink-primary)]">
+                        Keyboard shortcuts
+                      </h3>
+                      <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] grid grid-cols-1 sm:grid-cols-2 overflow-hidden">
+                        {shortcuts.map(([keys, desc], idx) => {
+                          const isLastOdd =
+                            idx === shortcuts.length - 1 && shortcuts.length % 2 === 1;
+                          const isBottomRow =
+                            shortcuts.length % 2 === 1
+                              ? idx >= shortcuts.length - 1
+                              : idx >= shortcuts.length - 2;
+                          return (
+                            <div
+                              key={keys}
+                              className={`px-4 py-2.5 flex items-center justify-between gap-3 ${
+                                isBottomRow ? "" : "border-b border-[var(--hairline)]"
+                              } ${
+                                isLastOdd
+                                  ? "sm:col-span-2"
+                                  : idx % 2 === 0
+                                    ? "sm:border-r sm:border-[var(--hairline)]"
+                                    : ""
+                              }`}
+                            >
+                              <span className="text-[13px] text-[var(--ink-secondary)]">{desc}</span>
+                              <kbd className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-white/[0.06] text-[var(--ink-primary)] shrink-0">
+                                {keys}
+                              </kbd>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
-                  {mpvAvailable ? (
-                    <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 inline-flex items-center gap-1 shrink-0">
-                      <Check className="h-3 w-3" />
-                      Ready
-                    </span>
-                  ) : dependencies?.canAutoInstallMpv ? (
-                    <button
-                      type="button"
-                      disabled={depProgress !== null}
-                      onClick={onInstallMpv}
-                      className="btn-press h-8 px-3 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[#f4f4f6] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
-                    >
-                      {depProgress?.tool === "mpv" ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Download className="h-3.5 w-3.5" />
-                      )}
-                      <span>
-                        {depProgress?.tool === "mpv" ? "Installing…" : "Install"}
-                      </span>
-                    </button>
-                  ) : (
-                    <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-white/[0.06] text-[#8a8a98] shrink-0">
-                      Optional
-                    </span>
-                  )}
                 </div>
               </div>
-            </section>
-          </div>
+            </div>
+          </section>
+
+          <p className="text-[12px] text-[var(--ink-muted)]">
+            Mirror is an independent open-source client. Catalog and streaming sources are third-party services outside our control.
+          </p>
         </div>
-
-        {/* Discord Rich Presence */}
-        <DiscordSettings onToast={onToast} />
-
-        {/* Advanced / API Overrides */}
-        <section className="space-y-2">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
-                Advanced / API
-              </h2>
-              <p className="text-[11.5px] text-[#858593]">
-                Override upstream NetMirror endpoints and headers if defaults change.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                const defaults = { ...DEFAULT_API_CONFIG };
-                setApiDraft(defaults);
-                onUpdateSettings({ ...settings, apiConfig: defaults });
-                onToast("API settings reset to defaults");
-              }}
-              className="btn-press h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[12px] font-medium text-[#d4d4dc] cursor-pointer shrink-0"
-            >
-              Reset to defaults
-            </button>
-          </div>
-          <div className="rounded-xl bg-[#111115] border border-white/[0.07] p-4 space-y-3">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <label className="space-y-1 block">
-                <span className="text-[12px] font-medium text-[#c8c8d2]">Base URL</span>
-                <input
-                  type="text"
-                  value={apiDraft.baseUrl}
-                  onChange={(e) => setApiDraft((prev) => ({ ...prev, baseUrl: e.target.value }))}
-                  placeholder={DEFAULT_API_CONFIG.baseUrl}
-                  spellCheck={false}
-                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#858593] outline-none"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-[12px] font-medium text-[#c8c8d2]">Stream Referer</span>
-                <input
-                  type="text"
-                  value={apiDraft.streamReferer}
-                  onChange={(e) =>
-                    setApiDraft((prev) => ({ ...prev, streamReferer: e.target.value }))
-                  }
-                  placeholder={DEFAULT_API_CONFIG.streamReferer}
-                  spellCheck={false}
-                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#858593] outline-none"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-[12px] font-medium text-[#c8c8d2]">X-Requested-With</span>
-                <input
-                  type="text"
-                  value={apiDraft.requestedWith}
-                  onChange={(e) =>
-                    setApiDraft((prev) => ({ ...prev, requestedWith: e.target.value }))
-                  }
-                  placeholder={DEFAULT_API_CONFIG.requestedWith}
-                  spellCheck={false}
-                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#858593] outline-none"
-                />
-              </label>
-              <label className="space-y-1 block">
-                <span className="text-[12px] font-medium text-[#c8c8d2]">User-Agent</span>
-                <input
-                  type="text"
-                  value={apiDraft.userAgent}
-                  onChange={(e) =>
-                    setApiDraft((prev) => ({ ...prev, userAgent: e.target.value }))
-                  }
-                  placeholder={DEFAULT_API_CONFIG.userAgent}
-                  spellCheck={false}
-                  className="input-shell w-full h-9 px-3 rounded-lg font-mono-num text-[12px] text-[#f4f4f6] placeholder-[#858593] outline-none"
-                />
-              </label>
-            </div>
-            <div className="flex items-center justify-end pt-1">
-              <button
-                type="button"
-                disabled={!apiDirty}
-                onClick={() => {
-                  const normalized = normalizeApiConfig(apiDraft);
-                  setApiDraft(normalized);
-                  onUpdateSettings({ ...settings, apiConfig: normalized });
-                  onToast("API settings saved");
-                }}
-                className={`btn-press h-8.5 px-4 rounded-lg text-[12.5px] font-semibold transition-colors ${
-                  apiDirty
-                    ? "bg-[#f4f4f6] hover:bg-white text-[#08080a] cursor-pointer"
-                    : "bg-white/[0.06] text-[#858593] cursor-not-allowed"
-                }`}
-              >
-                Save API overrides
-              </button>
-            </div>
-          </div>
-        </section>
-
-        {/* Full-width Keyboard Shortcuts Reference (3 cols on wide desktop) */}
-        <section className="space-y-2">
-          <h2 className="text-[12.5px] font-medium text-[#8a8a98]">
-            Keyboard Shortcuts
-          </h2>
-          <div className="rounded-xl border border-white/[0.07] bg-[#111115] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 overflow-hidden">
-            {shortcuts.map(([keys, desc]) => (
-              <div
-                key={keys}
-                className="px-4 py-2.5 bg-[#111115] border-b border-r border-white/[0.06] -mb-px -mr-px flex items-center justify-between gap-3"
-              >
-                <span className="text-[13px] text-[#c8c8d2]">{desc}</span>
-                <kbd className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-white/[0.05] text-[#f4f4f6] shrink-0">
-                  {keys}
-                </kbd>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <p className="text-[11.5px] text-[#858593]">
-          Mirror is an independent open-source client for macOS, Windows, Linux, Android, and iOS. All catalog and streaming APIs are third-party services outside our control.
-        </p>
       </div>
     </div>
   );
@@ -1531,26 +1843,32 @@ function ToggleRow({
   onChange: (next: boolean) => void;
 }) {
   const labelId = useId();
+  const noteId = useId();
   return (
-    <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-      <div>
-        <div id={labelId} className="text-[13.5px] font-medium text-[#f4f4f6]">
+    <div className="px-4 py-3.5 flex items-center justify-between gap-4 min-w-0">
+      <div className="min-w-0">
+        <div id={labelId} className="text-[14px] font-medium text-[var(--ink-primary)]">
           {label}
         </div>
-        {note && <div className="text-[11.5px] text-[#858593]">{note}</div>}
+        {note && (
+          <div id={noteId} className="text-[12px] text-[var(--ink-muted)]">
+            {note}
+          </div>
+        )}
       </div>
       <button
         type="button"
         role="switch"
         aria-checked={checked}
         aria-labelledby={labelId}
+        aria-describedby={note ? noteId : undefined}
         onClick={() => onChange(!checked)}
-        className={`relative w-9.5 h-5.5 rounded-full transition-colors duration-150 cursor-pointer shrink-0 ${
-          checked ? "bg-[#f4f4f6]" : "bg-white/[0.12]"
+        className={`relative w-9.5 h-5.5 rounded-full transition-colors duration-150 ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer shrink-0 ${
+          checked ? "bg-[var(--ink-primary)]" : "bg-white/[0.14]"
         }`}
       >
         <span
-          className={`absolute top-0.5 left-0.5 h-4.5 w-4.5 rounded-full bg-[#08080a] transition-transform duration-150 ${
+          className={`absolute top-0.5 left-0.5 h-4.5 w-4.5 rounded-full bg-[var(--canvas)] transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none ${
             checked ? "translate-x-4" : "translate-x-0"
           }`}
         />

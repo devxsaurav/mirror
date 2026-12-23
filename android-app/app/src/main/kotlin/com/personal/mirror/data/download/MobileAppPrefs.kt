@@ -14,7 +14,29 @@ class MobileAppPrefs(context: Context) : AppPrefs(context) {
     private val _downloadPrefs = MutableStateFlow(loadDownloadPrefs())
     val downloadPrefs: StateFlow<DownloadPrefs> = _downloadPrefs.asStateFlow()
 
+    private val _communityPromptVisible = MutableStateFlow(loadCommunityPromptVisible())
+    val communityPromptVisible: StateFlow<Boolean> = _communityPromptVisible.asStateFlow()
+
     fun currentDownloadPrefs(): DownloadPrefs = _downloadPrefs.value
+
+    fun completedPlaybackCount(): Int = prefs.getInt(KEY_COMPLETED_PLAYBACK_COUNT, 0).coerceAtLeast(0)
+
+    fun isCommunityPromptDismissed(): Boolean = prefs.getBoolean(KEY_COMMUNITY_PROMPT_DISMISSED, false)
+
+    fun recordCompletedPlayback(): Int {
+        val next = completedPlaybackCount() + 1
+        prefs.edit().putInt(KEY_COMPLETED_PLAYBACK_COUNT, next).apply()
+        _communityPromptVisible.value = shouldShowCommunityHomeCard(next, isCommunityPromptDismissed())
+        return next
+    }
+
+    fun dismissCommunityHomeCard() {
+        prefs.edit().putBoolean(KEY_COMMUNITY_PROMPT_DISMISSED, true).apply()
+        _communityPromptVisible.value = false
+    }
+
+    private fun loadCommunityPromptVisible(): Boolean =
+        shouldShowCommunityHomeCard(completedPlaybackCount(), isCommunityPromptDismissed())
 
     fun shouldShowDiscordInvite(versionKey: String): Boolean {
         val clean = versionKey.trim()
@@ -51,11 +73,17 @@ class MobileAppPrefs(context: Context) : AppPrefs(context) {
     )
 
     companion object {
+        const val COMMUNITY_PROMPT_MIN_PLAYBACKS = 3
         private const val KEY_DL_WIFI_ONLY = "pref_dl_wifi_only"
         private const val KEY_DL_QUALITY = "pref_dl_quality"
         private const val KEY_DL_CONCURRENCY = "pref_dl_concurrency"
         private const val KEY_DL_EXPORT_GALLERY = "pref_dl_export_gallery"
         private const val KEY_DL_AUTO_DELETE = "pref_dl_auto_delete"
         private const val KEY_DISCORD_INVITE_SEEN_VERSION = "pref_discord_invite_seen_version"
+        private const val KEY_COMPLETED_PLAYBACK_COUNT = "pref_completed_playback_count"
+        private const val KEY_COMMUNITY_PROMPT_DISMISSED = "pref_community_prompt_dismissed"
+
+        fun shouldShowCommunityHomeCard(completedCount: Int, dismissed: Boolean): Boolean =
+            completedCount >= COMMUNITY_PROMPT_MIN_PLAYBACKS && !dismissed
     }
 }

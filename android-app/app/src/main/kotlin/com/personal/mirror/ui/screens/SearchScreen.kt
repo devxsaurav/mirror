@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -76,6 +77,7 @@ import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SearchItem
 import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
+import com.personal.mirror.ui.components.friendlyErrorMessage
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
@@ -164,7 +166,8 @@ fun SearchScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MirrorColors.Canvas)
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .imePadding(),
     ) {
         Column(
             modifier = Modifier
@@ -321,7 +324,7 @@ fun SearchScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("RECENT", style = MaterialTheme.typography.labelSmall)
+                            Text("Recent", style = MaterialTheme.typography.labelMedium)
                             TextButton(onClick = onClearSearches) {
                                 Text("Clear", color = MirrorColors.TextSecondary)
                             }
@@ -378,8 +381,8 @@ fun SearchScreen(
             error != null -> {
                 StateMessageBlock(
                     title = "Search failed",
-                    subtitle = error,
-                    actionLabel = "Retry",
+                    subtitle = friendlyErrorMessage(error, "Couldn't search right now. Try again."),
+                    actionLabel = "Try again",
                     onAction = { retryNonce++ },
                 )
             }

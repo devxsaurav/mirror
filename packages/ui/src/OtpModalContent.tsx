@@ -39,7 +39,7 @@ export function OtpModalContent({
         <div className="flex items-center gap-2">
           <KeyRound className="h-4 w-4 text-[#f4f4f6]" />
           <h2 id={titleId} className="font-display text-[15px] font-semibold text-[#f4f4f6]">
-            Playback verification
+            Verify playback
           </h2>
         </div>
         <button
@@ -67,7 +67,7 @@ export function OtpModalContent({
           ) : imgUrl ? (
             <img
               src={imgUrl}
-              alt="NetMirror OTP code"
+              alt="Playback verification code"
               className={`w-full ${compact ? "max-h-[116px]" : "max-h-[210px]"} object-contain`}
             />
           ) : (
@@ -76,7 +76,7 @@ export function OtpModalContent({
           <button
             type="button"
             onClick={onReloadImage}
-            title="Reload OTP image"
+            title="Reload verification image"
             aria-label="Reload verification image"
             className={
               touchTargets
@@ -96,7 +96,7 @@ export function OtpModalContent({
 
         <div className={compact ? "space-y-1" : "space-y-1.5"}>
           <label htmlFor="otp-code-input" className="block text-[12px] text-[#9b9ba8]">
-            Enter the 6-digit code shown above
+            Type the 6 digits in the picture. This keeps streaming unlocked.
           </label>
           <input
             id="otp-code-input"

@@ -176,7 +176,7 @@ See [`ios/README.md`](../ios/README.md) for full sideloading instructions (AltSt
 # Install workspace dependencies from repository root
 pnpm install
 
-# Build unsigned release IPA with embedded MirrorWidgets.appex (ios/build/Mirror-unsigned.ipa)
+# Build clean single-App-ID unsigned release IPA (ios/build/Mirror-unsigned.ipa)
 ./scripts/ios-build.sh --release
 
 # Force-clean ios/src-tauri/gen/apple before rebuilding, or tag with a version suffix
@@ -186,12 +186,11 @@ pnpm install
 ./scripts/ios-build.sh --simulator
 ```
 
-Run iOS Rust, TypeScript, and widget XcodeGen unit tests on any host OS:
+Run iOS Rust and TypeScript unit tests on any host OS:
 
 ```bash
 cargo test -p mirror-core --no-default-features
-cargo test -p tauri-plugin-mirror-player -p tauri-plugin-mirror-widgets -p mirror-ios
-python3 -m unittest scripts/test_ios_configure_widgets.py
+cargo test -p tauri-plugin-mirror-player -p mirror-ios
 pnpm --filter mirror-ios typecheck
 pnpm --filter mirror-ios test
 ```
@@ -202,7 +201,7 @@ pnpm --filter mirror-ios test
 
 GitHub Actions workflows in [`.github/workflows/`](../.github/workflows/) automatically test, build, and publish releases:
 - [`desktop.yml`](../.github/workflows/desktop.yml) — Workspace Rust & TypeScript checks (`cargo test --workspace`, `pnpm -r typecheck`, `pnpm -r test`), `.github/scripts` Python manifest tests, macOS `aarch64-apple-darwin` compilation check, and Linux & Windows Tauri bundles on changes under `desktop/`, `crates/`, `packages/`, or `.github/scripts/`
-- [`ios.yml`](../.github/workflows/ios.yml) — Workspace TypeScript checks, `mirror-core --no-default-features` & iOS Rust tests (`tauri-plugin-mirror-player`, `tauri-plugin-mirror-widgets`, `mirror-ios`), widget XcodeGen script tests (`scripts/test_ios_configure_widgets.py`), `aarch64-apple-ios-sim` simulator check, and unsigned test IPA build (`Mirror-unsigned.ipa`) on changes under `ios/`, `crates/`, `packages/`, or iOS build scripts
+- [`ios.yml`](../.github/workflows/ios.yml) — Workspace TypeScript checks, `mirror-core --no-default-features` & iOS Rust tests (`tauri-plugin-mirror-player`, `mirror-ios`), `aarch64-apple-ios-sim` simulator check, and unsigned test IPA build (`Mirror-unsigned.ipa`) on changes under `ios/`, `crates/`, `packages/`, or iOS build scripts
 - [`android.yml`](../.github/workflows/android.yml) — Gradle unit tests + debug APKs on changes under `android-app/`
 - [`release.yml`](../.github/workflows/release.yml) — Tag-routed release pipeline that builds only the targeted client(s), computes `SHA256SUMS.txt`, publishes the GitHub Release, and updates the per-client `updates.json` manifest (with SHA-256 digests) and `altstore-source.json` iOS feed on the `releases-meta` branch.
 

@@ -5,7 +5,10 @@ use tauri::plugin::PluginApi;
 use tauri::{AppHandle, Runtime};
 
 use crate::models::*;
-use crate::{emit_and_notify, Error, PlayerEventHandler, Result};
+use crate::{
+    emit_and_notify, validate_open_external_url_request, Error, ForegroundHandler,
+    PlayerEventHandler, Result,
+};
 
 pub fn init<R: Runtime, C: DeserializeOwned>(
     app: &AppHandle<R>,
@@ -31,6 +34,17 @@ impl<R: Runtime> MirrorPlayer<R> {
         if let Ok(mut guard) = self.event_handler.lock() {
             *guard = Some(handler);
         }
+    }
+
+    pub fn set_foreground_handler(&self, _handler: ForegroundHandler) {}
+
+    pub fn open_external_url(&self, req: OpenExternalUrlRequest) -> Result<()> {
+        validate_open_external_url_request(&req)?;
+        Ok(())
+    }
+
+    pub async fn open_external_url_async(&self, req: OpenExternalUrlRequest) -> Result<()> {
+        self.open_external_url(req)
     }
 
     pub fn active_context(&self) -> Option<PlaybackProgressContext> {

@@ -115,7 +115,7 @@ fun MalImportBottomSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             SheetHeader(
-                eyebrow = "KEYLESS IMPORT",
+                eyebrow = "",
                 title = when (state) {
                     is MalImportUiState.Intro -> "Import MyAnimeList"
                     is MalImportUiState.Parsing -> "Reading Export"
@@ -188,14 +188,15 @@ private fun SheetHeader(
                 .padding(end = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(
-                text = eyebrow,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    color = MirrorColors.Accent,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp,
-                ),
-            )
+            if (eyebrow.isNotBlank()) {
+                Text(
+                    text = eyebrow,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = MirrorColors.Accent,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                )
+            }
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
@@ -244,7 +245,7 @@ private fun IntroContent(
         )
         StepLine("1", "Export your Anime List from MyAnimeList (.xml or .xml.gz).")
         StepLine("2", "Mirror sends only anime IDs to AniList to match titles. Your export stays on this device.")
-        StepLine("3", "Review the matches, then import. Plan to Watch goes to Bookmarks. Watching and Completed go to your MAL list. Your watch history stays unchanged.")
+        StepLine("3", "Review the matches, then import. Plan to Watch goes to Watchlist. Watching and Completed go to your MAL list. Your watch history stays unchanged.")
     }
 
     if (!errorMessage.isNullOrBlank()) {
@@ -458,15 +459,15 @@ private fun PreviewContent(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val ptwDetail = buildList {
-            if (plan.newBookmarks.isNotEmpty()) add("${plan.newBookmarks.size} new bookmark${plural(plan.newBookmarks.size)}")
-            if (plan.alreadyBookmarkedCount > 0) add("${plan.alreadyBookmarkedCount} already bookmarked")
+            if (plan.newBookmarks.isNotEmpty()) add("${plan.newBookmarks.size} new item${plural(plan.newBookmarks.size)}")
+            if (plan.alreadyBookmarkedCount > 0) add("${plan.alreadyBookmarkedCount} already in watchlist")
             if (isEmpty()) add("0 titles in export")
         }.joinToString(" · ")
 
         ImportCategoryToggleRow(
-            title = "Plan to Watch → Bookmarks",
+            title = "Plan to Watch → Watchlist",
             countSummary = ptwDetail,
-            note = "Adds directly to Mirror Bookmarks.",
+            note = "Adds directly to Mirror Watchlist.",
             checked = options.includePlanToWatch,
             enabled = !isApplying && plan.totalPlanToWatchMatched > 0,
             onCheckedChange = onTogglePlanToWatch,
@@ -666,9 +667,9 @@ private fun CompletedContent(
 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (summary.bookmarksAdded > 0 || summary.alreadyBookmarked > 0) {
-                val extra = if (summary.alreadyBookmarked > 0) " (${summary.alreadyBookmarked} already bookmarked)" else ""
+                val extra = if (summary.alreadyBookmarked > 0) " (${summary.alreadyBookmarked} already saved)" else ""
                 Text(
-                    text = "• ${summary.bookmarksAdded} bookmark${plural(summary.bookmarksAdded)} added$extra",
+                    text = "• ${summary.bookmarksAdded} watchlist item${plural(summary.bookmarksAdded)} added$extra",
                     style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle).copy(
                         color = MirrorColors.TextPrimary,
                     ),
