@@ -118,6 +118,32 @@
   box-shadow: 0 0 0 3px rgba(243, 242, 238, 0.055);
 }
 
+/* Search fields: the caret marks focus, so the shell only lifts slightly (no ring or glow) */
+.search-field {
+  background: var(--surface-1);
+  border: 1px solid var(--hairline);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+.search-field:focus-within {
+  background: var(--surface-2);
+  border-color: var(--hairline-strong);
+}
+@media (hover: hover) and (pointer: fine) {
+  .search-field:hover {
+    border-color: var(--hairline-strong);
+  }
+}
+.search-field input,
+.search-palette-input {
+  caret-color: var(--accent);
+}
+.search-field input:focus-visible,
+.search-palette-input:focus-visible {
+  outline: none;
+}
+
 @keyframes shimmerSlide {
   0% {
     transform: translate3d(-100%, 0, 0);

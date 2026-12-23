@@ -76,7 +76,7 @@ export function ExploreView({
               onClick={onOpenSearch}
               title={isMac ? "Search titles (⌘K)" : "Search titles (Ctrl+K)"}
               aria-label="Search movies and shows"
-              className="input-shell btn-press group h-9 min-w-0 w-44 sm:w-64 px-2.5 sm:px-3 rounded-lg flex items-center gap-2 text-left cursor-pointer"
+              className="search-field btn-press group h-9 min-w-0 w-44 sm:w-64 px-2.5 sm:px-3 rounded-lg flex items-center gap-2 text-left cursor-pointer"
             >
               <Search className="h-3.5 w-3.5 text-[#858593] group-hover:text-[#d4d4dc] transition-colors duration-150 shrink-0" />
               <span className="flex-1 min-w-0 text-[12.5px] text-[#858593] group-hover:text-[#c8c8d2] transition-colors duration-150 truncate">

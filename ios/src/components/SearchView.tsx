@@ -472,7 +472,7 @@ export function SearchView({ proxyBaseUrl, columns, onOpenTitle }: SearchViewPro
           className="pt-2"
         >
           <div
-            className={`input-shell flex items-center gap-2.5 rounded-xl pl-3 min-h-[44px] ${
+            className={`search-field flex items-center gap-2.5 rounded-xl pl-3 min-h-[44px] ${
               query ? "pr-1" : "pr-3"
             }`}
           >

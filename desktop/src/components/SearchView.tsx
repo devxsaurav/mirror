@@ -244,9 +244,8 @@ export function SearchView({
           </div>
         </div>
 
-        {/* Tactile recessed search bar with focus-within glow and inline clear */}
-        <div className="input-shell group relative flex items-center h-11.5 rounded-xl px-3.5 gap-3">
-          <Search className="h-4 w-4 text-[#858593] group-focus-within:text-[#f3f2ee] transition-colors shrink-0" />
+        <div className="search-field group relative flex items-center h-11.5 rounded-xl px-3.5 gap-3">
+          <Search className="h-4 w-4 text-[var(--ink-muted)] group-focus-within:text-[var(--ink-primary)] transition-colors shrink-0" />
           <input
             ref={inputRef}
             type="search"
@@ -496,6 +495,7 @@ export function SearchPalette({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
+  const keyboardNavRef = useRef(false);
 
   const { results, pending, failed, loading } = useProviderSearch(
     api.searchCatalog,
@@ -538,12 +538,13 @@ export function SearchPalette({
   }, [open]);
 
   useEffect(() => {
+    keyboardNavRef.current = true;
     setSelectedIdx(0);
   }, [query, filter]);
 
-  // Keep keyboard-selected item smoothly scrolled into view
+  // Scroll only for keyboard moves; hovering a clipped row must not shift the list
   useEffect(() => {
-    if (!open || !resultsRef.current) return;
+    if (!open || !resultsRef.current || !keyboardNavRef.current) return;
     const el = resultsRef.current.children[clampedSelectedIdx] as HTMLElement | undefined;
     el?.scrollIntoView({ block: "nearest" });
   }, [open, clampedSelectedIdx]);
@@ -602,11 +603,13 @@ export function SearchPalette({
     if (isInputFocused) {
       if (e.key === "ArrowDown" && visibleResults.length > 0) {
         e.preventDefault();
+        keyboardNavRef.current = true;
         setSelectedIdx((i) =>
           Math.min(clampSelectedIndex(i, visibleResults.length) + 1, visibleResults.length - 1),
         );
       } else if (e.key === "ArrowUp" && visibleResults.length > 0) {
         e.preventDefault();
+        keyboardNavRef.current = true;
         setSelectedIdx((i) =>
           Math.max(clampSelectedIndex(i, visibleResults.length) - 1, 0),
         );
@@ -628,17 +631,12 @@ export function SearchPalette({
         role="dialog"
         aria-modal="true"
         aria-label="Quick search"
-        className="animate-palette w-full max-w-[620px] rounded-2xl surface-popover overflow-hidden outline-none"
+        className="search-palette animate-palette w-full max-w-[620px] rounded-2xl overflow-hidden outline-none"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
-        {/* Focused command search header */}
-        <div className="flex items-center gap-3 px-4 h-13.5 border-b border-white/[0.08] bg-[#0e0e13] transition-shadow focus-within:ring-2 focus-within:ring-inset focus-within:ring-[#e5a93c]/60 focus-within:border-[#e5a93c]/40">
-          <Search
-            className={`h-4 w-4 shrink-0 transition-colors ${
-              query ? "text-[#e5a93c]" : "text-[#858593]"
-            }`}
-          />
+        <div className="flex items-center gap-3 pl-4.5 pr-3 h-14 border-b border-[var(--hairline)]">
+          <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
           <input
             ref={inputRef}
             type="search"
@@ -648,7 +646,7 @@ export function SearchPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search movies, series & anime…"
-            className="flex-1 min-w-0 bg-transparent text-[14.5px] text-[#f3f2ee] placeholder-[#858593] outline-none"
+            className="search-palette-input flex-1 min-w-0 bg-transparent text-[15px] text-[var(--ink-primary)] placeholder-[var(--ink-muted)] outline-none"
           />
           {loading ? (
             <Loader2 className="h-4 w-4 text-[#e5a93c] animate-spin shrink-0" />
@@ -660,21 +658,26 @@ export function SearchPalette({
                 inputRef.current?.focus();
               }}
               aria-label="Clear search"
-              className="btn-press h-6 w-6 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[#8a8a98] hover:text-[#f3f2ee] flex items-center justify-center cursor-pointer shrink-0"
+              className="btn-press h-6 w-6 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] flex items-center justify-center cursor-pointer shrink-0"
             >
               <X className="h-3 w-3" />
             </button>
           ) : null}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-[#08080b] border border-white/[0.07] shrink-0">
+          <div className="inline-flex items-center gap-0.5 shrink-0">
             {FILTERS.map((f) => (
               <button
                 key={f.id}
                 type="button"
+                aria-label={f.label}
+                aria-pressed={filter === f.id}
+                title={f.label}
+                // Keep the caret in the field so arrow keys still drive the results
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setFilter(f.id)}
-                className={`btn-press h-6 px-2 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                className={`btn-press h-7 px-2 rounded-md text-[11.5px] font-medium cursor-pointer transition-colors ${
                   filter === f.id
-                    ? "bg-[#f3f2ee] text-[#08080a]"
-                    : "text-[#858593] hover:text-[#f3f2ee]"
+                    ? "bg-white/[0.1] text-[var(--ink-primary)]"
+                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 {f.short}
@@ -686,7 +689,7 @@ export function SearchPalette({
         {/* Results / Recent / Skeleton */}
         <div
           aria-busy={pendingProviders.length > 0 ? true : undefined}
-          className="max-h-[420px] overflow-y-auto p-1.5 space-y-0.5"
+          className="max-h-[420px] overflow-y-auto overscroll-contain p-2 space-y-0.5"
         >
           {mode === "idle" ? (
             recent.length > 0 ? (
@@ -749,31 +752,24 @@ export function SearchPalette({
                         key={`${item.ott}:${item.id}`}
                         type="button"
                         onMouseEnter={() => {
+                          keyboardNavRef.current = false;
                           setSelectedIdx(idx);
                           api.prefetchTitle(item.ott, item.id);
                         }}
                         onClick={() => pickResult(item)}
-                        className={`relative w-full px-3 py-2 rounded-xl flex items-center gap-3.5 text-left transition-colors cursor-pointer ${
+                        className={`w-full scroll-my-2 px-2.5 py-2 rounded-lg flex items-center gap-3.5 text-left cursor-pointer ${
                           selected
-                            ? "bg-white/[0.085] text-[#f3f2ee]"
-                            : "text-[#c8c8d2] hover:bg-white/[0.045]"
+                            ? "bg-white/[0.07] text-[var(--ink-primary)]"
+                            : "text-[var(--ink-secondary)]"
                         }`}
                       >
-                        {selected && (
-                          <span className="absolute left-0 top-2.5 bottom-2.5 w-[2.5px] rounded-full bg-[#e5a93c]" />
-                        )}
-                        <div
-                          className={`${
-                            item.ott === "anime"
-                              ? "w-[44px] aspect-[2/3]"
-                              : "w-[72px] aspect-video"
-                          } rounded-lg overflow-hidden shrink-0 border border-white/[0.08]`}
-                        >
+                        {/* One thumbnail size for every catalog keeps titles on a single edge */}
+                        <div className="w-[72px] aspect-video rounded-md overflow-hidden shrink-0 bg-white/[0.04]">
                           <MediaImage
                             proxyBaseUrl={proxyBaseUrl}
                             src={item.poster}
                             eager
-                            className={item.ott === "anime" ? "object-top" : undefined}
+                            className={item.ott === "anime" ? "object-[50%_20%]" : undefined}
                           />
                         </div>
                         <span className="flex-1 text-[13.5px] font-medium truncate">
@@ -795,15 +791,9 @@ export function SearchPalette({
                       key={`pending-${ott}`}
                       data-pending-provider={ott}
                       aria-label={`Loading ${formatProviderList([ott])}`}
-                      className="flex items-center gap-3.5 px-3 py-2"
+                      className="flex items-center gap-3.5 px-2.5 py-2"
                     >
-                      <div
-                        className={`${
-                          ott === "anime"
-                            ? "w-[44px] aspect-[2/3]"
-                            : "w-[72px] aspect-video"
-                        } rounded-lg skeleton-shimmer shrink-0`}
-                      />
+                      <div className="w-[72px] aspect-video rounded-md skeleton-shimmer shrink-0" />
                       <div className="flex-1 min-w-0">
                         <div className="h-3.5 w-44 max-w-full rounded skeleton-shimmer" />
                       </div>
@@ -834,9 +824,10 @@ export function SearchPalette({
           </div>
         )}
 
-        <div className="px-4 py-2 bg-[#0b0b0f] border-t border-white/[0.06] flex items-center justify-between text-[11px] font-mono-num text-[#858593]">
-          <span>↑↓ navigate · ↵ open · Tab move focus</span>
-          <span>ESC {query ? "clear" : "close"}</span>
+        <div className="px-4.5 h-9 border-t border-[var(--hairline)] flex items-center gap-4 text-[11.5px] text-[var(--ink-muted)]">
+          <span>↑↓ Navigate</span>
+          <span>↵ Open</span>
+          <span className="ml-auto">Esc {query ? "Clear" : "Close"}</span>
         </div>
       </div>
     </div>

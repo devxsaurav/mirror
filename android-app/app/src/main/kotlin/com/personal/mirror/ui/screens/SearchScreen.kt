@@ -1,9 +1,13 @@
 package com.personal.mirror.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,10 +44,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -193,7 +198,21 @@ fun SearchScreen(
                 Text("Search", style = MaterialTheme.typography.headlineMedium)
             }
 
-            OutlinedTextField(
+            // The caret marks focus, so the field only lifts slightly instead of drawing a thick outline.
+            val searchInteraction = remember { MutableInteractionSource() }
+            val searchFocused by searchInteraction.collectIsFocusedAsState()
+            val searchContainer by animateColorAsState(
+                targetValue = if (searchFocused) MirrorColors.Surface2 else MirrorColors.Surface1,
+                animationSpec = tween(150),
+                label = "searchContainer",
+            )
+            val searchBorder by animateColorAsState(
+                targetValue = if (searchFocused) MirrorColors.Surface3 else MirrorColors.Hairline,
+                animationSpec = tween(150),
+                label = "searchBorder",
+            )
+            val searchShape = RoundedCornerShape(12.dp)
+            TextField(
                 value = query,
                 onValueChange = ::updateQuery,
                 placeholder = {
@@ -235,17 +254,20 @@ fun SearchScreen(
                         if (trimmedQuery.length >= MIN_SEARCH_QUERY_LENGTH) onRecordSearch(trimmedQuery)
                     },
                 ),
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MirrorColors.Surface1,
-                    unfocusedContainerColor = MirrorColors.Surface1,
-                    focusedBorderColor = MirrorColors.Accent,
-                    unfocusedBorderColor = MirrorColors.Hairline,
+                interactionSource = searchInteraction,
+                shape = searchShape,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = searchContainer,
+                    unfocusedContainerColor = searchContainer,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
                     focusedTextColor = MirrorColors.TextPrimary,
                     unfocusedTextColor = MirrorColors.TextPrimary,
                     cursorColor = MirrorColors.Accent,
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.75.dp, searchBorder, searchShape),
             )
 
             // Platform filter chips ordered Netflix -> Prime Video -> others.
@@ -432,7 +454,7 @@ private fun FilterChipItem(
             .background(if (selected) MirrorColors.Surface3 else MirrorColors.Surface1)
             .border(
                 width = 0.75.dp,
-                color = if (selected) MirrorColors.Accent else MirrorColors.Hairline,
+                color = if (selected) MirrorColors.Surface3 else MirrorColors.Hairline,
                 shape = RoundedCornerShape(9.dp),
             )
             .selectable(

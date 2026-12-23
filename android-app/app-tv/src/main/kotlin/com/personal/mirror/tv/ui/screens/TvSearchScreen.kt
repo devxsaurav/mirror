@@ -269,13 +269,19 @@ fun TvSearchScreen(
                         .weight(1f)
                         .height(46.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (searchBarFocused || isEditingText) TvColors.Surface2 else TvColors.Surface1)
+                        .background(
+                            when {
+                                isEditingText -> TvColors.Surface3
+                                searchBarFocused -> TvColors.Surface2
+                                else -> TvColors.Surface1
+                            },
+                        )
                         .border(
                             width = if (searchBarFocused || isEditingText) TvDimens.FocusBorderWidth else 1.dp,
-                            color = when {
-                                isEditingText -> TvColors.Accent
-                                searchBarFocused -> TvColors.FocusRing
-                                else -> TvColors.InputBorder
+                            color = if (searchBarFocused || isEditingText) {
+                                TvColors.FocusRing
+                            } else {
+                                TvColors.InputBorder
                             },
                             shape = RoundedCornerShape(12.dp),
                         )
@@ -286,10 +292,10 @@ fun TvSearchScreen(
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
-                        tint = when {
-                            isEditingText -> TvColors.Accent
-                            searchBarFocused -> TvColors.TextPrimary
-                            else -> TvColors.TextSecondary
+                        tint = if (searchBarFocused || isEditingText) {
+                            TvColors.TextPrimary
+                        } else {
+                            TvColors.TextSecondary
                         },
                         modifier = Modifier.size(20.dp),
                     )
