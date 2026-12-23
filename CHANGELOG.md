@@ -2,6 +2,33 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, Android TV, and iOS / iPadOS) are documented in this file.
 
+## [v0.5.3] - 2026-12-23
+
+### shared
+- Refined search with quieter focus styling, aligned results, and smoother filter switching.
+- Replaced raw errors with plain messages, unified playback verification copy, and standardized Continue Watching time-left labels.
+- Placed series episodes ahead of cast on title pages, and refreshed the download site with OS detection and install guides.
+
+### desktop
+- Added opt-in Discord Rich Presence (Minimal/Full modes, spoiler-free episodes, Private session, pause timeout, and mpv/downloads support).
+- Added a download quality/audio picker with size estimates, a Needs attention group, and cancel confirmation.
+- Preserved search, watchlist, and title history on Back; added playback error recovery, anime Sub/Dub switch, undo prompts, and dark-mode fixes.
+
+### android
+- Renamed Bookmarks to Watchlist, moved updates to one Home banner, and replaced the startup community pop-up with a dismissible Home card.
+- Added series delete confirmation, adaptive tablet library grids, and search keyboard padding.
+- Fixed player Back handling for side panels, subtitle track labels, TalkBack accessibility, and screen transitions.
+
+### tv
+- Unified D-pad focus rings across the app and paused Home hero rotation after the first key press.
+- Added Japanese and expanded audio language options, partial search failure notices with Retry, and Up navigation to Skip Intro.
+- Improved 10-foot typography, opaque sidebar menus, and consistent Phone remote wording.
+
+### ios
+- Improved sideloading updates with SideStore/AltStore source handoff, clipboard IPA links, and cleaner `altstore-source.json` release notes.
+- Removed iOS Home Screen widgets for a cleaner single-App-ID unsigned IPA on free Apple IDs.
+- Added Watchlist, download quality/audio sheet, offline banner, edge-swipe back, preserved tab/search state, anime Sub/Dub switch, and adaptive AVPlayer subtitles.
+
 ## [v0.5.2] - 2026-12-20
 
 ### shared
