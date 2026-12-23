@@ -1700,9 +1700,23 @@ mod tests {
 
     #[cfg(unix)]
     fn test_temp_socket(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mirror-discord-test-{}", Uuid::new_v4()));
+        let id = Uuid::new_v4().simple().to_string();
+        // macOS `std::env::temp_dir()` is `/var/folders/.../T/` (~49 bytes), which combined
+        // with a UUID directory + socket name can exceed macOS's 104-byte `sun_path` limit.
+        let base = if cfg!(target_os = "macos") {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let dir = base.join(format!("nm-dc-{}", &id[..12]));
         std::fs::create_dir_all(&dir).unwrap();
-        dir.join(name)
+        let path = dir.join(name);
+        debug_assert!(
+            path.as_os_str().len() < 104,
+            "Unix socket path {} exceeds macOS SUN_LEN (104 bytes)",
+            path.display()
+        );
+        path
     }
 
     #[cfg(unix)]

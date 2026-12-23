@@ -582,8 +582,10 @@ jobs:
     if: |
       always() &&
       needs.plan.result == 'success' &&
-      !contains(needs.*.result, 'failure') &&
-      !contains(needs.*.result, 'cancelled')
+      (needs.plan.outputs.build_desktop != 'true' || (needs.build-desktop-linux.result == 'success' && needs.build-desktop-windows.result == 'success' && needs.build-desktop-macos.result == 'success')) &&
+      (needs.plan.outputs.build_android != 'true' || needs.build-android-mobile.result == 'success') &&
+      (needs.plan.outputs.build_tv != 'true' || needs.build-android-tv.result == 'success') &&
+      (needs.plan.outputs.build_ios != 'true' || needs.build-ios.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Download build artifacts
