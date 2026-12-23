@@ -4,57 +4,78 @@
   "description": "Official AltStore & SideStore update source for Mirror on iOS and iPadOS with native AVPlayer, Picture-in-Picture, AirPlay, and offline HLS downloads.",
   "identifier": "com.netmirror.ios.source",
   "sourceURL": "https://raw.githubusercontent.com/devxsaurav/mirror/releases-meta/altstore-source.json",
+  "iconURL": "https://raw.githubusercontent.com/devxsaurav/mirror/main/ios/src-tauri/icons/128x128@2x.png",
+  "website": "https://github.com/devxsaurav/mirror",
+  "tintColor": "#E5A93B",
   "apps": [
     {
       "name": "Mirror",
       "bundleIdentifier": "com.netmirror.ios",
       "developerName": "devxsaurav",
       "subtitle": "Cinematic streaming client with native AVPlayer & offline HLS",
-      "localizedDescription": "Mirror is an open-source streaming client for iOS and iPadOS featuring native AVPlayer playback, Picture-in-Picture, AirPlay, offline HLS downloads, and Home Screen widgets.",
+      "localizedDescription": "Mirror is an open-source streaming client for iOS and iPadOS featuring native AVPlayer playback, Picture-in-Picture, AirPlay, and offline HLS downloads.",
       "iconURL": "https://raw.githubusercontent.com/devxsaurav/mirror/main/ios/src-tauri/icons/128x128@2x.png",
       "tintColor": "#E5A93B",
+      "category": "entertainment",
+      "version": "0.5.3",
+      "versionDate": "2026-12-23T12:56:39Z",
+      "versionDescription": "**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.2...v0.5.3",
+      "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/v0.5.3/Mirror-v0.5.3-ios-unsigned.ipa",
+      "size": 7155732,
       "appPermissions": {
-        "entitlements": [
-          "com.apple.security.application-groups"
-        ],
+        "entitlements": [],
         "privacy": {}
       },
       "versions": [
         {
+          "version": "0.5.3",
+          "buildVersion": "0.5.3",
+          "date": "2026-12-23T12:56:39Z",
+          "localizedDescription": "**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.2...v0.5.3",
+          "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/v0.5.3/Mirror-v0.5.3-ios-unsigned.ipa",
+          "size": 7155732,
+          "minOSVersion": "15.0",
+          "sha256": "4ebacc168a1c37824c3f512f13bc409049b36294b7e0e98fa585bf6725a6c4f4"
+        },
+        {
           "version": "0.5.2",
           "date": "2026-12-20T13:44:12Z",
-          "localizedDescription": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.1...v0.5.2",
+          "localizedDescription": "**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.1...v0.5.2",
           "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/v0.5.2/Mirror-v0.5.2-ios-unsigned.ipa",
           "size": 7493497,
           "minOSVersion": "15.0",
-          "sha256": "b4e10ad3c42ce913650d65379e2bfb57d865aa51fe8cfd573576edcea818fd90"
+          "sha256": "b4e10ad3c42ce913650d65379e2bfb57d865aa51fe8cfd573576edcea818fd90",
+          "buildVersion": "0.5.2"
         },
         {
           "version": "0.5.1",
           "date": "2026-12-19T14:45:35Z",
-          "localizedDescription": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.3.3...v0.5.1",
+          "localizedDescription": "**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.3.3...v0.5.1",
           "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/v0.5.1/Mirror-v0.5.1-ios-unsigned.ipa",
           "size": 7480942,
           "minOSVersion": "15.0",
-          "sha256": "a848e89ae29dd383faf9df7411129590519a3e3deacee60e1024d0cb25a980d4"
+          "sha256": "a848e89ae29dd383faf9df7411129590519a3e3deacee60e1024d0cb25a980d4",
+          "buildVersion": "0.5.1"
         },
         {
           "version": "0.1.1",
           "date": "2026-12-13T11:36:08Z",
-          "localizedDescription": "### Downloads\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/desktop-v0.4.0...ios-v0.1.1",
+          "localizedDescription": "**Full Changelog**: https://github.com/devxsaurav/mirror/compare/desktop-v0.4.0...ios-v0.1.1",
           "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/ios-v0.1.1/Mirror-v0.1.1-ios-unsigned.ipa",
           "size": 6676394,
           "minOSVersion": "15.0",
-          "sha256": "9a0c9f4f287be75250362dc1f5d391c6d9b9f645abaee7d2b7f20dfb88850c02"
+          "sha256": "9a0c9f4f287be75250362dc1f5d391c6d9b9f645abaee7d2b7f20dfb88850c02",
+          "buildVersion": "0.1.1"
         },
         {
           "version": "0.1.0",
           "date": "2026-12-11T11:22:09Z",
-          "localizedDescription": "### Downloads\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/tv-v0.3.4...ios-v0.1.0",
+          "localizedDescription": "**Full Changelog**: https://github.com/devxsaurav/mirror/compare/tv-v0.3.4...ios-v0.1.0",
           "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/ios-v0.1.0/Mirror-v0.1.0-ios-unsigned.ipa",
           "size": 6606733,
           "minOSVersion": "15.0",
-          "sha256": "ffd023eb6e0b8c78ec31a4bf0166c29b7c03a39e13a5bcb9fad006eb2c0919e2"
+          "sha256": "ffd023eb6e0b8c78ec31a4bf0166c29b7c03a39e13a5bcb9fad006eb2c0919e2",
+          "buildVersion": "0.1.0"
         }
       ]
     }
