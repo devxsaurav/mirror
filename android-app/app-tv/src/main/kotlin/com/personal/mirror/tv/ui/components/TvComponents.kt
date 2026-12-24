@@ -79,7 +79,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.graphicsLayer
@@ -349,9 +348,15 @@ fun TvFocusableSurface(
 
     Box(
         modifier = modifier
-            .graphicsLayer(clip = CompositingStrategy.decals) {
-                // clip = decals lets the focus ring draw outside the shape bounds
-                // so Fire TV remote focus is always visible at 10-foot distance.
+            // tvFocusRing is outermost so the focus ring draws outside clip(shape) bounds
+            // and stays visible at 10-foot distance on Fire TV remotes.
+            .tvFocusRing(
+                focused = focused,
+                shape = shape,
+                color = focusedBorderColor,
+                doubleRing = doubleRingOnFocus,
+            )
+            .graphicsLayer {
                 if (focused && !lowRam && scaleOnFocus != 1f) {
                     scaleX = scaleOnFocus
                     scaleY = scaleOnFocus
@@ -368,12 +373,6 @@ fun TvFocusableSurface(
                     this.stateDescription = stateDescription
                 }
             }
-            .tvFocusRing(
-                focused = focused,
-                shape = shape,
-                color = focusedBorderColor,
-                doubleRing = doubleRingOnFocus,
-            )
             .clip(shape)
             .background(if (focused) focusedBackgroundColor else backgroundColor)
             .then(unfocusedBorderModifier)
