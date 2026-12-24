@@ -79,6 +79,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.graphicsLayer
@@ -348,8 +349,8 @@ fun TvFocusableSurface(
 
     Box(
         modifier = modifier
-            .graphicsLayer(clip = false) {
-                // clip = false lets the focus ring draw outside the shape bounds
+            .graphicsLayer(clip = CompositingStrategy.decals) {
+                // clip = decals lets the focus ring draw outside the shape bounds
                 // so Fire TV remote focus is always visible at 10-foot distance.
                 if (focused && !lowRam && scaleOnFocus != 1f) {
                     scaleX = scaleOnFocus
@@ -1030,6 +1031,20 @@ fun TvOtpDialog(
     val newCodeFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
 
+    fun appendDigit(digit: String) {
+        if (!visible || submitting || code.length >= 6) return
+        val next = code + digit
+        code = next
+        if (next.length == 6) {
+            onSubmit(next)
+        }
+    }
+
+    fun deleteDigit() {
+        if (!visible || submitting || code.isEmpty()) return
+        code = code.dropLast(1)
+    }
+
     LaunchedEffect(visible) {
         if (visible) {
             code = ""
@@ -1054,20 +1069,6 @@ fun TvOtpDialog(
         if (visible && !error.isNullOrBlank() && code.length == 6) {
             code = ""
         }
-    }
-
-    fun appendDigit(digit: String) {
-        if (!visible || submitting || code.length >= 6) return
-        val next = code + digit
-        code = next
-        if (next.length == 6) {
-            onSubmit(next)
-        }
-    }
-
-    fun deleteDigit() {
-        if (!visible || submitting || code.isEmpty()) return
-        code = code.dropLast(1)
     }
 
     TvAnimatedDialog(
