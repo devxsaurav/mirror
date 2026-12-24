@@ -1,4 +1,4 @@
-name: Build & Release Fire TV APK
+name: Build Fire TV APK
 
 on:
   push:
@@ -11,7 +11,7 @@ on:
     inputs:
       tag:
         description: "Release tag (e.g. v0.5.4)"
-        required: true
+        required: false
         default: "fire-tv-latest"
 
 jobs:
@@ -21,10 +21,6 @@ jobs:
     defaults:
       run:
         working-directory: android-app
-    outputs:
-      upload_url: ${{ steps.create-release.outputs.upload_url }}
-      release_id: ${{ steps.create-release.outputs.id }}
-      release_html_url: ${{ steps.create-release.outputs.html_url }}
 
     steps:
       - uses: actions/checkout@v4
@@ -54,30 +50,15 @@ jobs:
           echo "apk_size=$APK_SIZE" >> $GITHUB_OUTPUT
           echo "Fire TV APK built: $APK_PATH ($APK_SIZE bytes)"
 
-      - name: Create GitHub Release with Fire TV APK
-        id: create-release
-        uses: softprops/action-gh-release@v2
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      - name: Upload Fire TV release APK as artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ github.event.inputs.tag || 'fire-tv-latest' }}
-          name: "Mirror TV — Fire TV Release"
-          body: |
-            Fire TV APK for sideloading on Amazon Fire TV Stick.
+          name: mirror-tv-release-apk
+          path: android-app/app-tv/build/outputs/apk/release/*.apk
+          if-no-files-found: error
 
-            Install: transfer the APK to your Fire TV and open it (enable
-            "Apps from Unknown Sources" in Fire TV settings first).
-          files: ${{ steps.verify-apk.outputs.apk_path }}
-          draft: false
-          prerelease: false
-
-      - name: Verify release was created
+      - name: Verify artifact uploaded
         run: |
-          echo "Release ID: ${{ steps.create-release.outputs.id }}"
-          echo "Release URL: ${{ steps.create-release.outputs.html_url }}"
-          echo "Upload URL: ${{ steps.create-release.outputs.upload_url }}"
-          if [ -z "${{ steps.create-release.outputs.id }}" ]; then
-            echo "ERROR: Release was not created"
-            exit 1
-          fi
-          echo "✅ Fire TV release published successfully"
+          echo "✅ Fire TV APK artifact uploaded: ${{ steps.verify-apk.outputs.apk_path }}"
+          echo "   Size: ${{ steps.verify-apk.outputs.apk_size }} bytes"
+          echo "   Download from the Actions run page → Artifacts → mirror-tv-release-apk"
