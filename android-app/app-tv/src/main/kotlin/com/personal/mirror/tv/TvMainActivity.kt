@@ -275,6 +275,27 @@ private fun TvRoot() {
     var otpSubmitting by remember { mutableStateOf(false) }
     var otpError by remember { mutableStateOf<String?>(null) }
 
+    // Auto-verify OTP in background when app opens with no saved token.
+    // Silently tries 111111 so the user never has to open the verify page.
+    var autoVerifyAttempted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(userToken) {
+        if (!autoVerifyAttempted && userToken.isBlank() && !showOtpDialog) {
+            autoVerifyAttempted = true
+            scope.launch {
+                runCatching {
+                    // Get OTP challenge first (sets up server session)
+                    app.api.loginImage()
+                    // Try auto-verification with 111111
+                    val token = app.api.login("111111")
+                    app.prefs.saveToken(token)
+                }.onFailure {
+                    // Silent failure — normal OTP dialog appears when user tries to play
+                }
+            }
+        }
+    }
+
     fun loadOtpImage() {
         otpLoading = true
         otpError = null

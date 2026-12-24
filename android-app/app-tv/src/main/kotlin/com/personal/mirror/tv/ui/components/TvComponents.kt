@@ -1,6 +1,7 @@
 package com.personal.mirror.tv.ui.components
 
 import android.provider.Settings
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
@@ -315,10 +316,37 @@ fun TvFocusableSurface(
     }
 
     val keyModifier = if (onLongClick != null && enabled) {
+        // Track hold duration for DPAD_CENTER/ENTER long-press (Fire TV remote OK button).
+        // MENU key triggers immediately on KeyDown (existing Android TV behavior).
+        val longPressStartTime = remember { mutableStateOf(0L) }
+        val longPressThresholdMs = 500L
+
         Modifier.onPreviewKeyEvent { keyEvent ->
-            if (keyEvent.type == KeyEventType.KeyDown && keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_MENU) {
-                onLongClick()
-                true
+            val keyCode = keyEvent.nativeKeyEvent.keyCode
+            if (keyCode == KeyEvent.KEYCODE_MENU) {
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    onLongClick()
+                    true
+                } else {
+                    false
+                }
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+                when (keyEvent.type) {
+                    KeyEventType.KeyDown -> {
+                        longPressStartTime.value = SystemClock.elapsedRealtime()
+                        false // let clickable see the down event too
+                    }
+                    KeyEventType.KeyUp -> {
+                        val holdMs = SystemClock.elapsedRealtime() - longPressStartTime.value
+                        if (holdMs >= longPressThresholdMs) {
+                            onLongClick()
+                            true // consume — don't let clickable fire a short click
+                        } else {
+                            false // short press — let clickable handle onClick
+                        }
+                    }
+                    else -> false
+                }
             } else {
                 false
             }

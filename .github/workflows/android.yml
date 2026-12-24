@@ -54,7 +54,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mirror-tv-release-apk
-          path: android-app/app-tv/build/outputs/apk/release/*.apk
+          path: app-tv/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
       - name: Verify artifact uploaded
