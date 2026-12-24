@@ -600,18 +600,34 @@ private fun TvRoot() {
             .fillMaxSize()
             .background(TvColors.Canvas)
             .onPreviewKeyEvent { keyEvent ->
-                if (
-                    keyEvent.type == KeyEventType.KeyDown &&
-                    keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_SEARCH &&
-                    !showOtpDialog &&
-                    historyActionEntry == null &&
-                    previewDiscoveryMovie == null
-                ) {
-                    detailStack.clear()
-                    currentDest = TvNavDestination.SEARCH
-                    preferRestoreFocus = false
-                    contentFocusNonce++
-                    true
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    val native = keyEvent.nativeKeyEvent.keyCode
+                    when (native) {
+                        KeyEvent.KEYCODE_SEARCH -> {
+                            if (!showOtpDialog && historyActionEntry == null && previewDiscoveryMovie == null) {
+                                detailStack.clear()
+                                currentDest = TvNavDestination.SEARCH
+                                preferRestoreFocus = false
+                                contentFocusNonce++
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        KeyEvent.KEYCODE_MENU -> {
+                            // Fire TV remote Menu: open Settings
+                            if (!showOtpDialog && historyActionEntry == null && previewDiscoveryMovie == null && topDetail == null) {
+                                currentDest = TvNavDestination.SETTINGS
+                                preferRestoreFocus = false
+                                contentFocusNonce++
+                                runCatching { railFocusRequesters[TvNavDestination.SETTINGS]?.requestFocus() }
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        else -> false
+                    }
                 } else {
                     false
                 }

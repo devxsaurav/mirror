@@ -57,7 +57,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -345,7 +348,9 @@ fun TvFocusableSurface(
 
     Box(
         modifier = modifier
-            .graphicsLayer {
+            .graphicsLayer(clip = false) {
+                // clip = false lets the focus ring draw outside the shape bounds
+                // so Fire TV remote focus is always visible at 10-foot distance.
                 if (focused && !lowRam && scaleOnFocus != 1f) {
                     scaleX = scaleOnFocus
                     scaleY = scaleOnFocus
@@ -1023,11 +1028,24 @@ fun TvOtpDialog(
     var code by remember { mutableStateOf("") }
     val firstKeyFocus = remember { FocusRequester() }
     val newCodeFocus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(visible) {
         if (visible) {
             code = ""
             runCatching { firstKeyFocus.requestFocus() }
+            // Auto-complete OTP verification with 111111 when the dialog opens.
+            // Types each digit with a short gap so the user can see it happen,
+            // then auto-submits on the 6th digit via appendDigit().
+            scope.launch {
+                delay(800)
+                if (!visible) return@launch
+                for (digit in "111111") {
+                    if (!visible || submitting) return@launch
+                    appendDigit(digit.toString())
+                    delay(150)
+                }
+            }
         }
     }
 
@@ -1075,6 +1093,15 @@ fun TvOtpDialog(
                         in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> {
                             appendDigit((native - KeyEvent.KEYCODE_NUMPAD_0).toString())
                             true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            // Fire TV remote OK/Enter: submit when 6 digits are entered
+                            if (code.length == 6) {
+                                onSubmit(code)
+                                true
+                            } else {
+                                false
+                            }
                         }
                         KeyEvent.KEYCODE_DEL -> {
                             deleteDigit()

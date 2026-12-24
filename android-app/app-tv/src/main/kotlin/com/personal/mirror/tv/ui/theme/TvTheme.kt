@@ -48,6 +48,7 @@ object TvColors {
 
     // High-contrast D-pad focus & primary action surface
     val FocusRing = Color(0xFFF4F4F6)
+    val FocusRingWidth = 3.dp // Thicker than 2.5dp for Fire TV remote visibility at 10 feet
     val ActionPrimaryBg = Color(0xFFF4F4F6)
     val ActionPrimaryFg = Color(0xFF09090B)
 
@@ -102,19 +103,19 @@ object TvPivotBringIntoViewSpec : BringIntoViewSpec {
 }
 
 object TvDimens {
-    val OverscanHorizontal = 44.dp
-    val OverscanVertical = 27.dp
+    val OverscanHorizontal = 48.dp // Extra margin for Fire TV overscan bezels
+    val OverscanVertical = 30.dp
     val RailCollapsedWidth = 82.dp
     val RailExpandedWidth = 216.dp
-    val SectionGap = 28.dp
-    val CardGap = 16.dp
-    val CardRadius = 10.dp
-    val FocusBorderWidth = 2.5.dp
+    val SectionGap = 32.dp // More breathing room between TV rows
+    val CardGap = 20.dp
+    val CardRadius = 12.dp
+    val FocusBorderWidth = 3.dp // Thicker focus ring for Fire TV remote
 
-    val PortraitWidth = 136.dp
-    val PortraitHeight = 204.dp
-    val LandscapeWidth = 232.dp
-    val LandscapeHeight = 130.dp
+    val PortraitWidth = 144.dp
+    val PortraitHeight = 216.dp
+    val LandscapeWidth = 248.dp
+    val LandscapeHeight = 140.dp
 }
 
 private val TvDarkScheme = darkColorScheme(
@@ -152,24 +153,24 @@ val TvTypography = Typography(
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        lineHeight = 23.sp,
+        fontSize = 20.sp,
+        lineHeight = 25.sp,
         letterSpacing = (-0.2).sp,
         color = TvColors.TextPrimary,
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 21.sp,
+        fontSize = 18.sp,
+        lineHeight = 23.sp,
         letterSpacing = (-0.1).sp,
         color = TvColors.TextPrimary,
     ),
     titleSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 21.sp,
+        fontSize = 17.sp,
+        lineHeight = 22.sp,
         color = TvColors.TextPrimary,
     ),
     bodyMedium = TextStyle(
@@ -182,22 +183,22 @@ val TvTypography = Typography(
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 19.sp,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
         color = TvColors.TextSecondary,
     ),
     labelLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 18.sp,
+        fontSize = 16.sp,
+        lineHeight = 21.sp,
         color = TvColors.TextPrimary,
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 18.sp,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
         color = TvColors.TextSecondary,
     ),
     labelSmall = TextStyle(
