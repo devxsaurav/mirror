@@ -458,6 +458,23 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Discord's SDK can't be published, so it lives in a private repo that this key can only read.
+      - name: Fetch Discord SDK
+        uses: actions/checkout@v4
+        with:
+          repository: devxsaurav/mirror-private-sdk
+          ssh-key: ${{ secrets.DISCORD_SDK_DEPLOY_KEY }}
+          path: discord-sdk
+          persist-credentials: false
+
+      - name: Add Discord SDK to the TV app
+        run: |
+          set -euo pipefail
+          mkdir -p app-tv/libs
+          cp ../discord-sdk/discord_partner_sdk.aar app-tv/libs/
+          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -name sdkmanager | head -n 1)"
+          "$SDKMANAGER" --install "ndk;28.2.13676358" "cmake;3.22.1" > /dev/null
+
       - name: Run Android TV & core unit tests
         run: ./gradlew :core-data:testDebugUnitTest :core-player:testDebugUnitTest :core-cast:testDebugUnitTest :app-tv:testDebugUnitTest
 
@@ -493,6 +510,17 @@ jobs:
             ./gradlew :app-tv:assembleDebug "-PmirrorVersionName=${VERSION_NAME}"
             cp app-tv/build/outputs/apk/debug/app-tv-debug.apk "release-out/${OUT_NAME}"
           fi
+
+      - name: Check Discord is in the APK
+        if: hashFiles('android-app/app-tv/src/main/cpp/CMakeLists.txt') != ''
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a; do
+            for lib in libdiscord_partner_sdk.so libmirror_discord.so; do
+              unzip -l release-out/*.apk "lib/${abi}/${lib}" > /dev/null \
+                || { echo "::error::${lib} (${abi}) is missing from the TV APK"; exit 1; }
+            done
+          done
 
       - name: Upload Android TV APK asset
         uses: actions/upload-artifact@v4

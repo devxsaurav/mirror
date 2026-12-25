@@ -97,6 +97,8 @@ import com.personal.mirror.tv.formatPairedAgo
 import com.personal.mirror.tv.remote.TvCastController
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvConfirmDialog
+import com.personal.mirror.tv.discord.TvDiscordPresence
+import com.personal.mirror.tv.ui.components.TvDiscordLinkDialog
 import com.personal.mirror.tv.ui.components.TvFilterChip
 import com.personal.mirror.tv.ui.components.TvFocusableSurface
 import com.personal.mirror.tv.ui.components.rememberTvAnimationsEnabled
@@ -113,6 +115,7 @@ private enum class SettingsCardPosition { SINGLE, TOP, MIDDLE, BOTTOM }
 fun TvSettingsScreen(
     prefs: AppPrefs,
     castController: TvCastController,
+    discord: TvDiscordPresence,
     streamingProfile: StreamingProfile,
     updateState: UpdateState,
     listState: LazyListState = rememberLazyListState(),
@@ -135,6 +138,7 @@ fun TvSettingsScreen(
     val autoUpdate by prefs.autoUpdate.collectAsState()
     val apiConfig by prefs.apiConfig.collectAsState()
     val pairedClients by castController.pairedClients.collectAsState()
+    val discordState by discord.state.collectAsState()
     var confirmClearToken by remember { mutableStateOf(false) }
     var confirmRevokeAll by remember { mutableStateOf(false) }
     var clientToRevoke by remember { mutableStateOf<PairedMobileClient?>(null) }
@@ -444,6 +448,53 @@ fun TvSettingsScreen(
             }
         }
 
+        if (discord.available) {
+            item(key = "sec_discord") {
+                Spacer(Modifier.height(20.dp))
+                SettingsSectionLabel("Discord")
+            }
+            item(key = "row_discord") {
+                SettingsCardRow(
+                    position = if (discordState.linked) SettingsCardPosition.TOP else SettingsCardPosition.SINGLE,
+                    title = "Rich Presence",
+                    detail = discordState.message
+                        ?: if (discordState.linked) {
+                            "Connected. Shows what this TV is playing on your Discord profile"
+                        } else {
+                            "Show what this TV is playing on your Discord profile"
+                        },
+                    statusDotColor = if (discordState.linked) TvColors.Success else null,
+                ) {
+                    TvActionButton(
+                        label = if (discordState.linked) "Disconnect" else "Connect Discord",
+                        danger = discordState.linked,
+                        onClick = { if (discordState.linked) discord.unlink() else discord.link() },
+                        modifier = leftToRail,
+                    )
+                }
+            }
+            if (discordState.linked) {
+                item(key = "row_discord_private") {
+                    SettingsCardRow(
+                        position = SettingsCardPosition.MIDDLE,
+                        title = "Private session",
+                        detail = "Hides your status until you turn this off",
+                    ) {
+                        SettingsOnOff(discordState.privateSession, leftToRail, discord::setPrivateSession)
+                    }
+                }
+                item(key = "row_discord_spoilers") {
+                    SettingsCardRow(
+                        position = SettingsCardPosition.BOTTOM,
+                        title = "Spoiler-free",
+                        detail = "Leaves out episode titles",
+                    ) {
+                        SettingsOnOff(discordState.spoilerFree, leftToRail, discord::setSpoilerFree)
+                    }
+                }
+            }
+        }
+
         // 4. App, cache & updates
         item(key = "sec_updates") {
             Spacer(Modifier.height(20.dp))
@@ -587,6 +638,11 @@ fun TvSettingsScreen(
         }
     }
 
+    TvDiscordLinkDialog(
+        visible = discordState.linking,
+        code = discordState.code,
+        onCancel = discord::cancelLink,
+    )
     TvConfirmDialog(
         visible = confirmClearToken,
         title = "Clear playback verification?",
@@ -726,6 +782,14 @@ private fun SettingsCardRow(
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
         }
+    }
+}
+
+@Composable
+private fun SettingsOnOff(on: Boolean, leftToRail: Modifier, onChange: (Boolean) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TvFilterChip(label = "On", selected = on, onClick = { onChange(true) }, modifier = leftToRail)
+        TvFilterChip(label = "Off", selected = !on, onClick = { onChange(false) })
     }
 }
 

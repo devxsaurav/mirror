@@ -159,6 +159,20 @@ cd android-app
 
 ---
 
+### Discord on Android TV (optional)
+
+Android TV can show what is playing on the viewer's Discord profile through the Discord Social SDK. Discord doesn't allow the SDK to be redistributed, so it isn't in this repository. Without it the TV app builds as usual and leaves the Discord section out of Settings.
+
+To include it:
+
+1. Download the standalone C++ SDK from the [Discord Developer Portal](https://discord.com/developers/applications) (tested with 1.11).
+2. Copy `lib/release/discord_partner_sdk.aar` from the archive to `android-app/app-tv/libs/`. Git ignores it.
+3. Install NDK `28.2.13676358` and CMake `3.22.1` or newer from the Android SDK manager, then build `:app-tv`.
+
+Releases built on GitHub fetch the same file from the private `mirror-private-sdk` repository, using the read-only `DISCORD_SDK_DEPLOY_KEY` secret. The release fails if the SDK is missing. To update it, replace the file in that repository.
+
+It adds about 7 MB to the release APK. The Discord application must have **Public Client** turned on. Its ID is `DISCORD_CLIENT_ID` in `app-tv/build.gradle.kts`, and an art asset named `mirror` is shown when a title has no poster.
+
 ## Mirror iOS / iPadOS (`ios/`)
 
 See [`ios/README.md`](../ios/README.md) for full sideloading instructions (AltStore, SideStore, Sideloadly, `altstore-source.json`, and 7-day re-signing notes).

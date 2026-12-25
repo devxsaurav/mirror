@@ -894,6 +894,7 @@ private fun TvRoot() {
                             TvSettingsScreen(
                                 prefs = app.prefs,
                                 castController = app.castController,
+                                discord = app.discord,
                                 streamingProfile = app.streamingProfile,
                                 updateState = updateState,
                                 listState = settingsListState,

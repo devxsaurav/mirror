@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+project(mirror_discord CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(discord_partner_sdk REQUIRED CONFIG)
+add_library(mirror_discord SHARED mirror_discord.cpp)
+target_link_libraries(mirror_discord discord_partner_sdk::discord_partner_sdk log)
+target_link_options(mirror_discord PRIVATE "-Wl,--gc-sections" "-Wl,-z,max-page-size=16384")

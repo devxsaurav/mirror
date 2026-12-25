@@ -44,3 +44,7 @@ android-app/captures/
 # Python
 __pycache__/
 *.py[cod]
+
+# Discord Social SDK. Its license does not allow redistribution; see docs/building.md
+android-app/app-tv/libs/*.aar
+android-app/app-tv/.cxx/
