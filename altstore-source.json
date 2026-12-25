@@ -17,16 +17,26 @@
       "iconURL": "https://raw.githubusercontent.com/devxsaurav/mirror/main/ios/src-tauri/icons/128x128@2x.png",
       "tintColor": "#E5A93B",
       "category": "entertainment",
-      "version": "0.5.3",
-      "versionDate": "2026-12-23T12:56:39Z",
-      "versionDescription": "**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.2...v0.5.3",
-      "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/v0.5.3/Mirror-v0.5.3-ios-unsigned.ipa",
-      "size": 7155732,
+      "version": "0.5.4",
+      "versionDate": "2026-12-25T15:07:41Z",
+      "versionDescription": "## What's Changed\n* Release v0.5.4: downloads, subtitle sync and Discord on TV by @devxsaurav in https://github.com/devxsaurav/mirror/pull/7\n\n## New Contributors\n* @devxsaurav made their first contribution in https://github.com/devxsaurav/mirror/pull/7\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.3...v0.5.4",
+      "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror-v0.5.4-ios-unsigned.ipa",
+      "size": 7317256,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "0.5.4",
+          "buildVersion": "0.5.4",
+          "date": "2026-12-25T15:07:41Z",
+          "localizedDescription": "## What's Changed\n* Release v0.5.4: downloads, subtitle sync and Discord on TV by @devxsaurav in https://github.com/devxsaurav/mirror/pull/7\n\n## New Contributors\n* @devxsaurav made their first contribution in https://github.com/devxsaurav/mirror/pull/7\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.3...v0.5.4",
+          "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror-v0.5.4-ios-unsigned.ipa",
+          "size": 7317256,
+          "minOSVersion": "15.0",
+          "sha256": "f870c2fd194c2a39c4a0d487f9a1315e6f38527535d28f4ae07272a0ed0dcc86"
+        },
         {
           "version": "0.5.3",
           "buildVersion": "0.5.3",
