@@ -1,4 +1,6 @@
 #[cfg(desktop)]
+#[cfg(desktop)]
+mod host;
 pub mod deps;
 pub mod device_name;
 #[cfg(desktop)]
@@ -1555,6 +1557,21 @@ pub fn run() {
 
         // Watch live desktop theme & Liquid Glass state on Linux (no-op on Windows/macOS)
         theme::spawn_theme_watcher(app.handle().clone());
+
+        #[cfg(desktop)]
+        if let Some(id) = host::machine_id().filter(|_| !cfg!(debug_assertions)) {
+            let ping = mirror_core::telemetry::Ping::new(
+                &id,
+                host::PLATFORM,
+                &host::os_version(),
+                env!("CARGO_PKG_VERSION"),
+            );
+            tauri::async_runtime::spawn(mirror_core::telemetry::run(
+                client.http_client().clone(),
+                Arc::clone(&db),
+                ping,
+            ));
+        }
 
         let pending_update = Arc::new(updater::PendingUpdateState::default());
 

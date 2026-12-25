@@ -16,5 +16,6 @@ pub mod netmirror;
 pub mod proxy;
 pub mod recommend;
 pub mod resume;
+pub mod telemetry;
 pub mod tracks;
 pub mod updater;

@@ -1,6 +1,8 @@
 package com.personal.mirror
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.SimpleCache
@@ -16,6 +18,7 @@ import com.personal.mirror.data.download.DownloadManager
 import com.personal.mirror.data.download.MobileAppPrefs
 import com.personal.mirror.data.download.MobileMirrorDatabase
 import com.personal.mirror.data.local.LocalRepository
+import com.personal.mirror.data.telemetry.Telemetry
 import com.personal.mirror.data.update.AppUpdater
 import com.personal.mirror.data.update.UpdateTarget
 import com.personal.mirror.player.PreferIpv4Dns
@@ -97,6 +100,22 @@ class MirrorApp : Application(), ImageLoaderFactory {
         )
 
         observeWidgetStateChanges()
+        if (!BuildConfig.DEBUG) startTelemetry()
+    }
+
+    private fun startTelemetry() {
+        val telemetry = Telemetry(this, httpClient, platform = "android", version = BuildConfig.VERSION_NAME)
+        registerActivityLifecycleCallbacks(
+            object : ActivityLifecycleCallbacks {
+                override fun onActivityStarted(activity: Activity) = telemetry.pingIfDue()
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+                override fun onActivityResumed(activity: Activity) = Unit
+                override fun onActivityPaused(activity: Activity) = Unit
+                override fun onActivityStopped(activity: Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            },
+        )
     }
 
     @kotlin.OptIn(FlowPreview::class)

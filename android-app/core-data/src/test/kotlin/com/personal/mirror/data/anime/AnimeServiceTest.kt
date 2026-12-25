@@ -274,7 +274,7 @@ class AnimeServiceTest {
         val slow = object : AnimeProvider {
             override val name = "slow"
             override suspend fun resolve(media: AnimeMedia, episode: Int, audio: String): StreamInfo {
-                delay(150L)
+                delay(1_000L)
                 return StreamInfo(
                     referer = "",
                     url = "https://backup.example.com/ep$episode.mp4",

@@ -1,3 +1,5 @@
+#[cfg(target_os = "ios")]
+mod host;
 pub mod device_name;
 pub mod events_tauri;
 pub mod playback_progress;
@@ -1751,6 +1753,21 @@ pub fn run() {
             });
 
             tracing::info!("Mirror iOS initialized on {}", device_name.client_name());
+
+            #[cfg(target_os = "ios")]
+            if let Some(id) = host::machine_id().filter(|_| !cfg!(debug_assertions)) {
+                let ping = mirror_core::telemetry::Ping::new(
+                    &id,
+                    "ios",
+                    &host::os_version(),
+                    env!("CARGO_PKG_VERSION"),
+                );
+                tauri::async_runtime::spawn(mirror_core::telemetry::run(
+                    client.http_client().clone(),
+                    Arc::clone(&db),
+                    ping,
+                ));
+            }
 
             app.manage(AppState {
                 client,
