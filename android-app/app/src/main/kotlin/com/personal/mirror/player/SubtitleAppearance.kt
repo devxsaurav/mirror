@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -79,7 +80,7 @@ internal fun SubtitleAppearanceButton(onClick: () -> Unit) {
 
 private enum class AppearanceOption(val title: String) {
     SIZE("Text size"), COLOR("Text color"), WEIGHT("Font weight"),
-    POSITION("Position"), FONT("Font"), BACKGROUND("Background");
+    POSITION("Position"), FONT("Font"), BACKGROUND("Style");
 
     fun value(p: TrackPrefs): String = when (this) {
         SIZE -> "${p.subtitleSizeSp} sp"
@@ -267,7 +268,7 @@ private fun <T> SubtitleChoices(
             val available = maxWidth.value / LocalDensity.current.fontScale
             val columns = when {
                 available >= choices.size * 72 -> choices.size
-                available >= 160 && choices.size == 4 -> 2
+                available >= 160 && choices.size >= 4 -> 2
                 else -> 1
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -342,10 +343,11 @@ internal fun CinemaSubtitleOverlay(
                 }
             }
             val bgColor = when (style) {
-                SubtitleStyle.SHADOW -> Color.Transparent
+                SubtitleStyle.SHADOW, SubtitleStyle.OUTLINE, SubtitleStyle.NONE -> Color.Transparent
                 SubtitleStyle.PILL -> Color(0xB80B0B0D)
                 SubtitleStyle.BOX -> Color(0xDD000000)
             }
+            val boxed = style == SubtitleStyle.PILL || style == SubtitleStyle.BOX
             val textStyle = MaterialTheme.typography.bodyLarge.copy(
                 color = Color(prefs.subtitleArgb),
                 fontSize = size.sp,
@@ -360,11 +362,7 @@ internal fun CinemaSubtitleOverlay(
                         blurRadius = 7f,
                     )
                 } else {
-                    Shadow(
-                        color = Color(0x88000000),
-                        offset = Offset(0f, 1f),
-                        blurRadius = 3f,
-                    )
+                    null
                 },
             )
             Box(
@@ -372,10 +370,23 @@ internal fun CinemaSubtitleOverlay(
                     .clip(RoundedCornerShape(if (style == SubtitleStyle.PILL) 8.dp else 3.dp))
                     .background(bgColor)
                     .padding(
-                        horizontal = if (style == SubtitleStyle.SHADOW) 4.dp else 12.dp,
-                        vertical = if (style == SubtitleStyle.SHADOW) 1.dp else 4.dp,
+                        horizontal = if (boxed) 12.dp else 4.dp,
+                        vertical = if (boxed) 4.dp else 1.dp,
                     ),
             ) {
+                if (style == SubtitleStyle.OUTLINE) {
+                    // Stroked copy underneath; the fill on top keeps the letters their full weight.
+                    val width = with(LocalDensity.current) { (size * 0.16f).sp.toPx() }
+                    Text(
+                        text = annotated,
+                        style = textStyle.copy(
+                            color = Color.Black,
+                            drawStyle = Stroke(width = width, join = StrokeJoin.Round),
+                        ),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
                 Text(
                     text = annotated,
                     style = textStyle,
