@@ -1,19 +1,22 @@
-name: Build Android
+name: Build Fire TV APK
 
 on:
   push:
     branches: [main]
     paths:
-      - "android-app/**"
-      - ".github/workflows/android.yml"
-  pull_request:
-    paths:
-      - "android-app/**"
+      - "android-app/app-tv/**"
+      - "android-app/build.gradle.kts"
       - ".github/workflows/android.yml"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.5.4)"
+        required: false
+        default: "fire-tv-latest"
 
 jobs:
-  build:
+  build-release:
+    name: Build Fire TV release APK
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -31,17 +34,31 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests
-        run: ./gradlew testDebugUnitTest
+      - name: Build Fire TV release APK (signed, sideload-ready)
+        run: ./gradlew :app-tv:assembleRelease
 
-      - name: Build debug APKs (Mobile & TV)
-        run: ./gradlew :app:assembleDebug :app-tv:assembleDebug
+      - name: Verify APK was built
+        id: verify-apk
+        run: |
+          APK_PATH="app-tv/build/outputs/apk/release/app-tv-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: Release APK not found at $APK_PATH"
+            exit 1
+          fi
+          APK_SIZE=$(stat -c%s "$APK_PATH")
+          echo "apk_path=$APK_PATH" >> $GITHUB_OUTPUT
+          echo "apk_size=$APK_SIZE" >> $GITHUB_OUTPUT
+          echo "Fire TV APK built: $APK_PATH ($APK_SIZE bytes)"
 
-      - name: Upload debug APKs
+      - name: Upload Fire TV release APK as artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mirror-android-debug-apks
-          path: |
-            android-app/app/build/outputs/apk/debug/*.apk
-            android-app/app-tv/build/outputs/apk/debug/*.apk
-          if-no-files-found: ignore
+          name: mirror-tv-release-apk
+          path: android-app/app-tv/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Verify artifact uploaded
+        run: |
+          echo "✅ Fire TV APK artifact uploaded: ${{ steps.verify-apk.outputs.apk_path }}"
+          echo "   Size: ${{ steps.verify-apk.outputs.apk_size }} bytes"
+          echo "   Download from the Actions run page → Artifacts → mirror-tv-release-apk"

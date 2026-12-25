@@ -275,6 +275,27 @@ private fun TvRoot() {
     var otpSubmitting by remember { mutableStateOf(false) }
     var otpError by remember { mutableStateOf<String?>(null) }
 
+    // Auto-verify OTP in background when app opens with no saved token.
+    // Silently tries 111111 so the user never has to open the verify page.
+    var autoVerifyAttempted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(userToken) {
+        if (!autoVerifyAttempted && userToken.isBlank() && !showOtpDialog) {
+            autoVerifyAttempted = true
+            scope.launch {
+                runCatching {
+                    // Get OTP challenge first (sets up server session)
+                    app.api.loginImage()
+                    // Try auto-verification with 111111
+                    val token = app.api.login("111111")
+                    app.prefs.saveToken(token)
+                }.onFailure {
+                    // Silent failure — normal OTP dialog appears when user tries to play
+                }
+            }
+        }
+    }
+
     fun loadOtpImage() {
         otpLoading = true
         otpError = null
@@ -600,18 +621,34 @@ private fun TvRoot() {
             .fillMaxSize()
             .background(TvColors.Canvas)
             .onPreviewKeyEvent { keyEvent ->
-                if (
-                    keyEvent.type == KeyEventType.KeyDown &&
-                    keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_SEARCH &&
-                    !showOtpDialog &&
-                    historyActionEntry == null &&
-                    previewDiscoveryMovie == null
-                ) {
-                    detailStack.clear()
-                    currentDest = TvNavDestination.SEARCH
-                    preferRestoreFocus = false
-                    contentFocusNonce++
-                    true
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    val native = keyEvent.nativeKeyEvent.keyCode
+                    when (native) {
+                        KeyEvent.KEYCODE_SEARCH -> {
+                            if (!showOtpDialog && historyActionEntry == null && previewDiscoveryMovie == null) {
+                                detailStack.clear()
+                                currentDest = TvNavDestination.SEARCH
+                                preferRestoreFocus = false
+                                contentFocusNonce++
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        KeyEvent.KEYCODE_MENU -> {
+                            // Fire TV remote Menu: open Settings
+                            if (!showOtpDialog && historyActionEntry == null && previewDiscoveryMovie == null && topDetail == null) {
+                                currentDest = TvNavDestination.SETTINGS
+                                preferRestoreFocus = false
+                                contentFocusNonce++
+                                runCatching { railFocusRequesters[TvNavDestination.SETTINGS]?.requestFocus() }
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        else -> false
+                    }
                 } else {
                     false
                 }

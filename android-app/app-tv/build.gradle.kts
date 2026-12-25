@@ -65,6 +65,9 @@ android {
             // for low-RAM Android TV sticks (1–1.5 GB RAM, 8 GB eMMC).
             isMinifyEnabled = true
             isShrinkResources = true
+            // Sign with the debug key so the release APK can be sideloaded on Fire TV
+            // without needing a separate keystore.
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
