@@ -441,6 +441,30 @@ pub struct AnimeStream {
     pub chapter_url: Option<String>,
     pub provider: String,
     pub failed_providers: Vec<String>,
+    /// Video height when the source states it; 0 otherwise.
+    pub height: u32,
+    /// Fixed-quality files offered next to `url` (MP4 sources), best first.
+    pub variants: Vec<StreamVariant>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamVariant {
+    pub height: u32,
+    pub url: String,
+}
+
+impl AnimeStream {
+    /// Switches `url` to the variant that best matches `target` (highest when `None`).
+    pub fn select_variant(&mut self, target: Option<u32>) {
+        let best = self
+            .variants
+            .iter()
+            .max_by_key(|v| crate::tracks::quality_rank(v.height, target));
+        if let Some(v) = best {
+            self.url = v.url.clone();
+            self.height = v.height;
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,7 +488,7 @@ pub struct ExternalSubtitleTrack {
     pub default: bool,
 }
 
-fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     T: Default + Deserialize<'de>,
     D: Deserializer<'de>,

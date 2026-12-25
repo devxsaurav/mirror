@@ -143,6 +143,10 @@ fn default_anime_audio_pref() -> String {
     "sub".to_string()
 }
 
+fn default_max_downloads() -> u32 {
+    3
+}
+
 fn default_anime_skip_mode() -> String {
     "manual".to_string()
 }
@@ -175,6 +179,12 @@ pub struct AppSettings {
     pub anime_skip_intro: String, // "manual" | "auto" | "off"
     #[serde(default = "default_anime_skip_mode")]
     pub anime_skip_outro: String, // "manual" | "auto" | "off"
+    /// Simultaneous downloads (1..=6).
+    #[serde(default = "default_max_downloads")]
+    pub max_concurrent_downloads: u32,
+    /// Audio languages preselected for downloads; empty means every available language.
+    #[serde(default)]
+    pub download_audio_langs: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -197,6 +207,8 @@ impl Default for AppSettings {
             anime_provider: String::new(),
             anime_skip_intro: default_anime_skip_mode(),
             anime_skip_outro: default_anime_skip_mode(),
+            max_concurrent_downloads: default_max_downloads(),
+            download_audio_langs: Vec::new(),
         }
     }
 }
@@ -249,7 +261,7 @@ pub struct DownloadedSubtitleTrack {
     pub file_path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadRecord {
     pub id: String,
@@ -274,6 +286,33 @@ pub struct DownloadRecord {
     pub audio_tracks: Vec<DownloadedAudioTrack>,
     #[serde(default)]
     pub subtitle_tracks: Vec<DownloadedSubtitleTrack>,
+    #[serde(default, flatten)]
+    pub details: DownloadDetails,
+    /// Estimated final size. Live only, not persisted.
+    #[serde(default)]
+    pub bytes_total: u64,
+    /// Current transfer speed in bytes per second. Live only, not persisted.
+    #[serde(default)]
+    pub speed_bps: u64,
+}
+
+/// Optional download metadata stored together as one JSON column.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DownloadDetails {
+    /// Audio languages the user kept; empty means all.
+    pub audio_langs: Vec<String>,
+    /// Languages that were requested but could not be fetched.
+    pub missing_audio: Vec<String>,
+    /// Provider that served the file (anime).
+    pub source: String,
+    /// Actual video height that was saved; 0 when unknown.
+    pub height: u32,
+    /// Set while a finished file is fetched again; it is kept if that attempt fails.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub refetching: bool,
+    /// Intro/outro ranges for offline playback.
+    pub skip_ranges: crate::anime::SkipRanges,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -424,7 +463,8 @@ impl AppDb {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 audio_tracks_json TEXT NOT NULL DEFAULT '[]',
-                subtitle_tracks_json TEXT NOT NULL DEFAULT '[]'
+                subtitle_tracks_json TEXT NOT NULL DEFAULT '[]',
+                details_json TEXT NOT NULL DEFAULT '{}'
             );
 
             CREATE TABLE IF NOT EXISTS skip_ranges (
@@ -498,6 +538,10 @@ impl AppDb {
             (
                 "subtitle_tracks_json",
                 "ALTER TABLE downloads ADD COLUMN subtitle_tracks_json TEXT NOT NULL DEFAULT '[]'",
+            ),
+            (
+                "details_json",
+                "ALTER TABLE downloads ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'",
             ),
         ];
 
@@ -1108,12 +1152,13 @@ impl AppDb {
             serde_json::to_string(&rec.audio_tracks).unwrap_or_else(|_| "[]".to_string());
         let subtitle_tracks_json =
             serde_json::to_string(&rec.subtitle_tracks).unwrap_or_else(|_| "[]".to_string());
+        let details_json = serde_json::to_string(&rec.details).unwrap_or_else(|_| "{}".to_string());
         conn.execute(
             "INSERT INTO downloads (
                 id, ott, title_id, content_id, title, ep_label, poster, quality, audio_lang,
                 status, progress, bytes_written, file_path, error, created_at, updated_at,
-                audio_tracks_json, subtitle_tracks_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                audio_tracks_json, subtitle_tracks_json, details_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
              ON CONFLICT(id) DO UPDATE SET
                 status = excluded.status,
                 progress = excluded.progress,
@@ -1122,7 +1167,10 @@ impl AppDb {
                 error = excluded.error,
                 updated_at = excluded.updated_at,
                 audio_tracks_json = excluded.audio_tracks_json,
-                subtitle_tracks_json = excluded.subtitle_tracks_json",
+                subtitle_tracks_json = excluded.subtitle_tracks_json,
+                quality = excluded.quality,
+                audio_lang = excluded.audio_lang,
+                details_json = excluded.details_json",
             params![
                 rec.id,
                 rec.ott,
@@ -1142,6 +1190,7 @@ impl AppDb {
                 rec.updated_at,
                 audio_tracks_json,
                 subtitle_tracks_json,
+                details_json,
             ],
         )?;
         Ok(())
@@ -1155,6 +1204,7 @@ impl AppDb {
             serde_json::to_string(&rec.audio_tracks).unwrap_or_else(|_| "[]".to_string());
         let subtitle_tracks_json =
             serde_json::to_string(&rec.subtitle_tracks).unwrap_or_else(|_| "[]".to_string());
+        let details_json = serde_json::to_string(&rec.details).unwrap_or_else(|_| "{}".to_string());
         let affected = conn.execute(
             "UPDATE downloads
              SET status = ?2,
@@ -1164,7 +1214,8 @@ impl AppDb {
                  error = ?6,
                  updated_at = ?7,
                  audio_tracks_json = ?8,
-                 subtitle_tracks_json = ?9
+                 subtitle_tracks_json = ?9,
+                 details_json = ?10
              WHERE id = ?1",
             params![
                 rec.id,
@@ -1176,7 +1227,23 @@ impl AppDb {
                 rec.updated_at,
                 audio_tracks_json,
                 subtitle_tracks_json,
+                details_json,
             ],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// Lightweight progress write used while a transfer is running.
+    pub fn update_download_progress(
+        &self,
+        id: &str,
+        progress: f64,
+        bytes_written: u64,
+    ) -> Result<bool, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let affected = conn.execute(
+            "UPDATE downloads SET progress = ?2, bytes_written = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, progress, bytes_written as i64, Utc::now().timestamp()],
         )?;
         Ok(affected > 0)
     }
@@ -1186,7 +1253,7 @@ impl AppDb {
         let mut stmt = conn.prepare(
             "SELECT id, ott, title_id, content_id, title, ep_label, poster, quality, audio_lang,
                     status, progress, bytes_written, file_path, error, created_at, updated_at,
-                    audio_tracks_json, subtitle_tracks_json
+                    audio_tracks_json, subtitle_tracks_json, details_json
              FROM downloads ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], row_to_download)?;
@@ -1199,7 +1266,7 @@ impl AppDb {
             .query_row(
                 "SELECT id, ott, title_id, content_id, title, ep_label, poster, quality, audio_lang,
                         status, progress, bytes_written, file_path, error, created_at, updated_at,
-                        audio_tracks_json, subtitle_tracks_json
+                        audio_tracks_json, subtitle_tracks_json, details_json
                  FROM downloads WHERE id = ?1",
                 params![id],
                 row_to_download,
@@ -1881,6 +1948,9 @@ fn row_to_download(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
         updated_at: r.get(15)?,
         audio_tracks,
         subtitle_tracks,
+        details: serde_json::from_str(&r.get::<_, String>(18)?).unwrap_or_default(),
+        bytes_total: 0,
+        speed_bps: 0,
     })
 }
 
@@ -2400,7 +2470,8 @@ mod tests {
             updated_at: 100,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
-        };
+    ..Default::default()
+};
         db.upsert_download(&rec).unwrap();
 
         rec.progress = 50.0;
@@ -2514,7 +2585,8 @@ mod tests {
                     file_path: "sub_1.vtt".into(),
                 },
             ],
-        };
+    ..Default::default()
+};
         db.upsert_download(&multi).unwrap();
 
         let loaded = db.get_download("multi-1").unwrap().expect("multi row");

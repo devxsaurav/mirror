@@ -10,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -25,9 +26,11 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -55,7 +58,13 @@ data class SegmentBatchProgress(
     val downloadedBytes: Long,
     val bytesPerSecond: Long,
     val activeWorkers: Int,
+    /** Final size extrapolated from finished segments; 0 until every track has one. */
+    val estimatedBytes: Long = 0L,
 )
+
+/** The server asked us to slow down. */
+class RateLimitedException(statusCode: Int, val retryAfterMs: Long) :
+    IOException("CDN rate-limited (HTTP $statusCode)")
 
 data class RefreshedHlsBatch(
     val urls: List<String>,
@@ -243,6 +252,7 @@ class ParallelSegmentDownloader(
         userAgent: String,
         extraHeaders: Map<String, String> = emptyMap(),
         authOrigin: String? = DownloadHeaders.originKey(url),
+        expectedBytes: Long = 0L,
         checkStorageOk: () -> Boolean = { true },
         onProgress: (DirectMediaProgress) -> Unit,
     ): DirectMediaResult = withContext(Dispatchers.IO) {
@@ -262,10 +272,23 @@ class ParallelSegmentDownloader(
         if (sourceKey.isEmpty() || savedMeta != sourceKey) {
             if (target.exists()) target.delete()
             if (partFile.exists()) partFile.delete()
+            chunkPart(target).delete()
+            chunkState(target).delete()
             if (sourceKey.isNotEmpty()) {
                 metaFile.writeText(sourceKey)
             } else if (metaFile.exists()) {
                 metaFile.delete()
+            }
+        }
+
+        // Large files on servers that support ranges are fetched in parallel chunks.
+        if (expectedBytes >= 2 * CHUNK_BYTES && !(partFile.exists() && partFile.length() > 0L)) {
+            val request = { range: String ->
+                buildRequest(url, referer, userAgent, extraHeaders, authOrigin, rangeHeader = range)
+            }
+            if (downloadChunks(target, expectedBytes, request, checkStorageOk, onProgress)) {
+                runCatching { metaFile.delete() }
+                return@withContext DirectMediaResult(file = target, totalBytes = expectedBytes)
             }
         }
 
@@ -429,6 +452,116 @@ class ParallelSegmentDownloader(
         throw IOException("Failed to download media")
     }
 
+    private fun chunkPart(target: File) = File(target.parentFile, "${target.name}.chunks.part")
+
+    private fun chunkState(target: File) = File(target.parentFile, "${target.name}.chunks")
+
+    /**
+     * Fetches [total] bytes in parallel ranges, resuming finished chunks.
+     * Returns false, leaving nothing behind, when the server doesn't honour ranges.
+     */
+    private suspend fun downloadChunks(
+        target: File,
+        total: Long,
+        request: (range: String) -> Request,
+        checkStorageOk: () -> Boolean,
+        onProgress: (DirectMediaProgress) -> Unit,
+    ): Boolean = coroutineScope {
+        val part = chunkPart(target)
+        val state = chunkState(target)
+        val count = ((total + CHUNK_BYTES - 1) / CHUNK_BYTES).toInt()
+        fun end(i: Int) = minOf((i + 1) * CHUNK_BYTES, total)
+        val saved = runCatching { state.readText() }.getOrDefault("").split(':')
+        val done = if (saved.firstOrNull() == "$total" && part.length() == total) {
+            saved.getOrElse(1) { "" }.split(',').mapNotNull { it.toIntOrNull() }.toMutableSet()
+        } else {
+            mutableSetOf()
+        }
+        RandomAccessFile(part, "rw").use { it.setLength(total) }
+        val written = AtomicLong(done.sumOf { end(it) - it * CHUNK_BYTES })
+        val stateLock = Mutex()
+        val unsupported = AtomicBoolean(false)
+        val gate = Semaphore(CHUNK_CONNECTIONS)
+
+        val reporter = launch {
+            var last = written.get()
+            var smooth = 0L
+            while (true) {
+                delay(PROGRESS_EMIT_INTERVAL_MS * 2)
+                val now = written.get()
+                val bps = (now - last).coerceAtLeast(0L) * 1000L / (PROGRESS_EMIT_INTERVAL_MS * 2)
+                smooth = if (smooth == 0L) bps else (smooth * 6 + bps * 4) / 10
+                last = now
+                onProgress(DirectMediaProgress(now, total, smooth))
+            }
+        }
+        (0 until count).filter { it !in done }.map { i ->
+            async {
+                gate.withPermit {
+                    var at = i * CHUNK_BYTES
+                    var attempt = 0
+                    while (at < end(i) && !unsupported.get()) {
+                        ensureActive()
+                        if (!checkStorageOk()) throw LowStorageException()
+                        try {
+                            executeCancellable(request("bytes=$at-${end(i) - 1}")) { resp ->
+                                failForStatus(resp, "media")
+                                if (resp.code != 206 || parseContentRangeStart(resp.header("Content-Range")) != at ||
+                                    parseContentRangeTotal(resp.header("Content-Range")) != total
+                                ) {
+                                    unsupported.set(true)
+                                    return@executeCancellable
+                                }
+                                rejectNonMediaContentType(resp.header("Content-Type"))
+                                RandomAccessFile(part, "rw").use { out ->
+                                    out.seek(at)
+                                    val input = resp.body?.byteStream() ?: throw IOException("Empty media response body")
+                                    val buf = ByteArray(IO_BUFFER_BYTES)
+                                    while (at < end(i)) {
+                                        val read = input.read(buf, 0, minOf(buf.size.toLong(), end(i) - at).toInt())
+                                        if (read < 0) throw IOException("Incomplete media chunk")
+                                        out.write(buf, 0, read)
+                                        at += read
+                                        written.addAndGet(read.toLong())
+                                    }
+                                }
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (te: TokenExpiredDownloadException) {
+                            throw te
+                        } catch (low: LowStorageException) {
+                            throw low
+                        } catch (e: IOException) {
+                            if (++attempt >= MAX_SEGMENT_ATTEMPTS) throw e
+                            delay(retryDelayMs(e, attempt))
+                        }
+                    }
+                    if (!unsupported.get()) {
+                        stateLock.withLock {
+                            done += i
+                            state.writeText("$total:${done.joinToString(",")}")
+                        }
+                    }
+                }
+            }
+        }.awaitAll()
+        reporter.cancel()
+        if (unsupported.get()) {
+            part.delete()
+            state.delete()
+            return@coroutineScope false
+        }
+        onProgress(DirectMediaProgress(total, total, 0L))
+        if (target.exists()) target.delete()
+        if (!part.renameTo(target)) {
+            part.copyTo(target, overwrite = true)
+            part.delete()
+        }
+        state.delete()
+        true
+    }
+
     suspend fun downloadFile(
         url: String,
         target: File,
@@ -496,7 +629,7 @@ class ParallelSegmentDownloader(
         if (initialTasks.isEmpty()) return@withContext 0L
 
         val totalCount = initialTasks.size
-        val semaphore = Semaphore(concurrency.coerceIn(1, 8))
+        val semaphore = Semaphore(concurrency.coerceIn(1, MAX_SEGMENT_CONNECTIONS))
         val activeWorkers = AtomicInteger(0)
         val completedCount = AtomicInteger(0)
         val totalBytes = AtomicLong(0L)
@@ -517,6 +650,32 @@ class ParallelSegmentDownloader(
             }
         }
 
+        // Per-track sizes let progress follow bytes; audio segments are far smaller than video ones.
+        val trackTotals = initialTasks.groupingBy { it.audioTrackIndex }.eachCount()
+        val trackDone = ConcurrentHashMap<Int, Pair<Int, Long>>()
+        fun finished(task: SegmentDownloadTask, bytes: Long) {
+            trackDone.merge(task.audioTrackIndex ?: -1, 1 to bytes) { a, b -> (a.first + b.first) to (a.second + b.second) }
+        }
+        fun estimate(): Long {
+            var total = 0.0
+            for ((track, count) in trackTotals) {
+                val dropped = track != null && failedAudioTracksOut?.contains(track) == true
+                val (n, bytes) = trackDone[track ?: -1] ?: if (dropped) continue else return 0L
+                total += if (dropped) bytes.toDouble() else bytes.toDouble() / n * count
+            }
+            return total.toLong()
+        }
+        for (task in initialTasks) {
+            if (task.targetFile.length() > 0L) finished(task, task.targetFile.length())
+        }
+        // Advance all tracks together so the estimate settles early.
+        val position = HashMap<Int?, Int>()
+        val order = initialTasks.associateWith { t ->
+            val at = position.merge(t.audioTrackIndex, 1, Int::plus)!!
+            at.toDouble() / trackTotals.getValue(t.audioTrackIndex)
+        }
+        pendingTasks.sortBy { order.getValue(it) }
+
         // Emit immediate baseline progress (great UX on resume so bar jumps right to 42%).
         val batchCtx = currentCoroutineContext()
         batchCtx.ensureActive()
@@ -527,6 +686,7 @@ class ParallelSegmentDownloader(
                 downloadedBytes = totalBytes.get(),
                 bytesPerSecond = 0L,
                 activeWorkers = 0,
+                estimatedBytes = estimate(),
             ),
         )
 
@@ -572,6 +732,7 @@ class ParallelSegmentDownloader(
                     downloadedBytes = totalBytes.get(),
                     bytesPerSecond = smoothedBps.get(),
                     activeWorkers = activeWorkers.get(),
+                    estimatedBytes = estimate(),
                 ),
             )
         }
@@ -625,12 +786,13 @@ class ParallelSegmentDownloader(
                                         keyCache = keyCache,
                                         onBytesRead = { delta ->
                                             totalBytes.addAndGet(delta)
-                                            newlyFetchedBytes.addAndGet(delta)
+                                            if (delta > 0L) newlyFetchedBytes.addAndGet(delta)
                                             emitProgressIfDue(force = false)
                                         },
                                     )
                                     if (written <= 0L) throw IOException("Empty segment ${task.index}")
                                     consecutiveRefreshFailures.set(0)
+                                    finished(task, written)
                                     completedCount.incrementAndGet()
                                     emitProgressIfDue(force = false)
                                     success = true
@@ -683,7 +845,7 @@ class ParallelSegmentDownloader(
                                     lastError = e
                                     attempt++
                                     if (attempt < MAX_SEGMENT_ATTEMPTS) {
-                                        delay(350L * attempt * attempt)
+                                        delay(retryDelayMs(e, attempt))
                                     }
                                 }
                             }
@@ -741,22 +903,16 @@ class ParallelSegmentDownloader(
         task.targetFile.parentFile?.mkdirs()
 
         return executeCancellable(req) { resp ->
-            if (resp.code == 403 || resp.code == 410) {
-                throw TokenExpiredDownloadException(resp.code)
-            }
-            if (resp.code == 429 || resp.code == 503) {
-                throw IOException("CDN rate-limited (HTTP ${resp.code})")
-            }
-            if (!resp.isSuccessful) {
-                throw IOException("HTTP ${resp.code} for segment ${task.index}")
-            }
+            failForStatus(resp, "segment ${task.index}")
             val body = resp.body ?: throw IOException("Empty response body for segment ${task.index}")
 
+            var received = 0L
             val written: Long = try {
                 if (aesKey != null) {
                     val encrypted = body.bytes()
                     ctx.ensureActive()
-                    onBytesRead(encrypted.size.toLong())
+                    received = encrypted.size.toLong()
+                    onBytesRead(received)
                     val iv = parseAesIv(task.keyIvHex, task.mediaSequence)
                     val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
                     cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(iv))
@@ -779,6 +935,7 @@ class ParallelSegmentDownloader(
                                 if (read < 0) break
                                 out.write(buf, 0, read)
                                 sum += read
+                                received = sum
                                 onBytesRead(read.toLong())
                             }
                         }
@@ -788,6 +945,8 @@ class ParallelSegmentDownloader(
                 }
             } catch (e: Throwable) {
                 partFile.delete()
+                // Withdraw the abandoned attempt so retries aren't counted twice.
+                onBytesRead(-received)
                 ctx.ensureActive()
                 throw e
             }
@@ -840,7 +999,11 @@ class ParallelSegmentDownloader(
 
     companion object {
         private const val IO_BUFFER_BYTES = 64 * 1024
-        private const val MAX_SEGMENT_ATTEMPTS = 4
+        private const val MAX_SEGMENT_ATTEMPTS = 6
+        const val MAX_SEGMENT_CONNECTIONS = 12
+        private const val CHUNK_BYTES = 8L * 1024L * 1024L
+        private const val CHUNK_CONNECTIONS = 4
+        private const val MAX_RETRY_AFTER_MS = 60_000L
         private const val MAX_TOKEN_REFRESHES = 6
         private const val MAX_CONSECUTIVE_REFRESH_FAILURES = 2
         private const val PROGRESS_EMIT_INTERVAL_MS = 250L
@@ -853,7 +1016,7 @@ class ParallelSegmentDownloader(
             }
             return OkHttpClient.Builder()
                 .dispatcher(dispatcher)
-                .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+                .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
                 .dns(PreferIpv4Dns)
                 .addNetworkInterceptor(DownloadHeaders.sensitiveCredentialRedirectInterceptor())
                 .connectTimeout(12, TimeUnit.SECONDS)
@@ -861,6 +1024,22 @@ class ParallelSegmentDownloader(
                 .writeTimeout(12, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .build()
+        }
+
+        /** Waits as long as the server asks, otherwise backs off a little more each time. */
+        internal fun retryDelayMs(error: Throwable?, attempt: Int): Long =
+            (error as? RateLimitedException)?.retryAfterMs?.takeIf { it > 0L }
+                ?: (350L * attempt * attempt)
+
+        internal fun failForStatus(resp: Response, what: String) {
+            when {
+                resp.code == 403 || resp.code == 410 -> throw TokenExpiredDownloadException(resp.code)
+                resp.code == 429 || resp.code == 503 -> {
+                    val seconds = resp.header("Retry-After")?.trim()?.toLongOrNull() ?: 0L
+                    throw RateLimitedException(resp.code, (seconds * 1000L).coerceIn(0L, MAX_RETRY_AFTER_MS))
+                }
+                !resp.isSuccessful -> throw IOException("HTTP ${resp.code} for $what")
+            }
         }
 
         internal fun rejectNonMediaContentType(raw: String?) {

@@ -1686,14 +1686,12 @@ private fun DownloadsSettingsContent(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = "Maximum episodes or movies downloaded at once",
+                            text = "They share your connection, so more isn’t always faster",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
                     SettingsSegmentedRow(
-                        options = SettingsCatalog.concurrencyOptions.map {
-                            SettingsOption(it.value, "${it.value} at once")
-                        },
+                        options = SettingsCatalog.concurrencyOptions,
                         selectedValue = downloadPrefs.maxConcurrentDownloads,
                         onSelect = { count ->
                             onUpdateDownloadPrefs { it.copy(maxConcurrentDownloads = count) }
@@ -1706,6 +1704,15 @@ private fun DownloadsSettingsContent(
         // Network & Storage toggles
         item(key = "dl_behavior") {
             SettingsSectionGroup(label = "Network & files") {
+                SettingsToggleRow(
+                    title = "Preferred audio only",
+                    subtitle = "Off saves every language. You can change this for each download",
+                    checked = downloadPrefs.preferredAudioOnly,
+                    onCheckedChange = { enabled ->
+                        onUpdateDownloadPrefs { it.copy(preferredAudioOnly = enabled) }
+                    },
+                )
+                SettingsInsetDivider()
                 SettingsToggleRow(
                     title = "Wi-Fi only downloads",
                     subtitle = "Pauses active downloads automatically on mobile data",

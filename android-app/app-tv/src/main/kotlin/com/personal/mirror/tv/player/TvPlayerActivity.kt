@@ -1,5 +1,8 @@
 package com.personal.mirror.tv.player
 
+import com.personal.mirror.player.StallTracker
+import com.personal.mirror.player.FixedQuality
+import android.os.SystemClock
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -1006,6 +1009,7 @@ class TvPlayerActivity : ComponentActivity() {
                                         }
                                     }
                                 } else if (hasPreparedCurrentStream) {
+                                    stepDownAfterStall(player)
                                     val buf = player.bufferedPosition.coerceAtLeast(0L)
                                     if (pendingSeekTargetMs == null) {
                                         positionMs = rawPos
@@ -1230,8 +1234,54 @@ class TvPlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun applyResolvedStream(req: PlayRequest, stream: StreamInfo) {
+    private val stallTracker = StallTracker()
+
+    /** False once a quality is picked; then the app no longer changes it. */
+    private var autoFileQuality = true
+
+    private fun applyResolvedStream(req: PlayRequest, resolved: StreamInfo) {
+        val preferred = app.prefs.currentTrackPrefs().fixedHeight
+        autoFileQuality = preferred == null
+        val measured = StreamingConfig.measuredBitrate(app.bandwidthMeter)
+        openStream(req, FixedQuality.start(resolved, preferred, measured))
+    }
+
+    /** Continues the same episode from another quality file of the same source. */
+    private fun switchQualityFile(next: StreamInfo) {
+        val req = currentRequest ?: return
         val player = exoPlayer ?: return
+        if (next.url == currentStream?.url) return
+        val keepPlaying = player.playWhenReady
+        pendingSeekMs = bestKnownPositionMs()
+        awaitingInitialSeek = pendingSeekMs > 5_000L
+        initialSeekRetried = false
+        initialSeekWaitTicks = 0
+        hasPreparedCurrentStream = false
+        openStream(req, next)
+        player.playWhenReady = keepPlaying
+        showFileQualities()
+    }
+
+    private fun showFileQualities() {
+        val stream = currentStream?.takeIf(FixedQuality::hasChoices) ?: return
+        videoQualityOptions = FixedQuality.options(stream, autoFileQuality)
+        autoVideoQuality = autoFileQuality
+        if (stream.height > 0) liveVideoHeight = stream.height
+    }
+
+    private fun stepDownAfterStall(player: ExoPlayer) {
+        val stream = currentStream ?: return
+        if (!FixedQuality.hasChoices(stream) || !player.playWhenReady) return
+        val steps = stallTracker.tick(player.playbackState == Player.STATE_BUFFERING, SystemClock.elapsedRealtime())
+        if (steps == 0 || !autoFileQuality) return
+        val next = FixedQuality.lower(stream, steps) ?: return
+        showPlayerBanner("Slow connection · ${next.height}p")
+        switchQualityFile(next)
+    }
+
+    private fun openStream(req: PlayRequest, stream: StreamInfo) {
+        val player = exoPlayer ?: return
+        stallTracker.reset()
         val cfg = app.prefs.currentApiConfig()
         val userAgent = if (req.ott == Ott.ANIME) AnimeConfig.BROWSER_USER_AGENT else cfg.userAgent
         val referer = stream.referer.ifBlank { if (req.ott == Ott.ANIME) "" else cfg.streamReferer }
@@ -1524,6 +1574,14 @@ class TvPlayerActivity : ComponentActivity() {
                     publishCastStatus()
                 }
 
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK) stallTracker.onSeek()
+                }
+
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     val eff = TrackLogic.effectiveQualityHeight(videoSize.width, videoSize.height)
                     if (eff > 0) liveVideoHeight = eff
@@ -1654,6 +1712,10 @@ class TvPlayerActivity : ComponentActivity() {
         val builtVideo = TrackLogic.buildVideoQualityOptions(videoCandidates, activeOverriddenVideo)
         videoQualityOptions = builtVideo
         autoVideoQuality = activeOverriddenVideo == null
+        if (FixedQuality.hasChoices(currentStream)) {
+            hasAppliedInitialVideoPref = true
+            showFileQualities()
+        }
 
         if (!hasAppliedInitialAudioPref && options.size > 1) {
             hasAppliedInitialAudioPref = true
@@ -1681,6 +1743,15 @@ class TvPlayerActivity : ComponentActivity() {
 
     private fun selectVideoQualityOption(option: VideoQualityOption?, persist: Boolean = true) {
         val player = exoPlayer ?: return
+        val files = currentStream?.takeIf(FixedQuality::hasChoices)
+        if (files != null) {
+            autoFileQuality = option == null
+            if (persist) app.prefs.updateTrackPrefs { it.copy(maxHeight = option?.height ?: 0) }
+            if (option != null) switchQualityFile(files.withVariantFor(option.height))
+            showFileQualities()
+            publishCastStatus()
+            return
+        }
         val builder = player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             .clearVideoSizeConstraints()

@@ -1,3 +1,4 @@
+import { DEFAULT_CONCURRENT_DOWNLOADS, MAX_CONCURRENT_DOWNLOADS } from "@mirror/client";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   Cast,
@@ -46,6 +47,16 @@ import { Select, SelectOption } from "./Select";
 import { DiscordSettings } from "./DiscordSettings";
 import { MirrorLogo } from "./MirrorLogo";
 import { getManualUpdateOpenLabel } from "./UpdateBanners";
+
+const CONCURRENT_DOWNLOAD_OPTIONS = Array.from({ length: MAX_CONCURRENT_DOWNLOADS }, (_, i) => ({
+  value: String(i + 1),
+  label: String(i + 1),
+}));
+
+const DOWNLOAD_AUDIO_OPTIONS = [
+  { value: "all", label: "All languages" },
+  { value: "preferred", label: "Preferred audio only" },
+];
 
 interface SettingsViewProps {
   currentVersion: string;
@@ -783,7 +794,12 @@ export function SettingsView({
                   ariaLabel="Preferred audio language"
                   value={settings.defaultAudioLang}
                   options={AUDIO_LANG_OPTIONS}
-                  onChange={(val) => patch({ defaultAudioLang: val })}
+                  onChange={(val) =>
+                    patch({
+                      defaultAudioLang: val,
+                      ...(settings.downloadAudioLangs?.length ? { downloadAudioLangs: [val] } : {}),
+                    })
+                  }
                   minWidth={154}
                 />
               </div>
@@ -1035,6 +1051,46 @@ export function SettingsView({
                     Save
                   </button>
                 </div>
+              </div>
+
+              <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    Downloads at once
+                  </div>
+                  <div className="text-[12px] text-[var(--ink-muted)]">
+                    They share your connection, so more isn&apos;t always faster
+                  </div>
+                </div>
+                <Select
+                  ariaLabel="Downloads at once"
+                  value={String(settings.maxConcurrentDownloads ?? DEFAULT_CONCURRENT_DOWNLOADS)}
+                  options={CONCURRENT_DOWNLOAD_OPTIONS}
+                  onChange={(val) => patch({ maxConcurrentDownloads: Number(val) })}
+                  minWidth={96}
+                />
+              </div>
+
+              <div className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    Audio to download
+                  </div>
+                  <div className="text-[12px] text-[var(--ink-muted)]">
+                    You can change this for each download
+                  </div>
+                </div>
+                <Select
+                  ariaLabel="Audio to download"
+                  value={settings.downloadAudioLangs?.length ? "preferred" : "all"}
+                  options={DOWNLOAD_AUDIO_OPTIONS}
+                  onChange={(val) =>
+                    patch({
+                      downloadAudioLangs: val === "preferred" ? [settings.defaultAudioLang] : [],
+                    })
+                  }
+                  minWidth={172}
+                />
               </div>
 
               {!ffmpegAvailable && (

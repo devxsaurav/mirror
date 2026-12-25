@@ -377,6 +377,7 @@ pub fn build_open_player_request_with_skips(
         skip_outro_mode,
         skip_ranges,
         subtitles: Vec::new(),
+        lower_quality_urls: Vec::new(),
         anime_audio_edition,
         reuse_active_player: req.reuse_active_player,
         context: Some(PlaybackProgressContext {
@@ -1103,7 +1104,8 @@ mod tests {
                 updated_at: 1,
                 audio_tracks: Vec::new(),
                 subtitle_tracks: subs,
-            }
+    ..Default::default()
+}
         };
 
         let sub = mirror_core::db::DownloadedSubtitleTrack {

@@ -1,3 +1,4 @@
+import { DEFAULT_CONCURRENT_DOWNLOADS, MAX_CONCURRENT_DOWNLOADS } from "@mirror/client";
 import { formatUserError } from "../errors";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -43,6 +44,16 @@ import {
 } from "../updates";
 import { TELEGRAM_URL } from "../community";
 import { DiscordMark } from "./DiscordInviteModal";
+
+const CONCURRENT_DOWNLOAD_OPTIONS = Array.from({ length: MAX_CONCURRENT_DOWNLOADS }, (_, i) => ({
+  value: String(i + 1),
+  label: String(i + 1),
+}));
+
+const DOWNLOAD_AUDIO_OPTIONS = [
+  { value: "all", label: "All languages" },
+  { value: "preferred", label: "Preferred audio only" },
+];
 
 interface SettingsViewProps {
   version: string;
@@ -440,6 +451,33 @@ export function SettingsView({
             <div className="px-4 py-3 flex items-center justify-between text-[14px]">
               <span className="text-[#f4f4f6]">Offline downloads</span>
               <span className="tabular-nums text-[#9b9ba8]">{formatBytes(downloadsBytes)}</span>
+            </div>
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-[14px] font-medium text-[#f4f4f6]">Downloads at once</span>
+              <Select
+                ariaLabel="Downloads at once"
+                value={String(settings.maxConcurrentDownloads ?? DEFAULT_CONCURRENT_DOWNLOADS)}
+                onChange={(val) => void toggleSetting("maxConcurrentDownloads", Number(val))}
+                minWidth={96}
+                className="ios-select"
+                options={CONCURRENT_DOWNLOAD_OPTIONS}
+              />
+            </div>
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-[14px] font-medium text-[#f4f4f6]">Audio to download</span>
+              <Select
+                ariaLabel="Audio to download"
+                value={settings.downloadAudioLangs?.length ? "preferred" : "all"}
+                onChange={(val) =>
+                  void toggleSetting(
+                    "downloadAudioLangs",
+                    val === "preferred" ? [settings.defaultAudioLang || "en"] : [],
+                  )
+                }
+                minWidth={172}
+                className="ios-select"
+                options={DOWNLOAD_AUDIO_OPTIONS}
+              />
             </div>
             <div className="px-4 py-3 flex items-center justify-between gap-3">
               <div>

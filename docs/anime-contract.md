@@ -339,3 +339,11 @@ All anime playback URLs returned in `PlaybackSession` route through Mirror's loc
 - On Android phones open Library → Import MAL. On desktop and iOS open Settings → Anime. Choose a MyAnimeList anime export in XML or gzipped XML format. The export is parsed on-device. Only anime IDs are submitted to AniList in batches of up to 50 for matching.
 - Plan to Watch adds missing bookmarks. Watching and Completed retain episode counts separately from Mirror watch history. Reimport the same file to check deduplication. Test an existing bookmark, a missing match and a rate-limited batch. Retry should preserve earlier matches.
 - TV supports the episode and audio controls. MAL import is local to each supported device. There is no account sync.
+
+## Download commands
+
+- `probe_download({ ott, contentId, provider? })` returns real qualities, languages and measured sizes for the picker.
+- `enqueue_download` and `enqueue_downloads_batch` accept `audioLangs`. An empty list keeps every language.
+- `prioritize_download({ id })` moves a queued item to the front. It returns `false` once the item has started.
+- `redownload({ id })` fetches a finished item again to pick up missing languages. The existing file is kept if that fails.
+- `DownloadRecord` also carries `audioLangs`, `missingAudio`, `source`, `height`, `skipRanges`, and the live-only `bytesTotal` and `speedBps`.

@@ -121,6 +121,7 @@ export function buildOfflinePlaybackTarget(
     offlineIsHls: record.filePath.toLowerCase().endsWith(".m3u8"),
     offlineAudioTracks: record.audioTracks ?? [],
     offlineSubtitleTracks: record.subtitleTracks ?? [],
+    animeSkipRanges: isAnime ? (record.skipRanges ?? null) : undefined,
     nextEpisode,
   };
 }

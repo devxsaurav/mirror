@@ -7,7 +7,6 @@ import {
   recordFinishedPlayback,
   shouldShowCommunityCard,
 } from "../community.ts";
-import { estimateDownloadBytes } from "../components/DownloadSheet.tsx";
 import { formatUserError } from "../errors.ts";
 import { formatRemainingLabel } from "../layout.ts";
 
@@ -81,12 +80,5 @@ describe("iOS audit helpers", () => {
     expect(formatRemainingLabel(56 * 60_000 + 30_000, 57 * 60_000)).toBe("1 min left");
     expect(formatRemainingLabel(57 * 60_000, 57 * 60_000)).toBe("Almost done");
     expect(formatRemainingLabel(10 * 60_000, 0)).toBe("10 min watched");
-  });
-
-  it("estimates download sizes from duration and quality bitrate", () => {
-    // 60 minutes at 1.6 Mbps ≈ 720 MB
-    expect(estimateDownloadBytes(3600, 1.6)).toBe(720_000_000);
-    // Fallback duration when unknown/zero
-    expect(estimateDownloadBytes(0, 1.6)).toBe(480_000_000);
   });
 });

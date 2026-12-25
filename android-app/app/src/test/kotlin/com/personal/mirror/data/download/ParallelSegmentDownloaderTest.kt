@@ -221,4 +221,105 @@ class ParallelSegmentDownloaderTest {
         assertTrue(legacyFailed403.needsOtpVerification)
         assertTrue(!unrelatedFailure.needsOtpVerification)
     }
+
+    private fun rangeServer(data: ByteArray, failOnce: String? = null, ranges: Boolean = true): MutableList<String> {
+        val seen = java.util.Collections.synchronizedList(mutableListOf<String>())
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range").orEmpty()
+                val first = seen.none { it == range }
+                seen += range
+                if (range == failOnce && first) return MockResponse().setResponseCode(502)
+                val ok = MockResponse().setHeader("Content-Type", "video/mp4")
+                if (!ranges || range.isEmpty()) return ok.setBody(Buffer().write(data))
+                val (a, b) = range.removePrefix("bytes=").split('-').map { it.toInt() }
+                return ok.setResponseCode(206)
+                    .setHeader("Content-Range", "bytes $a-$b/${data.size}")
+                    .setBody(Buffer().write(data, a, b - a + 1))
+            }
+        }
+        return seen
+    }
+
+    private suspend fun fetchMp4(target: File, size: Int) = ParallelSegmentDownloader().downloadDirectMedia(
+        url = server.url("/a.mp4").toString(),
+        target = target,
+        sourceKey = "src",
+        referer = "",
+        userAgent = "TestAgent",
+        expectedBytes = size.toLong(),
+        onProgress = {},
+    )
+
+    @Test
+    fun largeMp4IsFetchedInChunksRetriedAndResumed() = runTest {
+        val data = ByteArray(20_000_000) { (it % 251).toByte() }
+        val chunk = 8 * 1024 * 1024
+        val seen = rangeServer(data, failOnce = "bytes=$chunk-${2 * chunk - 1}")
+        val target = File(tempDir, "direct.mp4")
+        fetchMp4(target, data.size)
+        assertArrayEquals(data, target.readBytes())
+        assertEquals(4, seen.size)
+
+        // A second run that already has chunk 0 only asks for the others.
+        val resumed = File(tempDir, "resumed.mp4")
+        File(tempDir, "resumed.mp4.part.meta").writeText("src")
+        File(tempDir, "resumed.mp4.chunks.part").writeBytes(data.copyOf(chunk).copyOf(data.size))
+        File(tempDir, "resumed.mp4.chunks").writeText("${data.size}:0")
+        seen.clear()
+        fetchMp4(resumed, data.size)
+        assertArrayEquals(data, resumed.readBytes())
+        assertTrue("chunk 0 was fetched again", seen.none { it.startsWith("bytes=0-") })
+        assertEquals(setOf("direct.mp4", "resumed.mp4"), tempDir.list()!!.toSet())
+    }
+
+    @Test
+    fun mp4FallsBackToOneConnectionWhenRangesAreIgnored() = runTest {
+        val data = ByteArray(17_000_000) { (it % 97).toByte() }
+        rangeServer(data, ranges = false)
+        val target = File(tempDir, "plain.mp4")
+        fetchMp4(target, data.size)
+        assertArrayEquals(data, target.readBytes())
+    }
+
+    @Test
+    fun estimateFollowsBytesPerTrackAndRetriesAreNotCountedTwice() = runTest {
+        val tries = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path == "/v1" && tries.incrementAndGet() == 1) {
+                    return MockResponse().setBody(Buffer().write(ByteArray(1000)))
+                        .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+                }
+                return MockResponse().setBody(Buffer().write(ByteArray(if (path.startsWith("/v")) 1000 else 10)))
+            }
+        }
+        val tasks = (0..3).map { SegmentDownloadTask(it, server.url("/v$it").toString(), File(tempDir, "v$it")) } +
+            (0..3).map {
+                SegmentDownloadTask(4 + it, server.url("/a$it").toString(), File(tempDir, "a$it"), audioTrackIndex = 0)
+            }
+        var last: SegmentBatchProgress? = null
+        ParallelSegmentDownloader().downloadSegments(
+            initialTasks = tasks,
+            initialReferer = "",
+            userAgent = "TestAgent",
+            concurrency = 1,
+            onProgress = { last = it },
+        )
+        assertEquals(4040L, last!!.downloadedBytes)
+        assertEquals(4040L, last!!.estimatedBytes)
+    }
+
+    @Test
+    fun keepsChosenLanguagesOrTheDefaultWhenNoneMatch() {
+        val tracks = listOf("ja" to "Japanese", "en" to "English", "hi" to "Hindi").mapIndexed { i, (lang, label) ->
+            HlsAudioTrack(groupId = "a", lang = lang, label = label, isDefault = i == 0, autoselect = true, url = "u$i")
+        }
+        fun kept(vararg langs: String) = HlsManifestParser.keepLanguages(tracks, langs.toList())
+        assertEquals(tracks, kept())
+        assertEquals(listOf("English", "Hindi"), kept("en", "hi").map { it.label })
+        assertTrue(kept("en", "hi").first().isDefault)
+        assertEquals(listOf("Japanese"), kept("fr").map { it.label })
+    }
 }

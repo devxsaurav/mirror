@@ -16,6 +16,7 @@ use super::http::{build_http_client, request_bytes, MAX_RESPONSE_BYTES};
 use super::matching::{dice_score, normalized, plain, unique_match, Candidate};
 use super::metadata::{AniListClient, KitsuPrefixSearch};
 use super::providers::{
+    convert_api_subtitles, ApiSubtitle,
     episode_offset, AniKotoApiProvider, AnimeProvider, BoxFuture, ReAnimeProvider, ReferenceKind,
     ReferenceProvider, ScraperKind, ScraperProvider,
 };
@@ -77,6 +78,7 @@ fn playable_stream() -> AnimeStream {
         chapter_url: None,
         provider: String::new(),
         failed_providers: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -320,6 +322,7 @@ async fn test_fallback_order_identity_and_recovery() {
         timeout: Some(Duration::from_secs(2)),
         concurrent: false,
         race: Default::default(),
+        offer_cache: Default::default(),
     };
 
     let (_, stream) = svc.resolve("1:dub:3").await.unwrap();
@@ -382,6 +385,7 @@ async fn test_concurrent_resolution_cancels_stuck_loser_and_promotes_english_sub
         timeout: Some(Duration::from_secs(2)),
         concurrent: true,
         race: Default::default(),
+        offer_cache: Default::default(),
     };
 
     let started = tokio::time::Instant::now();
@@ -405,6 +409,7 @@ async fn test_provider_timeout_is_not_masked_as_missing_source() {
         timeout: Some(Duration::from_secs(2)),
         concurrent: true,
         race: Default::default(),
+        offer_cache: Default::default(),
     };
     let err = svc.resolve("1:sub:1").await.unwrap_err();
     assert!(err.is_timeout());
@@ -440,6 +445,7 @@ async fn test_anilist_metadata_normalization_and_graphql_errors() {
         timeout: None,
         concurrent: true,
         race: Default::default(),
+        offer_cache: Default::default(),
     };
 
     let detail = svc.title("1").await.unwrap();
@@ -480,6 +486,7 @@ async fn test_related_seasons_exclude_spinoffs_and_preserve_selected_release() {
         timeout: None,
         concurrent: true,
         race: Default::default(),
+        offer_cache: Default::default(),
     };
 
     let detail = svc.title("2").await.unwrap();
@@ -532,6 +539,7 @@ async fn test_kitsu_prefix_search_fallback_and_outage_error() {
         timeout: None,
         concurrent: true,
         race: Default::default(),
+        offer_cache: Default::default(),
     };
 
     for q in ["kagu", "kaguy", "kagu"] {
@@ -556,6 +564,7 @@ async fn test_kitsu_prefix_search_fallback_and_outage_error() {
         timeout: None,
         concurrent: true,
         race: Default::default(),
+        offer_cache: Default::default(),
     };
     assert!(down_svc.search("kagu").await.is_err());
 }
@@ -594,6 +603,7 @@ async fn test_episode_metadata_release_local_and_graceful_failure() {
         timeout: None,
         concurrent: true,
         race: Default::default(),
+        offer_cache: Default::default(),
     };
 
     for audio in ["sub", "dub"] {
@@ -621,6 +631,7 @@ async fn test_episode_metadata_release_local_and_graceful_failure() {
         timeout: None,
         concurrent: true,
         race: Default::default(),
+        offer_cache: Default::default(),
     };
     let fallback_page = broken_svc.season("1:dub", 1).await.unwrap();
     assert_eq!(fallback_page.items.len(), 26);
@@ -675,7 +686,9 @@ async fn test_scraper_providers_neko_gg_and_zone() {
         )
         .route(
             "/embed/123",
-            get(|| async { r#"var videoSources = [{file: '/video/123.mp4', label: '720p'}];"# }),
+            get(|| async {
+                r#"var videoSources = [{file: '/video/360.mp4', label: '360p'},{file: '/video/1080.mp4', label: '1080p'},{file: '/video/720.mp4', label: '720p'}];"#
+            }),
         )
         // AniZone
         .route(
@@ -704,8 +717,13 @@ async fn test_scraper_providers_neko_gg_and_zone() {
     assert_eq!(neko_stream.mime_type, MIME_HLS);
 
     let gg = ScraperProvider::new(ScraperKind::AnimeGG, &base, http.clone());
-    let gg_stream = gg.resolve(&media, 3, AudioEdition::Sub).await.unwrap();
-    assert_eq!(gg_stream.url, format!("{base}/video/123.mp4"));
+    let mut gg_stream = gg.resolve(&media, 3, AudioEdition::Sub).await.unwrap();
+    assert_eq!(gg_stream.url, format!("{base}/video/1080.mp4"));
+    assert_eq!(gg_stream.height, 1080);
+    gg_stream.select_variant(Some(720));
+    assert_eq!(gg_stream.url, format!("{base}/video/720.mp4"));
+    gg_stream.select_variant(Some(480));
+    assert_eq!(gg_stream.height, 360);
     assert_eq!(gg_stream.mime_type, MIME_MP4);
     assert!(gg.resolve(&media, 3, AudioEdition::Dub).await.is_err());
 
@@ -1044,6 +1062,7 @@ async fn test_skip_fields_chapters_and_aniskip_waterfall() {
         timeout: None,
         concurrent: true,
         race: Default::default(),
+        offer_cache: Default::default(),
     };
     let inline = SkipRanges {
         intro: Some(SkipSegment {
@@ -1322,4 +1341,17 @@ async fn kitsu_search_prefers_original_poster_then_large_then_medium() {
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].poster, "https://media.kitsu.app/alpha-orig.jpg");
     assert_eq!(results[1].poster, "https://media.kitsu.app/beta-md.jpg");
+}
+
+#[test]
+fn api_subtitles_tolerate_null_fields() {
+    // Miruro sends null for languages it doesn't know; that must not discard the whole reply.
+    let subs: Vec<ApiSubtitle> = serde_json::from_str(
+        r#"[{"file":"https://cdn.example/en.vtt","label":"English","kind":"captions","default":true,"language":null,"format":null}]"#,
+    )
+    .unwrap();
+    let out = convert_api_subtitles(subs);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].label, "English");
+    assert!(out[0].language.is_empty());
 }

@@ -916,20 +916,31 @@ export function App() {
     [setOtt],
   );
 
-  const handleEnqueueDownload = useCallback(
-    async (req: EnqueueDownloadRequest) => {
+  const handleEnqueueDownloads = useCallback(
+    async (reqs: EnqueueDownloadRequest[]) => {
+      const first = reqs[0];
+      if (!first) return;
       try {
-        await useDownloadsStore.getState().enqueueDownload(req, api);
-        const animeAudio = isAnimeOtt(req.ott) ? getAnimeAudioFromIds(req.contentId) : null;
-        const suffix = [req.epLabel, animeAudio ? getAnimeAudioLabel(animeAudio, true) : ""]
+        if (reqs.length > 1) {
+          const queued = await useDownloadsStore.getState().enqueueDownloadsBatch(reqs, api);
+          showToast(
+            queued.length > 0
+              ? `Queued ${queued.length} ${queued.length === 1 ? "download" : "downloads"}`
+              : "Everything is already downloaded or queued",
+          );
+          return;
+        }
+        await useDownloadsStore.getState().enqueueDownload(first, api);
+        const animeAudio = isAnimeOtt(first.ott) ? getAnimeAudioFromIds(first.contentId) : null;
+        const suffix = [first.epLabel, animeAudio ? getAnimeAudioLabel(animeAudio, true) : ""]
           .filter(Boolean)
           .join(" · ");
-        showToast(`Queued ${suffix ? `${req.title} ${suffix}` : req.title}`);
+        showToast(`Queued ${suffix ? `${first.title} ${suffix}` : first.title}`);
       } catch (err) {
         const msg = String(err);
-        if (!isAnimeOtt(req.ott) && msg.includes("NO_TOKEN")) {
+        if (!isAnimeOtt(first.ott) && msg.includes("NO_TOKEN")) {
           useAuthStore.getState().openOtp(() => {
-            void handleEnqueueDownload(req);
+            void handleEnqueueDownloads(reqs);
           });
           return;
         }
@@ -1072,7 +1083,7 @@ export function App() {
       onBack={closeDetail}
       onOpenTitle={openDetail}
       onPlay={(t) => void launchNativePlayback(t)}
-      onEnqueueDownload={handleEnqueueDownload}
+      onEnqueueDownloads={handleEnqueueDownloads}
       onPauseDownload={handlePauseDownload}
       onResumeDownload={handleResumeDownload}
       onOpenOtp={() => useAuthStore.getState().openOtp(null)}
@@ -1257,6 +1268,20 @@ export function App() {
                     onResume={(id) => void handleResumeDownload(id)}
                     onCancel={(id) => void handleCancelDownload(id)}
                     onDelete={(id) => void handleDeleteDownload(id)}
+                    onPrioritize={(id) => {
+                      void api
+                        .prioritizeDownload(id)
+                        .then((moved) => showToast(moved ? "Next in line" : "This download has already started"))
+                        .catch(() => {});
+                    }}
+                    onRedownload={(id) => {
+                      void api
+                        .redownload(id)
+                        .then((rec) => useDownloadsStore.getState().upsertDownload(rec))
+                        .catch((e) =>
+                          showToast(formatUserError(e, "Couldn't start download.").summary),
+                        );
+                    }}
                     onOpenOtp={() => useAuthStore.getState().openOtp(null)}
                     onBrowse={() => {
                       selectTab("home");

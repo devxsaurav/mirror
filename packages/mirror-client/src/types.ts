@@ -84,6 +84,10 @@ export interface AppSettings {
   animeProvider?: string;
   animeSkipIntro?: AnimeSkipMode;
   animeSkipOutro?: AnimeSkipMode;
+  /** Simultaneous downloads (1–6). */
+  maxConcurrentDownloads?: number;
+  /** Languages preselected for downloads; empty means every language. */
+  downloadAudioLangs?: string[];
 }
 
 export type AspectRating = -1 | 0 | 1 | 2;
@@ -492,6 +496,10 @@ export interface PlaybackSession {
   subtitles?: ExternalSubtitleTrack[];
   skipRanges?: AnimeSkipRanges | null;
   headers?: Record<string, string>;
+  /** Starting quality when the source offers separate files. */
+  height?: number;
+  /** The same video at every available quality, highest first. */
+  variants?: { height: number; url: string }[];
 }
 
 export interface DownloadedAudioTrack {
@@ -532,6 +540,41 @@ export interface DownloadRecord {
   updatedAt: number;
   audioTracks?: DownloadedAudioTrack[];
   subtitleTracks?: DownloadedSubtitleTrack[];
+  /** Languages the user kept; empty means all. */
+  audioLangs?: string[];
+  /** Languages that could not be fetched. */
+  missingAudio?: string[];
+  /** Source that served an anime download. */
+  source?: string;
+  /** Saved video height; 0 when unknown. */
+  height?: number;
+  skipRanges?: AnimeSkipRanges | null;
+  /** Live estimate of the final size. */
+  bytesTotal?: number;
+  /** Live transfer speed in bytes per second. */
+  speedBps?: number;
+}
+
+export interface DownloadProbeQuality {
+  height: number;
+  bytes: number;
+}
+
+export interface DownloadProbeAudio {
+  lang: string;
+  name: string;
+  isDefault: boolean;
+  bytes: number;
+}
+
+/** What a title really offers for download. */
+export interface DownloadProbe {
+  source: string;
+  qualities: DownloadProbeQuality[];
+  /** Separately selectable languages; empty when audio is part of the video. */
+  audio: DownloadProbeAudio[];
+  subtitleCount: number;
+  durationSec: number;
 }
 
 export interface CastMember {

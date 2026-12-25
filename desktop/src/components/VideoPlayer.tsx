@@ -3120,7 +3120,7 @@ export function VideoPlayer({
                                 >
                                   <span className="tabular-nums">{l.height}p</span>
                                   <span className="tabular-nums text-[11px] text-[#858593]">
-                                    {Math.round(l.bitrate / 1000)} kbps
+                                    {l.bitrate > 0 && `${Math.round(l.bitrate / 1000)} kbps`}
                                   </span>
                                 </button>
                               ))}

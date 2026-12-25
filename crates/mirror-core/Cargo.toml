@@ -27,6 +27,8 @@ uuid.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
 bytes.workspace = true
+aes.workspace = true
+cbc.workspace = true
 chrono.workspace = true
 if-addrs = { workspace = true, optional = true }
 mdns-sd = { workspace = true, optional = true }

@@ -62,6 +62,7 @@ private struct OpenPlayerArgs: Decodable {
   let skipOutroMode: String?
   let skipRanges: SkipRangesArg?
   let subtitles: [ExternalSubtitleArg]?
+  let lowerQualityUrls: [String]?
 }
 
 private struct AudioSwitchFeedbackArgs: Decodable {
@@ -671,6 +672,10 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
   private var backgroundObserver: NSObjectProtocol?
   private var voiceOverObserver: NSObjectProtocol?
   private var switchControlObserver: NSObjectProtocol?
+  /// The same video at lower qualities, best first. Empty for streams that adapt by themselves.
+  private var lowerQualityUrls: [URL] = []
+  private var stallWorkItem: DispatchWorkItem?
+  private static let stallLimitSeconds: TimeInterval = 10
   private var artworkTask: URLSessionDataTask?
   private var subtitleTask: URLSessionDataTask?
   private var resourceSessionStorage: URLSession?
@@ -912,6 +917,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
     startMs = max(0, args.startMs ?? 0)
     preferredAudioLang = args.preferredAudioLang
     preferredSubLang = args.preferredSubLang
+    lowerQualityUrls = (args.lowerQualityUrls ?? []).compactMap { URL(string: $0) }
     segmentSkipper.configure(
       introStartMs: args.skipRanges?.intro?.startMs ?? args.skipIntroStartMs,
       introEndMs: args.skipRanges?.intro?.endMs ?? args.skipIntroEndMs,
@@ -1054,6 +1060,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
     startMs = max(0, args.startMs ?? 0)
     preferredAudioLang = args.preferredAudioLang
     preferredSubLang = args.preferredSubLang
+    lowerQualityUrls = (args.lowerQualityUrls ?? []).compactMap { URL(string: $0) }
     segmentSkipper.configure(
       introStartMs: args.skipRanges?.intro?.startMs ?? args.skipIntroStartMs,
       introEndMs: args.skipRanges?.intro?.endMs ?? args.skipIntroEndMs,
@@ -1156,6 +1163,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
           self.emitProgress(reason: "pause")
         }
         self.handleTimeControlStatusChange(avPlayer.timeControlStatus)
+        self.watchForStall(avPlayer.timeControlStatus)
       }
     }
 
@@ -1976,6 +1984,35 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
     }
   }
 
+  /// Separate MP4 files can't adapt on their own, so a long pause to buffer moves down a quality.
+  private func watchForStall(_ status: AVPlayer.TimeControlStatus) {
+    stallWorkItem?.cancel()
+    stallWorkItem = nil
+    guard status == .waitingToPlayAtSpecifiedRate, didFinishInitialSeek, !lowerQualityUrls.isEmpty else { return }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self = self, self.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+      self.stepDownQuality()
+    }
+    stallWorkItem = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.stallLimitSeconds, execute: work)
+  }
+
+  private func stepDownQuality() {
+    guard hasActiveSession, !didPlayToEnd, let player = player, !lowerQualityUrls.isEmpty else { return }
+    let url = lowerQualityUrls.removeFirst()
+    let (positionMs, _) = currentPositionAndDurationMs()
+    startMs = max(0, positionMs)
+    didStartInitialSeek = false
+    didFinishInitialSeek = false
+    removeObserversAndTasks()
+    let item = AVPlayerItem(asset: AVURLAsset(url: url))
+    playerItem = item
+    player.replaceCurrentItem(with: item)
+    installObservers(player: player, item: item)
+    refreshSkipObserver()
+    showAudioStatusBanner("Slow connection. Lowering quality…")
+  }
+
   private func handleAccessibilityAssistiveStatusChanged() {
     guard hasActiveSession, playerVC?.isPictureInPictureActive != true else { return }
     if UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning {
@@ -2597,6 +2634,8 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
   }
 
   private func removeObserversAndTasks() {
+    stallWorkItem?.cancel()
+    stallWorkItem = nil
     artworkTask?.cancel()
     artworkTask = nil
     subtitleTask?.cancel()
@@ -2645,6 +2684,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
     isSwitchingAudioEdition = false
     subtitleLoadGeneration &+= 1
     externalSubtitles = []
+    lowerQualityUrls = []
     selectedExternalSubtitleIndex = nil
     externalSubtitleCues = []
     externalSubtitleCueCache = [:]

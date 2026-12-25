@@ -1,4 +1,5 @@
 import {
+  describeTransfer,
   downloadNeedsOtp,
   getAnimeAudioFromIds,
   getAnimeAudioLabel,
@@ -176,7 +177,7 @@ export function getDownloadRowPresentation(d: DownloadRecord): DownloadRowPresen
 
   if (d.status === "downloading") {
     return {
-      statusLabel: isSaving ? "Finishing download…" : `Downloading · ${pct}%`,
+      statusLabel: isSaving ? "Finishing download…" : describeTransfer(d),
       detailMessage: errText,
       tone: "active",
       needsOtp: false,

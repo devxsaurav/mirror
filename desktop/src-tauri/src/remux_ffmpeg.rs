@@ -241,13 +241,16 @@ impl Remuxer for FfmpegRemuxer {
             // First try muxing video + all audio + all mov_text subtitles into MP4.
             // If ffmpeg rejects a subtitle stream, retry with video + all audio only
             // while still preserving sidecar WebVTT files for the embedded player.
+            // Written beside the segments and moved into place at the end, so an interrupted
+            // run never replaces a finished file.
+            let staged_output = stage_dir.join("output.mp4");
             let remux_res = {
                 let cmd = build_ffmpeg_remux_command(
                     &ffmpeg,
                     &video_list,
                     &audio_lists,
                     &stage_subs,
-                    &output_path,
+                    &staged_output,
                 );
                 let first = spawn_and_wait_ffmpeg(cmd, ctrl_rx).await;
                 match first {
@@ -262,7 +265,7 @@ impl Remuxer for FfmpegRemuxer {
                             &video_list,
                             &audio_lists,
                             &[],
-                            &output_path,
+                            &staged_output,
                         );
                         spawn_and_wait_ffmpeg(retry_cmd, ctrl_rx).await
                     }
@@ -276,6 +279,10 @@ impl Remuxer for FfmpegRemuxer {
                     Some(ControlSignal::Cancel) => RemuxOutcome::Cancelled,
                     _ => RemuxOutcome::Failed(err_msg),
                 };
+            }
+
+            if let Err(e) = tokio::fs::rename(&staged_output, &output_path).await {
+                return RemuxOutcome::Failed(format!("couldn't save the finished file: {e}"));
             }
 
             // Persist WebVTT sidecars in `.mirror-subs/<download_id>/` so embedded WebView

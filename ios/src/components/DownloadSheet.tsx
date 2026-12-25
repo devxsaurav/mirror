@@ -1,53 +1,41 @@
-import { useEffect, useState } from "react";
-import { Check, Download, X } from "lucide-react";
-import { formatBytes } from "@mirror/client";
+import { useEffect } from "react";
+import { Download, X } from "lucide-react";
+import {
+  formatBytes,
+  getAnimeAudioFromIds,
+  isAnimeOtt,
+  writeShowLanguages,
+  type DownloadChoice,
+} from "@mirror/client";
+import { DownloadOptions, useDownloadOptions, type DownloadOptionsTarget } from "@mirror/ui";
 import { usePresence } from "../usePresence";
 
-export interface DownloadQualityChoice {
-  id: "best" | "1080p" | "720p" | "480p";
-  label: string;
-  hint: string;
-  /** Approximate combined video + audio bitrate in megabits per second for size estimates. */
-  estMbps: number;
+const QUALITY_KEY = "mirror.ios.downloadQuality";
+
+function readSavedQuality(): string | null {
+  try {
+    return localStorage.getItem(QUALITY_KEY);
+  } catch {
+    return null;
+  }
 }
 
-export const DOWNLOAD_QUALITY_CHOICES: readonly DownloadQualityChoice[] = [
-  { id: "best", label: "Best available", hint: "Highest clarity", estMbps: 3.8 },
-  { id: "1080p", label: "1080p", hint: "Full HD", estMbps: 3.2 },
-  { id: "720p", label: "720p", hint: "Balanced size", estMbps: 1.6 },
-  { id: "480p", label: "480p", hint: "Data saver", estMbps: 0.8 },
-] as const;
-
-export const DOWNLOAD_AUDIO_OPTIONS: readonly { value: string; label: string }[] = [
-  { value: "en", label: "English" },
-  { value: "hi", label: "Hindi" },
-  { value: "ta", label: "Tamil" },
-  { value: "te", label: "Telugu" },
-  { value: "ml", label: "Malayalam" },
-  { value: "kn", label: "Kannada" },
-  { value: "ja", label: "Japanese" },
-  { value: "ko", label: "Korean" },
-  { value: "es", label: "Spanish" },
-  { value: "fr", label: "French" },
-  { value: "de", label: "German" },
-] as const;
-
-export function estimateDownloadBytes(durationSec: number, estMbps: number): number {
-  const safeDuration = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 2400;
-  return Math.round((safeDuration * estMbps * 1_000_000) / 8);
+function saveQuality(quality: string): void {
+  try {
+    localStorage.setItem(QUALITY_KEY, quality);
+  } catch {
+    // Storage may be unavailable; the choice still applies to this download.
+  }
 }
 
 interface DownloadSheetProps {
-  open: boolean;
+  /** What to download, or null when closed. */
+  target: DownloadOptionsTarget | null;
   title: string;
   subtitle?: string;
-  durationSec: number;
-  isAnime: boolean;
-  defaultQuality?: DownloadQualityChoice["id"];
-  defaultAudioLang: string;
-  languages?: readonly { code: string; label: string }[];
-  animeAudioEdition?: "sub" | "dub";
-  onConfirm: (choice: { quality: string; audioLang: string }) => void;
+  /** Languages preselected in Settings; empty means every language. */
+  defaultLanguages?: string[];
+  onConfirm: (choice: DownloadChoice) => void;
   onClose: () => void;
 }
 
@@ -55,31 +43,16 @@ const FOCUS_RING =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a93b]/60";
 
 export function DownloadSheet({
-  open,
+  target,
   title,
   subtitle,
-  durationSec,
-  isAnime,
-  defaultQuality = "best",
-  defaultAudioLang,
-  languages,
-  animeAudioEdition,
+  defaultLanguages,
   onConfirm,
   onClose,
 }: DownloadSheetProps) {
+  const open = target !== null;
   const { shouldRender, exiting } = usePresence(open, 130);
-  const [selectedQuality, setSelectedQuality] = useState<DownloadQualityChoice["id"]>(defaultQuality);
-  const audioOptions = languages?.length
-    ? languages.map(({ code, label }) => ({ value: code, label }))
-    : DOWNLOAD_AUDIO_OPTIONS;
-  const preferred = audioOptions.find((option) => option.value.toLowerCase() === defaultAudioLang.toLowerCase())?.value ?? audioOptions[0].value;
-  const [selectedAudio, setSelectedAudio] = useState<string>(defaultAudioLang || "en");
-
-  useEffect(() => {
-    if (!open) return;
-    setSelectedQuality(defaultQuality);
-    setSelectedAudio(isAnime ? (animeAudioEdition ?? "sub") : preferred);
-  }, [open, defaultQuality, preferred, isAnime, animeAudioEdition]);
+  const options = useDownloadOptions(target, readSavedQuality(), defaultLanguages);
 
   useEffect(() => {
     if (!open) return;
@@ -95,9 +68,20 @@ export function DownloadSheet({
 
   if (!shouldRender) return null;
 
-  const activeChoice =
-    DOWNLOAD_QUALITY_CHOICES.find((c) => c.id === selectedQuality) ?? DOWNLOAD_QUALITY_CHOICES[0];
-  const estimatedBytes = estimateDownloadBytes(durationSec, activeChoice.estMbps);
+  const count = target?.episodeCount ?? 1;
+  const edition =
+    target && isAnimeOtt(target.ott) ? getAnimeAudioFromIds(target.contentId) : null;
+  const size = options.totalBytes > 0 ? ` · ${formatBytes(options.totalBytes)}` : "";
+
+  const confirm = () => {
+    if (!target) return;
+    saveQuality(options.choice.quality);
+    if (options.probe) {
+      writeShowLanguages(target.ott, target.titleId, options.choice.audioLangs);
+    }
+    onConfirm(options.choice);
+    onClose();
+  };
 
   return (
     <div
@@ -124,9 +108,7 @@ export function DownloadSheet({
             >
               Download {title}
             </h2>
-            {subtitle && (
-              <p className="text-[13px] text-[#9b9ba8] truncate">{subtitle}</p>
-            )}
+            {subtitle && <p className="text-[13px] text-[#9b9ba8] truncate">{subtitle}</p>}
           </div>
           <button
             type="button"
@@ -138,104 +120,12 @@ export function DownloadSheet({
           </button>
         </div>
 
-        <div className="space-y-2">
-          <div className="text-[12.5px] font-medium text-[#9b9ba8]">Quality</div>
-          <div className="space-y-1.5" role="radiogroup" aria-label="Download quality">
-            {DOWNLOAD_QUALITY_CHOICES.map((opt) => {
-              const active = selectedQuality === opt.id;
-              const est = formatBytes(estimateDownloadBytes(durationSec, opt.estMbps));
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  onClick={() => setSelectedQuality(opt.id)}
-                  className={`btn-press w-full min-h-[48px] px-3.5 py-2 rounded-xl border flex items-center justify-between gap-3 text-left cursor-pointer ${FOCUS_RING} ${
-                    active
-                      ? "bg-[#202028] border-white/[0.22] text-[#f4f4f6]"
-                      : "bg-[#111115] border-white/[0.08] text-[#d4d4dc]"
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="text-[14px] font-medium leading-tight">{opt.label}</div>
-                    <div className="text-[12px] text-[#838391]">{opt.hint}</div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[12.5px] text-[#9b9ba8] tabular-nums">~{est}</span>
-                    <span
-                      aria-hidden="true"
-                      className={`h-5 w-5 rounded-full flex items-center justify-center ${
-                        active ? "bg-[#f4f4f6] text-[#08080a]" : "border border-white/[0.18]"
-                      }`}
-                    >
-                      {active && <Check className="h-3 w-3" strokeWidth={3} />}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="space-y-2">
-          <div className="text-[12.5px] font-medium text-[#9b9ba8]">Audio language</div>
-          {isAnime ? (
-            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Anime audio edition">
-              {(
-                [
-                  { id: "sub", label: "Sub" },
-                  { id: "dub", label: "Dub" },
-                ] as const
-              ).map((opt) => {
-                const active = selectedAudio === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => setSelectedAudio(opt.id)}
-                    className={`btn-press min-h-[44px] px-3 rounded-xl border text-[13.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer ${FOCUS_RING} ${
-                      active
-                        ? "bg-[#202028] border-white/[0.22] text-[#f4f4f6]"
-                        : "bg-[#111115] border-white/[0.08] text-[#9b9ba8]"
-                    }`}
-                  >
-                    {active && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Audio language">
-              {audioOptions.map((lang) => {
-                const active = selectedAudio === lang.value;
-                return (
-                  <button
-                    key={lang.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => setSelectedAudio(lang.value)}
-                    className={`btn-press min-h-[40px] px-3 rounded-xl border text-[13px] font-medium cursor-pointer ${FOCUS_RING} ${
-                      active
-                        ? "bg-[#202028] border-white/[0.22] text-[#f4f4f6]"
-                        : "bg-[#111115] border-white/[0.08] text-[#9b9ba8]"
-                    }`}
-                  >
-                    {lang.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        <p className="text-[12px] text-[#838391] leading-snug tabular-nums">
-          Estimated size ~{formatBytes(estimatedBytes)}. Saved on this device for offline viewing.
-        </p>
+        <DownloadOptions
+          options={options}
+          episodeCount={count}
+          otherEdition={edition ? (edition === "sub" ? "dub" : "sub") : null}
+          touch
+        />
 
         <div className="flex items-center gap-2 pt-0.5">
           <button
@@ -247,14 +137,14 @@ export function DownloadSheet({
           </button>
           <button
             type="button"
-            onClick={() => {
-              onConfirm({ quality: selectedQuality, audioLang: selectedAudio });
-              onClose();
-            }}
+            onClick={confirm}
             className={`btn-press flex-1 min-h-[46px] px-4 rounded-xl bg-[#f4f4f6] text-[#08080a] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer ${FOCUS_RING}`}
           >
             <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Start download</span>
+            <span className="tabular-nums">
+              {count > 1 ? `Download ${count} episodes` : "Download"}
+              {size}
+            </span>
           </button>
         </div>
       </div>

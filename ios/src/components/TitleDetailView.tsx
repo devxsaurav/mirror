@@ -38,7 +38,8 @@ import {
   resolveAnimePreferences,
   resolveWatchProgressMs,
   switchAnimeSeasonAudio,
-  switchAnimeEpisodeAudio,
+  applyDownloadChoice,
+  type DownloadChoice,
   validateAnimeEpisodeJump,
   type ActivePlaybackTarget,
   type AnimeAudioEdition,
@@ -99,7 +100,7 @@ interface TitleDetailViewProps {
   onBack: () => void;
   onOpenTitle: (ott: Ott, id: string) => void;
   onPlay: (target: ActivePlaybackTarget) => void;
-  onEnqueueDownload: (req: EnqueueDownloadRequest) => Promise<void>;
+  onEnqueueDownloads: (reqs: EnqueueDownloadRequest[]) => Promise<void>;
   onPauseDownload: (id: string) => Promise<void>;
   onResumeDownload: (id: string) => Promise<void>;
   onOpenOtp?: () => void;
@@ -122,7 +123,7 @@ export function TitleDetailView({
   onBack,
   onOpenTitle,
   onPlay,
-  onEnqueueDownload,
+  onEnqueueDownloads,
   onPauseDownload,
   onResumeDownload,
   onOpenOtp,
@@ -160,11 +161,9 @@ export function TitleDetailView({
   const [highlightedEpisodeNum, setHighlightedEpisodeNum] = useState<number | null>(null);
   const [jumpScrollSeq, setJumpScrollSeq] = useState(0);
   const [showErrorDetails, setShowErrorDetails] = useState(false);
-  const [downloadDraft, setDownloadDraft] = useState<{
-    contentId: string;
-    epLabel: string;
-    runtimeStr: string;
-  } | null>(null);
+  const [downloadDraft, setDownloadDraft] = useState<
+    { contentId: string; epLabel: string; runtimeStr: string }[] | null
+  >(null);
   const seasonTrackerRef = useRef<SeasonRequestTracker>(createSeasonRequestTracker());
   const { loadingSeason, jumpingEpisode } = getSeasonRequestFlags(activeSeasonRequest);
   const jumpInputId = useId();
@@ -969,30 +968,41 @@ export function TitleDetailView({
     }
   };
 
+  const pinnedSource =
+    isAnime && effectiveSelectedProvider !== "auto" ? effectiveSelectedProvider : undefined;
+
   const openDownloadSheet = (contentId: string, epLabel: string, runtimeStr: string) => {
-    setDownloadDraft({ contentId, epLabel, runtimeStr });
+    setDownloadDraft([{ contentId, epLabel, runtimeStr }]);
   };
 
-  const confirmDownload = (choice: { quality: string; audioLang: string }) => {
+  const downloadableEpisodes = episodes.flatMap((ep, idx) => {
+    const dl = downloadByContentId.get(ep.id);
+    const taken = dl && dl.status !== "cancelled" && dl.status !== "failed";
+    if (taken) return [];
+    const num = ep.num || idx + 1;
+    return [
+      {
+        contentId: ep.id,
+        epLabel: `S${selectedSeason?.number || 1} E${num}`,
+        runtimeStr: ep.runtime,
+      },
+    ];
+  });
+
+  const confirmDownload = (choice: DownloadChoice) => {
     if (!downloadDraft) return;
-    const { contentId, epLabel, runtimeStr } = downloadDraft;
-    const targetContentId = isAnime && (choice.audioLang === "sub" || choice.audioLang === "dub")
-      ? switchAnimeEpisodeAudio(contentId, choice.audioLang) ?? contentId
-      : contentId;
-    void onEnqueueDownload({
+    const items = downloadDraft.map(({ contentId, epLabel, runtimeStr }) => ({
       ott,
       titleId: detail.id,
-      contentId: targetContentId,
+      contentId,
       title: detail.title,
       epLabel,
       poster: detail.poster,
-      quality: choice.quality,
-      audioLang: choice.audioLang,
+      audioLang: settings.defaultAudioLang || "en",
       durationHintSec: parseRuntimeSeconds(runtimeStr),
-      ...(isAnime && effectiveSelectedProvider !== "auto"
-        ? { provider: effectiveSelectedProvider }
-        : {}),
-    });
+      provider: pinnedSource,
+    }));
+    void onEnqueueDownloads(applyDownloadChoice(items, choice));
   };
 
   return (
@@ -1231,6 +1241,17 @@ export function TitleDetailView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {downloadsEnabled && downloadableEpisodes.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={loadingSeason || jumpingEpisode}
+                      onClick={() => setDownloadDraft(downloadableEpisodes)}
+                      className={`btn-press min-h-[44px] px-3 rounded-lg bg-white/[0.07] text-[#f4f4f6] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="tabular-nums">Download {downloadableEpisodes.length}</span>
+                    </button>
+                  )}
                   {isAnime && (
                     <div
                       role="group"
@@ -1745,18 +1766,24 @@ export function TitleDetailView({
       </div>
 
       <DownloadSheet
-        open={Boolean(downloadDraft)}
-        title={detail.title}
-        subtitle={downloadDraft?.epLabel || undefined}
-        durationSec={parseRuntimeSeconds(downloadDraft?.runtimeStr || detail.runtime)}
-        isAnime={isAnime}
-        languages={detail.langs}
-        defaultAudioLang={bundle.trackPref?.audioLang || settings.defaultAudioLang || "en"}
-        animeAudioEdition={
-          isAnime
-            ? (getAnimeAudioFromIds(downloadDraft?.contentId, selectedSeasonId) ?? activeAnimeAudio)
-            : undefined
+        target={
+          downloadDraft
+            ? {
+                ott,
+                titleId: detail.id,
+                contentId: downloadDraft[0].contentId,
+                episodeCount: downloadDraft.length,
+                provider: pinnedSource,
+              }
+            : null
         }
+        title={downloadDraft && downloadDraft.length > 1 ? "episodes" : detail.title}
+        subtitle={
+          downloadDraft && downloadDraft.length > 1
+            ? `${detail.title} · ${downloadDraft[0].epLabel}–${downloadDraft[downloadDraft.length - 1].epLabel}`
+            : downloadDraft?.[0].epLabel || undefined
+        }
+        defaultLanguages={settings.downloadAudioLangs}
         onConfirm={confirmDownload}
         onClose={() => setDownloadDraft(null)}
       />

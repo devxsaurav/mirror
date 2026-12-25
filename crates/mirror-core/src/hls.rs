@@ -74,6 +74,8 @@ pub struct HlsMediaTrack {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedHlsMaster {
     pub video_url: String,
+    /// Height of the selected variant; 0 when the playlist doesn't say.
+    pub video_height: u32,
     pub audio_tracks: Vec<HlsMediaTrack>,
     pub subtitle_tracks: Vec<HlsMediaTrack>,
 }
@@ -149,6 +151,7 @@ where
     if master_text.contains("#EXTINF:") && !master_text.contains("#EXT-X-STREAM-INF:") {
         return Some(ParsedHlsMaster {
             video_url: master_base_url.to_string(),
+            video_height: 0,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
         });
@@ -285,6 +288,7 @@ where
         video_variants.first()?
     };
     let video_url = best_video.url.clone();
+    let video_height = best_video.eff_height;
     let audio_group = &best_video.audio_group;
     let sub_group = &best_video.sub_group;
 
@@ -337,6 +341,7 @@ where
 
     Some(ParsedHlsMaster {
         video_url,
+        video_height,
         audio_tracks,
         subtitle_tracks,
     })
@@ -405,6 +410,27 @@ pub struct ParsedHlsSegment {
     pub duration_sec: f64,
     pub url: String,
     pub discontinuity_before: bool,
+    /// AES-128 key covering this segment, when encrypted.
+    pub key: Option<HlsSegmentKey>,
+}
+
+/// `METHOD=AES-128` key reference with its IV already resolved (explicit, or media sequence).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HlsSegmentKey {
+    pub uri: String,
+    pub iv: [u8; 16],
+}
+
+/// Parses an explicit `IV=0x…` attribute, falling back to the media sequence number (RFC 8216 §5.2).
+fn resolve_segment_iv(raw: Option<&str>, sequence: u64) -> Option<[u8; 16]> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Some(u128::from(sequence).to_be_bytes());
+    };
+    let hex = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X"))?;
+    if hex.is_empty() || hex.len() > 32 {
+        return None;
+    }
+    u128::from_str_radix(hex, 16).ok().map(u128::to_be_bytes)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -414,6 +440,10 @@ pub struct ParsedMediaPlaylist {
     pub init_map_url: Option<String>,
     pub has_byterange: bool,
     pub has_encrypted_key: bool,
+    /// Encryption other than plain AES-128 (SAMPLE-AES, DRM key formats, malformed keys).
+    pub has_unsupported_key: bool,
+    /// Key covering the initialization segment, when it is encrypted.
+    pub init_map_key: Option<HlsSegmentKey>,
     pub segments: Vec<ParsedHlsSegment>,
 }
 
@@ -440,6 +470,9 @@ pub fn parse_hls_media_playlist(playlist: &str, base_url: &str) -> ParsedMediaPl
     let mut init_map_url: Option<String> = None;
     let mut has_byterange = false;
     let mut has_encrypted_key = false;
+    let mut has_unsupported_key = false;
+    let mut current_key: Option<(String, Option<String>)> = None;
+    let mut init_map_key = None;
     let mut pending_dur: f64 = 6.0;
     let mut pending_discontinuity = false;
     let mut segments = Vec::new();
@@ -469,8 +502,23 @@ pub fn parse_hls_media_playlist(playlist: &str, base_url: &str) -> ParsedMediaPl
                 .get("METHOD")
                 .map(|m| m.trim().to_ascii_uppercase())
                 .unwrap_or_default();
+            current_key = None;
             if !method.is_empty() && method != "NONE" {
                 has_encrypted_key = true;
+                let identity = attrs
+                    .get("KEYFORMAT")
+                    .is_none_or(|f| f.trim().eq_ignore_ascii_case("identity"));
+                let uri = attrs.get("URI").map(|u| u.trim()).unwrap_or_default();
+                let iv = attrs.get("IV").cloned();
+                if method == "AES-128"
+                    && identity
+                    && !uri.is_empty()
+                    && resolve_segment_iv(iv.as_deref(), 0).is_some()
+                {
+                    current_key = Some((resolve_rel_url(base.as_ref(), uri), iv));
+                } else {
+                    has_unsupported_key = true;
+                }
             }
             continue;
         }
@@ -482,6 +530,12 @@ pub fn parse_hls_media_playlist(playlist: &str, base_url: &str) -> ParsedMediaPl
             if let Some(raw_uri) = attrs.get("URI").map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 if init_map_url.is_none() {
                     init_map_url = Some(resolve_rel_url(base.as_ref(), raw_uri));
+                    init_map_key = current_key.as_ref().and_then(|(uri, iv)| {
+                        Some(HlsSegmentKey {
+                            uri: uri.clone(),
+                            iv: resolve_segment_iv(iv.as_deref(), media_sequence)?,
+                        })
+                    });
                 }
             }
             continue;
@@ -507,10 +561,18 @@ pub fn parse_hls_media_playlist(playlist: &str, base_url: &str) -> ParsedMediaPl
             continue;
         }
         let abs = resolve_rel_url(base.as_ref(), trimmed);
+        let sequence = media_sequence + segments.len() as u64;
+        let key = current_key.as_ref().and_then(|(uri, iv)| {
+            Some(HlsSegmentKey {
+                uri: uri.clone(),
+                iv: resolve_segment_iv(iv.as_deref(), sequence)?,
+            })
+        });
         segments.push(ParsedHlsSegment {
             duration_sec: pending_dur,
             url: abs,
             discontinuity_before: pending_discontinuity,
+            key,
         });
         pending_dur = 6.0;
         pending_discontinuity = false;
@@ -530,6 +592,8 @@ pub fn parse_hls_media_playlist(playlist: &str, base_url: &str) -> ParsedMediaPl
         init_map_url,
         has_byterange,
         has_encrypted_key,
+        has_unsupported_key,
+        init_map_key,
         segments,
     }
 }

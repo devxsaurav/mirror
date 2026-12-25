@@ -1,8 +1,18 @@
-import { useExitPresence as useOverlayPresence } from "@mirror/ui";
-import { useEffect, useId, useRef, useState } from "react";
-import { Check, Download, X } from "lucide-react";
-import { formatBytes } from "../api";
-import type { Lang, Ott } from "../types";
+import {
+  formatBytes,
+  getAnimeAudioFromIds,
+  isAnimeOtt,
+  writeShowLanguages,
+  type DownloadChoice,
+} from "@mirror/client";
+import {
+  DownloadOptions,
+  useDownloadOptions,
+  useExitPresence as useOverlayPresence,
+} from "@mirror/ui";
+import { useEffect, useId, useRef } from "react";
+import { Download, X } from "lucide-react";
+import type { Ott } from "../types";
 
 export interface DownloadItemReq {
   ott: Ott;
@@ -14,40 +24,12 @@ export interface DownloadItemReq {
   durationHintSec: number;
   quality?: string;
   audioLang?: string;
+  audioLangs?: string[];
+  provider?: string;
 }
-
-export interface DownloadQualityTier {
-  value: "1080p" | "720p" | "480p";
-  label: string;
-  detail: string;
-  /** Approximate combined video + audio bitrate in bytes per second. */
-  bytesPerSec: number;
-}
-
-export const DOWNLOAD_QUALITY_TIERS: readonly DownloadQualityTier[] = [
-  {
-    value: "1080p",
-    label: "1080p",
-    detail: "Full HD",
-    bytesPerSec: 312_500, // ~2.5 Mbps (~1.1 GB/hr)
-  },
-  {
-    value: "720p",
-    label: "720p",
-    detail: "Balanced size",
-    bytesPerSec: 156_250, // ~1.25 Mbps (~560 MB/hr)
-  },
-  {
-    value: "480p",
-    label: "480p",
-    detail: "Smaller file",
-    bytesPerSec: 81_250, // ~650 kbps (~290 MB/hr)
-  },
-] as const;
 
 export const CANCEL_CONFIRM_THRESHOLD_PCT = 10;
 
-const DEFAULT_FALLBACK_DURATION_SEC = 3600;
 const LAST_QUALITY_STORAGE_KEY = "mirror.desktop.downloadQuality";
 
 export function shouldConfirmDownloadCancel(progress: number): boolean {
@@ -58,49 +40,6 @@ export function shouldConfirmBatchCancel(
   items: readonly { progress: number }[],
 ): boolean {
   return items.some((d) => shouldConfirmDownloadCancel(d.progress));
-}
-
-export function estimateDownloadBytes(
-  durationSec: number,
-  qualityValue: string,
-): number {
-  const tier =
-    DOWNLOAD_QUALITY_TIERS.find((t) => t.value === qualityValue) ??
-    DOWNLOAD_QUALITY_TIERS[0];
-  const safeDuration =
-    Number.isFinite(durationSec) && durationSec > 0
-      ? durationSec
-      : DEFAULT_FALLBACK_DURATION_SEC;
-  return Math.round(safeDuration * tier.bytesPerSec);
-}
-
-export function formatEstimatedSizeLabel(
-  totalBytes: number,
-  itemCount: number,
-): string {
-  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return "";
-  if (itemCount > 1) {
-    const perItem = Math.round(totalBytes / itemCount);
-    return `~${formatBytes(totalBytes)} total (~${formatBytes(perItem)}/ep)`;
-  }
-  return `~${formatBytes(totalBytes)}`;
-}
-
-export function pickDefaultQuality(
-  titleQuality?: string | null,
-  savedQuality?: string | null,
-): DownloadQualityTier["value"] {
-  if (
-    savedQuality === "1080p" ||
-    savedQuality === "720p" ||
-    savedQuality === "480p"
-  ) {
-    return savedQuality;
-  }
-  const lower = (titleQuality ?? "").toLowerCase();
-  if (lower.includes("480") || lower.includes("sd")) return "480p";
-  if (lower.includes("720")) return "720p";
-  return "1080p";
 }
 
 export function readSavedDownloadQuality(): string | null {
@@ -121,23 +60,6 @@ export function writeSavedDownloadQuality(quality: string): void {
   }
 }
 
-export function pickDefaultAudioLang(
-  langs: readonly Lang[],
-  preferredLang?: string | null,
-): string {
-  if (langs.length === 0) return (preferredLang ?? "").trim();
-  const pref = (preferredLang ?? "").trim().toLowerCase();
-  if (pref) {
-    const match = langs.find(
-      (l) =>
-        l.code.trim().toLowerCase() === pref ||
-        l.label.trim().toLowerCase() === pref,
-    );
-    if (match) return match.code;
-  }
-  return langs[0].code;
-}
-
 export function useExitPresence(open: boolean, exitMs = 130) {
   const rendered = useOverlayPresence(open, exitMs);
   return { rendered, exiting: !open && rendered };
@@ -147,23 +69,19 @@ export interface DownloadPickerTarget {
   title: string;
   subtitle: string;
   items: DownloadItemReq[];
-  titleQuality?: string;
 }
 
 interface DownloadPickerModalProps {
   target: DownloadPickerTarget | null;
-  langs: readonly Lang[];
-  defaultAudioLang?: string;
-  defaultQuality?: string | null;
-  onConfirm: (selection: { quality: string; audioLang: string }, items: DownloadItemReq[]) => void;
+  /** Languages preselected in Settings; empty means every language. */
+  defaultLanguages?: string[];
+  onConfirm: (choice: DownloadChoice, items: DownloadItemReq[]) => void;
   onClose: () => void;
 }
 
 export function DownloadPickerModal({
   target,
-  langs,
-  defaultAudioLang,
-  defaultQuality,
+  defaultLanguages,
   onConfirm,
   onClose,
 }: DownloadPickerModalProps) {
@@ -177,15 +95,20 @@ export function DownloadPickerModal({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const [quality, setQuality] = useState<DownloadQualityTier["value"]>("1080p");
-  const [audioLang, setAudioLang] = useState<string>("");
-
-  useEffect(() => {
-    if (!target) return;
-    const saved = defaultQuality ?? readSavedDownloadQuality();
-    setQuality(pickDefaultQuality(target.titleQuality, saved));
-    setAudioLang(pickDefaultAudioLang(langs, defaultAudioLang));
-  }, [target, langs, defaultAudioLang, defaultQuality]);
+  const first = target?.items[0];
+  const options = useDownloadOptions(
+    first && target
+      ? {
+          ott: first.ott,
+          titleId: first.titleId,
+          contentId: first.contentId,
+          episodeCount: target.items.length,
+          provider: first.provider,
+        }
+      : null,
+    readSavedDownloadQuality(),
+    defaultLanguages,
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -201,20 +124,16 @@ export function DownloadPickerModal({
   if (!rendered || !activeTarget) return null;
 
   const itemCount = activeTarget.items.length;
-  const totalDurationSec = activeTarget.items.reduce(
-    (sum, item) =>
-      sum +
-      (Number.isFinite(item.durationHintSec) && item.durationHintSec > 0
-        ? item.durationHintSec
-        : DEFAULT_FALLBACK_DURATION_SEC),
-    0,
-  );
-  const selectedEstBytes = estimateDownloadBytes(totalDurationSec, quality);
-  const selectedSizeLabel = formatEstimatedSizeLabel(selectedEstBytes, itemCount);
+  const lead = activeTarget.items[0];
+  const edition = lead && isAnimeOtt(lead.ott) ? getAnimeAudioFromIds(lead.contentId) : null;
+  const size = options.totalBytes > 0 ? formatBytes(options.totalBytes) : "";
 
   const handleConfirm = () => {
-    writeSavedDownloadQuality(quality);
-    onConfirm({ quality, audioLang }, activeTarget.items);
+    writeSavedDownloadQuality(options.choice.quality);
+    if (lead && options.probe) {
+      writeShowLanguages(lead.ott, lead.titleId, options.choice.audioLangs);
+    }
+    onConfirm(options.choice, activeTarget.items);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -290,108 +209,12 @@ export function DownloadPickerModal({
           </button>
         </div>
 
-        <div className="px-5 py-4 space-y-5">
-          <div className="space-y-2">
-            <span className="block text-[13px] font-medium text-[#c8c8d2]">
-              Quality
-            </span>
-            <div
-              role="radiogroup"
-              aria-label="Download quality"
-              className="divide-y divide-white/[0.06] rounded-xl bg-[var(--surface-1)] border border-white/[0.075] overflow-hidden"
-            >
-              {DOWNLOAD_QUALITY_TIERS.map((tier) => {
-                const selected = quality === tier.value;
-                const estBytes = estimateDownloadBytes(totalDurationSec, tier.value);
-                const estLabel = formatEstimatedSizeLabel(estBytes, itemCount);
-                return (
-                  <button
-                    key={tier.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => setQuality(tier.value)}
-                    className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors duration-120 cursor-pointer ${
-                      selected
-                        ? "bg-white/[0.1] text-[var(--ink-primary)]"
-                        : "hover:bg-white/[0.04] text-[#d4d4dc]"
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[14px] font-medium tabular-nums">
-                          {tier.label}
-                        </span>
-                        <span className="text-[12px] text-[var(--ink-secondary)]">
-                          {tier.detail}
-                        </span>
-                      </div>
-                      {estLabel && (
-                        <div className="text-[12px] text-[var(--ink-muted)] tabular-nums mt-0.5">
-                          {estLabel}
-                        </div>
-                      )}
-                    </div>
-                    <span
-                      className={`h-5 w-5 rounded-full flex items-center justify-center shrink-0 transition-opacity duration-120 ${
-                        selected
-                          ? "bg-white/[0.18] text-[var(--ink-primary)] opacity-100"
-                          : "opacity-0"
-                      }`}
-                      aria-hidden="true"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {langs.length > 1 ? (
-            <div className="space-y-2">
-              <span className="block text-[13px] font-medium text-[#c8c8d2]">
-                Audio language
-              </span>
-              <div
-                role="radiogroup"
-                aria-label="Audio language"
-                className="flex flex-wrap gap-1.5"
-              >
-                {langs.map((lang) => {
-                  const selected = audioLang === lang.code;
-                  return (
-                    <button
-                      key={lang.code}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      onClick={() => setAudioLang(lang.code)}
-                      className={`btn-press h-8 px-3 rounded-lg border text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                        selected
-                          ? "bg-white/[0.13] border-white/[0.24] text-[var(--ink-primary)]"
-                          : "bg-[var(--surface-1)] border-white/[0.08] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-white/[0.05]"
-                      }`}
-                    >
-                      {selected && <Check className="h-3 w-3 shrink-0" />}
-                      <span>{lang.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ) : langs.length === 1 ? (
-            <div className="flex items-center justify-between text-[13px] text-[var(--ink-secondary)]">
-              <span>Audio language</span>
-              <span className="text-[var(--ink-primary)] font-medium">{langs[0].label}</span>
-            </div>
-          ) : null}
-
-          <p className="text-[12px] text-[var(--ink-muted)] tabular-nums">
-            {selectedSizeLabel
-              ? `Estimated size: ${selectedSizeLabel}. Actual size depends on the source.`
-              : "Size depends on the source stream."}
-          </p>
+        <div className="px-5 py-4">
+          <DownloadOptions
+            options={options}
+            episodeCount={itemCount}
+            otherEdition={edition ? (edition === "sub" ? "dub" : "sub") : null}
+          />
         </div>
 
         <div className="px-5 py-3.5 border-t border-[var(--hairline)] bg-[#101014] flex items-center justify-end gap-2">
@@ -409,8 +232,9 @@ export function DownloadPickerModal({
             className="btn-press h-9 px-4 rounded-lg bg-[var(--ink-primary)] hover:bg-white text-[var(--canvas)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>
+            <span className="tabular-nums">
               {itemCount > 1 ? `Download ${itemCount} episodes` : "Download"}
+              {size && ` · ${size}`}
             </span>
           </button>
         </div>

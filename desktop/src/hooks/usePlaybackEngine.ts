@@ -6,6 +6,7 @@ import {
   hasMseH264Support,
   isAnimeOtt,
   isDirectVideoSession,
+  StallTracker,
   matchesLanguage,
   type AutoplayOutcome,
 } from "@mirror/client";
@@ -18,6 +19,23 @@ import type {
 } from "../types";
 
 const animeHeightKey = "mirror.anime.height";
+
+function readAnimeHeight(): number {
+  try {
+    return Number(localStorage.getItem(animeHeightKey)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveAnimeHeight(height: number): void {
+  try {
+    if (height > 0) localStorage.setItem(animeHeightKey, String(height));
+    else localStorage.removeItem(animeHeightKey);
+  } catch {
+    // Playback still works without persistent preferences.
+  }
+}
 
 export function preferredAnimeLevel(levels: readonly { height: number }[], height: number) {
   if (!height) return -1;
@@ -553,6 +571,8 @@ export function usePlaybackEngine({
   const [subTracks, setSubTracks] = useState<TrackOption[]>([]);
   const [activeSub, setActiveSub] = useState<number>(-1);
   const [levels, setLevels] = useState<QualityLevelOption[]>([]);
+  /** Switches between separate quality files; null for streams that adapt by themselves. */
+  const selectFileRef = useRef<((id: number) => void) | null>(null);
   const [activeLevel, setActiveLevel] = useState<number>(-1);
   const [autoLevelHeight, setAutoLevelHeight] = useState<number>(0);
 
@@ -1436,9 +1456,64 @@ export function usePlaybackEngine({
           currentTimeRef.current = pendingSeekSec;
           pendingSeekSec = 0;
         }
+        if (keepRate !== null) {
+          video.playbackRate = keepRate;
+          keepRate = null;
+        }
         syncTimelineDom(video.currentTime, dur);
         syncDirectTextTracks();
       };
+
+      // Sources with one file per quality: play one, and move between them when needed.
+      const files = session?.variants ?? [];
+      const tracker = new StallTracker();
+      let keepRate: number | null = null;
+      let file = files.findIndex((f) => f.height === session?.height);
+      let auto = true;
+      const openFile = (index: number) => {
+        const next = files[index];
+        if (!next || index === file) return;
+        const paused = video.paused;
+        file = index;
+        pendingSeekSec = video.currentTime || currentTimeRef.current;
+        keepRate = video.playbackRate;
+        tracker.reset();
+        setAutoLevelHeight(next.height);
+        video.src = next.url;
+        video.load();
+        armStallTimer(18_000);
+        if (!paused) startAutoplay();
+      };
+      if (files.length > 1) {
+        const saved = preferredAnimeLevel(files, readAnimeHeight());
+        if (saved >= 0) {
+          auto = false;
+          file = saved;
+          directUrl = files[saved].url;
+        }
+        setLevels(files.map((f, id) => ({ id, height: f.height, bitrate: 0 })));
+        setActiveLevel(auto ? -1 : file);
+        setAutoLevelHeight(files[file]?.height ?? 0);
+        selectFileRef.current = (id) => {
+          auto = id === -1;
+          if (!auto) openFile(id);
+        };
+        const onSeeking = () => {
+          if (pendingSeekSec === 0) tracker.onSeek();
+        };
+        const watch = setInterval(() => {
+          if (video.paused || video.ended) return;
+          const buffering = video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
+          const steps = tracker.tick(buffering, performance.now());
+          if (steps > 0 && auto) openFile(Math.min(file + steps, files.length - 1));
+        }, 1_000);
+        video.addEventListener("seeking", onSeeking);
+        cleanups.push(() => {
+          clearInterval(watch);
+          video.removeEventListener("seeking", onSeeking);
+          selectFileRef.current = null;
+        });
+      }
 
       const onDirectError = async () => {
         if (disposed || fatalErrorShown) return;
@@ -1614,19 +1689,11 @@ export function usePlaybackEngine({
 
   const selectQuality = useCallback((id: number) => {
     const hls = hlsRef.current;
-    if (hls) {
-      hls.currentLevel = id;
-      if (isAnimeOtt(target.ott)) {
-        try {
-          if (id === -1) localStorage.removeItem(animeHeightKey);
-          else if (hls.levels[id]?.height) localStorage.setItem(animeHeightKey, String(hls.levels[id].height));
-        } catch {
-          // Playback still works without persistent preferences.
-        }
-      }
-    }
+    if (hls) hls.currentLevel = id;
+    else selectFileRef.current?.(id);
+    if (isAnimeOtt(target.ott)) saveAnimeHeight(id === -1 ? 0 : (levels[id]?.height ?? 0));
     setActiveLevel(id);
-  }, [target.ott]);
+  }, [target.ott, levels]);
 
   const disableEmbeddedSubtitles = useCallback(() => {
     if (hlsRef.current) {

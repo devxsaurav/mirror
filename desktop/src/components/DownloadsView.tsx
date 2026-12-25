@@ -19,8 +19,14 @@ import {
 import {
   buildOfflinePlaybackTarget,
   computeDownloadsSummary,
+  describeMissingAudio,
+  describeSaved,
+  describeTransfer,
   downloadNeedsOtp,
+  formatAnimeProviderName,
+  groupDownloadsByTitle,
   isWatchProgressCompleted,
+  parseEpisodeSortKey,
 } from "@mirror/client";
 import { formatBytes, formatTime } from "../api";
 import type {
@@ -56,6 +62,8 @@ interface DownloadsViewProps {
   onResume: (id: string) => void;
   onCancel: (id: string) => void;
   onDelete: (id: string) => void;
+  onPrioritize: (id: string) => void;
+  onRedownload: (id: string) => void;
   onOpenOtp: () => void;
 }
 
@@ -102,9 +110,7 @@ export function formatDownloadStatusCopy(d: DownloadRecord): string {
     return "Queued…";
   }
   if (d.status === "downloading") {
-    return d.progress >= 96
-      ? `Finishing download… · ${formatBytes(d.bytesWritten)}`
-      : `${pct}% · ${formatBytes(d.bytesWritten)}`;
+    return describeTransfer(d);
   }
   if (d.status === "completed" && !d.fileExists) {
     return "File missing on this device";
@@ -139,6 +145,8 @@ export function DownloadsView({
   onResume,
   onCancel,
   onDelete,
+  onPrioritize,
+  onRedownload,
   onOpenOtp,
 }: DownloadsViewProps) {
   const [copiedBrew, setCopiedBrew] = useState(false);
@@ -155,6 +163,9 @@ export function DownloadsView({
     offlineLibrary,
     totalBytes,
   } = partitionDownloads(downloads);
+  const running = activeQueue.filter((d) => d.status !== "paused");
+  const resumable = activeQueue.filter((d) => d.status === "paused" && !downloadNeedsOtp(d));
+  const libraryGroups = groupDownloadsByTitle(offlineLibrary, parseEpisodeSortKey);
 
   useEffect(() => {
     return () => {
@@ -378,9 +389,29 @@ export function DownloadsView({
           <div className="space-y-8">
             {activeQueue.length > 0 && (
               <section className="space-y-2.5" aria-label="Active queue">
-                <h2 className="text-[13px] font-medium text-[var(--ink-secondary)]">
-                  Active queue
-                </h2>
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="text-[13px] font-medium text-[var(--ink-secondary)]">
+                    Active queue
+                  </h2>
+                  {activeQueue.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        running.length > 0
+                          ? running.forEach((d) => onPause(d.id))
+                          : resumable.forEach((d) => onResume(d.id))
+                      }
+                      className="btn-press h-7 px-2.5 rounded-md hover:bg-white/[0.08] text-[12.5px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {running.length > 0 ? (
+                        <Pause className="h-3 w-3 fill-current" aria-hidden="true" />
+                      ) : (
+                        <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                      )}
+                      <span>{running.length > 0 ? "Pause all" : "Resume all"}</span>
+                    </button>
+                  )}
+                </div>
                 <DownloadList
                   items={activeQueue}
                   progressByKey={progressByKey}
@@ -391,6 +422,8 @@ export function DownloadsView({
                   onResume={onResume}
                   onRequestCancel={handleRequestCancel}
                   onDelete={onDelete}
+                  onPrioritize={onPrioritize}
+                  onRedownload={onRedownload}
                   onOpenOtp={onOpenOtp}
                 />
               </section>
@@ -411,6 +444,8 @@ export function DownloadsView({
                   onResume={onResume}
                   onRequestCancel={handleRequestCancel}
                   onDelete={onDelete}
+                  onPrioritize={onPrioritize}
+                  onRedownload={onRedownload}
                   onOpenOtp={onOpenOtp}
                 />
               </section>
@@ -421,18 +456,34 @@ export function DownloadsView({
                 <h2 className="text-[13px] font-medium text-[var(--ink-secondary)]">
                   Offline library
                 </h2>
-                <DownloadList
-                  items={offlineLibrary}
-                  progressByKey={progressByKey}
-                  proxyBaseUrl={proxyBaseUrl}
-                  buildOfflineTarget={buildOfflineTarget}
-                  onPlayOffline={onPlayOffline}
-                  onPause={onPause}
-                  onResume={onResume}
-                  onRequestCancel={handleRequestCancel}
-                  onDelete={onDelete}
-                  onOpenOtp={onOpenOtp}
-                />
+                <div className="space-y-5">
+                  {libraryGroups.map((group) => (
+                    <div key={group.key} className="space-y-2">
+                      {group.items.length > 1 && (
+                        <h3 className="flex items-baseline gap-2 text-[14px] font-medium text-[var(--ink-primary)]">
+                          <span className="truncate">{group.title}</span>
+                          <span className="shrink-0 text-[12px] font-normal tabular-nums text-[var(--ink-muted)]">
+                            {group.items.length} episodes · {formatBytes(group.bytes)}
+                          </span>
+                        </h3>
+                      )}
+                      <DownloadList
+                        items={group.items}
+                        progressByKey={progressByKey}
+                        proxyBaseUrl={proxyBaseUrl}
+                        buildOfflineTarget={buildOfflineTarget}
+                        onPlayOffline={onPlayOffline}
+                        onPause={onPause}
+                        onResume={onResume}
+                        onRequestCancel={handleRequestCancel}
+                        onDelete={onDelete}
+                        onPrioritize={onPrioritize}
+                        onRedownload={onRedownload}
+                        onOpenOtp={onOpenOtp}
+                      />
+                    </div>
+                  ))}
+                </div>
               </section>
             )}
           </div>
@@ -475,6 +526,8 @@ function DownloadList({
   onResume,
   onRequestCancel,
   onDelete,
+  onPrioritize,
+  onRedownload,
   onOpenOtp,
 }: {
   items: DownloadRecord[];
@@ -486,6 +539,8 @@ function DownloadList({
   onResume: (id: string) => void;
   onRequestCancel: (record: DownloadRecord) => void;
   onDelete: (id: string) => void;
+  onPrioritize: (id: string) => void;
+  onRedownload: (id: string) => void;
   onOpenOtp: () => void;
 }) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -511,8 +566,8 @@ function DownloadList({
             ? `Resume ${formatTime(prog.positionSec)}`
             : "Play";
         const progressScale = Math.max(0.02, Math.min(1, d.progress / 100));
-        const qualityMeta =
-          d.quality && d.quality !== "best" ? `${d.quality} · ` : "";
+        const savedMeta = describeSaved(d, formatAnimeProviderName);
+        const missingAudio = describeMissingAudio(d);
 
         return (
           <div
@@ -595,7 +650,8 @@ function DownloadList({
                     <>
                       <HardDrive className="h-3 w-3 text-[var(--ink-muted)] shrink-0" />
                       <span>
-                        {qualityMeta}Offline MP4 · {formatBytes(d.bytesWritten)}
+                        {savedMeta ? `${savedMeta} · ` : ""}
+                        {formatBytes(d.bytesWritten)}
                       </span>
                     </>
                   ) : needsOtp ? (
@@ -607,6 +663,18 @@ function DownloadList({
                       {formatDownloadStatusCopy(d)}
                     </span>
                   )}
+                </p>
+              )}
+              {playable && missingAudio && (
+                <p className="text-[12px] text-amber-200/90">
+                  {missingAudio}{" "}
+                  <button
+                    type="button"
+                    onClick={() => onRedownload(d.id)}
+                    className="btn-press rounded font-medium text-[var(--ink-primary)] underline underline-offset-2 cursor-pointer"
+                  >
+                    Try again
+                  </button>
                 </p>
               )}
             </div>
@@ -625,6 +693,15 @@ function DownloadList({
 
               {active ? (
                 <>
+                  {d.status === "queued" && items.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onPrioritize(d.id)}
+                      className="btn-press h-8.5 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[var(--ink-primary)] text-[13px] cursor-pointer"
+                    >
+                      Download next
+                    </button>
+                  )}
                   {needsOtp ? (
                     <button
                       type="button"

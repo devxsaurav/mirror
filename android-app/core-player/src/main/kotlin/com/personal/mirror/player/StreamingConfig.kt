@@ -200,9 +200,15 @@ object StreamingConfig {
         return SimpleCache(cacheDir, evictor, dbProvider)
     }
 
+    private const val INITIAL_BITRATE = 8_000_000L
+
+    /** Measured bits per second, or null while the meter still reports its starting guess. */
+    fun measuredBitrate(meter: BandwidthMeter): Long? =
+        meter.bitrateEstimate.takeIf { it > 0L && it != INITIAL_BITRATE }
+
     fun createBandwidthMeter(context: Context): DefaultBandwidthMeter =
         DefaultBandwidthMeter.Builder(context)
-            .setInitialBitrateEstimate(8_000_000L)
+            .setInitialBitrateEstimate(INITIAL_BITRATE)
             .setResetOnNetworkTypeChange(true)
             .build()
 

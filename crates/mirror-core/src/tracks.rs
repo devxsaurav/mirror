@@ -297,6 +297,42 @@ pub fn effective_quality_height(width: u32, height: u32) -> u32 {
 /// `"1080p"`, `"4K"`, `"best"`) into a target height tier.
 /// Returns `None` for `"best"`, `"auto"`, empty strings, or unrecognized legacy values
 /// so callers preserve highest-available selection.
+/// Bitrate a fixed-quality file needs to play without pausing, in bits per second.
+fn comfortable_bitrate(height: u32) -> u64 {
+    let typical = match height {
+        h if h > 1080 => 12_000_000,
+        h if h > 720 => 2_600_000,
+        h if h > 480 => 1_500_000,
+        h if h > 360 => 900_000,
+        _ => 500_000,
+    };
+    typical * 3 / 2
+}
+
+/// Quality to start a source that can't adapt by itself. `speed` is recent bits per second.
+/// With no measurement yet it starts at 720p or below, which most connections can carry.
+pub fn starting_height(heights: &[u32], speed: Option<u64>) -> Option<u32> {
+    let fits = |h: &u32| match speed {
+        Some(bps) => comfortable_bitrate(*h) <= bps,
+        None => *h <= 720,
+    };
+    let known = || heights.iter().copied().filter(|h| *h > 0);
+    known().filter(|h| fits(h)).max().or(known().min())
+}
+
+/// Orders heights by how well they satisfy `target`: the exact tier first, then the next lower
+/// one, then anything higher. Unknown heights rank last. `None` prefers the highest.
+/// Mirrors variant selection in `hls::parse_hls_master_with_options`.
+pub fn quality_rank(height: u32, target: Option<u32>) -> (u8, i64) {
+    let h = i64::from(height);
+    match target {
+        _ if height == 0 => (0, 0),
+        None => (2, h),
+        Some(t) if height <= t => (2, h),
+        Some(_) => (1, -h),
+    }
+}
+
 pub fn parse_quality_height(raw: &str) -> Option<u32> {
     let lower = raw.trim().to_ascii_lowercase();
     if lower.is_empty()
@@ -326,6 +362,18 @@ pub fn parse_quality_height(raw: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_quality_starts_at_what_the_connection_can_carry() {
+        let all = [1080, 720, 480, 360];
+        assert_eq!(starting_height(&all, None), Some(720));
+        assert_eq!(starting_height(&all, Some(8_000_000)), Some(1080));
+        assert_eq!(starting_height(&all, Some(3_000_000)), Some(720));
+        assert_eq!(starting_height(&all, Some(1_000_000)), Some(360));
+        assert_eq!(starting_height(&all, Some(100_000)), Some(360));
+        assert_eq!(starting_height(&[1080], None), Some(1080));
+        assert_eq!(starting_height(&[0], None), None);
+    }
 
     #[test]
     fn test_normalize_lang_code_iso_639_2_and_subtags() {

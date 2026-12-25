@@ -113,6 +113,10 @@ data class DownloadEntry(
     val localPosterPath: String = "",
     val subtitlesJson: String = "",
     val errorMessage: String = "",
+    /** Languages the user kept, comma separated; empty means all. */
+    val audioLangs: String = "",
+    /** Languages that could not be fetched, comma separated. */
+    val missingAudio: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
@@ -129,11 +133,12 @@ data class DownloadEntry(
         get() = when (status) {
             DownloadStatus.COMPLETED -> 1f
             DownloadStatus.MUXING -> 0.96f
+            // Bytes, not segments: audio segments are a fraction of the size of video ones.
             else -> when {
-                totalSegments > 0 ->
-                    (completedSegments.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.95f)
                 estimatedBytes > 0L && downloadedBytes > 0L ->
                     (downloadedBytes.toFloat() / estimatedBytes.toFloat()).coerceIn(0f, 0.95f)
+                totalSegments > 0 ->
+                    (completedSegments.toFloat() / totalSegments.toFloat()).coerceIn(0f, 0.95f)
                 else -> 0f
             }
         }
@@ -183,10 +188,17 @@ data class LiveDownloadMetrics(
 data class DownloadPrefs(
     val wifiOnly: Boolean = false,
     val defaultQualityHeight: Int = 720, // 0 = Ask every time, 480, 720, 1080, 9999 = Best
-    val maxConcurrentDownloads: Int = 2,
+    val maxConcurrentDownloads: Int = DEFAULT_CONCURRENT,
     val exportToGallery: Boolean = true,
     val autoDeleteWatched: Boolean = false,
-)
+    /** Preselect only the preferred audio language instead of every language. */
+    val preferredAudioOnly: Boolean = false,
+) {
+    companion object {
+        const val DEFAULT_CONCURRENT = 3
+        const val MAX_CONCURRENT = 6
+    }
+}
 
 data class DownloadProbeOption(
     val height: Int,
@@ -199,6 +211,7 @@ data class DownloadAudioOption(
     val lang: String,
     val label: String,
     val isDefault: Boolean,
+    val bytes: Long = 0L,
 )
 
 data class DownloadProbeResult(

@@ -1,5 +1,6 @@
 package com.personal.mirror.player
 
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import android.app.PictureInPictureParams
@@ -816,7 +817,45 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun applyResolvedStream(capturedContentId: String, stream: StreamInfo) {
+    private val stallTracker = StallTracker()
+
+    /** False once the user picks a quality; then the app no longer changes it. */
+    private var autoFileQuality = true
+
+    private fun applyResolvedStream(capturedContentId: String, resolved: StreamInfo) {
+        val preferred = app.prefs.currentTrackPrefs().fixedHeight
+        autoFileQuality = preferred == null
+        val stream = FixedQuality.start(resolved, preferred, StreamingConfig.measuredBitrate(app.bandwidthMeter))
+        openStream(capturedContentId, stream)
+    }
+
+    /** Continues the same episode from another quality file of the same source. */
+    private fun switchQualityFile(next: StreamInfo) {
+        if (next.url == currentStream?.url) return
+        val keepPlaying = player.playWhenReady
+        pendingSeekMs = bestKnownPositionMs()
+        awaitingInitialSeek = pendingSeekMs > 5_000L
+        initialSeekRetried = false
+        initialSeekWaitTicks = 0
+        hasPreparedCurrentStream = false
+        isBuffering = true
+        openStream(currentContentId, next)
+        player.playWhenReady = keepPlaying
+        refreshTracksState()
+    }
+
+    private fun stepDownAfterStall() {
+        val stream = currentStream ?: return
+        if (!FixedQuality.hasChoices(stream) || !player.playWhenReady) return
+        val steps = stallTracker.tick(player.playbackState == Player.STATE_BUFFERING, SystemClock.elapsedRealtime())
+        if (steps == 0 || !autoFileQuality) return
+        val next = FixedQuality.lower(stream, steps) ?: return
+        hudBanner = "Slow connection · ${next.height}p"
+        switchQualityFile(next)
+    }
+
+    private fun openStream(capturedContentId: String, stream: StreamInfo) {
+        stallTracker.reset()
         try {
             prepareResolvedStream(capturedContentId, stream)
         } catch (cancelled: CancellationException) {
@@ -1160,6 +1199,9 @@ class PlayerActivity : ComponentActivity() {
                         continue
                     }
 
+                    stepDownAfterStall()
+                    if (!hasPreparedCurrentStream) continue
+
                     positionMs = rawPos
                     if (!isUserScrubbing) {
                         recordKnownPosition(rawPos)
@@ -1438,10 +1480,12 @@ class PlayerActivity : ComponentActivity() {
             }
         }
 
-        val videoOptions = TrackLogic.buildVideoQualityOptions(
-            candidates = extractVideoCandidates(tracks),
-            overriddenTrack = activeVideoOverride,
-        )
+        val files = currentStream?.takeIf { FixedQuality.hasChoices(it) && !isPlayingOffline }
+        val videoOptions = files?.let { FixedQuality.options(it, autoFileQuality) }
+            ?: TrackLogic.buildVideoQualityOptions(
+                candidates = extractVideoCandidates(tracks),
+                overriddenTrack = activeVideoOverride,
+            )
         val formatHeight = player.videoFormat?.let { vf ->
             TrackLogic.effectiveQualityHeight(vf.width, vf.height)
         } ?: 0
@@ -1456,7 +1500,7 @@ class PlayerActivity : ComponentActivity() {
         tracksState = PlayerTracksState(
             audio = audio,
             video = videoOptions,
-            autoQuality = activeVideoOverride == null,
+            autoQuality = if (files != null) autoFileQuality else activeVideoOverride == null,
             activeVideoHeight = activeHeight,
         )
     }
@@ -1476,6 +1520,15 @@ class PlayerActivity : ComponentActivity() {
 
     private fun selectVideoQuality(option: VideoQualityOption?) {
         appliedVideoPref = true
+        val files = currentStream?.takeIf { FixedQuality.hasChoices(it) && !isPlayingOffline }
+        if (files != null) {
+            autoFileQuality = option == null
+            app.prefs.updateTrackPrefs { it.copy(maxHeight = option?.height ?: 0) }
+            hudBanner = "Quality · ${option?.label ?: "Auto"}"
+            if (option != null) switchQualityFile(files.withVariantFor(option.height))
+            refreshTracksState()
+            return
+        }
         val builder = player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             .clearVideoSizeConstraints()
@@ -1624,6 +1677,14 @@ class PlayerActivity : ComponentActivity() {
             if (!playing && hasPreparedCurrentStream && !awaitingInitialSeek && !isUserScrubbing) {
                 persistProgressNow(force = true)
             }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) stallTracker.onSeek()
         }
 
         override fun onTracksChanged(tracks: Tracks) {
