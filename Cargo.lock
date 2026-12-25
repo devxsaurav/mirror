@@ -2368,7 +2368,7 @@ dependencies = [
 
 [[package]]
 name = "mirror-ios"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2444,7 +2444,7 @@ dependencies = [
 
 [[package]]
 name = "net-mirror-rust"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
