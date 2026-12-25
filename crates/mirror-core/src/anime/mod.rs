@@ -8,6 +8,7 @@ pub mod http;
 pub mod mal;
 pub mod matching;
 pub mod metadata;
+pub mod offers;
 pub mod providers;
 pub mod race;
 pub mod service;
@@ -29,7 +30,7 @@ pub use skip::{parse_chapter_ranges, SkipClient, SkipFields};
 pub use types::{
     parse_episode_id, parse_season_id, parse_title_id, AnimeConfig, AnimeError, AnimeProviderInfo,
     AnimeSkipTimesRequest, AnimeStream, AnimeSubtitle, AudioEdition, ExternalSubtitleTrack, Media,
-    ResolveAnimePlaybackRequest, SkipRanges, SkipSegment, MIME_HLS, MIME_MP4,
+    ResolveAnimePlaybackRequest, SkipRanges, SkipSegment, StreamVariant, MIME_HLS, MIME_MP4,
 };
 
 #[cfg(test)]

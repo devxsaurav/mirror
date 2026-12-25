@@ -1,5 +1,13 @@
 package com.personal.mirror.ui.components
 
+import com.personal.mirror.player.TrackLogic
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -418,13 +426,14 @@ fun DownloadOptionsBottomSheet(
     subtitle: String,
     episodeCount: Int,
     defaultQualityHeight: Int,
-    preferredAudio: String?,
     freeStorageBytes: Long,
     exportToGallery: Boolean,
-    audioChoicesOverride: List<DownloadAudioOption> = emptyList(),
-    reprobeOnAudioChange: Boolean = false,
-    probe: suspend (audioLang: String) -> Result<DownloadProbeResult>,
-    onConfirm: (qualityHeight: Int, audioLang: String, rememberQuality: Boolean) -> Unit,
+    /** Languages to preselect; empty selects every language. */
+    initialLanguages: List<String> = emptyList(),
+    /** The separate version of this anime that can be saved as well ("dubbed", "subtitled"). */
+    otherEdition: String? = null,
+    probe: suspend () -> Result<DownloadProbeResult>,
+    onConfirm: (DownloadSheetChoice) -> Unit,
     onNeedOtp: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -437,15 +446,16 @@ fun DownloadOptionsBottomSheet(
     var selectedHeight by remember {
         mutableIntStateOf(if (defaultQualityHeight > 0 && defaultQualityHeight < 9999) defaultQualityHeight else 720)
     }
-    var selectedAudio by remember { mutableStateOf(preferredAudio.orEmpty()) }
+    var selectedLangs by remember { mutableStateOf(emptySet<String>()) }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var includeOther by remember { mutableStateOf(false) }
     var rememberDefault by remember { mutableStateOf(false) }
 
-    val probeKey = if (reprobeOnAudioChange) selectedAudio else "once"
-    LaunchedEffect(probeKey) {
+    LaunchedEffect(Unit) {
         loading = true
         probeError = null
         probeResult = null
-        val res = probe(selectedAudio)
+        val res = probe()
         res.onSuccess { data ->
             probeResult = data
             val heights = data.qualities.map { it.height }.filter { it > 0 }
@@ -459,10 +469,9 @@ fun DownloadOptionsBottomSheet(
             } else if (data.qualities.isNotEmpty()) {
                 selectedHeight = data.qualities.first().height
             }
-            if (audioChoicesOverride.isEmpty() && data.audioTracks.isNotEmpty() && selectedAudio.isBlank()) {
-                val defaultTrack = data.audioTracks.firstOrNull { it.isDefault } ?: data.audioTracks.first()
-                selectedAudio = defaultTrack.lang
-            }
+            val all = data.audioTracks.map { it.lang }.toSet()
+            selectedLangs = all.filter { lang -> initialLanguages.any { TrackLogic.matchesLanguage(lang, "", it) || it == lang } }
+                .toSet().ifEmpty { all }
         }.onFailure { err ->
             if (err is com.personal.mirror.data.api.NetMirrorException.NoToken) {
                 onDismiss()
@@ -473,6 +482,12 @@ fun DownloadOptionsBottomSheet(
         }
         loading = false
     }
+
+    val languages = probeResult?.audioTracks.orEmpty()
+    val audioBytes = languages.filter { it.lang in selectedLangs }.sumOf { it.bytes }
+    val multiplier = episodeCount.coerceAtLeast(1) * if (includeOther) 2 else 1
+    val totalBytes = probeResult?.qualities?.firstOrNull { it.height == selectedHeight }
+        ?.estimatedBytes?.takeIf { it > 0L }?.let { (it + audioBytes) * multiplier } ?: 0L
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -485,6 +500,7 @@ fun DownloadOptionsBottomSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -524,11 +540,11 @@ fun DownloadOptionsBottomSheet(
                     if (options != null) {
                         options.forEach { opt ->
                             val active = opt.height == selectedHeight
-                            val estSingle = opt.estimatedBytes
+                            val bytes = opt.estimatedBytes.takeIf { it > 0L }?.plus(audioBytes) ?: 0L
                             val estLabel = when {
-                                estSingle <= 0L -> ""
-                                episodeCount > 1 -> "~${DownloadFormatters.formatBytes(estSingle * episodeCount)} total (~${DownloadFormatters.formatBytes(estSingle)}/ep)"
-                                else -> "~${DownloadFormatters.formatBytes(estSingle)}"
+                                bytes <= 0L -> ""
+                                episodeCount > 1 -> "${DownloadFormatters.formatBytes(bytes)} each"
+                                else -> DownloadFormatters.formatBytes(bytes)
                             }
                             QualityChoiceRow(
                                 label = opt.label,
@@ -556,40 +572,62 @@ fun DownloadOptionsBottomSheet(
                 }
             }
 
-            // Audio selection (if multiple tracks available or explicit edition choices provided)
-            val audioTracks = audioChoicesOverride.ifEmpty { probeResult?.audioTracks.orEmpty() }
-            if (audioTracks.size > 1) {
-                Text("Audio language", style = MaterialTheme.typography.labelSmall)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            if (!loading) {
+                val audioSummary = when {
+                    probeResult == null -> "All available"
+                    languages.isEmpty() -> "Included in the video"
+                    selectedLangs.size < languages.size || languages.size <= 3 ->
+                        languages.filter { it.lang in selectedLangs }.joinToString(", ") { it.label }
+                    else -> "All ${languages.size} languages"
+                }
+                Text(
+                    text = "Audio: $audioSummary" +
+                        if (languages.size > 1 && audioBytes > 0L) " · ${DownloadFormatters.formatBytes(audioBytes)}" else "",
+                    style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                )
+            }
+
+            val separateEdition = otherEdition?.takeIf { !loading && languages.size <= 1 }
+            if (languages.size > 1 || separateEdition != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClickLabel = if (showAdvanced) "Collapse" else "Expand") { showAdvanced = !showAdvanced }
+                        .heightIn(min = 48.dp),
                 ) {
-                    audioTracks.forEach { track ->
-                        val active = track.lang.equals(selectedAudio, ignoreCase = true) ||
-                            track.label.equals(selectedAudio, ignoreCase = true)
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) MirrorColors.AccentMuted else MirrorColors.Surface2)
-                                .border(
-                                    0.75.dp,
-                                    if (active) MirrorColors.Accent else MirrorColors.Hairline,
-                                    RoundedCornerShape(8.dp),
-                                )
-                                .clickable { selectedAudio = track.lang }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = track.label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    color = if (active) MirrorColors.Accent else MirrorColors.TextPrimary,
-                                ),
-                            )
-                        }
+                    Text("Advanced options", style = MaterialTheme.typography.labelLarge)
+                    Icon(
+                        imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (showAdvanced && languages.size > 1) {
+                Column {
+                    languages.forEach { track ->
+                        val on = track.lang in selectedLangs
+                        // A download needs at least one language.
+                        val locked = on && selectedLangs.size == 1
+                        AdvancedCheckRow(
+                            label = track.label,
+                            detail = if (track.bytes > 0L) DownloadFormatters.formatBytes(track.bytes) else "",
+                            checked = on,
+                            enabled = !locked,
+                            onChange = { selectedLangs = if (it) selectedLangs + track.lang else selectedLangs - track.lang },
+                        )
                     }
                 }
+            }
+            if (showAdvanced && separateEdition != null) {
+                AdvancedCheckRow(
+                    label = "Also save the $separateEdition version",
+                    detail = "About twice the space",
+                    checked = includeOther,
+                    onChange = { includeOther = it },
+                )
             }
 
             // Subtitle & destination info
@@ -626,7 +664,18 @@ fun DownloadOptionsBottomSheet(
             }
 
             Button(
-                onClick = { onConfirm(selectedHeight, selectedAudio, rememberDefault) },
+                onClick = {
+                    val everything = languages.isEmpty() || selectedLangs.size == languages.size
+                    onConfirm(
+                        DownloadSheetChoice(
+                            qualityHeight = selectedHeight,
+                            audioLangs = if (everything) emptyList() else languages.map { it.lang }.filter { it in selectedLangs },
+                            languagesKnown = languages.isNotEmpty(),
+                            includeOtherEdition = includeOther,
+                            rememberQuality = rememberDefault,
+                        ),
+                    )
+                },
                 enabled = !loading,
                 shape = RoundedCornerShape(MirrorDimens.ControlRadius),
                 colors = ButtonDefaults.buttonColors(
@@ -644,11 +693,59 @@ fun DownloadOptionsBottomSheet(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (episodeCount > 1) "Download $episodeCount Episodes" else "Start Download",
+                    text = (if (episodeCount > 1) "Download $episodeCount episodes" else "Download") +
+                        if (totalBytes > 0L) " · ${DownloadFormatters.formatBytes(totalBytes)}" else "",
                     style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.ActionPrimaryFg),
                 )
             }
         }
+    }
+}
+
+/** What the user picked in [DownloadOptionsBottomSheet]. */
+data class DownloadSheetChoice(
+    val qualityHeight: Int,
+    /** Languages to keep; empty keeps every language. */
+    val audioLangs: List<String>,
+    /** False when languages couldn't be listed, so there is no choice worth remembering. */
+    val languagesKnown: Boolean,
+    val includeOtherEdition: Boolean,
+    val rememberQuality: Boolean,
+)
+
+@Composable
+private fun AdvancedCheckRow(
+    label: String,
+    detail: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange)
+            .heightIn(min = 48.dp),
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+            colors = CheckboxDefaults.colors(
+                checkedColor = MirrorColors.Accent,
+                checkmarkColor = MirrorColors.Canvas,
+            ),
+            modifier = Modifier.padding(end = 12.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(text = detail, style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle))
     }
 }
 
@@ -709,6 +806,7 @@ private fun QualityChoiceRow(
 @Composable
 fun DownloadItemActionSheet(
     entry: DownloadEntry,
+    onDownloadNext: () -> Unit,
     onPlayOffline: () -> Unit,
     onOpenExternal: () -> Unit,
     onShareFile: () -> Unit,
@@ -752,6 +850,7 @@ fun DownloadItemActionSheet(
                 if (entry.status == DownloadStatus.COMPLETED && entry.publicFilePath.isNotBlank()) {
                     append("\n${entry.publicFilePath}")
                 }
+                if (entry.missingAudio.isNotBlank()) append("\nMissing audio: ${entry.missingAudio}")
             }
             Text(
                 text = meta,
@@ -789,6 +888,12 @@ fun DownloadItemActionSheet(
                 }
 
                 DownloadStatus.DOWNLOADING, DownloadStatus.RESOLVING, DownloadStatus.QUEUED -> {
+                    if (entry.status == DownloadStatus.QUEUED) {
+                        SheetActionRow(Icons.Rounded.Download, "Download next", MirrorColors.TextPrimary) {
+                            onDismiss()
+                            onDownloadNext()
+                        }
+                    }
                     SheetActionRow(Icons.Rounded.Pause, "Pause Download", MirrorColors.TextPrimary) {
                         onDismiss()
                         onPause()

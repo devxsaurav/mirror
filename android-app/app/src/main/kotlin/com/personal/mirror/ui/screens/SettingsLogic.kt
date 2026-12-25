@@ -65,11 +65,8 @@ object SettingsCatalog {
         SettingsOption(9999, "Best available", "Always pick the highest stream"),
     )
 
-    val concurrencyOptions: List<SettingsOption<Int>> = listOf(
-        SettingsOption(1, "1"),
-        SettingsOption(2, "2"),
-        SettingsOption(3, "3"),
-    )
+    val concurrencyOptions: List<SettingsOption<Int>> =
+        (1..DownloadPrefs.MAX_CONCURRENT).map { SettingsOption(it, "$it") }
 
     fun audioLanguageLabel(code: String): String {
         val norm = TrackLogic.normalizeLangCode(code)

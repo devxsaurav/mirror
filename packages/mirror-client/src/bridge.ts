@@ -18,6 +18,7 @@ import type {
   DiscoverShelf,
   DiscoveryMode,
   DiscoveryMovie,
+  DownloadProbe,
   DownloadRecord,
   EnrichedMetadata,
   EpisodePage,
@@ -211,6 +212,8 @@ export interface EnqueueDownloadRequest {
   durationHintSec: number;
   provider?: string;
   excludeProviders?: string[];
+  /** Languages to keep; empty or omitted keeps every language. */
+  audioLangs?: string[];
 }
 
 export interface TitleRecommendRequest {
@@ -321,6 +324,10 @@ export function createMirrorApi(transport: MirrorTransport) {
       invoke<DownloadRecord>("enqueue_download", { req }),
     enqueueDownloadsBatch: (requests: EnqueueDownloadRequest[]) =>
       invoke<DownloadRecord[]>("enqueue_downloads_batch", { requests }),
+    probeDownload: (ott: string, contentId: string, provider?: string) =>
+      invoke<DownloadProbe>("probe_download", { ott, contentId, provider }),
+    prioritizeDownload: (id: string) => invoke<boolean>("prioritize_download", { id }),
+    redownload: (id: string) => invoke<DownloadRecord>("redownload", { id }),
     pauseDownload: (id: string) => invoke<void>("pause_download", { id }),
     resumeDownload: (id: string) => invoke<DownloadRecord>("resume_download", { id }),
     cancelDownload: (id: string) => invoke<void>("cancel_download", { id }),

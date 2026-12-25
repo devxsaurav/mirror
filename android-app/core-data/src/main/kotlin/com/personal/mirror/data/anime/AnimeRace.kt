@@ -1,6 +1,7 @@
 package com.personal.mirror.data.anime
 
 import com.personal.mirror.data.api.StreamInfo
+import com.personal.mirror.player.TrackLogic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -36,7 +37,7 @@ internal class AnimeRace(private val http: AnimeHttpClient?) {
     }
 
     suspend fun height(stream: StreamInfo): Int {
-        val hint = resolution.find(stream.url)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val hint = heightHint(stream)
         if (http == null || !(stream.mimeType.equals(AnimeParsing.MIME_HLS,true) ||
                 stream.url.substringBefore('?').endsWith(".m3u8",true))) return hint
         val headers = stream.headers.toMutableMap()
@@ -52,10 +53,33 @@ internal class AnimeRace(private val http: AnimeHttpClient?) {
 
     companion object {
         private val resolution = Regex("""(?i)\b(480|720|1080|1440|2160)p\b""")
-        private val dimensions = Regex("""(?i)\bRESOLUTION=\d+x(\d+)""")
-        fun manifestHeight(text: String) = text.lineSequence()
+        private val dimensions = Regex("""(?i)\bRESOLUTION=(\d+)x(\d+)""")
+
+        private const val PROBE_TIMEOUT_MS = 6_000L
+
+        suspend fun manifest(http: AnimeHttpClient, url: String, headers: Map<String, String>): String? =
+            withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+                try {
+                    http.getText(url, headers, retryTransient = false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
+        /** Height stated by the source, or named in the URL. */
+        fun heightHint(stream: StreamInfo): Int = stream.height.takeIf { it > 0 }
+            ?: resolution.find(stream.url)?.groupValues?.get(1)?.toIntOrNull()
+            ?: 0
+
+        /** Quality tiers in a master playlist. Widescreen counts by width: 1920x816 is 1080p. */
+        fun manifestHeights(text: String): List<Int> = text.lineSequence()
             .filter { it.startsWith("#EXT-X-STREAM-INF:") }
-            .mapNotNull { dimensions.find(it)?.groupValues?.get(1)?.toIntOrNull() }
-            .maxOrNull()
+            .mapNotNull { dimensions.find(it)?.groupValues }
+            .map { TrackLogic.effectiveQualityHeight(it[1].toInt(), it[2].toInt()) }
+            .toList()
+
+        fun manifestHeight(text: String): Int? = manifestHeights(text).maxOrNull()
     }
 }

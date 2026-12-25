@@ -21,6 +21,19 @@ class MobileMirrorDatabase(context: Context) : MirrorDatabase(context) {
         }
     }
 
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (db.isReadOnly) return
+        val columns = db.rawQuery("PRAGMA table_info(downloads)", null).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(1)) }
+        }
+        for (name in listOf("audio_langs", "missing_audio")) {
+            if (columns.isNotEmpty() && name !in columns) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN $name TEXT NOT NULL DEFAULT ''")
+            }
+        }
+    }
+
     private fun createDownloadsTable(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -53,6 +66,8 @@ class MobileMirrorDatabase(context: Context) : MirrorDatabase(context) {
                 local_poster_path TEXT NOT NULL DEFAULT '',
                 subtitles_json TEXT NOT NULL DEFAULT '',
                 error_message TEXT NOT NULL DEFAULT '',
+                audio_langs TEXT NOT NULL DEFAULT '',
+                missing_audio TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 PRIMARY KEY (ott, content_id)
@@ -70,7 +85,7 @@ class MobileMirrorDatabase(context: Context) : MirrorDatabase(context) {
                status, quality_height, audio_lang, total_segments, completed_segments,
                downloaded_bytes, estimated_bytes, duration_ms, local_dir, playable_uri,
                public_file_path, is_mp4, local_poster_path, subtitles_json, error_message,
-               created_at, updated_at
+               created_at, updated_at, audio_langs, missing_audio
         FROM downloads
         ORDER BY created_at DESC
         """.trimIndent(),
@@ -110,6 +125,8 @@ class MobileMirrorDatabase(context: Context) : MirrorDatabase(context) {
                         errorMessage = c.getString(27),
                         createdAt = c.getLong(28),
                         updatedAt = c.getLong(29),
+                        audioLangs = c.getString(30),
+                        missingAudio = c.getString(31),
                     ),
                 )
             }
@@ -146,6 +163,8 @@ class MobileMirrorDatabase(context: Context) : MirrorDatabase(context) {
             put("local_poster_path", entry.localPosterPath)
             put("subtitles_json", entry.subtitlesJson)
             put("error_message", entry.errorMessage)
+            put("audio_langs", entry.audioLangs)
+            put("missing_audio", entry.missingAudio)
             put("created_at", entry.createdAt)
             put("updated_at", entry.updatedAt)
         }

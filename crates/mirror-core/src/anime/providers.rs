@@ -24,9 +24,9 @@ use super::matching::{
 };
 use super::skip::{json_skip_number, SkipFields};
 use super::types::{
-    absolute_url, audio_from_name, endpoint, is_hls, is_mp4, language_code, origin_with_slash,
+    absolute_url, audio_from_name, deserialize_null_default, endpoint, is_hls, is_mp4, language_code, origin_with_slash,
     stream_mime, subtitle_mime, subtitle_mime_from_url, valid_url, AnimeError, AnimeStream,
-    AnimeSubtitle, AudioEdition, Media, SkipRanges, SkipSegment, WireId, MIME_HLS, MIME_MP4,
+    AnimeSubtitle, AudioEdition, Media, SkipRanges, SkipSegment, StreamVariant, WireId, MIME_HLS, MIME_MP4,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -52,6 +52,16 @@ pub trait AnimeProvider: Send + Sync {
         audio: AudioEdition,
     ) -> BoxFuture<'a, Result<AnimeStream, AnimeError>>;
 
+    /// Every distinct stream the source offers, for downloads that can afford to compare.
+    fn candidates<'a>(
+        &'a self,
+        media: &'a Media,
+        episode: i32,
+        audio: AudioEdition,
+    ) -> BoxFuture<'a, Result<Vec<AnimeStream>, AnimeError>> {
+        Box::pin(async move { Ok(vec![self.resolve(media, episode, audio).await?]) })
+    }
+
     fn fetch_episode_skips<'a>(
         &'a self,
         _mal_id: i32,
@@ -63,23 +73,23 @@ pub trait AnimeProvider: Send + Sync {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ApiSubtitle {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub src: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub file: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub label: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub language: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub lang: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub srclang: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub format: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub default: bool,
 }
 
@@ -267,6 +277,108 @@ impl ReAnimeProvider {
         Ok(paths)
     }
 
+    fn no_source(&self) -> AnimeError {
+        AnimeError::Unavailable(format!("{}: no playable source", self.label))
+    }
+
+    async fn watch_paths(
+        &self,
+        media: &Media,
+        episode: i32,
+        audio: AudioEdition,
+    ) -> Result<Vec<String>, AnimeError> {
+        if self.base.trim().is_empty() {
+            return Err(AnimeError::Unavailable(
+                "ReAnime API URL is not configured".into(),
+            ));
+        }
+        self.paths(media.id, episode, audio.as_str()).await
+    }
+
+    /// Fetches one watch route and returns its playable streams, best stated quality first.
+    async fn streams(
+        &self,
+        path: &str,
+        media: &Media,
+        episode: i32,
+        audio: AudioEdition,
+    ) -> Result<Vec<AnimeStream>, AnimeError> {
+        #[derive(Deserialize)]
+        struct StreamItem {
+            #[serde(default)]
+            quality: serde_json::Value,
+            #[serde(flatten)]
+            skips: SkipFields,
+            #[serde(default, deserialize_with = "deserialize_null_default")]
+            url: String,
+            #[serde(default, rename = "type", deserialize_with = "deserialize_null_default")]
+            kind: String,
+            #[serde(default, deserialize_with = "deserialize_null_default")]
+            referer: String,
+            #[serde(default, deserialize_with = "deserialize_null_default")]
+            headers: HashMap<String, String>,
+        }
+        #[derive(Deserialize)]
+        struct Resp {
+            #[serde(rename = "anilistId")]
+            id: Option<i32>,
+            episode: Option<f64>,
+            #[serde(flatten)]
+            skips: SkipFields,
+            #[serde(default, deserialize_with = "deserialize_null_default")]
+            audio: String,
+            #[serde(default, deserialize_with = "deserialize_null_default")]
+            streams: Vec<StreamItem>,
+            #[serde(default, deserialize_with = "deserialize_null_default")]
+            subtitles: Vec<ApiSubtitle>,
+        }
+
+        let mut out: Resp = get_json(&self.http, &endpoint(&self.base, path)).await?;
+        if (!out.audio.is_empty() && out.audio != audio.as_str())
+            || out.id.is_some_and(|id| id != media.id)
+            || out.episode.is_some_and(|n| n != episode as f64)
+        {
+            return Ok(Vec::new());
+        }
+        let height = |s: &StreamItem| {
+            s.quality
+                .as_str()
+                .and_then(|q| q.trim_end_matches('p').parse::<u32>().ok())
+                .unwrap_or_default()
+        };
+        out.streams.sort_by_key(|s| std::cmp::Reverse(height(s)));
+        let outer_skips = out.skips.to_ranges();
+        let subs = convert_api_subtitles(out.subtitles);
+        let mut found = Vec::new();
+        for mut item in out.streams {
+            if self.name != "reanime" {
+                item.headers.retain(|k, _| {
+                    k.eq_ignore_ascii_case("origin") || k.eq_ignore_ascii_case("user-agent")
+                });
+            }
+            let mime = stream_mime(&item.kind, &item.url);
+            if mime.is_empty() || !valid_url(&item.url) {
+                continue;
+            }
+            found.push(AnimeStream {
+                height: height(&item),
+                referer: if item.referer.is_empty() && self.name == "reanime" {
+                    "https://flixcloud.cc/".to_string()
+                } else {
+                    item.referer
+                },
+                url: item.url,
+                headers: item.headers,
+                mime_type: mime.to_string(),
+                subtitles: subs.clone(),
+                skip_ranges: item.skips.to_ranges().fill(outer_skips.clone()),
+                provider: self.name().to_string(),
+                ..Default::default()
+            });
+        }
+        Ok(found)
+    }
+
     pub fn new(base: impl Into<String>, http: Client) -> Self {
         Self {
             base: base.into(),
@@ -298,84 +410,42 @@ impl AnimeProvider for ReAnimeProvider {
         audio: AudioEdition,
     ) -> BoxFuture<'a, Result<AnimeStream, AnimeError>> {
         Box::pin(async move {
-            if self.base.trim().is_empty() {
-                return Err(AnimeError::Unavailable(
-                    "ReAnime API URL is not configured".into(),
-                ));
-            }
-            #[derive(Deserialize)]
-            struct StreamItem {
-                #[serde(default)]
-                quality: serde_json::Value,
-                #[serde(flatten)]
-                skips: SkipFields,
-                #[serde(default)]
-                url: String,
-                #[serde(default, rename = "type")]
-                kind: String,
-                #[serde(default)]
-                referer: String,
-                #[serde(default)]
-                headers: HashMap<String, String>,
-            }
-            #[derive(Deserialize)]
-            struct Resp {
-                #[serde(rename = "anilistId")]
-                id: Option<i32>,
-                episode: Option<f64>,
-                #[serde(flatten)]
-                skips: SkipFields,
-                #[serde(default)]
-                audio: String,
-                #[serde(default)]
-                streams: Vec<StreamItem>,
-                #[serde(default)]
-                subtitles: Vec<ApiSubtitle>,
-            }
-
-            for path in self.paths(media.id, episode, audio.as_str()).await? {
-                let target = endpoint(&self.base, &path);
-                let mut out: Resp = match get_json(&self.http, &target).await {
-                    Ok(data) => data,
+            for path in self.watch_paths(media, episode, audio).await? {
+                match self.streams(&path, media, episode, audio).await {
+                    Ok(mut found) if !found.is_empty() => return Ok(found.swap_remove(0)),
                     Err(e) if self.name == "reanime" => return Err(e),
-                    Err(_) => continue,
-                };
-                if (!out.audio.is_empty() && out.audio != audio.as_str())
-                    || out.id.is_some_and(|id| id != media.id)
-                    || out.episode.is_some_and(|n| n != episode as f64) {
-                    continue;
-                }
-                out.streams.sort_by_key(|s| std::cmp::Reverse(s.quality.as_str()
-                    .and_then(|q| q.trim_end_matches('p').parse::<u32>().ok()).unwrap_or_default()));
-                let outer_skips = out.skips.to_ranges();
-                let subs = convert_api_subtitles(out.subtitles);
-                for mut item in out.streams {
-                    if self.name != "reanime" {
-                        item.headers.retain(|k,_| k.eq_ignore_ascii_case("origin") || k.eq_ignore_ascii_case("user-agent"));
-                    }
-                    let mime = stream_mime(&item.kind, &item.url);
-                    if mime.is_empty() || !valid_url(&item.url) {
-                        continue;
-                    }
-                    let referer = if item.referer.is_empty() && self.name == "reanime" {
-                        "https://flixcloud.cc/".to_string()
-                    } else {
-                        item.referer
-                    };
-                    return Ok(AnimeStream {
-                        url: item.url,
-                        referer,
-                        headers: item.headers,
-                        mime_type: mime.to_string(),
-                        subtitles: subs,
-                        skip_ranges: item.skips.to_ranges().fill(outer_skips),
-                        chapter_url: None,
-                        provider: self.name().to_string(),
-                        failed_providers: Vec::new(),
-                    });
+                    Err(e) => tracing::debug!("{}: {e}", self.name),
+                    Ok(_) => {}
                 }
             }
-            Err(AnimeError::Unavailable(format!("{}: no playable source", self.label)))
+            Err(self.no_source())
+        })
+    }
+
+    fn candidates<'a>(
+        &'a self,
+        media: &'a Media,
+        episode: i32,
+        audio: AudioEdition,
+    ) -> BoxFuture<'a, Result<Vec<AnimeStream>, AnimeError>> {
+        Box::pin(async move {
+            let paths = self.watch_paths(media, episode, audio).await?;
+            let found = futures_util::future::join_all(
+                paths
+                    .iter()
+                    .map(|path| self.streams(path, media, episode, audio)),
+            )
+            .await;
+            // The first entries of each server are the ones it recommends; the rest are mirrors.
+            let streams: Vec<AnimeStream> = found
+                .into_iter()
+                .flatten()
+                .flat_map(|s| s.into_iter().take(2))
+                .collect();
+            if streams.is_empty() {
+                return Err(self.no_source());
+            }
+            Ok(streams)
         })
     }
 }
@@ -571,6 +641,7 @@ impl AnimeProvider for AniKotoApiProvider {
                     chapter_url: None,
                     provider: self.name().to_string(),
                     failed_providers: Vec::new(),
+                    ..Default::default()
                 });
             }
 
@@ -854,6 +925,7 @@ impl ScraperProvider {
                         chapter_url: None,
                         provider: self.name().to_string(),
                         failed_providers: Vec::new(),
+                        ..Default::default()
                     });
                 }
             }
@@ -955,34 +1027,40 @@ impl ScraperProvider {
             struct Source {
                 #[serde(default)]
                 file: String,
+                #[serde(default)]
+                label: String,
             }
             let Ok(sources) = serde_json::from_str::<Vec<Source>>(&json_text) else {
                 continue;
             };
-            for src in sources {
-                if src.file.is_empty() {
-                    continue;
-                }
-                let target = absolute_url(&self.base, &src.file);
-                if valid_url(&target) {
-                    let mime = if target.contains(".m3u8") {
-                        MIME_HLS
-                    } else {
-                        MIME_MP4
-                    };
-                    return Ok(AnimeStream {
-                        url: target,
-                        referer: base_ref,
-                        headers: HashMap::new(),
-                        mime_type: mime.to_string(),
-                        subtitles: Vec::new(),
-                        skip_ranges: SkipRanges::default(),
-                        chapter_url: None,
-                        provider: self.name().to_string(),
-                        failed_providers: Vec::new(),
-                    });
-                }
-            }
+            // The page lists one file per quality, lowest first.
+            let mut variants: Vec<StreamVariant> = sources
+                .into_iter()
+                .filter(|src| !src.file.is_empty())
+                .map(|src| StreamVariant {
+                    height: crate::tracks::parse_quality_height(&src.label).unwrap_or(0),
+                    url: absolute_url(&self.base, &src.file),
+                })
+                .filter(|v| valid_url(&v.url))
+                .collect();
+            variants.sort_by_key(|v| std::cmp::Reverse(v.height));
+            let Some(best) = variants.first().cloned() else {
+                continue;
+            };
+            let mime = if best.url.contains(".m3u8") {
+                MIME_HLS
+            } else {
+                MIME_MP4
+            };
+            return Ok(AnimeStream {
+                url: best.url,
+                height: best.height,
+                referer: base_ref,
+                mime_type: mime.to_string(),
+                provider: self.name().to_string(),
+                variants,
+                ..Default::default()
+            });
         }
         Err(AnimeError::Unavailable(
             "AnimeGG: no playable source".into(),
@@ -1056,6 +1134,7 @@ impl ScraperProvider {
             chapter_url,
             provider: self.name().to_string(),
             failed_providers: Vec::new(),
+            ..Default::default()
         })
     }
 }
@@ -1227,6 +1306,7 @@ impl ReferenceProvider {
                 chapter_url: None,
                 provider: self.name().to_string(),
                 failed_providers: Vec::new(),
+                ..Default::default()
             });
         }
         if let Some(direct) = decode_url_fragment_hls(raw) {
@@ -1240,6 +1320,7 @@ impl ReferenceProvider {
                 chapter_url: None,
                 provider: self.name().to_string(),
                 failed_providers: Vec::new(),
+                ..Default::default()
             });
         }
         let hdrs = headers_with_referer(referer);
@@ -1259,6 +1340,7 @@ impl ReferenceProvider {
                 chapter_url: None,
                 provider: self.name().to_string(),
                 failed_providers: Vec::new(),
+                ..Default::default()
             });
         }
         None
@@ -1652,6 +1734,7 @@ impl ReferenceProvider {
                             chapter_url: None,
                             provider: self.name().to_string(),
                             failed_providers: Vec::new(),
+                            ..Default::default()
                         });
                     }
                 }
@@ -1752,6 +1835,7 @@ impl ReferenceProvider {
             chapter_url: None,
             provider: self.name().to_string(),
             failed_providers: Vec::new(),
+            ..Default::default()
         })
     }
 
@@ -1864,6 +1948,7 @@ impl ReferenceProvider {
                     chapter_url: None,
                     provider: self.name().to_string(),
                     failed_providers: Vec::new(),
+                    ..Default::default()
                 });
             }
         }
@@ -2106,6 +2191,7 @@ impl ReferenceProvider {
                 chapter_url: None,
                 provider: self.name().to_string(),
                 failed_providers: Vec::new(),
+                ..Default::default()
             });
         }
 
@@ -2292,6 +2378,7 @@ impl ReferenceProvider {
                     chapter_url: None,
                     provider: self.name().to_string(),
                     failed_providers: Vec::new(),
+                    ..Default::default()
                 });
             }
         }
@@ -2434,6 +2521,7 @@ impl ReferenceProvider {
                         chapter_url: None,
                         provider: self.name().to_string(),
                         failed_providers: Vec::new(),
+                        ..Default::default()
                     });
                 }
             }
@@ -2828,6 +2916,7 @@ impl ReferenceProvider {
             chapter_url: None,
             provider: self.name().to_string(),
             failed_providers: Vec::new(),
+            ..Default::default()
         })
     }
 }

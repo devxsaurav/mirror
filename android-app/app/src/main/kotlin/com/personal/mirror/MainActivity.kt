@@ -1621,19 +1621,14 @@ private fun MirrorRoot(
         } else {
             ""
         }
-        val animeAudioChoices = if (isAnime) {
-            listOf(
-                DownloadAudioOption(
-                    lang = AnimeCanonicalId.AUDIO_SUB,
-                    label = AnimeEpisodeUxLogic.audioLabel(AnimeCanonicalId.AUDIO_SUB),
-                    isDefault = initialAnimeAudio == AnimeCanonicalId.AUDIO_SUB,
-                ),
-                DownloadAudioOption(
-                    lang = AnimeCanonicalId.AUDIO_DUB,
-                    label = AnimeEpisodeUxLogic.audioLabel(AnimeCanonicalId.AUDIO_DUB),
-                    isDefault = initialAnimeAudio == AnimeCanonicalId.AUDIO_DUB,
-                ),
-            )
+        val titleId = when (req) {
+            is PendingDownloadRequest.Movie -> req.detail.id
+            is PendingDownloadRequest.Episode -> req.detail.id
+            is PendingDownloadRequest.Season -> req.detail.id
+        }
+        val showKey = "${probeOtt.code}:$titleId"
+        val generalLanguages = if (downloadPrefs.preferredAudioOnly) {
+            listOfNotNull(trackPrefs.preferredAudio?.takeIf { it.isNotBlank() })
         } else {
             emptyList()
         }
@@ -1643,28 +1638,39 @@ private fun MirrorRoot(
             subtitle = sheetSubtitle,
             episodeCount = epCount,
             defaultQualityHeight = downloadPrefs.defaultQualityHeight,
-            preferredAudio = if (isAnime) initialAnimeAudio else trackPrefs.preferredAudio,
             freeStorageBytes = storageStats.freeDeviceBytes,
             exportToGallery = downloadPrefs.exportToGallery,
-            audioChoicesOverride = animeAudioChoices,
-            reprobeOnAudioChange = isAnime,
-            probe = { chosenAudio ->
-                val targetProbeId = if (isAnime && probeContentId.isNotBlank()) {
-                    AnimeCanonicalId.withAudio(probeContentId, chosenAudio.ifBlank { initialAnimeAudio })
-                } else {
-                    probeContentId
-                }
-                if (targetProbeId.isBlank()) {
+            initialLanguages = app.prefs.showAudioLangs(showKey) ?: generalLanguages,
+            otherEdition = when {
+                !isAnime -> null
+                initialAnimeAudio == AnimeCanonicalId.AUDIO_DUB -> "subtitled"
+                else -> "dubbed"
+            },
+            probe = {
+                if (probeContentId.isBlank()) {
                     Result.failure(IllegalStateException("No episode to probe"))
                 } else {
-                    runCatching { app.downloads.probeOptions(probeOtt, targetProbeId) }
+                    runCatching { app.downloads.probeOptions(probeOtt, probeContentId) }
                 }
             },
-            onConfirm = { chosenHeight, chosenAudio, rememberDefault ->
+            onConfirm = { choice ->
                 pendingDownloadSheet = null
-                if (rememberDefault && chosenHeight > 0) {
+                val chosenHeight = choice.qualityHeight
+                if (choice.rememberQuality && chosenHeight > 0) {
                     app.prefs.updateDownloadPrefs { it.copy(defaultQualityHeight = chosenHeight) }
                 }
+                if (choice.languagesKnown) app.prefs.rememberShowAudioLangs(showKey, choice.audioLangs)
+                val otherAudio = if (initialAnimeAudio == AnimeCanonicalId.AUDIO_DUB) {
+                    AnimeCanonicalId.AUDIO_SUB
+                } else {
+                    AnimeCanonicalId.AUDIO_DUB
+                }
+                val editions = when {
+                    !isAnime -> listOf(trackPrefs.preferredAudio.orEmpty())
+                    choice.includeOtherEdition -> listOf(initialAnimeAudio, otherAudio)
+                    else -> listOf(initialAnimeAudio)
+                }
+                for (chosenAudio in editions) {
                 when (req) {
                     is PendingDownloadRequest.Movie -> {
                         app.downloads.enqueue(
@@ -1679,6 +1685,7 @@ private fun MirrorRoot(
                                 runtime = req.detail.runtime,
                                 qualityHeight = chosenHeight,
                                 audioLang = chosenAudio,
+                                audioLangs = choice.audioLangs,
                             ),
                         )
                         Toast.makeText(context, "Added \"${req.detail.title}\" to Downloads", Toast.LENGTH_SHORT).show()
@@ -1721,6 +1728,7 @@ private fun MirrorRoot(
                                 runtime = req.episode.runtime,
                                 qualityHeight = chosenHeight,
                                 audioLang = targetAudioLang,
+                                audioLangs = choice.audioLangs,
                             ),
                         )
                         val editionSuffix = if (targetAnimeAudio != null) " (${AnimeEpisodeUxLogic.audioShortBadge(targetAnimeAudio)})" else ""
@@ -1760,6 +1768,7 @@ private fun MirrorRoot(
                                     alreadyLoadedEpisodes = targetLoaded,
                                     qualityHeight = chosenHeight,
                                     audioLang = targetAudioLang,
+                                audioLangs = choice.audioLangs,
                                 )
                                 val msg = when {
                                     result.addedCount > 0 ->
@@ -1784,6 +1793,7 @@ private fun MirrorRoot(
                         }
                     }
                 }
+                }
             },
             onNeedOtp = {
                 requestOtp(forDownload = req)
@@ -1797,6 +1807,7 @@ private fun MirrorRoot(
         val latestTarget = downloadsByKey[target.key] ?: target
         DownloadItemActionSheet(
             entry = latestTarget,
+            onDownloadNext = { app.downloads.downloadNext(latestTarget.ott, latestTarget.contentId) },
             onPlayOffline = {
                 val epQueue = if (latestTarget.isSeries) {
                     app.downloads.completedEpisodesForTitle(latestTarget.ott, latestTarget.titleId)

@@ -11,21 +11,23 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
+use bytes::Bytes;
+use futures_util::StreamExt;
 use reqwest::header::{REFERER, USER_AGENT};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::{Mutex, RwLock};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use url::Url;
 use uuid::Uuid;
 
-use crate::anime::SkipRanges;
+use crate::anime::{SkipRanges, StreamVariant};
 use crate::cache::ImageCache;
 use crate::db::AppDb;
 use crate::downloader::sidecar_subs_dir_for;
 use crate::events::{emit_typed, EventSink};
 use crate::hls::{
-    build_external_subtitle_playlist, decode_proxy_url, encode_proxy_url,
+    align_subtitle_vtt, build_external_subtitle_playlist, decode_proxy_url, encode_proxy_url,
     find_candidate_variants_for_segment, find_matching_variant,
     inject_external_subtitles_into_m3u8, normalize_subtitle_to_vtt, resolve_rel_url,
     rewrite_local_m3u8, rewrite_m3u8, srt_to_vtt, HlsExternalSubtitle,
@@ -128,6 +130,8 @@ pub struct StreamSession {
     pub provider: Option<String>,
     pub chapter_url: Option<String>,
     pub skip_ranges: Option<SkipRanges>,
+    /// Same video as separate files, one per quality. `master_url` is the one to start with.
+    pub variants: Vec<StreamVariant>,
 }
 
 impl StreamSession {
@@ -143,8 +147,68 @@ impl StreamSession {
             provider: None,
             chapter_url: None,
             skip_ranges: None,
+            variants: Vec::new(),
         }
     }
+}
+
+/// Recent download speed, measured from what the player actually streams.
+#[derive(Clone, Default)]
+pub struct SpeedMeter(Arc<AtomicU64>);
+
+impl SpeedMeter {
+    /// Only the start of a response is timed: later on the player reads at its own pace.
+    const SAMPLE_BYTES: u64 = 2 * 1024 * 1024;
+    const MIN_SAMPLE_BYTES: u64 = 512 * 1024;
+
+    /// Bits per second, or `None` before anything has been streamed.
+    pub fn bits_per_sec(&self) -> Option<u64> {
+        Some(self.0.load(Ordering::Relaxed)).filter(|b| *b > 0)
+    }
+
+    fn record(&self, bytes: u64, elapsed: Duration) {
+        if bytes < Self::MIN_SAMPLE_BYTES {
+            return;
+        }
+        let bps = (bytes as f64 * 8.0 / elapsed.as_secs_f64().max(0.001)) as u64;
+        let next = match self.bits_per_sec() {
+            Some(old) => (old * 6 + bps * 4) / 10,
+            None => bps,
+        };
+        self.0.store(next.max(1), Ordering::Relaxed);
+    }
+
+    fn measure<S, E>(&self, body: S) -> impl futures_util::Stream<Item = Result<Bytes, E>>
+    where
+        S: futures_util::Stream<Item = Result<Bytes, E>>,
+    {
+        let meter = self.clone();
+        let mut started: Option<Instant> = None;
+        let mut bytes = 0u64;
+        let mut done = false;
+        body.inspect(move |chunk| {
+            let Ok(chunk) = chunk else { return };
+            if done {
+                return;
+            }
+            let Some(start) = started else {
+                started = Some(Instant::now());
+                return;
+            };
+            bytes += chunk.len() as u64;
+            if bytes >= Self::SAMPLE_BYTES {
+                done = true;
+                meter.record(bytes, start.elapsed());
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayableVariant {
+    pub height: u32,
+    pub url: String,
 }
 
 type RefreshedSegmentsMap = HashMap<String, (u64, HashMap<String, String>)>;
@@ -160,6 +224,7 @@ pub struct ProxyState {
     no_token_at: Arc<Mutex<Option<Instant>>>,
     pub local_subs: Arc<RwLock<HashMap<String, (String, u64)>>>,
     pub event_sink: Option<Arc<dyn EventSink>>,
+    pub speed: SpeedMeter,
     seq: Arc<AtomicU64>,
     pub port: u16,
     listener: Option<Arc<Mutex<LocalListener>>>,
@@ -272,6 +337,17 @@ impl ProxyState {
         (id, local_entry)
     }
 
+    /// Local URLs for the other qualities of a fixed-quality session, highest first.
+    pub fn variant_urls(&self, session_id: &str, variants: &[StreamVariant]) -> Vec<PlayableVariant> {
+        variants
+            .iter()
+            .map(|v| PlayableVariant {
+                height: v.height,
+                url: format!("{}/media/{session_id}?h={}", self.base_url(), v.height),
+            })
+            .collect()
+    }
+
     pub async fn get_session(&self, session_id: &str) -> Option<StreamSession> {
         self.sessions
             .read()
@@ -345,6 +421,7 @@ pub async fn start_proxy_server_with_config(
         no_token_at: Arc::new(Mutex::new(None)),
         local_subs: Arc::new(RwLock::new(HashMap::new())),
         event_sink: config.event_sink.clone(),
+        speed: SpeedMeter::default(),
         seq: Arc::new(AtomicU64::new(1)),
         port,
     };
@@ -400,6 +477,13 @@ pub async fn start_proxy_server_with_config(
     })));
 
     Ok(state)
+}
+
+#[derive(Deserialize)]
+struct MediaQuery {
+    /// Height of the variant to serve; the session's starting file when omitted.
+    #[serde(default)]
+    h: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -560,13 +644,18 @@ async fn handle_external_subtitle_playlist(
 async fn handle_direct_media(
     State(state): State<ProxyState>,
     Path(session_id): Path<String>,
+    Query(q): Query<MediaQuery>,
     req_headers: HeaderMap,
 ) -> Response {
     let Some((sess, _)) = state.sessions.read().await.get(&session_id).cloned() else {
         return (StatusCode::NOT_FOUND, "unknown stream session").into_response();
     };
 
-    let mut req = state.client.stream_client().get(&sess.master_url);
+    let source = q
+        .h
+        .and_then(|h| sess.variants.iter().find(|v| v.height == h))
+        .map_or(&sess.master_url, |v| &v.url);
+    let mut req = state.client.stream_client().get(source);
     req = apply_session_headers(req, &sess.referer, &sess.headers);
     if let Some(range) = req_headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
         req = req.header(reqwest::header::RANGE, range);
@@ -621,7 +710,7 @@ async fn handle_direct_media(
     }
 
     builder
-        .body(Body::from_stream(resp.bytes_stream()))
+        .body(Body::from_stream(state.speed.measure(resp.bytes_stream())))
         .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "media body error").into_response())
 }
 
@@ -825,7 +914,7 @@ async fn handle_segment(
         "video/mp2t"
     };
 
-    let stream = resp.bytes_stream();
+    let stream = state.speed.measure(resp.bytes_stream());
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, ct)
@@ -854,11 +943,12 @@ async fn handle_subtitle(
         .as_ref()
         .map(|s| s.referer.clone())
         .unwrap_or_else(|| state.client.stream_referer());
+    let ott = sess.as_ref().map(|s| s.ott);
     let extra_headers = sess.map(|s| s.headers).unwrap_or_default();
 
     match fetch_text_with_headers(&state.client, &target, &referer, &extra_headers).await {
         Ok((text, _)) => {
-            let body = normalize_subtitle_to_vtt(&text);
+            let body = align_subtitle_vtt(ott, normalize_subtitle_to_vtt(&text));
             (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, "text/vtt; charset=utf-8")],
@@ -1053,6 +1143,8 @@ async fn handle_offline_subtitle(
             } else {
                 srt_to_vtt(clean)
             };
+            // Downloads keep the subtitle file as it came, so it is aligned here on the way out.
+            let body = align_subtitle_vtt(Ott::from_str_opt(&rec.ott), body);
             (
                 StatusCode::OK,
                 [
@@ -1100,11 +1192,22 @@ async fn handle_offline_hls_asset(
             }
             Err(_) => (StatusCode::NOT_FOUND, "playlist not found").into_response(),
         }
+    } else if lower.ends_with(".vtt") {
+        match tokio::fs::read_to_string(&target_path).await {
+            Ok(text) => (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "text/vtt; charset=utf-8"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                align_subtitle_vtt(Ott::from_str_opt(&rec.ott), text),
+            )
+                .into_response(),
+            Err(_) => (StatusCode::NOT_FOUND, "subtitle file missing on disk").into_response(),
+        }
     } else {
         let ct = if lower.ends_with(".ts") || lower.ends_with(".m2ts") {
             "video/mp2t"
-        } else if lower.ends_with(".vtt") {
-            "text/vtt; charset=utf-8"
         } else if lower.ends_with(".m4s") || lower.ends_with(".mp4") {
             "video/mp4"
         } else {
@@ -1347,6 +1450,7 @@ async fn try_refresh_session_locked(
         provider: old.provider.clone(),
         chapter_url: old.chapter_url.clone(),
         skip_ranges: old.skip_ranges.clone(),
+        variants: old.variants.clone(),
     };
     let seq = state.seq.fetch_add(1, Ordering::Relaxed);
     state
@@ -1522,7 +1626,8 @@ mod tests {
             updated_at: 1,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
-        })
+    ..Default::default()
+})
         .unwrap();
 
         let client = Arc::new(NetMirrorClient::new());
@@ -1691,7 +1796,8 @@ mod tests {
                 forced: false,
                 file_path: "sub_0.vtt".into(),
             }],
-        })
+    ..Default::default()
+})
         .unwrap();
 
         let client = Arc::new(NetMirrorClient::new());
@@ -1717,6 +1823,7 @@ mod tests {
             .is_some_and(|ct| ct.contains("text/vtt")));
         let body = ok_resp.text().await.unwrap();
         assert!(body.contains("Offline subtitle cue"));
+        assert!(body.contains("00:00:00.200 --> 00:00:02.200"), "{body}");
 
         let missing_resp = client
             .http_client()
@@ -1836,6 +1943,7 @@ mod tests {
                 provider: Some("animeonsen".into()),
                 chapter_url: None,
                 skip_ranges: None,
+                variants: Vec::new(),
             })
             .await;
 
@@ -1877,6 +1985,7 @@ mod tests {
                 .unwrap();
         assert!(sub_vtt.starts_with("WEBVTT\n\n"));
         assert!(sub_vtt.contains("Anime line"));
+        assert!(!sub_vtt.contains("X-TIMESTAMP-MAP"));
 
         // Direct MP4 proxy with Range support
         let (_mp4_id, mp4_url) = proxy
@@ -1891,6 +2000,7 @@ mod tests {
                 provider: Some("animegg".into()),
                 chapter_url: None,
                 skip_ranges: None,
+                variants: Vec::new(),
             })
             .await;
         assert!(mp4_url.contains("/media/"));
@@ -1903,6 +2013,31 @@ mod tests {
             .unwrap();
         assert_eq!(partial.status(), 206);
         assert_eq!(partial.text().await.unwrap(), "ftyp");
+
+        // Fixed-quality sources expose every file; an unknown height plays the starting one.
+        let base = format!("http://127.0.0.1:{up_port}/anime");
+        let variants = vec![
+            StreamVariant {
+                height: 1080,
+                url: format!("{base}/missing.mp4"),
+            },
+            StreamVariant {
+                height: 720,
+                url: format!("{base}/video.mp4"),
+            },
+        ];
+        let mut session = proxy.get_session(&_mp4_id).await.unwrap();
+        session.variants = variants.clone();
+        let (id, start_url) = proxy.register_session(session).await;
+        let urls = proxy.variant_urls(&id, &variants);
+        assert_eq!(urls[1].url, format!("{start_url}?h=720"));
+        let status = |url: String| {
+            let http = client.http_client().clone();
+            async move { http.get(url).send().await.unwrap().status().as_u16() }
+        };
+        assert_eq!(status(urls[1].url.clone()).await, 200);
+        assert_eq!(status(urls[0].url.clone()).await, 404);
+        assert_eq!(status(format!("{start_url}?h=99")).await, 200);
 
         // Anime 403 must never emit EVENT_PROXY_NO_TOKEN
         let (_err_id, err_url) = proxy
@@ -1917,6 +2052,7 @@ mod tests {
                 provider: Some("anizone".into()),
                 chapter_url: None,
                 skip_ranges: None,
+                variants: Vec::new(),
             })
             .await;
         let forbidden = client.http_client().get(&err_url).send().await.unwrap();
@@ -1966,7 +2102,8 @@ mod tests {
             updated_at: 1,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
-        })
+    ..Default::default()
+})
         .unwrap();
 
         let client = Arc::new(NetMirrorClient::new());
@@ -2151,5 +2288,22 @@ mod tests {
         assert_eq!(resolve_calls.load(Ordering::Relaxed), 2);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn speed_is_measured_from_the_start_of_large_responses_only() {
+        let meter = SpeedMeter::default();
+        let play = |chunks: usize, size: usize| {
+            let body = futures_util::stream::iter((0..chunks).map(move |_| {
+                std::thread::sleep(Duration::from_millis(2));
+                Ok::<_, std::io::Error>(Bytes::from(vec![0u8; size]))
+            }));
+            let body = meter.measure(body);
+            async move { body.for_each(|_| async {}).await }
+        };
+        play(3, 1000).await;
+        assert_eq!(meter.bits_per_sec(), None);
+        play(6, 1024 * 1024).await;
+        assert!(meter.bits_per_sec().unwrap() > 0);
     }
 }

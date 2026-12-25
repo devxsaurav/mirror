@@ -20,6 +20,11 @@ val resolvedVersionCode = (project.findProperty("mirrorVersionCode") as String?)
         (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
     }
 
+// Discord's SDK can't be redistributed, so it isn't in the repo. Without it, or with
+// -PmirrorDiscord=false, this builds the lite app: the same, minus Discord. See docs/building.md.
+val discordSdkAar = file("libs/discord_partner_sdk.aar")
+val hasDiscordSdk = discordSdkAar.isFile && project.findProperty("mirrorDiscord") != "false"
+
 android {
     namespace = "com.personal.mirror.tv"
     compileSdk = 36
@@ -32,6 +37,26 @@ android {
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
         vectorDrawables.useSupportLibrary = true
+        // Public id of the "Mirror TV" application on Discord, not a secret.
+        buildConfigField("String", "DISCORD_CLIENT_ID", "\"1585990009830252687\"")
+        buildConfigField("boolean", "HAS_DISCORD", hasDiscordSdk.toString())
+        if (hasDiscordSdk) {
+            externalNativeBuild {
+                cmake { arguments += "-DANDROID_STL=c++_static" }
+            }
+        }
+    }
+
+    sourceSets.getByName("main").kotlin.directories.add(
+        if (hasDiscordSdk) "src/discord/kotlin" else "src/nodiscord/kotlin",
+    )
+    if (hasDiscordSdk) {
+        ndkVersion = "28.2.13676358"
+        externalNativeBuild {
+            cmake { path = file("src/main/cpp/CMakeLists.txt") }
+        }
+        // Compressed in the APK: about 7 MB for the SDK instead of 16.
+        packaging.jniLibs.useLegacyPackaging = true
     }
 
     buildTypes {
@@ -58,6 +83,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        prefab = hasDiscordSdk
     }
 
     compileOptions {
@@ -68,6 +94,16 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
+    }
+}
+
+// Android TVs are ARM. Emulators need the x86 libraries, so only shipped builds leave them out.
+androidComponents.onVariants { variant ->
+    if (variant.buildType != "debug") {
+        for (abi in listOf("x86", "x86_64")) {
+            variant.packaging.jniLibs.excludes.add("lib/$abi/libdiscord_partner_sdk.so")
+            variant.packaging.jniLibs.excludes.add("lib/$abi/libmirror_discord.so")
+        }
     }
 }
 
@@ -95,6 +131,8 @@ dependencies {
 
     // Media3 UI (SurfaceView PlayerView; NO media3-transformer)
     implementation("androidx.media3:media3-ui:1.11.1")
+
+    if (hasDiscordSdk) implementation(files(discordSdkAar))
 
     // Compact QR encoder only (R8 strips unused barcode formats in release)
     implementation("com.google.zxing:core:3.5.3")

@@ -38,6 +38,7 @@ pub struct AnimeService {
     pub http: Client,
     pub timeout: Option<Duration>,
     pub concurrent: bool,
+    pub offer_cache: super::offers::OfferCache,
 }
 
 impl Default for AnimeService {
@@ -149,6 +150,7 @@ impl AnimeService {
             timeout: None,
             concurrent: true,
             race: Default::default(),
+            offer_cache: Default::default(),
         }
     }
 
@@ -693,11 +695,11 @@ impl AnimeService {
     }
 }
 
-fn is_playable_stream(stream: &AnimeStream) -> bool {
+pub(super) fn is_playable_stream(stream: &AnimeStream) -> bool {
     valid_url(&stream.url) && (stream.mime_type == MIME_HLS || stream.mime_type == MIME_MP4)
 }
 
-fn promote_default_english_subtitle(stream: &mut AnimeStream, audio: AudioEdition) {
+pub(super) fn promote_default_english_subtitle(stream: &mut AnimeStream, audio: AudioEdition) {
     if audio != AudioEdition::Sub {
         return;
     }
@@ -752,6 +754,7 @@ mod tests {
                     chapter_url: None,
                     provider: String::new(),
                     failed_providers: Vec::new(),
+                    ..Default::default()
                 })
             })
         }
@@ -785,6 +788,7 @@ mod tests {
             timeout: Some(Duration::from_secs(2)),
             concurrent: false,
             race: Default::default(),
+            offer_cache: Default::default(),
         };
 
         let (_, auto_stream) = svc

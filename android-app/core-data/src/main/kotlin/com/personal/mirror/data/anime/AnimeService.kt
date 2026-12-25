@@ -13,6 +13,8 @@ import com.personal.mirror.data.api.StreamInfo
 import com.personal.mirror.data.api.TitleDetail
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -217,6 +219,67 @@ class AnimeService(
             ranges = ranges.fill(aniSkip.forDuration(durationMs))
         }
         return ranges
+    }
+
+    /**
+     * Resolves the source that best delivers [qualityHeight] (0 or 9999 for the best available).
+     * Playback takes the first good answer; a download is kept for good, so it compares sources
+     * for a few seconds first.
+     */
+    suspend fun resolveForDownload(
+        rawEpisodeId: String,
+        qualityHeight: Int,
+        pinnedProvider: String = "",
+        excludedProviders: List<String> = emptyList(),
+    ): StreamInfo {
+        val parsed = AnimeCanonicalId.parseEpisodeId(rawEpisodeId)
+        val media = metadata.get(parsed.anilistId)
+        if (parsed.episode > media.airedEpisodes()) {
+            throw NetMirrorException.InvalidArgument("Episode ${parsed.episode} is not released yet")
+        }
+        val eligible = providers
+            .filter { if (pinnedProvider.isNotBlank()) it.name == pinnedProvider else it.name !in excludedProviders }
+            .sortedBy(race::cost)
+        val offers = mutableListOf<DownloadOffer>()
+        coroutineScope {
+            val channel = Channel<List<DownloadOffer>>(capacity = Channel.UNLIMITED)
+            val jobs = eligible.mapIndexed { index, provider ->
+                launch {
+                    delay((index / 4) * 250L)
+                    val start = System.nanoTime()
+                    val found = try {
+                        withTimeout(providerTimeoutMs) { provider.candidates(media, parsed.episode, parsed.audio) }
+                    } catch (te: TimeoutCancellationException) {
+                        emptyList()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }.filter(::isPlayableStream).map { it.copy(provider = provider.name) }
+                    race.record(provider.name, (System.nanoTime() - start) / 1_000_000, found.isNotEmpty())
+                    channel.send(found.map { async { DownloadOffer.inspect(http, it) } }.awaitAll())
+                }
+            }
+            var deadline = System.nanoTime() + concurrentTimeoutMs * 1_000_000
+            for (answered in eligible.indices) {
+                val remaining = (deadline - System.nanoTime()) / 1_000_000
+                val found = withTimeoutOrNull(remaining) { channel.receive() } ?: break
+                offers += found
+                if (found.any { it.reachable }) {
+                    val window = if (found.any { it.satisfies(qualityHeight) }) SATISFIED_WINDOW_MS else COMPARE_WINDOW_MS
+                    deadline = minOf(deadline, System.nanoTime() + window * 1_000_000)
+                }
+            }
+            jobs.forEach { it.cancel() }
+        }
+        val best = DownloadOffer.best(offers, qualityHeight, parsed.audio)
+            ?: throw NetMirrorException.SourceUnavailable("No available ${parsed.audio} source for episode ${parsed.episode}")
+        return finalizeStream(
+            best.stream.withVariantFor(qualityHeight),
+            best.stream.provider,
+            parsed.audio,
+            excludedProviders,
+        )
     }
 
     private suspend fun resolveInternal(
@@ -434,6 +497,12 @@ class AnimeService(
         private const val MAX_EPISODE_PAGE = 201
         private const val DEFAULT_PROVIDER_TIMEOUT_MS = 12_000L
         private const val DEFAULT_CONCURRENT_TIMEOUT_MS = 40_000L
+
+        /** How long downloads keep comparing sources after the first usable one. */
+        private const val COMPARE_WINDOW_MS = 8_000L
+
+        /** The same, once a source has the requested quality, several languages and subtitles. */
+        private const val SATISFIED_WINDOW_MS = 1_500L
 
         internal fun buildChapterHeaders(stream: StreamInfo): Map<String, String> {
             val merged = LinkedHashMap<String, String>()

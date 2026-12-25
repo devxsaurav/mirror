@@ -66,6 +66,7 @@ import {
 } from "lucide-react";
 import { api, formatTime } from "../api";
 import { useDiscord } from "../discord";
+import { subtitleHeightPercent, subtitleTextShadow } from "../subtitleStyle";
 import { useEmbeddedPlaybackReporter } from "../hooks/useEmbeddedPlaybackReporter";
 import {
   EXTERNAL_SUBTITLE_TRACK_LABEL,
@@ -1885,9 +1886,15 @@ export function VideoPlayer({
       : `${levels[activeLevel]?.height || "?"}p`;
 
   // Elevated subtitle positioning with automatic smooth lift above controls
-  const baseSubBottom = miniMode
+  const subHeightPct = subtitleHeightPercent(settings.subtitleStyle);
+  const playerHeight = containerRef.current?.clientHeight || window.innerHeight;
+  // Until the slider is used, subtitles stay at the pixel margin saved by older versions.
+  const subBottomPx = miniMode
     ? 18
-    : Math.max(28, settings.subtitleStyle.bottomOffset || 76);
+    : settings.subtitleStyle.heightPercent == null
+      ? Math.max(28, settings.subtitleStyle.bottomOffset || 76)
+      : null;
+  const baseSubBottom = subBottomPx ?? (playerHeight * subHeightPct) / 100;
   const targetSubBottom =
     showBottomBar && !miniMode
       ? Math.max(baseSubBottom, 134)
@@ -2190,8 +2197,9 @@ export function VideoPlayer({
             activeSubtitleCues.length > 0 ? "opacity-100" : "opacity-[0.0001]"
           }`}
           style={{
-            bottom: `${baseSubBottom}px`,
-            transform: `translate3d(0, ${-subLiftPx}px, 0)`,
+            // Sliding by the same share of its own height keeps the text inside both edges.
+            bottom: subBottomPx !== null ? `${subBottomPx}px` : `${subHeightPct}%`,
+            transform: `translate3d(0, calc(${subBottomPx !== null ? 0 : subHeightPct}% - ${subLiftPx}px), 0)`,
           }}
         >
           {activeSubtitleCues.map((cueText, cueIdx) => {
@@ -2204,8 +2212,7 @@ export function VideoPlayer({
                   fontSize: `${subFontSizePx}px`,
                   color: settings.subtitleStyle.color,
                   backgroundColor: `rgba(8, 8, 10, ${settings.subtitleStyle.bgOpacity})`,
-                  textShadow:
-                    "0 2px 6px rgba(0, 0, 0, 0.94), 0 0 2px rgba(0, 0, 0, 0.98)",
+                  textShadow: subtitleTextShadow(settings.subtitleStyle),
                 }}
               >
                 {lines.map((line, lIdx) => (
@@ -3120,7 +3127,7 @@ export function VideoPlayer({
                                 >
                                   <span className="tabular-nums">{l.height}p</span>
                                   <span className="tabular-nums text-[11px] text-[#858593]">
-                                    {Math.round(l.bitrate / 1000)} kbps
+                                    {l.bitrate > 0 && `${Math.round(l.bitrate / 1000)} kbps`}
                                   </span>
                                 </button>
                               ))}
@@ -3211,56 +3218,59 @@ export function VideoPlayer({
                           </div>
                         )}
 
-                        {/* D4: 8px step for subtitle position, 2px step for subtitle size */}
+                        {/* Subtitle position spans the whole picture; size moves in 2px steps */}
                         <div className="px-1 space-y-2.5">
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between text-[12px]">
                               <span className="text-[#d4d4dc]">Subtitle position</span>
                               <span className="tabular-nums text-[#f4f4f6]">
-                                {settings.subtitleStyle.bottomOffset}px
+                                {subHeightPct}%
                               </span>
                             </div>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                aria-label="Lower subtitles by 8px"
-                                onClick={() =>
-                                  onUpdateSubtitleStyle({
-                                    bottomOffset: Math.max(
-                                      28,
-                                      settings.subtitleStyle.bottomOffset - 8,
-                                    ),
-                                  })
-                                }
-                                className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] tabular-nums text-[11px] cursor-pointer"
-                              >
-                                Lower (−8)
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateSubtitleStyle({ bottomOffset: 76 })
-                                }
-                                className="btn-press h-7 px-2 rounded bg-white/[0.07] hover:bg-white/[0.12] tabular-nums text-[11px] cursor-pointer"
-                              >
-                                76px
-                              </button>
-                              <button
-                                type="button"
-                                aria-label="Higher subtitles by 8px"
-                                onClick={() =>
-                                  onUpdateSubtitleStyle({
-                                    bottomOffset: Math.min(
-                                      180,
-                                      settings.subtitleStyle.bottomOffset + 8,
-                                    ),
-                                  })
-                                }
-                                className="btn-press flex-1 h-7 rounded bg-white/[0.07] hover:bg-white/[0.12] tabular-nums text-[11px] cursor-pointer"
-                              >
-                                Higher (+8)
-                              </button>
+                            <input
+                              type="range"
+                              aria-label="Subtitle position"
+                              aria-valuetext={`${subHeightPct}% up`}
+                              min={0}
+                              max={100}
+                              step={1}
+                              value={subHeightPct}
+                              onChange={(e) =>
+                                onUpdateSubtitleStyle({ heightPercent: Number(e.target.value) })
+                              }
+                              className="player-range w-full"
+                            />
+                            <div className="flex items-center justify-between text-[11px] text-[#9b9ba8]">
+                              <span>Bottom</span>
+                              <span>Top</span>
                             </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              aria-pressed={settings.subtitleStyle.shadow !== false}
+                              onClick={() => onUpdateSubtitleStyle({ shadow: !(settings.subtitleStyle.shadow !== false) })}
+                              className={`btn-press flex-1 h-7 rounded text-[11px] cursor-pointer ${
+                                settings.subtitleStyle.shadow !== false
+                                  ? "bg-[#f4f4f6] text-[#0a0a0c] font-medium"
+                                  : "bg-white/[0.07] hover:bg-white/[0.12]"
+                              }`}
+                            >
+                              Shadow
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={Boolean(settings.subtitleStyle.outline)}
+                              onClick={() => onUpdateSubtitleStyle({ outline: !(Boolean(settings.subtitleStyle.outline)) })}
+                              className={`btn-press flex-1 h-7 rounded text-[11px] cursor-pointer ${
+                                Boolean(settings.subtitleStyle.outline)
+                                  ? "bg-[#f4f4f6] text-[#0a0a0c] font-medium"
+                                  : "bg-white/[0.07] hover:bg-white/[0.12]"
+                              }`}
+                            >
+                              Outline
+                            </button>
                           </div>
 
                           <div className="space-y-1.5">

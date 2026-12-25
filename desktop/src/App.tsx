@@ -161,7 +161,7 @@ export function App() {
   }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSavedSidebarCollapsed);
   const [mpvStatus, setMpvStatus] = useState<MpvLiveStatus | null>(null);
-  useDiscordPresence(mpvStatus);
+  useDiscordPresence(mpvStatus, castSnapshot);
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );
@@ -649,6 +649,8 @@ export function App() {
       durationHintSec: number;
       quality?: string;
       audioLang?: string;
+      audioLangs?: string[];
+      provider?: string;
     }) => {
       try {
         await useDownloadsStore.getState().enqueueDownload({
@@ -683,6 +685,8 @@ export function App() {
         durationHintSec: number;
         quality?: string;
         audioLang?: string;
+        audioLangs?: string[];
+        provider?: string;
       }[],
       label: string,
     ) => {
@@ -739,6 +743,25 @@ export function App() {
         } else {
           showToast(viewerError(msg, "Couldn’t resume this download. Try again."));
         }
+      }
+    },
+    [showToast],
+  );
+
+  const handlePrioritizeDownload = useCallback(
+    async (id: string) => {
+      const moved = await api.prioritizeDownload(id).catch(() => false);
+      showToast(moved ? "Next in line" : "This download has already started");
+    },
+    [showToast],
+  );
+
+  const handleRedownload = useCallback(
+    async (id: string) => {
+      try {
+        useDownloadsStore.getState().upsertDownload(await api.redownload(id));
+      } catch (e) {
+        showToast(viewerError(e, "Couldn’t start this download. Try again."));
       }
     },
     [showToast],
@@ -1307,6 +1330,8 @@ export function App() {
                 onPause={handlePauseDownload}
                 onResume={handleResumeDownload}
                 onCancel={handleCancelDownload}
+                onPrioritize={handlePrioritizeDownload}
+                onRedownload={handleRedownload}
                 onDelete={async (id) => {
                   await useDownloadsStore
                     .getState()

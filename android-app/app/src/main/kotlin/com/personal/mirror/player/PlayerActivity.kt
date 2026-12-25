@@ -1,5 +1,6 @@
 package com.personal.mirror.player
 
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import android.app.PictureInPictureParams
@@ -710,7 +711,7 @@ class PlayerActivity : ComponentActivity() {
         externalSubTracks = emptyList()
         selectedSubTrack = null
         loadedSubCues = emptyList()
-        subtitleOffsetMs = 0L
+        subtitleOffsetMs = app.prefs.subtitleOffsetMs(ott, titleId)
         currentStream = null
         currentStreamReferer = ""
         currentStreamHeaders = emptyMap()
@@ -816,7 +817,45 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun applyResolvedStream(capturedContentId: String, stream: StreamInfo) {
+    private val stallTracker = StallTracker()
+
+    /** False once the user picks a quality; then the app no longer changes it. */
+    private var autoFileQuality = true
+
+    private fun applyResolvedStream(capturedContentId: String, resolved: StreamInfo) {
+        val preferred = app.prefs.currentTrackPrefs().fixedHeight
+        autoFileQuality = preferred == null
+        val stream = FixedQuality.start(resolved, preferred, StreamingConfig.measuredBitrate(app.bandwidthMeter))
+        openStream(capturedContentId, stream)
+    }
+
+    /** Continues the same episode from another quality file of the same source. */
+    private fun switchQualityFile(next: StreamInfo) {
+        if (next.url == currentStream?.url) return
+        val keepPlaying = player.playWhenReady
+        pendingSeekMs = bestKnownPositionMs()
+        awaitingInitialSeek = pendingSeekMs > 5_000L
+        initialSeekRetried = false
+        initialSeekWaitTicks = 0
+        hasPreparedCurrentStream = false
+        isBuffering = true
+        openStream(currentContentId, next)
+        player.playWhenReady = keepPlaying
+        refreshTracksState()
+    }
+
+    private fun stepDownAfterStall() {
+        val stream = currentStream ?: return
+        if (!FixedQuality.hasChoices(stream) || !player.playWhenReady) return
+        val steps = stallTracker.tick(player.playbackState == Player.STATE_BUFFERING, SystemClock.elapsedRealtime())
+        if (steps == 0 || !autoFileQuality) return
+        val next = FixedQuality.lower(stream, steps) ?: return
+        hudBanner = "Slow connection · ${next.height}p"
+        switchQualityFile(next)
+    }
+
+    private fun openStream(capturedContentId: String, stream: StreamInfo) {
+        stallTracker.reset()
         try {
             prepareResolvedStream(capturedContentId, stream)
         } catch (cancelled: CancellationException) {
@@ -1023,6 +1062,11 @@ class PlayerActivity : ComponentActivity() {
         return true
     }
 
+    private fun changeSubtitleOffset(offsetMs: Long) {
+        subtitleOffsetMs = offsetMs.coerceIn(-WebVttParser.MAX_OFFSET_MS, WebVttParser.MAX_OFFSET_MS)
+        app.prefs.setSubtitleOffsetMs(ott, titleId, subtitleOffsetMs)
+    }
+
     private fun loadExternalSubtitleTrack(track: ExternalSubtitleTrack?, savePreference: Boolean) {
         selectedSubTrack = track
         activeCues = emptyList()
@@ -1056,7 +1100,7 @@ class PlayerActivity : ComponentActivity() {
             }
             if (capturedContentId == currentContentId && selectedSubTrack?.id == capturedTrackId) {
                 loadedSubCues = cues
-                activeCues = WebVttParser.activeCuesAt(cues, player.currentPosition, subtitleOffsetMs)
+                activeCues = WebVttParser.activeCuesAt(cues, player.currentPosition, subtitleOffsetMs + WebVttParser.sourceOffsetMs(ott))
             }
         }
     }
@@ -1160,6 +1204,9 @@ class PlayerActivity : ComponentActivity() {
                         continue
                     }
 
+                    stepDownAfterStall()
+                    if (!hasPreparedCurrentStream) continue
+
                     positionMs = rawPos
                     if (!isUserScrubbing) {
                         recordKnownPosition(rawPos)
@@ -1170,7 +1217,7 @@ class PlayerActivity : ComponentActivity() {
                     // Sync direct WebVTT subtitle cues every 150ms (zero seek drift, works after any seek)
                     val cues = loadedSubCues
                     activeCues = if (selectedSubTrack != null && cues.isNotEmpty()) {
-                        WebVttParser.activeCuesAt(cues, rawPos, subtitleOffsetMs)
+                        WebVttParser.activeCuesAt(cues, rawPos, subtitleOffsetMs + WebVttParser.sourceOffsetMs(ott))
                     } else {
                         emptyList()
                     }
@@ -1438,10 +1485,12 @@ class PlayerActivity : ComponentActivity() {
             }
         }
 
-        val videoOptions = TrackLogic.buildVideoQualityOptions(
-            candidates = extractVideoCandidates(tracks),
-            overriddenTrack = activeVideoOverride,
-        )
+        val files = currentStream?.takeIf { FixedQuality.hasChoices(it) && !isPlayingOffline }
+        val videoOptions = files?.let { FixedQuality.options(it, autoFileQuality) }
+            ?: TrackLogic.buildVideoQualityOptions(
+                candidates = extractVideoCandidates(tracks),
+                overriddenTrack = activeVideoOverride,
+            )
         val formatHeight = player.videoFormat?.let { vf ->
             TrackLogic.effectiveQualityHeight(vf.width, vf.height)
         } ?: 0
@@ -1456,7 +1505,7 @@ class PlayerActivity : ComponentActivity() {
         tracksState = PlayerTracksState(
             audio = audio,
             video = videoOptions,
-            autoQuality = activeVideoOverride == null,
+            autoQuality = if (files != null) autoFileQuality else activeVideoOverride == null,
             activeVideoHeight = activeHeight,
         )
     }
@@ -1476,6 +1525,15 @@ class PlayerActivity : ComponentActivity() {
 
     private fun selectVideoQuality(option: VideoQualityOption?) {
         appliedVideoPref = true
+        val files = currentStream?.takeIf { FixedQuality.hasChoices(it) && !isPlayingOffline }
+        if (files != null) {
+            autoFileQuality = option == null
+            app.prefs.updateTrackPrefs { it.copy(maxHeight = option?.height ?: 0) }
+            hudBanner = "Quality · ${option?.label ?: "Auto"}"
+            if (option != null) switchQualityFile(files.withVariantFor(option.height))
+            refreshTracksState()
+            return
+        }
         val builder = player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             .clearVideoSizeConstraints()
@@ -1624,6 +1682,14 @@ class PlayerActivity : ComponentActivity() {
             if (!playing && hasPreparedCurrentStream && !awaitingInitialSeek && !isUserScrubbing) {
                 persistProgressNow(force = true)
             }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) stallTracker.onSeek()
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -1777,8 +1843,10 @@ class PlayerActivity : ComponentActivity() {
             // Cinema Compose Subtitle Layer — lifts smoothly above controls when visible
             val previewStyle = openPanel == SidePanel.TRACKS && tracksTab == 3
             if (!isInPip && selectedSubTrack != null && !previewStyle) {
+                // A height the viewer picked can go right to the edge of the picture.
+                val edge = if (trackPrefs.customSubtitleHeightPercent != null) 4.dp else 26.dp
                 val subBottomPadding by animateDpAsState(
-                    targetValue = if (controlsVisible && !locked && openPanel == SidePanel.NONE) 118.dp else 26.dp,
+                    targetValue = if (controlsVisible && !locked && openPanel == SidePanel.NONE) 118.dp else edge,
                     animationSpec = tween(220),
                     label = "subtitleLift",
                 )
@@ -1789,7 +1857,7 @@ class PlayerActivity : ComponentActivity() {
                         .align(trackPrefs.subtitleAlignment())
                         .padding(horizontal = 48.dp)
                         .padding(
-                            top = if (controlsVisible && !locked && openPanel == SidePanel.NONE) 80.dp else 26.dp,
+                            top = if (controlsVisible && !locked && openPanel == SidePanel.NONE) 80.dp else edge,
                             bottom = subBottomPadding,
                         ),
                 )
@@ -2644,8 +2712,8 @@ class PlayerActivity : ComponentActivity() {
                             },
                             onSelectAudio = { selectAudioTrack(it) },
                             onSelectSubtitle = { loadExternalSubtitleTrack(it, savePreference = true) },
-                            onAdjustSubtitleOffset = { delta -> subtitleOffsetMs = (subtitleOffsetMs + delta).coerceIn(-10_000L, 10_000L) },
-                            onResetSubtitleOffset = { subtitleOffsetMs = 0L },
+                            onAdjustSubtitleOffset = { delta -> changeSubtitleOffset(subtitleOffsetMs + delta) },
+                            onResetSubtitleOffset = { changeSubtitleOffset(0L) },
                             onSelectQuality = { selectVideoQuality(it) },
                             onAppearanceChange = app.prefs::updateTrackPrefs,
                             onClose = { openPanel = SidePanel.NONE },
@@ -3175,20 +3243,14 @@ class PlayerActivity : ComponentActivity() {
                             Spacer(Modifier.height(10.dp))
                             HorizontalDivider(color = MirrorColors.Hairline)
                             Spacer(Modifier.height(10.dp))
-                            val seconds = subtitleOffsetMs / 1000.0
-                            val offset = String.format(java.util.Locale.getDefault(), "%.1f", kotlin.math.abs(seconds))
-                            val timing = when {
-                                seconds < 0 -> "$offset s earlier"
-                                seconds > 0 -> "$offset s later"
-                                else -> "In sync"
-                            }
+                            val timing = WebVttParser.offsetLabel(subtitleOffsetMs)
                             Text("Subtitle timing · $timing", color = MirrorColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
                             Spacer(Modifier.height(6.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf("Earlier" to -500L, "Reset" to 0L, "Later" to 500L).forEach { (label, delta) ->
+                                listOf("Earlier" to -WebVttParser.OFFSET_STEP_MS, "Reset" to 0L, "Later" to WebVttParser.OFFSET_STEP_MS).forEach { (label, delta) ->
                                     val enabled = when {
                                         delta == 0L -> subtitleOffsetMs != 0L
-                                        else -> subtitleOffsetMs + delta in -10_000L..10_000L
+                                        else -> subtitleOffsetMs + delta in -WebVttParser.MAX_OFFSET_MS..WebVttParser.MAX_OFFSET_MS
                                     }
                                     Box(
                                         modifier = Modifier.weight(1f)
@@ -3201,7 +3263,7 @@ class PlayerActivity : ComponentActivity() {
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            if (delta == 0L) label else "$label\n0.5 s",
+                                            if (delta == 0L) label else "$label\n0.2 s",
                                             textAlign = TextAlign.Center,
                                             style = MaterialTheme.typography.labelMedium,
                                             color = if (enabled) MirrorColors.TextPrimary else MirrorColors.TextTertiary,

@@ -21,11 +21,13 @@ import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.local.AppPrefs
 import com.personal.mirror.data.local.LocalRepository
 import com.personal.mirror.data.local.MirrorDatabase
+import com.personal.mirror.data.telemetry.Telemetry
 import com.personal.mirror.data.update.AppUpdater
 import com.personal.mirror.data.update.UpdateTarget
 import com.personal.mirror.player.PreferIpv4Dns
 import com.personal.mirror.player.StreamingConfig
 import com.personal.mirror.player.StreamingProfile
+import com.personal.mirror.tv.discord.TvDiscordPresence
 import com.personal.mirror.tv.remote.TvCastController
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -52,6 +54,8 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
     lateinit var streamingProfile: StreamingProfile
         private set
     lateinit var castController: TvCastController
+        private set
+    lateinit var discord: TvDiscordPresence
         private set
 
     var isLowRamTv: Boolean = false
@@ -81,7 +85,7 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             http = httpClient,
             currentVersion = BuildConfig.VERSION_NAME,
             applicationId = BuildConfig.APPLICATION_ID,
-            target = UpdateTarget.TV,
+            target = if (BuildConfig.HAS_DISCORD) UpdateTarget.TV else UpdateTarget.TV_LITE,
         )
         castController = TvCastController(
             context = this,
@@ -92,10 +96,17 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             },
             onApiConfigChanged = { api.clearCache() },
         )
+        val telemetry = Telemetry(
+            context = this,
+            http = httpClient,
+            platform = if (BuildConfig.HAS_DISCORD) "android-tv" else "android-tv-lite",
+            version = BuildConfig.VERSION_NAME,
+        )
         registerActivityLifecycleCallbacks(
             object : ActivityLifecycleCallbacks {
                 override fun onActivityStarted(activity: Activity) {
                     castController.onActivityStarted()
+                    if (!BuildConfig.DEBUG) telemetry.pingIfDue()
                 }
                 override fun onActivityStopped(activity: Activity) {
                     castController.onActivityStopped()
@@ -108,6 +119,7 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             },
         )
         castController.startIfEnabled()
+        discord = TvDiscordPresence(this, httpClient, castController.playbackStatus).also { it.start() }
     }
 
     /**

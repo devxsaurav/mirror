@@ -1,20 +1,25 @@
 mod anime;
+mod engine;
+mod limits;
+mod probe;
 pub mod remux;
+#[cfg(test)]
+mod tests_transfer;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::Utc;
 use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, RwLock, Semaphore};
+use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
 use crate::anime::{parse_episode_id, AnimeService};
-use crate::db::{AppDb, DownloadRecord, DownloadedAudioTrack, DownloadedSubtitleTrack};
+use crate::db::{AppDb, DownloadDetails, DownloadRecord, DownloadedAudioTrack, DownloadedSubtitleTrack};
 use crate::events::{emit_typed, EventSink};
 use crate::hls::{
     merge_webvtt_contents, parse_hls_master_for_quality, parse_hls_media_playlist,
@@ -23,15 +28,19 @@ use crate::hls::{
 use crate::netmirror::{NetMirrorClient, NetMirrorError, Ott};
 use crate::proxy::{apply_session_headers, ProxyState, StreamSession};
 
+use self::engine::{
+    download_hls, is_unsupported, load_audio_playlists, select_audio, split_playlist, stopped,
+    AudioLoad, EngineEnd, HlsOptions, HlsPlan, RefreshErr, ResolvedAudioPlan, Seg,
+};
+pub(crate) use self::anime::media_headers;
+use self::limits::{ConnectionLimits, SlotGuard, SlotQueue};
+pub use self::probe::{DownloadProbe, ProbeAudio, ProbeQuality};
 pub use self::remux::{
     sidecar_subs_dir_for, BoxFuture, ControlSignal, LocalMediaPlaylistMeta, NoRemuxHlsRemuxer,
     RemuxAudioTrack, RemuxMediaMeta, RemuxOutcome, RemuxRequest, RemuxSubtitleTrack, Remuxer,
 };
 
-const CONCURRENT_DOWNLOADS: usize = 2;
-const PARALLEL_SEGMENTS_PER_DOWNLOAD: usize = 8;
 const MAX_DOWNLOAD_TOKEN_REFRESHES: usize = 6;
-const MAX_CONSECUTIVE_REFRESH_FAILURES: usize = 2;
 pub const SESSION_EXPIRED_ERROR: &str = "Session expired · Verify to resume";
 
 pub fn needs_otp_verification(rec: &DownloadRecord) -> bool {
@@ -50,7 +59,7 @@ pub fn needs_otp_verification(rec: &DownloadRecord) -> bool {
         || e.contains("http 410")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnqueueDownloadRequest {
     pub ott: String,
@@ -66,6 +75,9 @@ pub struct EnqueueDownloadRequest {
     pub provider: Option<String>,
     #[serde(default)]
     pub exclude_providers: Vec<String>,
+    /// Audio languages to keep; empty keeps every language.
+    #[serde(default)]
+    pub audio_langs: Vec<String>,
 }
 
 pub struct DownloadManager {
@@ -75,7 +87,11 @@ pub struct DownloadManager {
     proxy: ProxyState,
     remuxer: Arc<dyn Remuxer>,
     events: Arc<dyn EventSink>,
-    semaphore: Arc<Semaphore>,
+    slots: Arc<SlotQueue>,
+    connections: ConnectionLimits,
+    /// Limits how many finished transfers are packaged at once.
+    packaging: Semaphore,
+    probes: std::sync::Mutex<HashMap<String, (std::time::Instant, DownloadProbe)>>,
     next_generation: AtomicU64,
     controls: Arc<Mutex<HashMap<String, (u64, tokio::sync::watch::Sender<ControlSignal>)>>>,
 }
@@ -89,6 +105,10 @@ impl DownloadManager {
         events: Arc<dyn EventSink>,
     ) -> Self {
         let _ = db.mark_interrupted_downloads_paused();
+        let max = db
+            .get_settings()
+            .unwrap_or_default()
+            .max_concurrent_downloads as usize;
         Self {
             db,
             client,
@@ -96,13 +116,26 @@ impl DownloadManager {
             proxy,
             remuxer,
             events,
-            semaphore: Arc::new(Semaphore::new(CONCURRENT_DOWNLOADS)),
+            slots: SlotQueue::new(max),
+            connections: ConnectionLimits::new(),
+            packaging: Semaphore::new(1),
+            probes: Default::default(),
             next_generation: AtomicU64::new(1),
             controls: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    /// Enables keyless anime downloads (used by iOS; desktop leaves this unset).
+    /// Changes how many titles transfer at once. Running downloads are never interrupted.
+    pub fn set_max_concurrent(&self, max: u32) {
+        self.slots.set_max(max as usize);
+    }
+
+    /// Moves a queued download to the front of the queue.
+    pub fn prioritize(&self, id: &str) -> bool {
+        self.slots.prioritize(id)
+    }
+
+    /// Enables keyless anime downloads.
     pub fn with_anime(mut self, anime: Arc<AnimeService>) -> Self {
         self.anime = Some(anime);
         self
@@ -313,8 +346,11 @@ impl DownloadManager {
                 error: String::new(),
                 created_at: now,
                 updated_at: now,
-                audio_tracks: Vec::new(),
-                subtitle_tracks: Vec::new(),
+                details: DownloadDetails {
+                    audio_langs: req.audio_langs.clone(),
+                    ..Default::default()
+                },
+                ..Default::default()
             };
 
             if ott.is_anime() {
@@ -408,6 +444,25 @@ impl DownloadManager {
         Ok(rec)
     }
 
+    /// Fetches a finished download again to pick up languages that were unavailable before.
+    /// Local HLS folders keep their segments, so only the missing tracks are transferred.
+    pub async fn redownload(self: &Arc<Self>, id: &str) -> Result<DownloadRecord, String> {
+        let mut rec = self
+            .db
+            .get_download(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Download not found".to_string())?;
+        if rec.status == "completed" {
+            rec.status = "paused".into();
+            rec.progress = 0.0;
+            rec.details.refetching = Path::new(&rec.file_path).exists();
+            self.db
+                .update_download_if_exists(&rec)
+                .map_err(|e| e.to_string())?;
+        }
+        self.resume(id).await
+    }
+
     pub async fn resume_session_paused(self: &Arc<Self>) {
         if !self.remuxer.is_available() {
             return;
@@ -431,6 +486,10 @@ impl DownloadManager {
         }
         if let Ok(Some(mut rec)) = self.db.get_download(id) {
             if rec.status == "queued" || rec.status == "downloading" || rec.status == "paused" {
+                if restore_finished(&mut rec).await {
+                    self.persist_existing(&rec);
+                    return;
+                }
                 let stage = staging_dir_for(&rec.file_path, &rec.id);
                 let _ = tokio::fs::remove_dir_all(&stage).await;
                 let subs = sidecar_subs_dir_for(&rec.file_path, &rec.id);
@@ -470,9 +529,9 @@ impl DownloadManager {
         let mgr = Arc::clone(self);
         tokio::spawn(async move {
             let permit = tokio::select! {
-                res = mgr.semaphore.acquire() => match res {
-                    Ok(p) => p,
-                    Err(_) => {
+                res = mgr.slots.acquire(&rec_task.id) => match res {
+                    Some(p) => p,
+                    None => {
                         mgr.claim_exit_gen(&rec_task.id, generation).await;
                         return;
                     }
@@ -485,7 +544,7 @@ impl DownloadManager {
                     return;
                 }
             };
-            let _permit = permit;
+            let mut slot = Some(permit);
 
             let sig = *ctrl_rx.borrow();
             if sig != ControlSignal::Run {
@@ -528,7 +587,8 @@ impl DownloadManager {
 
             let outcome = if ott.is_anime() {
                 let anime_svc = Arc::clone(mgr.anime.as_ref().expect("checked anime.is_some()"));
-                anime::run_anime_download(&mgr, anime_svc, &mut rec_task, &mut ctrl_rx).await
+                anime::run_anime_download(&mgr, anime_svc, &mut rec_task, &mut slot, &mut ctrl_rx)
+                    .await
             } else {
                 let token = match mgr.db.get_token().ok().flatten() {
                     Some(t) => t,
@@ -583,10 +643,13 @@ impl DownloadManager {
                     &resolved.referer,
                     &mut rec_task,
                     dur_hint,
+                    &mut slot,
                     &mut ctrl_rx,
                 )
                 .await
             };
+            rec_task.speed_bps = 0;
+            rec_task.bytes_total = 0;
 
             if !mgr.claim_exit_gen(&rec_task.id, generation).await {
                 return;
@@ -611,6 +674,7 @@ impl DownloadManager {
                         let subs_dir = sidecar_subs_dir_for(&rec_task.file_path, &rec_task.id);
                         rec_task.bytes_written = meta.len() + dir_size_bytes(&subs_dir);
                     }
+                    rec_task.details.refetching = false;
                     rec_task.status = "completed".into();
                     rec_task.progress = 100.0;
                     rec_task.file_exists = Path::new(&rec_task.file_path).exists();
@@ -631,6 +695,11 @@ impl DownloadManager {
                     rec_task.status = "paused".into();
                     rec_task.error = SESSION_EXPIRED_ERROR.into();
                     rec_task.updated_at = Utc::now().timestamp();
+                    mgr.persist_existing(&rec_task);
+                }
+                DownloadOutcome::Cancelled | DownloadOutcome::Failed(_)
+                    if restore_finished(&mut rec_task).await =>
+                {
                     mgr.persist_existing(&rec_task);
                 }
                 DownloadOutcome::Cancelled => {
@@ -655,6 +724,20 @@ impl DownloadManager {
             }
         });
     }
+}
+
+/// When a finished file was only being fetched again, drops the attempt and keeps the file.
+async fn restore_finished(rec: &mut DownloadRecord) -> bool {
+    if !std::mem::take(&mut rec.details.refetching) || !Path::new(&rec.file_path).exists() {
+        return false;
+    }
+    let _ = tokio::fs::remove_dir_all(staging_dir_for(&rec.file_path, &rec.id)).await;
+    rec.status = "completed".into();
+    rec.progress = 100.0;
+    rec.file_exists = true;
+    rec.error.clear();
+    rec.updated_at = Utc::now().timestamp();
+    true
 }
 
 async fn cleanup_output_path(file_path: &str) {
@@ -742,6 +825,11 @@ async fn finish_stopped(
                 emit_typed(events, "download-updated", rec);
             }
         }
+        ControlSignal::Cancel if restore_finished(rec).await => {
+            if db.update_download_if_exists(rec).unwrap_or(false) {
+                emit_typed(events, "download-updated", rec);
+            }
+        }
         ControlSignal::Cancel => {
             let stage = staging_dir_for(&rec.file_path, &rec.id);
             let _ = tokio::fs::remove_dir_all(&stage).await;
@@ -759,8 +847,12 @@ async fn finish_stopped(
 }
 
 async fn reset_partial_hls_segments(path: &str) -> std::io::Result<()> {
-    let dir = hls_output_dir_for(path);
-    let mut files = match tokio::fs::read_dir(&dir).await {
+    remove_media_segments(&hls_output_dir_for(path)).await
+}
+
+/// Deletes generated video/audio segments from `dir`, leaving everything else alone.
+async fn remove_media_segments(dir: &Path) -> std::io::Result<()> {
+    let mut files = match tokio::fs::read_dir(dir).await {
         Ok(files) => files,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
@@ -846,208 +938,148 @@ async fn fetch_playlist_text(
     fetch_playlist_text_with_headers(client.http_client(), url, referer, &empty).await
 }
 
-#[derive(Debug, Clone)]
-struct ResolvedAudioPlan {
-    track: HlsMediaTrack,
-    init_map_url: Option<String>,
-    media_sequence: u64,
-    segs: Vec<(f64, String)>,
-}
-
-struct ResolvedSegmentPlan {
-    video_init_map_url: Option<String>,
-    video_media_sequence: u64,
-    video_segs: Vec<(f64, String)>,
-    audio_tracks: Vec<ResolvedAudioPlan>,
-    subtitle_tracks: Vec<HlsMediaTrack>,
-    referer: String,
-    needs_fallback: bool,
-}
-
-async fn resolve_segment_plan(
-    mgr: &Arc<DownloadManager>,
+async fn resolve_netmirror(
+    mgr: &DownloadManager,
     ott: Ott,
     content_id: &str,
-    audio_lang: &str,
-    quality: &str,
+) -> Result<(String, String), DownloadOutcome> {
+    let token = mgr
+        .db
+        .get_token()
+        .ok()
+        .flatten()
+        .ok_or(DownloadOutcome::SessionExpired)?;
+    match mgr.client.resolve(ott, content_id, &token).await {
+        Ok(r) => Ok((r.url, r.referer)),
+        Err(NetMirrorError::NoToken) => Err(DownloadOutcome::SessionExpired),
+        Err(e) => Err(DownloadOutcome::Failed(format!(
+            "Stream resolve failed: {e}"
+        ))),
+    }
+}
+
+/// Resolves a catalog title into a segment plan. `None` means the stream needs the ffmpeg
+/// fallback because it can't be saved segment by segment.
+async fn resolve_segment_plan(
+    mgr: &DownloadManager,
+    ott: Ott,
+    content_id: &str,
+    prefs: &TrackPrefs,
     initial_master: Option<(&str, &str)>,
-) -> Result<ResolvedSegmentPlan, DownloadOutcome> {
-    'attempt: for attempt in 0..2 {
-        let (master_url, referer) = if attempt == 0 {
-            if let Some((u, r)) = initial_master {
-                (u.to_string(), r.to_string())
-            } else {
-                let token = mgr
-                    .db
-                    .get_token()
-                    .ok()
-                    .flatten()
-                    .ok_or(DownloadOutcome::SessionExpired)?;
-                let resolved = mgr
-                    .client
-                    .resolve(ott, content_id, &token)
-                    .await
-                    .map_err(|e| match e {
-                        NetMirrorError::NoToken => DownloadOutcome::SessionExpired,
-                        other => DownloadOutcome::Failed(format!("Stream resolve failed: {other}")),
-                    })?;
-                (resolved.url, resolved.referer)
+) -> Result<(HlsPlan, bool), DownloadOutcome> {
+    for attempt in 0..2 {
+        let (master_url, referer) = match initial_master {
+            Some((u, r)) if attempt == 0 => (u.to_string(), r.to_string()),
+            _ => {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                }
+                resolve_netmirror(mgr, ott, content_id).await?
             }
-        } else {
-            tokio::time::sleep(Duration::from_millis(350)).await;
-            let token = mgr
-                .db
-                .get_token()
-                .ok()
-                .flatten()
-                .ok_or(DownloadOutcome::SessionExpired)?;
-            let resolved =
-                mgr.client
-                    .resolve(ott, content_id, &token)
-                    .await
-                    .map_err(|e| match e {
-                        NetMirrorError::NoToken => DownloadOutcome::SessionExpired,
-                        other => DownloadOutcome::Failed(format!("Stream resolve failed: {other}")),
-                    })?;
-            (resolved.url, resolved.referer)
         };
-
-        let (master_text, master_final) =
-            match fetch_playlist_text(&mgr.client, &master_url, &referer).await {
-                Ok(v) => v,
-                Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue 'attempt,
-                Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
-                Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
-            };
-
-        let Some(parsed_master) =
-            parse_hls_master_for_quality(&master_text, &master_final, audio_lang, quality)
-        else {
-            return Ok(ResolvedSegmentPlan {
-                video_init_map_url: None,
-                video_media_sequence: 0,
-                video_segs: Vec::new(),
-                audio_tracks: Vec::new(),
-                subtitle_tracks: Vec::new(),
-                referer,
-                needs_fallback: true,
-            });
+        let fallback = |referer: String| {
+            Ok((
+                HlsPlan {
+                    referer,
+                    ..Default::default()
+                },
+                true,
+            ))
         };
-
-        let (video_m3u8, video_final) =
-            match fetch_playlist_text(&mgr.client, &parsed_master.video_url, &referer).await {
-                Ok(v) => v,
-                Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue 'attempt,
-                Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
-                Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
+        macro_rules! fetch {
+            ($url:expr) => {
+                match fetch_playlist_text(&mgr.client, $url, &referer).await {
+                    Ok(v) => v,
+                    Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue,
+                    Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
+                    Err(FetchErr::Other(e)) => return Err(DownloadOutcome::Failed(e)),
+                }
             };
-
-        let supports_fmp4 = mgr.remuxer.supports_local_fmp4();
-        let parsed_video = parse_hls_media_playlist(&video_m3u8, &video_final);
-        if parsed_video.is_encrypted()
-            || parsed_video.has_byterange
-            || (parsed_video.init_map_url.is_some() && !supports_fmp4)
-        {
-            return Ok(ResolvedSegmentPlan {
-                video_init_map_url: None,
-                video_media_sequence: 0,
-                video_segs: Vec::new(),
-                audio_tracks: Vec::new(),
-                subtitle_tracks: Vec::new(),
-                referer,
-                needs_fallback: true,
-            });
         }
 
-        let video_segs: Vec<(f64, String)> = parsed_video
-            .segments
-            .into_iter()
-            .map(|s| (s.duration_sec, s.url))
-            .collect();
+        let (master_text, master_final) = fetch!(&master_url);
+        let Some(master) = parse_hls_master_for_quality(
+            &master_text,
+            &master_final,
+            &prefs.audio_lang,
+            &prefs.quality,
+        ) else {
+            return fallback(referer);
+        };
+        let (video_text, video_final) = fetch!(&master.video_url);
+        let video = parse_hls_media_playlist(&video_text, &video_final);
+        let supports_fmp4 = mgr.remuxer.supports_local_fmp4();
+        if is_unsupported(&video, supports_fmp4) {
+            return fallback(referer);
+        }
+        let (video_init, video_media_sequence, video_segs) = split_playlist(video);
         if video_segs.is_empty() {
             return Err(DownloadOutcome::Failed(
                 "No video segments found in stream".into(),
             ));
         }
 
-        let total_declared_audio = parsed_master.audio_tracks.len();
-        let mut resolved_audio = Vec::with_capacity(total_declared_audio);
-        let mut last_audio_err: Option<String> = None;
-
-        for track in parsed_master.audio_tracks {
-            match fetch_playlist_text(&mgr.client, &track.url, &referer).await {
-                Ok((atext, afinal)) => {
-                    let parsed_audio = parse_hls_media_playlist(&atext, &afinal);
-                    if parsed_audio.is_encrypted()
-                        || parsed_audio.has_byterange
-                        || (parsed_audio.init_map_url.is_some() && !supports_fmp4)
-                    {
-                        return Ok(ResolvedSegmentPlan {
-                            video_init_map_url: None,
-                            video_media_sequence: 0,
-                            video_segs: Vec::new(),
-                            audio_tracks: Vec::new(),
-                            subtitle_tracks: Vec::new(),
-                            referer,
-                            needs_fallback: true,
-                        });
-                    }
-                    let parsed: Vec<(f64, String)> = parsed_audio
-                        .segments
-                        .into_iter()
-                        .map(|s| (s.duration_sec, s.url))
-                        .collect();
-                    if parsed.is_empty() {
-                        tracing::warn!(
-                            "Skipping audio track '{}' ({}) — playlist has no segments",
-                            track.name,
-                            track.lang
-                        );
-                        last_audio_err = Some("No audio segments found in stream".into());
-                        continue;
-                    }
-                    resolved_audio.push(ResolvedAudioPlan {
-                        track,
-                        init_map_url: parsed_audio.init_map_url,
-                        media_sequence: parsed_audio.media_sequence,
-                        segs: parsed,
-                    });
-                }
-                Err(FetchErr::TokenExpired(_)) if attempt == 0 => continue 'attempt,
-                Err(FetchErr::TokenExpired(_)) => return Err(DownloadOutcome::SessionExpired),
-                Err(FetchErr::Other(e)) => {
-                    tracing::warn!(
-                        "Skipping audio track '{}' ({}) — playlist fetch failed: {e}",
-                        track.name,
-                        track.lang
-                    );
-                    last_audio_err = Some(format!("Audio playlist fetch failed: {e}"));
-                }
+        let wanted = select_audio(master.audio_tracks, &prefs.audio_langs);
+        let had_audio = !wanted.is_empty();
+        let (audio_tracks, missing_audio) = match load_audio_playlists(
+            mgr.client.http_client(),
+            wanted,
+            &referer,
+            "",
+            &HashMap::new(),
+            supports_fmp4,
+        )
+        .await
+        {
+            AudioLoad::Loaded {
+                tracks, last_error, ..
+            } if had_audio && tracks.is_empty() => {
+                return Err(DownloadOutcome::Failed(
+                    last_error.unwrap_or_else(|| "Audio playlist fetch failed".into()),
+                ));
             }
-        }
+            AudioLoad::Loaded {
+                tracks, missing, ..
+            } => (tracks, missing),
+            AudioLoad::Expired(_) if attempt == 0 => continue,
+            AudioLoad::Expired(_) => return Err(DownloadOutcome::SessionExpired),
+            AudioLoad::Unsupported => return fallback(referer),
+        };
 
-        if total_declared_audio > 0 && resolved_audio.is_empty() {
-            return Err(DownloadOutcome::Failed(
-                last_audio_err.unwrap_or_else(|| "Audio playlist fetch failed".into()),
-            ));
-        }
-        // Ensure at least one surviving audio track is flagged default if the original default failed.
-        if !resolved_audio.is_empty() && !resolved_audio.iter().any(|a| a.track.is_default) {
-            resolved_audio[0].track.is_default = true;
-        }
-
-        return Ok(ResolvedSegmentPlan {
-            video_init_map_url: parsed_video.init_map_url,
-            video_media_sequence: parsed_video.media_sequence,
-            video_segs,
-            audio_tracks: resolved_audio,
-            subtitle_tracks: parsed_master.subtitle_tracks,
-            referer,
-            needs_fallback: false,
-        });
+        return Ok((
+            HlsPlan {
+                video_init,
+                video_media_sequence,
+                video_segs,
+                video_height: master.video_height,
+                audio_tracks,
+                missing_audio,
+                subtitle_tracks: master.subtitle_tracks,
+                referer,
+                ..Default::default()
+            },
+            false,
+        ));
     }
-
     Err(DownloadOutcome::SessionExpired)
+}
+
+/// What the user asked to keep.
+#[derive(Debug, Clone)]
+struct TrackPrefs {
+    audio_lang: String,
+    audio_langs: Vec<String>,
+    quality: String,
+}
+
+impl TrackPrefs {
+    fn of(rec: &DownloadRecord) -> Self {
+        Self {
+            audio_lang: rec.audio_lang.clone(),
+            audio_langs: rec.details.audio_langs.clone(),
+            quality: rec.quality.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1111,22 +1143,23 @@ fn merge_refreshed_segment_urls(
 ) -> Result<(Vec<String>, Vec<usize>), String> {
     merge_refreshed_segment_urls_with_maps(
         None,
-        fresh_video,
+        fresh_video.into_iter().map(Seg::from).collect(),
         fresh_audio_tracks,
         false,
         expected_video_count,
         expected_audio,
     )
+    .map(|(segs, failed)| (segs.into_iter().map(|s| s.url).collect(), failed))
 }
 
 fn merge_refreshed_segment_urls_with_maps(
-    fresh_video_init: Option<String>,
-    fresh_video: Vec<(f64, String)>,
+    fresh_video_init: Option<Seg>,
+    fresh_video: Vec<Seg>,
     fresh_audio_tracks: Vec<ResolvedAudioPlan>,
     expected_video_has_init: bool,
     expected_video_count: usize,
     expected_audio: &[ExpectedAudioTrack],
-) -> Result<(Vec<String>, Vec<usize>), String> {
+) -> Result<(Vec<Seg>, Vec<usize>), String> {
     if fresh_video.len() < expected_video_count {
         return Err(format!(
             "Refreshed video playlist has {} segments, expected at least {}",
@@ -1134,7 +1167,7 @@ fn merge_refreshed_segment_urls_with_maps(
             expected_video_count
         ));
     }
-    if expected_video_has_init && fresh_video_init.as_deref().is_none_or(str::is_empty) {
+    if expected_video_has_init && fresh_video_init.as_ref().is_none_or(|s| s.url.is_empty()) {
         return Err("Refreshed video playlist is missing its fMP4 init segment".into());
     }
     let total_audio_expected: usize = expected_audio
@@ -1145,13 +1178,12 @@ fn merge_refreshed_segment_urls_with_maps(
         usize::from(expected_video_has_init) + expected_video_count + total_audio_expected,
     );
     if expected_video_has_init {
-        combined.push(fresh_video_init.unwrap_or_default());
+        combined.extend(fresh_video_init);
     }
     combined.extend(
         fresh_video
             .into_iter()
-            .take(expected_video_count)
-            .map(|(_, u)| u),
+            .take(expected_video_count),
     );
 
     let mut used_fresh = vec![false; fresh_audio_tracks.len()];
@@ -1160,7 +1192,7 @@ fn merge_refreshed_segment_urls_with_maps(
         let exp_lang = expected.lang.trim().to_ascii_lowercase();
         let exp_name = expected.name.trim().to_ascii_lowercase();
         let has_required_init = |f: &ResolvedAudioPlan| {
-            !expected.has_init_map || f.init_map_url.as_deref().is_some_and(|u| !u.is_empty())
+            !expected.has_init_map || f.init_map.as_ref().is_some_and(|s| !s.url.is_empty())
         };
 
         // 1. Exact (lang, name) match with sufficient segments
@@ -1195,25 +1227,20 @@ fn merge_refreshed_segment_urls_with_maps(
             Some(fresh_idx) => {
                 used_fresh[fresh_idx] = true;
                 if expected.has_init_map {
-                    combined.push(
-                        fresh_audio_tracks[fresh_idx]
-                            .init_map_url
-                            .clone()
-                            .unwrap_or_default(),
-                    );
+                    combined.extend(fresh_audio_tracks[fresh_idx].init_map.clone());
                 }
                 combined.extend(
                     fresh_audio_tracks[fresh_idx]
                         .segs
                         .iter()
                         .take(expected.seg_count)
-                        .map(|(_, u)| u.clone()),
+                        .cloned(),
                 );
             }
             None => {
                 // Keep index alignment by padding placeholders and mark only this audio track failed.
                 let pad_count = expected.seg_count + usize::from(expected.has_init_map);
-                combined.extend(std::iter::repeat_n(String::new(), pad_count));
+                combined.extend(std::iter::repeat_n(Seg::from((0.0, String::new())), pad_count));
                 failed_audio_indices.push(track_idx);
             }
         }
@@ -1282,15 +1309,6 @@ async fn fetch_and_merge_subtitle_track_with_headers(
     }
 }
 
-async fn fetch_and_merge_subtitle_track(
-    client: &NetMirrorClient,
-    track: &HlsMediaTrack,
-    referer: &str,
-) -> Result<String, String> {
-    let empty = HashMap::new();
-    fetch_and_merge_subtitle_track_with_headers(client.http_client(), track, referer, &empty).await
-}
-
 fn hls_output_dir_for(file_path: &str) -> PathBuf {
     let p = Path::new(file_path);
     if p.extension()
@@ -1311,29 +1329,25 @@ async fn run_parallel_hls_download(
     referer: &str,
     rec_task: &mut DownloadRecord,
     dur_hint: f64,
+    slot: &mut Option<SlotGuard>,
     ctrl_rx: &mut tokio::sync::watch::Receiver<ControlSignal>,
 ) -> DownloadOutcome {
-    let plan = tokio::select! {
+    let prefs = TrackPrefs::of(rec_task);
+    let (plan, needs_fallback) = tokio::select! {
         res = resolve_segment_plan(
             mgr,
             ott,
             &rec_task.content_id,
-            &rec_task.audio_lang,
-            &rec_task.quality,
+            &prefs,
             Some((master_url, referer)),
         ) => match res {
             Ok(p) => p,
             Err(outcome) => return outcome,
         },
-        _ = wait_for_stop(ctrl_rx) => {
-            return match *ctrl_rx.borrow() {
-                ControlSignal::Cancel => DownloadOutcome::Cancelled,
-                _ => DownloadOutcome::Paused,
-            };
-        }
+        _ = wait_for_stop(ctrl_rx) => return stopped(ctrl_rx).unwrap_or(DownloadOutcome::Paused),
     };
 
-    if plan.needs_fallback {
+    if needs_fallback {
         let (_sess_id, local_master_url) = mgr
             .proxy
             .register_session(StreamSession::netmirror(
@@ -1380,716 +1394,36 @@ async fn run_parallel_hls_download(
             rec_task.progress = r.progress;
             rec_task.bytes_written = r.bytes_written;
         }
-        return match out {
-            RemuxOutcome::Completed {
-                final_path,
-                audio_tracks,
-                subtitle_tracks,
-            } => DownloadOutcome::Completed {
-                final_path,
-                audio_tracks,
-                subtitle_tracks,
-            },
-            RemuxOutcome::Paused => DownloadOutcome::Paused,
-            RemuxOutcome::Cancelled => DownloadOutcome::Cancelled,
-            RemuxOutcome::Failed(e) => DownloadOutcome::Failed(e),
-        };
+        return out.into();
     }
 
-    let video_init_map_url = plan.video_init_map_url;
-    let video_media_sequence = plan.video_media_sequence;
-    let video_has_init_map = video_init_map_url.is_some();
-    let video_segs = plan.video_segs;
-    let audio_plans = plan.audio_tracks;
-    let subtitle_plans = plan.subtitle_tracks;
-    let expected_video_count = video_segs.len();
-    let expected_audio: Vec<ExpectedAudioTrack> = audio_plans
-        .iter()
-        .map(|a| ExpectedAudioTrack {
-            lang: a.track.lang.clone(),
-            name: a.track.name.clone(),
-            seg_count: a.segs.len(),
-            has_init_map: a.init_map_url.is_some(),
-        })
-        .collect();
-    let had_separate_audio = !audio_plans.is_empty();
-    let initial_referer = plan.referer;
-
-    let stage_dir = staging_dir_for(&rec_task.file_path, &rec_task.id);
-    if let Err(e) = tokio::fs::create_dir_all(&stage_dir).await {
-        return DownloadOutcome::Failed(format!("failed to create staging folder: {e}"));
-    }
-    let hls_output_dir = mgr
-        .remuxer
-        .output_is_hls_folder()
-        .then(|| hls_output_dir_for(&rec_task.file_path));
-
-    #[derive(Clone, Copy)]
-    enum SegOwner {
-        Video,
-        Audio(usize),
-    }
-
-    struct SegJob {
-        idx: usize,
-        owner: SegOwner,
-        name: String,
-        dest: PathBuf,
-    }
-
-    let total_audio_segs: usize = expected_audio
-        .iter()
-        .map(|a| a.seg_count + usize::from(a.has_init_map))
-        .sum();
-    let mut initial_urls =
-        Vec::with_capacity(usize::from(video_has_init_map) + video_segs.len() + total_audio_segs);
-    let mut jobs =
-        Vec::with_capacity(usize::from(video_has_init_map) + video_segs.len() + total_audio_segs);
-    let mut video_files: Vec<(f64, String)> = Vec::with_capacity(video_segs.len());
-    let mut planned_audio_tracks: Vec<RemuxAudioTrack> = Vec::with_capacity(audio_plans.len());
-    let mut planned_audio_metas: Vec<LocalMediaPlaylistMeta> =
-        Vec::with_capacity(audio_plans.len());
-
-    let video_init_map_name = if let Some(init_url) = video_init_map_url {
-        let name = "v_init.mp4".to_string();
-        let dest = stage_dir.join(&name);
-        let job_idx = initial_urls.len();
-        initial_urls.push(init_url);
-        jobs.push(SegJob {
-            idx: job_idx,
-            owner: SegOwner::Video,
-            name: name.clone(),
-            dest,
-        });
-        Some(name)
-    } else {
-        None
-    };
-
-    let video_ext = if video_has_init_map { "m4s" } else { "ts" };
-    for (idx, (dur, u)) in video_segs.into_iter().enumerate() {
-        let name = format!("v_{idx:05}.{video_ext}");
-        let dest = stage_dir.join(&name);
-        video_files.push((dur, name.clone()));
-        let job_idx = initial_urls.len();
-        initial_urls.push(u);
-        jobs.push(SegJob {
-            idx: job_idx,
-            owner: SegOwner::Video,
-            name,
-            dest,
-        });
-    }
-
-    let mut used_audio_slugs = HashSet::new();
-    for (track_idx, audio_plan) in audio_plans.into_iter().enumerate() {
-        let slug = make_track_slug(
-            &audio_plan.track.lang,
-            &audio_plan.track.name,
-            &mut used_audio_slugs,
-        );
-        let audio_has_init = audio_plan.init_map_url.is_some();
-        let audio_init_map_name = if let Some(init_url) = audio_plan.init_map_url {
-            let name = format!("a_{slug}_init.mp4");
-            let dest = stage_dir.join(&name);
-            let job_idx = initial_urls.len();
-            initial_urls.push(init_url);
-            jobs.push(SegJob {
-                idx: job_idx,
-                owner: SegOwner::Audio(track_idx),
-                name: name.clone(),
-                dest,
-            });
-            Some(name)
-        } else {
-            None
-        };
-        let audio_ext = if audio_has_init { "m4s" } else { "ts" };
-        let mut seg_files = Vec::with_capacity(audio_plan.segs.len());
-        for (seg_idx, (dur, u)) in audio_plan.segs.into_iter().enumerate() {
-            let name = format!("a_{slug}_{seg_idx:05}.{audio_ext}");
-            let dest = stage_dir.join(&name);
-            seg_files.push((dur, name.clone()));
-            let job_idx = initial_urls.len();
-            initial_urls.push(u);
-            jobs.push(SegJob {
-                idx: job_idx,
-                owner: SegOwner::Audio(track_idx),
-                name,
-                dest,
-            });
-        }
-        planned_audio_tracks.push(RemuxAudioTrack {
-            id: format!("audio_{slug}"),
-            lang: audio_plan.track.lang,
-            name: audio_plan.track.name,
-            is_default: audio_plan.track.is_default,
-            segments: seg_files,
-        });
-        planned_audio_metas.push(LocalMediaPlaylistMeta {
-            init_map_name: audio_init_map_name,
-            media_sequence: audio_plan.media_sequence,
-        });
-    }
-
-    let total_work_units = (jobs.len() + subtitle_plans.len()).max(1);
-    let completed_units = Arc::new(AtomicUsize::new(0));
-    let bytes_total = Arc::new(AtomicU64::new(0));
-    let last_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
-
-    let mut pending_jobs = Vec::with_capacity(jobs.len());
-    for job in jobs {
-        if let Ok(meta) = tokio::fs::metadata(&job.dest).await {
-            if meta.is_file() && meta.len() > 0 {
-                completed_units.fetch_add(1, Ordering::Relaxed);
-                bytes_total.fetch_add(meta.len(), Ordering::Relaxed);
-                continue;
-            }
-        }
-        if let Some(ref out_dir) = hls_output_dir {
-            if let Ok(meta) = tokio::fs::metadata(out_dir.join(&job.name)).await {
-                if meta.is_file() && meta.len() > 0 {
-                    completed_units.fetch_add(1, Ordering::Relaxed);
-                    bytes_total.fetch_add(meta.len(), Ordering::Relaxed);
-                    continue;
-                }
-            }
-        }
-        pending_jobs.push(job);
-    }
-
-    {
-        let done = completed_units.load(Ordering::Relaxed);
-        let pct = ((done as f64 / total_work_units as f64) * 95.0).clamp(0.0, 95.0);
-        rec_task.progress = pct;
-        rec_task.bytes_written = bytes_total.load(Ordering::Relaxed);
-        rec_task.updated_at = Utc::now().timestamp();
-        if *ctrl_rx.borrow() == ControlSignal::Run {
-            mgr.persist_existing(rec_task);
-        }
-    }
-
-    let shared_urls = Arc::new(RwLock::new(initial_urls));
-    let shared_referer = Arc::new(RwLock::new(initial_referer));
-    let refresh_epoch = Arc::new(AtomicUsize::new(0));
-    let total_refreshes = Arc::new(AtomicUsize::new(0));
-    let consecutive_refresh_failures = Arc::new(AtomicUsize::new(0));
-    let refresh_lock = Arc::new(Mutex::new(()));
-    let session_expired_flag = Arc::new(AtomicBool::new(false));
-    let rec_snapshot = Arc::new(Mutex::new(rec_task.clone()));
-    let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let failed_audio_tracks: Arc<Mutex<HashSet<usize>>> = Arc::new(Mutex::new(HashSet::new()));
-    let expected_audio_arc = Arc::new(expected_audio);
-    let ctrl_for_stream = ctrl_rx.clone();
-    let content_id_owned = rec_task.content_id.clone();
-    let audio_lang_owned = rec_task.audio_lang.clone();
-    let quality_owned = rec_task.quality.clone();
-
-    // Download all subtitle tracks FIRST while freshly resolved CDN tokens are guaranteed valid
-    // (subtitles are tiny and finish in seconds, whereas video+audio can take many minutes).
-    // Failure of any single subtitle track is logged and skipped without failing the download.
-    let mut downloaded_subtitles: Vec<RemuxSubtitleTrack> = Vec::new();
-    if !subtitle_plans.is_empty() {
-        let mut used_sub_slugs = HashSet::new();
-        let planned_subs: Vec<(String, HlsMediaTrack)> = subtitle_plans
-            .into_iter()
-            .map(|sub| {
-                let slug = make_track_slug(&sub.lang, &sub.name, &mut used_sub_slugs);
-                (slug, sub)
-            })
-            .collect();
-
-        let active_referer = shared_referer.read().await.clone();
-        let ctrl_for_subs = ctrl_rx.clone();
-        let mut sub_stream = stream::iter(planned_subs)
-            .map(|(slug, sub_track)| {
-                let client = Arc::clone(&mgr.client);
-                let referer = active_referer.clone();
-                let stage_dir_c = stage_dir.clone();
-                let hls_out_c = hls_output_dir.clone();
-                let ctrl = ctrl_for_subs.clone();
-                let completed = Arc::clone(&completed_units);
-                let bytes = Arc::clone(&bytes_total);
-                let db = Arc::clone(&mgr.db);
-                let events = Arc::clone(&mgr.events);
-                let rec_arc = Arc::clone(&rec_snapshot);
-
-                async move {
-                    if *ctrl.borrow() != ControlSignal::Run {
-                        return None;
-                    }
-                    let id = format!("sub_{slug}");
-                    let filename = format!("{id}.vtt");
-                    let dest = stage_dir_c.join(&filename);
-                    let mut result = None;
-
-                    let existing_len = if let Ok(meta) = tokio::fs::metadata(&dest).await {
-                        if meta.is_file() && meta.len() > 0 {
-                            Some(meta.len())
-                        } else {
-                            None
-                        }
-                    } else if let Some(ref out_dir) = hls_out_c {
-                        tokio::fs::metadata(out_dir.join(&filename))
-                            .await
-                            .ok()
-                            .filter(|m| m.is_file() && m.len() > 0)
-                            .map(|m| m.len())
-                    } else {
-                        None
-                    };
-
-                    if let Some(len) = existing_len {
-                        bytes.fetch_add(len, Ordering::Relaxed);
-                        result = Some(RemuxSubtitleTrack {
-                            id,
-                            lang: sub_track.lang,
-                            name: sub_track.name,
-                            is_default: sub_track.is_default,
-                            forced: sub_track.forced,
-                            filename,
-                        });
-                    } else {
-                        match fetch_and_merge_subtitle_track(&client, &sub_track, &referer).await {
-                            Ok(vtt) => {
-                                let tmp = dest.with_extension("part");
-                                match tokio::fs::write(&tmp, vtt.as_bytes()).await {
-                                    Ok(()) => {
-                                        if tokio::fs::rename(&tmp, &dest).await.is_ok() {
-                                            bytes.fetch_add(vtt.len() as u64, Ordering::Relaxed);
-                                            result = Some(RemuxSubtitleTrack {
-                                                id,
-                                                lang: sub_track.lang,
-                                                name: sub_track.name,
-                                                is_default: sub_track.is_default,
-                                                forced: sub_track.forced,
-                                                filename,
-                                            });
-                                        } else {
-                                            let _ = tokio::fs::remove_file(&tmp).await;
-                                            tracing::warn!(
-                                                "Failed finalizing subtitle file '{}' for '{}'",
-                                                filename,
-                                                sub_track.name
-                                            );
-                                        }
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            "Failed writing subtitle '{}' ({}): {e}",
-                                            sub_track.name,
-                                            sub_track.lang
-                                        );
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    "Skipping subtitle track '{}' ({}): {e}",
-                                    sub_track.name,
-                                    sub_track.lang
-                                );
-                            }
-                        }
-                    }
-
-                    let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                    let total_b = bytes.load(Ordering::Relaxed);
-                    let pct = ((done as f64 / total_work_units as f64) * 95.0).clamp(1.0, 95.0);
-                    let mut r = rec_arc.lock().await;
-                    r.progress = pct;
-                    r.bytes_written = total_b;
-                    r.updated_at = Utc::now().timestamp();
-                    if *ctrl.borrow() == ControlSignal::Run
-                        && db.update_download_if_exists(&r).unwrap_or(false)
-                    {
-                        emit_typed(events.as_ref(), "download-updated", &*r);
-                    }
-
-                    result
+    let refresh: engine::Refresh = {
+        let mgr = Arc::clone(mgr);
+        let content_id = rec_task.content_id.clone();
+        Arc::new(move || {
+            let (mgr, content_id, prefs) = (Arc::clone(&mgr), content_id.clone(), prefs.clone());
+            Box::pin(async move {
+                match resolve_segment_plan(&mgr, ott, &content_id, &prefs, None).await {
+                    Ok((_, true)) => Err(RefreshErr::Failed(
+                        "Stream switched to an unsupported format during download".into(),
+                    )),
+                    Ok((plan, false)) => Ok(plan),
+                    Err(DownloadOutcome::Failed(e)) => Err(RefreshErr::Failed(e)),
+                    Err(_) => Err(RefreshErr::Expired),
                 }
             })
-            .buffered(4);
-
-        loop {
-            tokio::select! {
-                item = sub_stream.next() => {
-                    match item {
-                        Some(Some(track)) => downloaded_subtitles.push(track),
-                        Some(None) => {}
-                        None => break,
-                    }
-                }
-                _ = wait_for_stop(ctrl_rx) => {
-                    break;
-                }
-            }
-        }
-        drop(sub_stream);
-
-        match *ctrl_rx.borrow() {
-            ControlSignal::Pause => return DownloadOutcome::Paused,
-            ControlSignal::Cancel => return DownloadOutcome::Cancelled,
-            ControlSignal::Run => {}
-        }
-    }
-
-    let mut work = stream::iter(pending_jobs)
-        .map(|job| {
-            let mgr_c = Arc::clone(mgr);
-            let client = mgr.client.stream_client().clone();
-            let urls_arc = Arc::clone(&shared_urls);
-            let ref_arc = Arc::clone(&shared_referer);
-            let epoch_arc = Arc::clone(&refresh_epoch);
-            let total_ref_arc = Arc::clone(&total_refreshes);
-            let consec_ref_arc = Arc::clone(&consecutive_refresh_failures);
-            let ref_lock = Arc::clone(&refresh_lock);
-            let expired_flag = Arc::clone(&session_expired_flag);
-            let content_id = content_id_owned.clone();
-            let audio_lang = audio_lang_owned.clone();
-            let quality = quality_owned.clone();
-            let mut ctrl = ctrl_for_stream.clone();
-            let completed = Arc::clone(&completed_units);
-            let bytes = Arc::clone(&bytes_total);
-            let last_emit = Arc::clone(&last_emit);
-            let db = Arc::clone(&mgr.db);
-            let events = Arc::clone(&mgr.events);
-            let rec_arc = Arc::clone(&rec_snapshot);
-            let first_err = Arc::clone(&first_error);
-            let failed_audio = Arc::clone(&failed_audio_tracks);
-            let expected_audio = Arc::clone(&expected_audio_arc);
-
-            async move {
-                if *ctrl.borrow() != ControlSignal::Run {
-                    return;
-                }
-                if expired_flag.load(Ordering::Relaxed) || first_err.lock().await.is_some() {
-                    return;
-                }
-                if let SegOwner::Audio(track_idx) = job.owner {
-                    if failed_audio.lock().await.contains(&track_idx) {
-                        completed.fetch_add(1, Ordering::Relaxed);
-                        return;
-                    }
-                }
-
-                let mut last_err = String::new();
-                let mut io_attempts = 0usize;
-                while io_attempts < 3 {
-                    if *ctrl.borrow() != ControlSignal::Run {
-                        return;
-                    }
-                    if expired_flag.load(Ordering::Relaxed) || first_err.lock().await.is_some() {
-                        return;
-                    }
-                    if let SegOwner::Audio(track_idx) = job.owner {
-                        if failed_audio.lock().await.contains(&track_idx) {
-                            completed.fetch_add(1, Ordering::Relaxed);
-                            return;
-                        }
-                    }
-
-                    let epoch_before = epoch_arc.load(Ordering::Acquire);
-                    let seg_url = urls_arc
-                        .read()
-                        .await
-                        .get(job.idx)
-                        .cloned()
-                        .unwrap_or_default();
-                    if seg_url.is_empty() {
-                        if let SegOwner::Audio(track_idx) = job.owner {
-                            failed_audio.lock().await.insert(track_idx);
-                            completed.fetch_add(1, Ordering::Relaxed);
-                        }
-                        return;
-                    }
-                    let referer = ref_arc.read().await.clone();
-
-                    match fetch_segment_to_file(&client, &seg_url, &referer, &job.dest).await {
-                        Ok(sz) => {
-                            consec_ref_arc.store(0, Ordering::Release);
-                            let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                            let total_b = bytes.fetch_add(sz, Ordering::Relaxed) + sz;
-                            let mut guard = last_emit.lock().await;
-                            if done == total_work_units
-                                || guard.elapsed() >= Duration::from_millis(250)
-                            {
-                                *guard = Instant::now();
-                                drop(guard);
-                                let pct = ((done as f64 / total_work_units as f64) * 95.0)
-                                    .clamp(1.0, 95.0);
-                                let mut r = rec_arc.lock().await;
-                                r.progress = pct;
-                                r.bytes_written = total_b;
-                                r.updated_at = Utc::now().timestamp();
-                                if *ctrl.borrow() == ControlSignal::Run
-                                    && db.update_download_if_exists(&r).unwrap_or(false)
-                                {
-                                    emit_typed(events.as_ref(), "download-updated", &*r);
-                                }
-                            }
-                            return;
-                        }
-                        Err(FetchErr::TokenExpired(_)) => {
-                            let mut refreshed = false;
-                            {
-                                let _guard = ref_lock.lock().await;
-                                if *ctrl.borrow() != ControlSignal::Run {
-                                    return;
-                                }
-                                if expired_flag.load(Ordering::Acquire)
-                                    || first_err.lock().await.is_some()
-                                {
-                                    return;
-                                }
-                                if epoch_arc.load(Ordering::Acquire) != epoch_before {
-                                    refreshed = true;
-                                } else if total_ref_arc.load(Ordering::Relaxed)
-                                    < MAX_DOWNLOAD_TOKEN_REFRESHES
-                                    && consec_ref_arc.load(Ordering::Relaxed)
-                                        < MAX_CONSECUTIVE_REFRESH_FAILURES
-                                {
-                                    total_ref_arc.fetch_add(1, Ordering::Relaxed);
-                                    consec_ref_arc.fetch_add(1, Ordering::Relaxed);
-                                    let refresh_res = tokio::select! {
-                                        res = resolve_segment_plan(
-                                            &mgr_c,
-                                            ott,
-                                            &content_id,
-                                            &audio_lang,
-                                            &quality,
-                                            None,
-                                        ) => res,
-                                        _ = wait_for_stop(&mut ctrl) => return,
-                                    };
-                                    match refresh_res {
-                                        Ok(fresh) if !fresh.needs_fallback => {
-                                            match merge_refreshed_segment_urls_with_maps(
-                                                fresh.video_init_map_url,
-                                                fresh.video_segs,
-                                                fresh.audio_tracks,
-                                                video_has_init_map,
-                                                expected_video_count,
-                                                &expected_audio,
-                                            ) {
-                                                Ok((combined, dropped_audio)) => {
-                                                    if !dropped_audio.is_empty() {
-                                                        let mut fg = failed_audio.lock().await;
-                                                        for idx in dropped_audio {
-                                                            tracing::warn!(
-                                                                "Dropping audio track #{idx} after token refresh mismatch"
-                                                            );
-                                                            fg.insert(idx);
-                                                        }
-                                                    }
-                                                    if !combined.is_empty() {
-                                                        *urls_arc.write().await = combined;
-                                                    }
-                                                    if !fresh.referer.is_empty() {
-                                                        *ref_arc.write().await = fresh.referer;
-                                                    }
-                                                    epoch_arc.fetch_add(1, Ordering::Release);
-                                                    refreshed = true;
-                                                }
-                                                Err(msg) => {
-                                                    let mut err_guard = first_err.lock().await;
-                                                    if err_guard.is_none() {
-                                                        *err_guard = Some(msg);
-                                                    }
-                                                    return;
-                                                }
-                                            }
-                                        }
-                                        Ok(_) => {
-                                            let mut err_guard = first_err.lock().await;
-                                            if err_guard.is_none() {
-                                                *err_guard = Some(
-                                                    "Stream switched to encrypted/fMP4 format during download"
-                                                        .into(),
-                                                );
-                                            }
-                                            return;
-                                        }
-                                        Err(DownloadOutcome::SessionExpired) => {
-                                            expired_flag.store(true, Ordering::Release);
-                                            return;
-                                        }
-                                        Err(DownloadOutcome::Failed(err)) => {
-                                            let mut err_guard = first_err.lock().await;
-                                            if err_guard.is_none() {
-                                                *err_guard = Some(err);
-                                            }
-                                            return;
-                                        }
-                                        Err(_) => {
-                                            return;
-                                        }
-                                    }
-                                }
-                            }
-                            if !refreshed {
-                                expired_flag.store(true, Ordering::Release);
-                                return;
-                            }
-                            tokio::time::sleep(Duration::from_millis(250)).await;
-                        }
-                        Err(FetchErr::Other(e)) => {
-                            last_err = e;
-                            io_attempts += 1;
-                            if io_attempts < 3 {
-                                tokio::time::sleep(Duration::from_millis(250 * io_attempts as u64))
-                                    .await;
-                            }
-                        }
-                    }
-                }
-                match job.owner {
-                    SegOwner::Video => {
-                        let mut err_guard = first_err.lock().await;
-                        if err_guard.is_none() {
-                            *err_guard = Some(last_err);
-                        }
-                    }
-                    SegOwner::Audio(track_idx) => {
-                        tracing::warn!(
-                            "Audio track #{track_idx} segment '{}' failed ({last_err}); continuing without this audio track",
-                            job.name
-                        );
-                        failed_audio.lock().await.insert(track_idx);
-                        completed.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-            }
         })
-        .buffer_unordered(PARALLEL_SEGMENTS_PER_DOWNLOAD);
-
-    loop {
-        tokio::select! {
-            item = work.next() => {
-                if item.is_none() {
-                    break;
-                }
-            }
-            _ = wait_for_stop(ctrl_rx) => {
-                break;
-            }
-        }
-    }
-    drop(work);
-
-    {
-        let r = rec_snapshot.lock().await;
-        rec_task.progress = r.progress;
-        rec_task.bytes_written = r.bytes_written;
-    }
-
-    match *ctrl_rx.borrow() {
-        ControlSignal::Pause => return DownloadOutcome::Paused,
-        ControlSignal::Cancel => return DownloadOutcome::Cancelled,
-        ControlSignal::Run => {}
-    }
-
-    if session_expired_flag.load(Ordering::Acquire) {
-        return DownloadOutcome::SessionExpired;
-    }
-
-    if let Some(err) = first_error.lock().await.clone() {
-        return DownloadOutcome::Failed(format!("Segment download failed: {err}"));
-    }
-
-    let failed_audio_set = failed_audio_tracks.lock().await.clone();
-    let mut surviving_audio_tracks: Vec<RemuxAudioTrack> = Vec::new();
-    let mut surviving_audio_metas: Vec<LocalMediaPlaylistMeta> = Vec::new();
-    for (idx, (track, meta)) in planned_audio_tracks
-        .into_iter()
-        .zip(planned_audio_metas.into_iter())
-        .enumerate()
-    {
-        if !failed_audio_set.contains(&idx) {
-            surviving_audio_tracks.push(track);
-            surviving_audio_metas.push(meta);
-        }
-    }
-    if had_separate_audio && surviving_audio_tracks.is_empty() {
-        return DownloadOutcome::Failed("All audio tracks failed to download".into());
-    }
-    if !surviving_audio_tracks.is_empty() && !surviving_audio_tracks.iter().any(|t| t.is_default) {
-        surviving_audio_tracks[0].is_default = true;
-    }
-
-    rec_task.progress = 96.0;
-    rec_task.bytes_written = bytes_total.load(Ordering::Relaxed);
-    rec_task.updated_at = Utc::now().timestamp();
-    mgr.persist_existing(rec_task);
-
-    let req = RemuxRequest {
-        download_id: &rec_task.id,
-        stage_dir: &stage_dir,
-        video_segments: &video_files,
-        audio_tracks: &surviving_audio_tracks,
-        subtitle_tracks: &downloaded_subtitles,
-        output_path: Path::new(&rec_task.file_path),
     };
-    let media_meta = RemuxMediaMeta {
-        video: LocalMediaPlaylistMeta {
-            init_map_name: video_init_map_name,
-            media_sequence: video_media_sequence,
-        },
-        audio: surviving_audio_metas,
+    let opts = HlsOptions {
+        refresh,
+        max_refreshes: MAX_DOWNLOAD_TOKEN_REFRESHES,
+        strict: false,
     };
-
-    match mgr.remuxer.remux_with_meta(req, &media_meta, ctrl_rx).await {
-        RemuxOutcome::Completed {
-            final_path,
-            audio_tracks,
-            subtitle_tracks,
-        } => DownloadOutcome::Completed {
-            final_path,
-            audio_tracks,
-            subtitle_tracks,
-        },
-        RemuxOutcome::Paused => DownloadOutcome::Paused,
-        RemuxOutcome::Cancelled => DownloadOutcome::Cancelled,
-        RemuxOutcome::Failed(err) => DownloadOutcome::Failed(err),
+    match download_hls(mgr, plan, opts, rec_task, slot, ctrl_rx).await {
+        EngineEnd::Done(outcome) => outcome,
+        EngineEnd::Expired(_) => DownloadOutcome::SessionExpired,
+        EngineEnd::Failed(e) => DownloadOutcome::Failed(format!("Segment download failed: {e}")),
     }
-}
-
-async fn fetch_segment_to_file_with_headers(
-    client: &reqwest::Client,
-    url: &str,
-    referer: &str,
-    headers: &HashMap<String, String>,
-    dest: &Path,
-) -> Result<u64, FetchErr> {
-    let safe_url = encode_request_url(url);
-    let resp = apply_session_headers(client.get(&safe_url), referer, headers)
-        .send()
-        .await
-        .map_err(|e| FetchErr::Other(format!("http error: {e}")))?;
-
-    let status = resp.status();
-    if status.as_u16() == 403 || status.as_u16() == 410 || status.as_u16() == 401 {
-        return Err(FetchErr::TokenExpired(status.as_u16()));
-    }
-    if !status.is_success() {
-        return Err(FetchErr::Other(format!("HTTP {status}")));
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| FetchErr::Other(format!("read error: {e}")))?;
-    if bytes.is_empty() {
-        return Err(FetchErr::Other("empty segment response".into()));
-    }
-    let len = bytes.len() as u64;
-    let tmp = dest.with_extension("part");
-    tokio::fs::write(&tmp, &bytes)
-        .await
-        .map_err(|e| FetchErr::Other(format!("disk write error: {e}")))?;
-    tokio::fs::rename(&tmp, dest)
-        .await
-        .map_err(|e| FetchErr::Other(format!("rename error: {e}")))?;
-    Ok(len)
 }
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
@@ -2125,16 +1459,6 @@ fn build_download_output_path(
             .to_string_lossy()
             .to_string()
     }
-}
-
-async fn fetch_segment_to_file(
-    client: &reqwest::Client,
-    url: &str,
-    referer: &str,
-    dest: &Path,
-) -> Result<u64, FetchErr> {
-    let empty = HashMap::new();
-    fetch_segment_to_file_with_headers(client, url, referer, &empty, dest).await
 }
 
 pub fn sanitize_filename(name: &str) -> String {
@@ -2191,6 +1515,7 @@ pub fn sanitize_filename(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn test_sanitize_filename_windows_safe() {
@@ -2296,9 +1621,9 @@ mod tests {
                 forced: false,
                 url: format!("https://cdn.example/{lang}.m3u8"),
             },
-            init_map_url: None,
+            init_map: None,
             media_sequence: 0,
-            segs: segs.into_iter().map(|s| (6.0, s.into())).collect(),
+            segs: segs.into_iter().map(|s| Seg::from((6.0, s.into()))).collect(),
         };
         let make_exp = |lang: &str, name: &str, seg_count: usize| ExpectedAudioTrack {
             lang: lang.into(),
@@ -2510,8 +1835,11 @@ video.m3u8\n"
             &mgr,
             Ott::Nf,
             "c1",
-            "en",
-            "best",
+            &TrackPrefs {
+                audio_lang: "en".into(),
+                audio_langs: Vec::new(),
+                quality: "best".into(),
+            },
             Some((&master_url, "https://net52.cc")),
         )
         .await;
@@ -2665,7 +1993,8 @@ video.m3u8\n"
             updated_at: 1,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
-        };
+    ..Default::default()
+};
         db.upsert_download(&rec).unwrap();
 
         let (_tx, mut rx) = tokio::sync::watch::channel(ControlSignal::Run);
@@ -2677,6 +2006,7 @@ video.m3u8\n"
             "https://net52.cc",
             &mut rec,
             60.0,
+            &mut None,
             &mut rx,
         )
         .await;
@@ -2801,7 +2131,8 @@ video.m3u8\n"
             updated_at: 1,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
-        };
+    ..Default::default()
+};
         db.upsert_download(&rec).unwrap();
 
         let (_tx, mut rx) = tokio::sync::watch::channel(ControlSignal::Run);
@@ -2813,6 +2144,7 @@ video.m3u8\n"
             "https://net52.cc",
             &mut rec,
             60.0,
+            &mut None,
             &mut rx,
         )
         .await;
@@ -2907,7 +2239,8 @@ video.m3u8\n"
             updated_at: 1,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
-        })
+    ..Default::default()
+})
         .unwrap();
 
         let req = EnqueueDownloadRequest {
@@ -2922,7 +2255,8 @@ video.m3u8\n"
             duration_hint_sec: 1200.0,
             provider: None,
             exclude_providers: Vec::new(),
-        };
+    ..Default::default()
+};
         let created = mgr.enqueue_batch(vec![req.clone(), req]).await.unwrap();
         assert_eq!(created.len(), 1);
         assert_eq!(created[0].id, "deadbeef-1234-5678-9abc-def012345678");
@@ -2940,35 +2274,6 @@ video.m3u8\n"
             .unwrap()
             .to_string_lossy();
         assert!(folder.len() < 140, "folder name too long: {}", folder.len());
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[tokio::test]
-    async fn test_fetch_segment_rejects_empty_200_body() {
-        use axum::routing::get;
-        use axum::Router;
-
-        let app = Router::new().route("/empty.ts", get(|| async { b"".as_slice() }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let tmp = std::env::temp_dir().join(format!("mirror-empty-seg-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&tmp).unwrap();
-        let client = NetMirrorClient::new();
-        let dest = tmp.join("v_00000.ts");
-        let res = fetch_segment_to_file(
-            client.stream_client(),
-            &format!("http://127.0.0.1:{port}/empty.ts"),
-            "https://net52.cc",
-            &dest,
-        )
-        .await;
-        assert!(matches!(res, Err(FetchErr::Other(msg)) if msg.contains("empty")));
-        assert!(!dest.exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -3141,17 +2446,20 @@ video.m3u8\n"
         ));
 
         let master_url = format!("http://127.0.0.1:{port}/master.m3u8");
-        let plan_720 = resolve_segment_plan(
+        let (plan_720, _) = resolve_segment_plan(
             &mgr,
             Ott::Nf,
             "c1",
-            "hi",
-            "720p",
+            &TrackPrefs {
+                audio_lang: "hi".into(),
+                audio_langs: Vec::new(),
+                quality: "720p".into(),
+            },
             Some((&master_url, "https://net52.cc")),
         )
         .await
         .unwrap_or_else(|_| panic!("expected Ok plan for 720p"));
-        assert!(plan_720.video_segs[0].1.ends_with("/seg720_0.ts"));
+        assert!(plan_720.video_segs[0].url.ends_with("/seg720_0.ts"));
         assert_eq!(plan_720.audio_tracks[0].track.lang, "hin");
         assert!(plan_720.audio_tracks[0].track.is_default);
 
@@ -3169,7 +2477,8 @@ video.m3u8\n"
                 duration_hint_sec: 10.0,
                 provider: None,
                 exclude_providers: Vec::new(),
-            })
+    ..Default::default()
+})
             .await
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -3219,7 +2528,8 @@ video.m3u8\n"
             updated_at: now,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
-        })
+    ..Default::default()
+})
         .unwrap();
 
         let retried = mgr
@@ -3235,7 +2545,8 @@ video.m3u8\n"
                 duration_hint_sec: 10.0,
                 provider: None,
                 exclude_providers: Vec::new(),
-            })
+    ..Default::default()
+})
             .await
             .unwrap();
         assert_eq!(retried.id, "stale-id");

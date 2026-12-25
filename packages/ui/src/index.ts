@@ -63,3 +63,10 @@ export {
 export { useProviderSearch } from "./useProviderSearch.ts";
 export { useExitPresence } from "./useExitPresence.ts";
 export { useContinueWatching } from "./useContinueWatching.ts";
+export {
+  DownloadOptions,
+  useDownloadOptions,
+  type DownloadOptionsProps,
+  type DownloadOptionsState,
+  type DownloadOptionsTarget,
+} from "./DownloadOptions.tsx";

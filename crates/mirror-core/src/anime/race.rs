@@ -71,29 +71,43 @@ impl RaceState {
     }
 }
 
-fn manifest_height(text: &str) -> u32 {
+/// Quality tiers offered by a master playlist. Widescreen encodes count by width, so
+/// 1920x816 is 1080p.
+pub fn manifest_heights(text: &str) -> Vec<u32> {
     text.lines()
         .filter(|l| l.starts_with("#EXT-X-STREAM-INF:"))
         .filter_map(|l| {
-            l.split_once("RESOLUTION=")?
+            let (w, h) = l
+                .split_once("RESOLUTION=")?
                 .1
                 .split(',')
                 .next()?
-                .split_once('x')?
-                .1
-                .trim()
-                .parse()
-                .ok()
+                .split_once('x')?;
+            Some(crate::tracks::effective_quality_height(
+                w.trim().parse().ok()?,
+                h.trim().parse().ok()?,
+            ))
         })
-        .max()
+        .collect()
+}
+
+fn manifest_height(text: &str) -> u32 {
+    manifest_heights(text).into_iter().max().unwrap_or(0)
+}
+
+/// Height named in the URL (`…1080p…`) or stated by the source.
+pub fn height_hint(stream: &AnimeStream) -> u32 {
+    if stream.height > 0 {
+        return stream.height;
+    }
+    [2160, 1440, 1080, 720, 480, 360]
+        .into_iter()
+        .find(|h| stream.url.contains(&format!("{h}p")))
         .unwrap_or(0)
 }
 
 pub async fn height(http: &Client, stream: &AnimeStream) -> u32 {
-    let hint = [2160, 1440, 1080, 720, 480]
-        .into_iter()
-        .find(|h| stream.url.contains(&format!("{h}p")))
-        .unwrap_or(0);
+    let hint = height_hint(stream);
     if stream.mime_type != MIME_HLS && !stream.url.contains(".m3u8") {
         return hint;
     }
@@ -125,4 +139,10 @@ pub async fn height(http: &Client, stream: &AnimeStream) -> u32 {
 fn reads_only_video_variants() {
     assert_eq!(manifest_height("#EXT-X-STREAM-INF:BANDWIDTH=42,RESOLUTION=854x480\na\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080,CODECS=x\nb"),1080);
     assert_eq!(manifest_height("#EXTINF:10\n480p.ts"), 0);
+}
+
+#[test]
+fn widescreen_variants_count_as_their_tier() {
+    let m = "#EXT-X-STREAM-INF:RESOLUTION=1920x816\na\n#EXT-X-STREAM-INF:RESOLUTION=1280x544\nb";
+    assert_eq!(manifest_heights(m), vec![1080, 720]);
 }

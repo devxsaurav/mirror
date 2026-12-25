@@ -33,6 +33,8 @@ import type {
   WatchProgress,
 } from "../types";
 import {
+  applyDownloadChoice,
+  type DownloadChoice,
   findSeasonForSelection,
   getAnimeAudioFromIds,
   getAnimeAudioLabel,
@@ -706,6 +708,8 @@ export function TitleDetailView({
 
   const { detail, trackPref, skipRange } = bundle;
   const isAnime = isAnimeOtt(detail.ott);
+  const pinnedSource = isAnime ? resolveAnimePreferences(settings).provider : "auto";
+  const animeSource = pinnedSource === "auto" ? undefined : pinnedSource;
   const activeSeason = findSeasonForSelection(detail.seasons, selectedSeasonId);
   const activeAudioEdition = resolveTitleAudioEdition({
     selectedSeasonId,
@@ -809,7 +813,6 @@ export function TitleDetailView({
       title: req.title,
       subtitle,
       items: [req],
-      titleQuality: detail.quality,
     });
   };
 
@@ -817,7 +820,8 @@ export function TitleDetailView({
     if (!activeSeason || queueingBulk) return;
     setQueueingBulk("season");
     try {
-      const allEps = await fetchAllSeasonEpisodes(activeSeason);
+      // Long-running anime can have over a thousand episodes, so save the loaded range.
+      const allEps = isAnime ? episodes : await fetchAllSeasonEpisodes(activeSeason);
       const reqs: DownloadItemReq[] = allEps
         .filter(
           (ep) =>
@@ -832,6 +836,7 @@ export function TitleDetailView({
           epLabel: `S${activeSeason.number} E${ep.num || idx + 1}`,
           poster: ep.still || detail.poster,
           durationHintSec: parseRuntimeSeconds(ep.runtime),
+          provider: animeSource,
         }));
       if (reqs.length === 0) {
         onEnqueueDownloadBatch([], activeSeason.label);
@@ -839,11 +844,10 @@ export function TitleDetailView({
       }
       setPickerBatchLabel(activeSeason.label);
       setPickerTarget({
-        title: `Download ${activeSeason.label}`,
+        title: isAnime ? "Download episodes" : `Download ${activeSeason.label}`,
         subtitle: `${detail.title} · ${reqs.length} ${reqs.length === 1 ? "episode" : "episodes"}`,
         items: reqs,
-        titleQuality: detail.quality,
-      });
+        });
     } catch (e) {
       onToast(mapFriendlyError(e, "Couldn't prepare this season download. Try again."));
     } finally {
@@ -890,8 +894,7 @@ export function TitleDetailView({
         title: "Download all episodes",
         subtitle: `${detail.title} · ${reqs.length} ${reqs.length === 1 ? "episode" : "episodes"}`,
         items: reqs,
-        titleQuality: detail.quality,
-      });
+        });
     } catch (e) {
       onToast(mapFriendlyError(e, "Couldn't prepare downloads. Try again."));
     } finally {
@@ -900,19 +903,15 @@ export function TitleDetailView({
   };
 
   const handleConfirmDownloadPicker = (
-    selection: { quality: string; audioLang: string },
+    choice: DownloadChoice,
     items: DownloadItemReq[],
   ) => {
     const label = pickerBatchLabel;
     setPickerTarget(null);
     setPickerBatchLabel(null);
-    const enriched = items.map((item) => ({
-      ...item,
-      quality: selection.quality,
-      audioLang: selection.audioLang,
-    }));
-    if (label !== null) {
-      onEnqueueDownloadBatch(enriched, label);
+    const enriched = applyDownloadChoice(items, choice);
+    if (label !== null || enriched.length > 1) {
+      onEnqueueDownloadBatch(enriched, label ?? detail.title);
     } else if (enriched[0]) {
       onEnqueueDownload(enriched[0]);
     }
@@ -1239,7 +1238,7 @@ export function TitleDetailView({
                   </form>
                 )}
 
-                {ffmpegAvailable && !isAnime && detail.seasons.length > 1 && activeSeason && (
+                {ffmpegAvailable && (isAnime ? episodes.length > 1 : detail.seasons.length > 1) && activeSeason && (
                   <button
                     type="button"
                     disabled={queueingBulk !== null || loadingSeason}
@@ -1254,7 +1253,9 @@ export function TitleDetailView({
                     <span>
                       {queueingBulk === "season"
                         ? "Preparing…"
-                        : `Download ${activeSeason.label}`}
+                        : isAnime
+                          ? `Download episodes ${episodes[0].num}–${episodes[episodes.length - 1].num}`
+                          : `Download ${activeSeason.label}`}
                     </span>
                   </button>
                 )}
@@ -1493,7 +1494,6 @@ export function TitleDetailView({
                       </button>
 
                       {ffmpegAvailable &&
-                        !isAnime &&
                         !epTarget.offlineDownloadId &&
                         (() => {
                           const epDl = activeDownloadByContent.get(ep.id);
@@ -1567,6 +1567,7 @@ export function TitleDetailView({
                                     epLabel: epTarget.epLabel,
                                     poster: ep.still || detail.poster,
                                     durationHintSec: parseRuntimeSeconds(ep.runtime),
+                                    provider: animeSource,
                                   },
                                   `${epTarget.epLabel}${ep.title ? ` · ${ep.title}` : ""}`,
                                 )
@@ -1796,7 +1797,7 @@ export function TitleDetailView({
               </button>
 
               {ffmpegAvailable &&
-                !isAnime &&
+                (!isAnime || detail.type === "movie") &&
                 (() => {
                   if (detail.type === "movie") {
                     const activeDl = activeDownloadByContent.get(detail.id);
@@ -1863,6 +1864,7 @@ export function TitleDetailView({
                               epLabel: "",
                               poster: detail.poster,
                               durationHintSec: parseRuntimeSeconds(detail.runtime),
+                              provider: animeSource,
                             },
                             detail.runtime || "Movie",
                           )
@@ -2066,8 +2068,7 @@ export function TitleDetailView({
 
       <DownloadPickerModal
         target={pickerTarget}
-        langs={detail.langs}
-        defaultAudioLang={settings.defaultAudioLang}
+        defaultLanguages={settings.downloadAudioLangs}
         onConfirm={handleConfirmDownloadPicker}
         onClose={() => {
           setPickerTarget(null);

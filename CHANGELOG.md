@@ -2,6 +2,29 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, Android TV, and iOS / iPadOS) are documented in this file.
 
+## [v0.5.4] - 2026-12-25
+
+### shared
+- Fixed subtitles running early or late on Netflix, Prime Video and Hotstar titles, including existing downloads. If you set your own subtitle offset on desktop, reset it to 0.
+
+### desktop
+- Rebuilt downloads: up to 6 at once, faster transfers, retries, and a choice of languages. Anime downloads now compare sources for quality and subtitles.
+- Anime streams now adapt quality to your connection.
+- Subtitles can sit anywhere from the bottom edge to the top, with separate shadow and outline switches.
+- Discord Rich Presence can also show what your paired TV is playing.
+
+### android
+- Improved downloads and added language choice before you start.
+- Added Outline and None subtitle styles, finer 0.2 s timing steps, and subtitle timing that is remembered for each title.
+
+### tv
+- Added Discord Rich Presence on the TV itself: connect with a QR code in Settings, with Private session and Spoiler-free options.
+- Added subtitle timing controls, Outline and None styles, and finer position control.
+- Added a smaller TV Lite download without Discord.
+
+### ios
+- Rebuilt downloads: faster transfers, retries, and a choice of languages.
+
 ## [v0.5.3] - 2026-12-23
 
 ### shared

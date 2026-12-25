@@ -202,7 +202,29 @@ data class StreamInfo(
     val chapterUrl: String = "",
     val provider: String = "",
     val failedProviders: List<String> = emptyList(),
-)
+    /** Video height when the source states it; 0 otherwise. */
+    val height: Int = 0,
+    /** Fixed-quality files offered next to [url] (MP4 sources), best first. */
+    val variants: List<StreamVariant> = emptyList(),
+) {
+    /** Switches to the variant closest to [target], preferring the next lower one; 0 means best. */
+    fun withVariantFor(target: Int): StreamInfo {
+        val best = variants.maxWithOrNull(compareBy { qualityRank(it.height, target) }) ?: return this
+        return copy(url = best.url, height = best.height)
+    }
+}
+
+data class StreamVariant(val height: Int, val url: String)
+
+/**
+ * Orders heights by how well they satisfy [target]: exact, then the next lower one, then anything
+ * higher. Unknown heights rank last. A target of 0, or 9999 and above, means the best available.
+ */
+fun qualityRank(height: Int, target: Int): Int = when {
+    height <= 0 -> Int.MIN_VALUE
+    target !in 1..9998 || height <= target -> height
+    else -> -height
+}
 
 sealed class NetMirrorException(message: String, cause: Throwable? = null) : Exception(message, cause) {
     class NotFound(message: String) : NetMirrorException(message)

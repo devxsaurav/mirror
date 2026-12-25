@@ -2,6 +2,7 @@ package com.personal.mirror.data.local
 
 import android.content.Context
 import com.personal.mirror.data.api.ApiConfig
+import com.personal.mirror.data.api.Ott
 import com.personal.mirror.player.SkipMode
 import com.personal.mirror.player.SubtitleColor
 import com.personal.mirror.player.SubtitleFont
@@ -103,6 +104,18 @@ open class AppPrefs(context: Context) {
         editor.apply()
         _trackPrefs.value = next
     }
+
+    /** Subtitle timing the viewer set for a title, kept so the next episode starts in sync. */
+    fun subtitleOffsetMs(ott: Ott, titleId: String): Long =
+        if (titleId.isBlank()) 0L else prefs.getLong(subtitleOffsetKey(ott, titleId), 0L)
+
+    fun setSubtitleOffsetMs(ott: Ott, titleId: String, offsetMs: Long) {
+        if (titleId.isBlank()) return
+        val key = subtitleOffsetKey(ott, titleId)
+        prefs.edit().apply { if (offsetMs == 0L) remove(key) else putLong(key, offsetMs) }.apply()
+    }
+
+    private fun subtitleOffsetKey(ott: Ott, titleId: String) = "sub_offset_${ott.name}_$titleId"
 
     private fun loadApiConfig(): ApiConfig = ApiConfig(
         baseUrl = prefs.getString(KEY_BASE_URL, ApiConfig.DEFAULT_BASE_URL)

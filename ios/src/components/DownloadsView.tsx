@@ -13,9 +13,15 @@ import {
 import {
   buildOfflinePlaybackTarget,
   computeDownloadsSummary,
+  describeMissingAudio,
+  describeSaved,
+  downloadNeedsOtp,
+  formatAnimeProviderName,
   formatBytes,
   formatTime,
+  groupDownloadsByTitle,
   isWatchProgressCompleted,
+  parseEpisodeSortKey,
   resolveWatchProgressMs,
   type ActivePlaybackTarget,
   type DownloadRecord,
@@ -37,6 +43,8 @@ interface DownloadsViewProps {
   onResume: (id: string) => void;
   onCancel: (id: string) => void;
   onDelete: (id: string) => void;
+  onPrioritize: (id: string) => void;
+  onRedownload: (id: string) => void;
   onOpenOtp: () => void;
   onBrowse?: () => void;
 }
@@ -53,6 +61,8 @@ export function DownloadsView({
   onResume,
   onCancel,
   onDelete,
+  onPrioritize,
+  onRedownload,
   onOpenOtp,
   onBrowse,
 }: DownloadsViewProps) {
@@ -61,6 +71,9 @@ export function DownloadsView({
   const failedOrIncomplete = completedOrEnded.filter(
     (d) => !(d.status === "completed" && d.fileExists),
   );
+  const running = activeQueue.filter((d) => d.status !== "paused");
+  const resumable = activeQueue.filter((d) => d.status === "paused" && !downloadNeedsOtp(d));
+  const savedGroups = groupDownloadsByTitle(playableDownloads, parseEpisodeSortKey);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
 
@@ -179,7 +192,22 @@ export function DownloadsView({
 
         {activeQueue.length > 0 && (
           <section className="space-y-2.5" aria-label="Active queue">
-            <h2 className="text-[13px] font-medium text-[#9b9ba8]">Active queue</h2>
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-[13px] font-medium text-[#9b9ba8]">Active queue</h2>
+              {activeQueue.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    running.length > 0
+                      ? running.forEach((d) => onPause(d.id))
+                      : resumable.forEach((d) => onResume(d.id))
+                  }
+                  className={`btn-press min-h-[44px] px-3 -my-2 rounded-xl text-[13px] font-medium text-[#f4f4f6] cursor-pointer ${FOCUS_RING}`}
+                >
+                  {running.length > 0 ? "Pause all" : "Resume all"}
+                </button>
+              )}
+            </div>
             <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.075] overflow-hidden">
               {activeQueue.map((d) => {
                 const meta = formatDownloadMetaLabel(d);
@@ -283,8 +311,20 @@ export function DownloadsView({
                         >
                           {meta ? `${meta} · ` : ""}
                           {pres.statusLabel}
-                          {d.bytesWritten > 0 ? ` · ${formatBytes(d.bytesWritten)}` : ""}
+                          {d.status === "paused" && d.bytesWritten > 0
+                            ? ` · ${formatBytes(d.bytesWritten)}`
+                            : ""}
                         </div>
+                        {d.status === "queued" && activeQueue.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => onPrioritize(d.id)}
+                            aria-label={`Download ${accessibleName} next`}
+                            className={`btn-press min-h-[44px] -mb-2 text-[12.5px] font-medium text-[#f4f4f6] cursor-pointer ${FOCUS_RING}`}
+                          >
+                            Download next
+                          </button>
+                        )}
                         {pres.detailMessage && (
                           <div className="text-[11.5px] text-amber-300 leading-snug line-clamp-2 break-words mt-0.5">
                             {pres.detailMessage}
@@ -415,9 +455,25 @@ export function DownloadsView({
         {playableDownloads.length > 0 ? (
           <section className="space-y-2.5" aria-label="Saved on device">
             <h2 className="text-[13px] font-medium text-[#9b9ba8]">Saved on device</h2>
+            {savedGroups.map((group) => (
+              <div key={group.key} className="space-y-2">
+                {group.items.length > 1 && (
+                  <h3 className="flex items-baseline gap-2 px-1 pt-1 text-[14px] font-medium text-[#f4f4f6]">
+                    <span className="truncate">{group.title}</span>
+                    <span className="shrink-0 text-[12px] font-normal tabular-nums text-[#838391]">
+                      {group.items.length} episodes · {formatBytes(group.bytes)}
+                    </span>
+                  </h3>
+                )}
             <div className="divide-y divide-white/[0.06] rounded-xl bg-[#111115] border border-white/[0.075] overflow-hidden">
-              {playableDownloads.map((d) => {
-                const meta = formatDownloadMetaLabel(d);
+              {group.items.map((d) => {
+                const meta = [
+                  formatDownloadMetaLabel(d),
+                  describeSaved(d, formatAnimeProviderName),
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                const missingAudio = describeMissingAudio(d);
                 const accessibleName = formatDownloadAccessibleName(d);
                 const isConfirming = confirmDeleteId === d.id;
                 const prog = progressByKey.get(`${d.ott}:${d.contentId}`);
@@ -470,6 +526,15 @@ export function DownloadsView({
                             {formatBytes(d.bytesWritten)}
                           </span>
                         </div>
+                        {missingAudio && (
+                          <button
+                            type="button"
+                            onClick={() => onRedownload(d.id)}
+                            className={`btn-press min-h-[44px] text-left text-[12px] text-amber-300 cursor-pointer ${FOCUS_RING}`}
+                          >
+                            {missingAudio}. Tap to try again.
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -501,6 +566,8 @@ export function DownloadsView({
                 );
               })}
             </div>
+              </div>
+            ))}
           </section>
         ) : activeQueue.length === 0 && failedOrIncomplete.length === 0 ? (
           <div className="py-16 flex flex-col items-center text-center gap-3 text-[#838391]">

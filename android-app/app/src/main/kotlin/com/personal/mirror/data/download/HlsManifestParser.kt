@@ -306,6 +306,18 @@ object HlsManifestParser {
         }
     }
 
+    /**
+     * Keeps the languages in [langs]; an empty list keeps all of them. An episode with none of the
+     * chosen languages keeps its default track, so a download is never silent.
+     */
+    fun keepLanguages(tracks: List<HlsAudioTrack>, langs: List<String>): List<HlsAudioTrack> {
+        if (langs.isEmpty() || tracks.isEmpty()) return tracks
+        val kept = tracks.filter { t ->
+            langs.any { it.equals(t.label, ignoreCase = true) || TrackLogic.matchesLanguage(t.lang, t.label, it) }
+        }.ifEmpty { listOf(tracks.firstOrNull { it.isDefault } ?: tracks.first()) }
+        return if (kept.any { it.isDefault }) kept else listOf(kept.first().copy(isDefault = true)) + kept.drop(1)
+    }
+
     /** Estimates total download size in bytes from HLS bandwidth + duration. */
     fun estimateSizeBytes(
         videoBandwidthBps: Long,

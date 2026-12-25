@@ -273,6 +273,19 @@ class NetMirrorClient(
         return StreamInfo(url = link, referer = referer)
     }
 
+    /** Like [resolve], but picks the anime source that best delivers [qualityHeight]. */
+    suspend fun resolveForDownload(
+        ott: Ott,
+        contentId: String,
+        qualityHeight: Int,
+        pinnedProvider: String = "",
+        excludedProviders: List<String> = emptyList(),
+    ): StreamInfo = if (ott == Ott.ANIME) {
+        requireAnime().resolveForDownload(contentId, qualityHeight, pinnedProvider, excludedProviders)
+    } else {
+        resolve(ott, contentId)
+    }
+
     suspend fun recoverStream(ott: Ott, contentId: String, failed: StreamInfo): StreamInfo {
         if (ott == Ott.ANIME) {
             return requireAnime().recover(contentId, failed)

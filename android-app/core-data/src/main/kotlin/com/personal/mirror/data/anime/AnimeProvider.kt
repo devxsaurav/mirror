@@ -10,4 +10,8 @@ import com.personal.mirror.data.api.StreamInfo
 interface AnimeProvider {
     val name: String
     suspend fun resolve(media: AnimeMedia, episode: Int, audio: String): StreamInfo
+
+    /** Every distinct stream the source offers, for downloads that can afford to compare. */
+    suspend fun candidates(media: AnimeMedia, episode: Int, audio: String): List<StreamInfo> =
+        listOf(resolve(media, episode, audio))
 }

@@ -60,6 +60,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
@@ -83,6 +84,9 @@ import com.personal.mirror.player.StreamingProfile
 import com.personal.mirror.player.SubtitleColor
 import com.personal.mirror.player.SubtitleFont
 import com.personal.mirror.player.SubtitlePosition
+import com.personal.mirror.tv.ui.components.TvSubtitleText
+import com.personal.mirror.tv.ui.components.subtitleAlignment
+import androidx.compose.ui.text.AnnotatedString
 import com.personal.mirror.player.SubtitleSize
 import com.personal.mirror.player.SubtitleStyle
 import com.personal.mirror.player.SubtitleWeight
@@ -93,6 +97,8 @@ import com.personal.mirror.tv.formatPairedAgo
 import com.personal.mirror.tv.remote.TvCastController
 import com.personal.mirror.tv.ui.components.TvActionButton
 import com.personal.mirror.tv.ui.components.TvConfirmDialog
+import com.personal.mirror.tv.discord.TvDiscordPresence
+import com.personal.mirror.tv.ui.components.TvDiscordLinkDialog
 import com.personal.mirror.tv.ui.components.TvFilterChip
 import com.personal.mirror.tv.ui.components.TvFocusableSurface
 import com.personal.mirror.tv.ui.components.rememberTvAnimationsEnabled
@@ -109,6 +115,7 @@ private enum class SettingsCardPosition { SINGLE, TOP, MIDDLE, BOTTOM }
 fun TvSettingsScreen(
     prefs: AppPrefs,
     castController: TvCastController,
+    discord: TvDiscordPresence,
     streamingProfile: StreamingProfile,
     updateState: UpdateState,
     listState: LazyListState = rememberLazyListState(),
@@ -131,6 +138,7 @@ fun TvSettingsScreen(
     val autoUpdate by prefs.autoUpdate.collectAsState()
     val apiConfig by prefs.apiConfig.collectAsState()
     val pairedClients by castController.pairedClients.collectAsState()
+    val discordState by discord.state.collectAsState()
     var confirmClearToken by remember { mutableStateOf(false) }
     var confirmRevokeAll by remember { mutableStateOf(false) }
     var clientToRevoke by remember { mutableStateOf<PairedMobileClient?>(null) }
@@ -355,7 +363,7 @@ fun TvSettingsScreen(
                 subtitleFont = trackPrefs.subtitleFont,
                 subtitleColor = trackPrefs.subtitleColor,
                 subtitleWeight = trackPrefs.subtitleWeight,
-                subtitlePosition = trackPrefs.subtitlePosition,
+                subtitleHeightPercent = trackPrefs.subtitleHeightPercent,
                 leftToRail = leftToRail,
                 onSelectLang = { code -> prefs.updateTrackPrefs { it.copy(subtitleLang = code) } },
                 onSelectSize = { sz -> prefs.updateTrackPrefs { it.copy(subtitleSize = sz) } },
@@ -363,7 +371,12 @@ fun TvSettingsScreen(
                 onSelectFont = { font -> prefs.updateTrackPrefs { it.copy(subtitleFont = font) } },
                 onSelectColor = { color -> prefs.updateTrackPrefs { it.copy(subtitleColor = color) } },
                 onSelectWeight = { weight -> prefs.updateTrackPrefs { it.copy(subtitleWeight = weight) } },
-                onSelectPosition = { pos -> prefs.updateTrackPrefs { it.copy(subtitlePosition = pos) } },
+                onSelectPosition = { pos -> prefs.updateTrackPrefs { it.copy(subtitlePosition = pos, customSubtitleHeightPercent = null) } },
+                onNudgeHeight = { delta ->
+                    prefs.updateTrackPrefs {
+                        it.copy(customSubtitleHeightPercent = (it.subtitleHeightPercent + delta).coerceIn(0, 100))
+                    }
+                },
                 onResetAppearance = { prefs.updateTrackPrefs { it.resetSubtitleAppearance() } },
             )
         }
@@ -430,6 +443,53 @@ fun TvSettingsScreen(
                             onClick = { confirmRevokeAll = true },
                             modifier = leftToRail,
                         )
+                    }
+                }
+            }
+        }
+
+        if (discord.available) {
+            item(key = "sec_discord") {
+                Spacer(Modifier.height(20.dp))
+                SettingsSectionLabel("Discord")
+            }
+            item(key = "row_discord") {
+                SettingsCardRow(
+                    position = if (discordState.linked) SettingsCardPosition.TOP else SettingsCardPosition.SINGLE,
+                    title = "Rich Presence",
+                    detail = discordState.message
+                        ?: if (discordState.linked) {
+                            "Connected. Shows what this TV is playing on your Discord profile"
+                        } else {
+                            "Show what this TV is playing on your Discord profile"
+                        },
+                    statusDotColor = if (discordState.linked) TvColors.Success else null,
+                ) {
+                    TvActionButton(
+                        label = if (discordState.linked) "Disconnect" else "Connect Discord",
+                        danger = discordState.linked,
+                        onClick = { if (discordState.linked) discord.unlink() else discord.link() },
+                        modifier = leftToRail,
+                    )
+                }
+            }
+            if (discordState.linked) {
+                item(key = "row_discord_private") {
+                    SettingsCardRow(
+                        position = SettingsCardPosition.MIDDLE,
+                        title = "Private session",
+                        detail = "Hides your status until you turn this off",
+                    ) {
+                        SettingsOnOff(discordState.privateSession, leftToRail, discord::setPrivateSession)
+                    }
+                }
+                item(key = "row_discord_spoilers") {
+                    SettingsCardRow(
+                        position = SettingsCardPosition.BOTTOM,
+                        title = "Spoiler-free",
+                        detail = "Leaves out episode titles",
+                    ) {
+                        SettingsOnOff(discordState.spoilerFree, leftToRail, discord::setSpoilerFree)
                     }
                 }
             }
@@ -578,6 +638,11 @@ fun TvSettingsScreen(
         }
     }
 
+    TvDiscordLinkDialog(
+        visible = discordState.linking,
+        code = discordState.code,
+        onCancel = discord::cancelLink,
+    )
     TvConfirmDialog(
         visible = confirmClearToken,
         title = "Clear playback verification?",
@@ -720,6 +785,14 @@ private fun SettingsCardRow(
     }
 }
 
+@Composable
+private fun SettingsOnOff(on: Boolean, leftToRail: Modifier, onChange: (Boolean) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TvFilterChip(label = "On", selected = on, onClick = { onChange(true) }, modifier = leftToRail)
+        TvFilterChip(label = "Off", selected = !on, onClick = { onChange(false) })
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SubtitleSettingsCard(
@@ -730,7 +803,7 @@ private fun SubtitleSettingsCard(
     subtitleFont: SubtitleFont,
     subtitleColor: SubtitleColor,
     subtitleWeight: SubtitleWeight,
-    subtitlePosition: SubtitlePosition,
+    subtitleHeightPercent: Int,
     leftToRail: Modifier,
     onSelectLang: (String) -> Unit,
     onSelectSize: (SubtitleSize) -> Unit,
@@ -739,6 +812,7 @@ private fun SubtitleSettingsCard(
     onSelectColor: (SubtitleColor) -> Unit,
     onSelectWeight: (SubtitleWeight) -> Unit,
     onSelectPosition: (SubtitlePosition) -> Unit,
+    onNudgeHeight: (Int) -> Unit,
     onResetAppearance: () -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
@@ -821,11 +895,13 @@ private fun SubtitleSettingsCard(
                     SubtitlePosition.entries.forEachIndexed { idx, pos ->
                         SubtitleOptionChip(
                             label = pos.label,
-                            selected = subtitlePosition == pos,
+                            selected = subtitleHeightPercent == pos.heightPercent,
                             onClick = { onSelectPosition(pos) },
                             modifier = if (idx == 0) leftToRail else Modifier,
                         )
                     }
+                    TvFilterChip(label = "Lower", selected = false, onClick = { onNudgeHeight(-5) })
+                    TvFilterChip(label = "Higher", selected = false, onClick = { onNudgeHeight(5) })
                 }
                 HorizontalDivider(color = TvColors.HairlineSubtle)
                 Row(
@@ -865,7 +941,7 @@ private fun SubtitleSettingsCard(
                     subtitleFont = subtitleFont,
                     subtitleColor = subtitleColor,
                     subtitleWeight = subtitleWeight,
-                    subtitlePosition = subtitlePosition,
+                    subtitleHeightPercent = subtitleHeightPercent,
                     modifier = Modifier.width(268.dp),
                 )
                 controls(Modifier.weight(1f))
@@ -878,7 +954,7 @@ private fun SubtitleSettingsCard(
                     subtitleFont = subtitleFont,
                     subtitleColor = subtitleColor,
                     subtitleWeight = subtitleWeight,
-                    subtitlePosition = subtitlePosition,
+                    subtitleHeightPercent = subtitleHeightPercent,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 controls(Modifier.fillMaxWidth())
@@ -925,34 +1001,18 @@ private fun SubtitlePreviewPanel(
     subtitleFont: SubtitleFont,
     subtitleColor: SubtitleColor,
     subtitleWeight: SubtitleWeight,
-    subtitlePosition: SubtitlePosition,
+    subtitleHeightPercent: Int,
     modifier: Modifier = Modifier,
 ) {
     val fontFamily = remember(subtitleFont) { subtitleFontFamily(subtitleFont) }
     val fontWeight = remember(subtitleWeight) { FontWeight(subtitleWeight.value.coerceIn(1, 1000)) }
     val textColor = remember(subtitleColor) { Color(subtitleColor.argb) }
     val previewFontSp = subtitleSize.fontSp * 0.9f
-    val bgModifier = when (subtitleStyle) {
-        SubtitleStyle.SHADOW -> Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-        SubtitleStyle.PILL -> Modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0x99000000))
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-        SubtitleStyle.BOX -> Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xCC000000))
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-    }
     val summary = "${subtitleSize.label} · ${subtitleStyle.label} · ${subtitleFont.label} · ${subtitleColor.label} · ${subtitleWeight.label}"
-    val positionHint = if (subtitlePosition == SubtitlePosition.LOWER) {
-        "Raised sits at ~75% height"
-    } else {
-        null
-    }
 
     Column(
         modifier = modifier.semantics(mergeDescendants = true) {
-            contentDescription = "Subtitle preview: $summary, position ${subtitlePosition.label}"
+            contentDescription = "Subtitle preview: $summary, $subtitleHeightPercent% up"
         },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -970,7 +1030,7 @@ private fun SubtitlePreviewPanel(
                 color = TvColors.TextTertiary,
             )
             Text(
-                text = subtitlePosition.label,
+                text = "$subtitleHeightPercent% up",
                 style = MaterialTheme.typography.labelSmall,
                 color = TvColors.TextSecondary,
             )
@@ -980,51 +1040,23 @@ private fun SubtitlePreviewPanel(
                 .fillMaxWidth()
                 .height(166.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF0A0A0E))
+                // Bright enough to tell a shadow or outline from plain text.
+                .background(Brush.linearGradient(listOf(Color(0xFF3E5470), Color(0xFFA8977A))))
                 .border(1.dp, TvColors.Hairline, RoundedCornerShape(10.dp))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            val lowerBottomPad = this.maxHeight * 0.25f
-            val subAlignment: Alignment
-            val subPosMod = when (subtitlePosition) {
-                SubtitlePosition.TOP -> {
-                    subAlignment = Alignment.TopCenter
-                    Modifier
-                }
-                SubtitlePosition.CENTER -> {
-                    subAlignment = Alignment.Center
-                    Modifier
-                }
-                SubtitlePosition.LOWER -> {
-                    subAlignment = Alignment.BottomCenter
-                    Modifier.padding(bottom = lowerBottomPad)
-                }
-                SubtitlePosition.BOTTOM -> {
-                    subAlignment = Alignment.BottomCenter
-                    Modifier
-                }
-            }
-            Text(
-                text = "Sample subtitle text",
-                fontSize = previewFontSp.sp,
-                fontFamily = fontFamily,
-                fontWeight = fontWeight,
-                color = textColor,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+            TvSubtitleText(
+                text = AnnotatedString("Sample subtitle text"),
+                subtitleStyle = subtitleStyle,
                 style = MaterialTheme.typography.titleMedium.copy(
+                    color = textColor,
+                    fontSize = previewFontSp.sp,
                     lineHeight = (previewFontSp * 1.28f).sp,
-                    shadow = Shadow(
-                        color = Color.Black,
-                        offset = Offset(2f, 2f),
-                        blurRadius = if (subtitleStyle == SubtitleStyle.SHADOW) 8f else 5f,
-                    ),
+                    fontFamily = fontFamily,
+                    fontWeight = fontWeight,
                 ),
-                modifier = Modifier
-                    .align(subAlignment)
-                    .then(subPosMod)
-                    .then(bgModifier),
+                modifier = Modifier.align(subtitleAlignment(subtitleHeightPercent)),
+                maxLines = 2,
             )
         }
         Column(
@@ -1040,16 +1072,6 @@ private fun SubtitlePreviewPanel(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (positionHint != null) {
-                Text(
-                    text = positionHint,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TvColors.TextTertiary,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }

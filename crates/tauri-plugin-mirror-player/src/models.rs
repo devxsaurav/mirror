@@ -188,6 +188,9 @@ pub struct OpenPlayerRequest {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub subtitles: Vec<NativeSubtitleTrack>,
+    /// The same video at lower qualities, best first, for stepping down after a stall.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lower_quality_urls: Vec<String>,
     #[serde(default)]
     pub anime_audio_edition: Option<String>,
     #[serde(default)]
@@ -224,6 +227,8 @@ pub struct NativeOpenArgs {
     pub skip_ranges: Option<NativeSkipRanges>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subtitles: Vec<NativeSubtitleTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lower_quality_urls: Vec<String>,
 }
 
 impl From<&OpenPlayerRequest> for NativeOpenArgs {
@@ -264,6 +269,7 @@ impl From<&OpenPlayerRequest> for NativeOpenArgs {
             skip_outro_mode: trim_opt(&req.skip_outro_mode),
             skip_ranges: req.skip_ranges.as_ref().and_then(NativeSkipRanges::normalized),
             subtitles,
+            lower_quality_urls: req.lower_quality_urls.clone(),
         }
     }
 }

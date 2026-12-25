@@ -1,10 +1,24 @@
 package com.personal.mirror.player
 
+import com.personal.mirror.data.api.Ott
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WebVttParserTest {
+    @Test
+    fun `netmirror subtitles are pulled forward onto the speech and anime is untouched`() {
+        val cues = listOf(VttCue(10_000L, 12_000L, "Hi"))
+        for (ott in listOf(Ott.NF, Ott.PV, Ott.HS)) {
+            val offset = WebVttParser.sourceOffsetMs(ott)
+            assertTrue(WebVttParser.activeCuesAt(cues, 9_100L, offset).isEmpty())
+            assertEquals(listOf("Hi"), WebVttParser.activeCuesAt(cues, 9_200L, offset))
+            assertTrue(WebVttParser.activeCuesAt(cues, 11_300L, offset).isEmpty())
+        }
+        assertEquals(0L, WebVttParser.sourceOffsetMs(Ott.ANIME))
+        assertEquals(0L, WebVttParser.sourceOffsetMs(null))
+    }
+
     @Test
     fun stripsAssFormattingAroundDialogue() {
         val line = """Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\i1}Hello{\i0}!"""

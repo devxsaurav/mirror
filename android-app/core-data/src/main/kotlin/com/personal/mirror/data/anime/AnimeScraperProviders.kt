@@ -3,6 +3,7 @@ package com.personal.mirror.data.anime
 import com.personal.mirror.data.api.ExternalSubtitleSpec
 import com.personal.mirror.data.api.NetMirrorException
 import com.personal.mirror.data.api.StreamInfo
+import com.personal.mirror.data.api.StreamVariant
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
@@ -209,25 +210,27 @@ class AnimeScraperProvider(
             raw = UNQUOTED_KEY_RE.replace(raw, """$1"$2":""")
             raw = SINGLE_QUOTED_VAL_RE.replace(raw, """: "$1"""")
             val arr = runCatching { JSONArray(raw) }.getOrNull() ?: continue
-            for (i in 0 until arr.length()) {
-                val src = arr.optJSONObject(i) ?: continue
-                val file = src.optString("file")
-                if (file.isEmpty()) continue
+            // The page lists one file per quality, lowest first.
+            val variants = (0 until arr.length()).mapNotNull { i ->
+                val src = arr.optJSONObject(i) ?: return@mapNotNull null
+                val file = src.optString("file").ifEmpty { return@mapNotNull null }
                 val target = AnimeParsing.absoluteUrl(baseUrl, file)
-                if (AnimeParsing.validHttpUrl(target)) {
-                    val mime = if (target.contains(".m3u8", ignoreCase = true)) {
-                        AnimeParsing.MIME_HLS
-                    } else {
-                        AnimeParsing.MIME_MP4
-                    }
-                    return StreamInfo(
-                        url = target,
-                        referer = baseUrl.trimEnd('/') + "/",
-                        mimeType = mime,
-                        provider = name,
-                    )
-                }
-            }
+                if (!AnimeParsing.validHttpUrl(target)) return@mapNotNull null
+                StreamVariant(src.optString("label").filter(Char::isDigit).toIntOrNull() ?: 0, target)
+            }.sortedByDescending { it.height }
+            val best = variants.firstOrNull() ?: continue
+            return StreamInfo(
+                url = best.url,
+                referer = baseUrl.trimEnd('/') + "/",
+                mimeType = if (best.url.contains(".m3u8", ignoreCase = true)) {
+                    AnimeParsing.MIME_HLS
+                } else {
+                    AnimeParsing.MIME_MP4
+                },
+                provider = name,
+                height = best.height,
+                variants = variants,
+            )
         }
         throw NetMirrorException.SourceUnavailable("AnimeGG: no playable source")
     }

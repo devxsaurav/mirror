@@ -1,4 +1,6 @@
 #[cfg(desktop)]
+#[cfg(desktop)]
+mod host;
 pub mod deps;
 pub mod device_name;
 #[cfg(desktop)]
@@ -43,7 +45,9 @@ use mirror_core::netmirror::{
     token_issued_at, EpisodePage, Home, NetMirrorClient, NetMirrorError, Ott, SearchItem,
     TitleDetail, TokenStatus,
 };
+use mirror_core::tracks::starting_height;
 use mirror_core::proxy::{
+    PlayableVariant,
     start_proxy_server_with_config, ProxyConfig, ProxyExternalSubtitle, ProxyState, StreamSession,
 };
 use mirror_core::recommend::embedder::SemanticModelStatus;
@@ -177,6 +181,16 @@ pub struct PlaybackSession {
     pub failed_providers: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_ranges: Option<SkipRanges>,
+    /// Quality `proxy_master_url` starts with, when the source offers separate files.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub height: u32,
+    /// The same video at every available quality, highest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<PlayableVariant>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 async fn resolve_and_register_anime(
@@ -187,10 +201,15 @@ async fn resolve_and_register_anime(
     exclude_providers: &[String],
 ) -> Result<PlaybackSession, String> {
     let (_, _, ep_num) = parse_episode_id(content_id).map_err(|e| e.to_string())?;
-    let (media, stream) = anime
+    let (media, mut stream) = anime
         .resolve_with_options(content_id, provider, exclude_providers)
         .await
         .map_err(|e| e.to_string())?;
+    // Separate files can't adapt on their own, so start at what the connection can carry.
+    let heights: Vec<u32> = stream.variants.iter().map(|v| v.height).collect();
+    if let Some(h) = starting_height(&heights, proxy.speed.bits_per_sec()) {
+        stream.select_variant(Some(h));
+    }
 
     let proxy_ext_subs: Vec<ProxyExternalSubtitle> = stream
         .subtitles
@@ -217,8 +236,10 @@ async fn resolve_and_register_anime(
             provider: Some(stream.provider.clone()),
             chapter_url: stream.chapter_url.clone(),
             skip_ranges: inline_skips.clone(),
+            variants: stream.variants.clone(),
         })
         .await;
+    let variants = proxy.variant_urls(&session_id, &stream.variants);
 
     let subtitles: Vec<ExternalSubtitleTrack> = stream
         .subtitles
@@ -255,6 +276,8 @@ async fn resolve_and_register_anime(
         available_providers,
         failed_providers: stream.failed_providers,
         skip_ranges: inline_skips,
+        height: stream.height,
+        variants,
     })
 }
 
@@ -675,6 +698,8 @@ async fn resolve_playback(
         available_providers: Vec::new(),
         failed_providers: Vec::new(),
         skip_ranges: None,
+        height: 0,
+        variants: Vec::new(),
     })
 }
 
@@ -960,6 +985,30 @@ async fn enqueue_downloads_batch(
 }
 
 #[tauri::command]
+async fn probe_download(
+    state: State<'_, AppState>,
+    ott: String,
+    content_id: String,
+    provider: Option<String>,
+) -> Result<mirror_core::downloader::DownloadProbe, String> {
+    state
+        .downloader
+        .probe(&ott, &content_id, provider.as_deref())
+        .await
+}
+
+/// Moves a queued download to the front of the queue.
+#[tauri::command]
+async fn prioritize_download(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    Ok(state.downloader.prioritize(&id))
+}
+
+#[tauri::command]
+async fn redownload(state: State<'_, AppState>, id: String) -> Result<DownloadRecord, String> {
+    state.downloader.redownload(&id).await
+}
+
+#[tauri::command]
 async fn pause_download(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.downloader.pause(&id).await
 }
@@ -998,6 +1047,9 @@ async fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Res
     state
         .client
         .update_api_config(settings.api_config.normalized());
+    state
+        .downloader
+        .set_max_concurrent(settings.max_concurrent_downloads);
     Ok(())
 }
 
@@ -1477,13 +1529,16 @@ pub fn run() {
         #[cfg(not(desktop))]
         let remuxer: Arc<dyn Remuxer> = Arc::new(mirror_core::downloader::NoRemuxHlsRemuxer);
 
-        let downloader = Arc::new(DownloadManager::new(
-            Arc::clone(&db),
-            Arc::clone(&client),
-            proxy.clone(),
-            remuxer,
-            Arc::clone(&event_sink),
-        ));
+        let downloader = Arc::new(
+            DownloadManager::new(
+                Arc::clone(&db),
+                Arc::clone(&client),
+                proxy.clone(),
+                remuxer,
+                Arc::clone(&event_sink),
+            )
+            .with_anime(Arc::clone(&anime)),
+        );
 
         #[cfg(desktop)]
         let mpv = Arc::new(MpvManager::new());
@@ -1502,6 +1557,21 @@ pub fn run() {
 
         // Watch live desktop theme & Liquid Glass state on Linux (no-op on Windows/macOS)
         theme::spawn_theme_watcher(app.handle().clone());
+
+        #[cfg(desktop)]
+        if let Some(id) = host::machine_id().filter(|_| !cfg!(debug_assertions)) {
+            let ping = mirror_core::telemetry::Ping::new(
+                &id,
+                host::PLATFORM,
+                &host::os_version(),
+                env!("CARGO_PKG_VERSION"),
+            );
+            tauri::async_runtime::spawn(mirror_core::telemetry::run(
+                client.http_client().clone(),
+                Arc::clone(&db),
+                ping,
+            ));
+        }
 
         let pending_update = Arc::new(updater::PendingUpdateState::default());
 
@@ -1596,6 +1666,9 @@ pub fn run() {
             list_downloads,
             enqueue_download,
             enqueue_downloads_batch,
+            probe_download,
+            prioritize_download,
+            redownload,
             pause_download,
             resume_download,
             cancel_download,

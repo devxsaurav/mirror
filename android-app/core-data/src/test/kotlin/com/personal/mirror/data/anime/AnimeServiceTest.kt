@@ -7,6 +7,7 @@ import com.personal.mirror.data.api.NetMirrorException
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SeasonInfo
 import com.personal.mirror.data.api.StreamInfo
+import com.personal.mirror.data.api.StreamVariant
 import com.personal.mirror.data.local.NextEpisodeResolution
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
@@ -110,6 +111,47 @@ class AnimeServiceTest {
         assertEquals(winner, svc.resolve("1:sub:1"))
         assertEquals(count, server.requestCount)
         svc.clearCache()
+    }
+
+    @Test
+    fun downloadsPickTheSourceAndFileThatMatchTheRequestedQuality() = runBlocking {
+        fun source(id: String, height: Int, audio: Int = 1) = DownloadOffer(
+            stream = StreamInfo("https://x/$id", "", provider = id),
+            heights = listOf(height),
+            audioTracks = audio,
+            subtitles = 0,
+            reachable = true,
+        )
+        val offers = listOf(
+            source("sd", 360),
+            source("hd", 1080),
+            source("multi", 1080, audio = 21),
+            source("uhd", 2160),
+            source("dead", 2160).copy(reachable = false),
+        )
+        fun pick(q: Int) = DownloadOffer.best(offers, q, "dub")!!.stream.provider
+        assertEquals("multi", pick(1080))
+        assertEquals("sd", pick(480))
+        assertEquals("uhd", pick(0))
+        assertEquals("uhd", pick(9999))
+        val pair = listOf(source("multi", 1080, audio = 21), source("subbed", 1080).copy(subtitles = 9))
+        assertEquals("subbed", DownloadOffer.best(pair, 1080, "sub")!!.stream.provider)
+        assertEquals("multi", DownloadOffer.best(pair, 1080, "dub")!!.stream.provider)
+
+        val gg = object : AnimeProvider {
+            override val name = "gg"
+            override suspend fun resolve(media: AnimeMedia, episode: Int, audio: String) = StreamInfo(
+                url = "https://x/1080.mp4",
+                referer = "",
+                mimeType = AnimeParsing.MIME_MP4,
+                height = 1080,
+                variants = listOf(1080, 720, 360).map { StreamVariant(it, "https://x/$it.mp4") },
+            )
+        }
+        val svc = service(listOf(gg))
+        assertEquals("https://x/720.mp4", svc.resolveForDownload("1:sub:1", 720).url)
+        assertEquals("https://x/1080.mp4", svc.resolveForDownload("1:sub:1", 9999).url)
+        assertEquals(listOf(1080, 720), AnimeRace.manifestHeights("#EXT-X-STREAM-INF:RESOLUTION=1920x816\na\n#EXT-X-STREAM-INF:RESOLUTION=1280x544\nb"))
     }
 
     @Test
@@ -232,7 +274,7 @@ class AnimeServiceTest {
         val slow = object : AnimeProvider {
             override val name = "slow"
             override suspend fun resolve(media: AnimeMedia, episode: Int, audio: String): StreamInfo {
-                delay(150L)
+                delay(1_000L)
                 return StreamInfo(
                     referer = "",
                     url = "https://backup.example.com/ep$episode.mp4",
