@@ -28,5 +28,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "ios")'.dependencies]
+uuid.workspace = true
 libc = "0.2"
 security-framework = "3"
