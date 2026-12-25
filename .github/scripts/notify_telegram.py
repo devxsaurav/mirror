@@ -27,6 +27,8 @@ def payload(entries, assets, channel, test=False):
             label = FORMATS.get(os.path.splitext(name)[1])
             if name.endswith(".apk"):
                 label = "Android TV APK" if client == "tv" else "Android APK"
+                if name.endswith("-tv-lite.apk"):
+                    label = "Android TV Lite APK (no Discord)"
             elif name.endswith(".tar.gz") and "linux" in name:
                 label = "Linux tar.gz"
             elif name.endswith("unsigned.ipa"):

@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
+import { getAnimeAudioFromIds, type CastSnapshot } from "./types";
 
 export interface DiscordSettings {
   enabled: boolean;
@@ -12,6 +13,7 @@ export interface DiscordSettings {
   showPaused: boolean;
   buttons: boolean;
   animeAudio: boolean;
+  tv: boolean;
   clientId: string;
 }
 
@@ -27,6 +29,8 @@ export const defaults: DiscordSettings = {
   showPaused: true,
   buttons: true,
   animeAudio: false,
+  // Off by default: other people in the house may be the ones watching the TV.
+  tv: false,
   clientId: "",
 };
 
@@ -200,7 +204,29 @@ export function buildActivity(
   return activity;
 }
 
-type Source = "embedded" | "mpv";
+/** What the paired TV is playing. Discord only takes a status from the computer it runs on, so
+ * the TV's goes out through this one. */
+export function tvPlayback(snapshot: CastSnapshot | null): Playback | null {
+  if (!snapshot?.activeTv || !snapshot.reachable) return null;
+  const s = snapshot.status;
+  if (!["playing", "paused", "buffering"].includes(s.state) || !s.title.trim()) return null;
+  return {
+    contentId: s.contentId,
+    title: s.title,
+    epLabel: s.episodeLabel,
+    epTitle: s.episodeTitle,
+    poster: s.poster,
+    positionSec: s.positionMs / 1000,
+    durationSec: s.durationMs / 1000,
+    speed: 1,
+    paused: s.state === "paused",
+    buffering: s.state === "buffering",
+    animeAudio:
+      s.ott === "anime" ? (getAnimeAudioFromIds(s.contentId, s.seasonId) ?? undefined) : undefined,
+  };
+}
+
+type Source = "embedded" | "mpv" | "tv";
 interface Sample {
   playback: Playback;
   at: number;
@@ -226,7 +252,10 @@ export function reportPlayback(source: Source, playback: Playback | null) {
 }
 
 function currentActivity(settings: DiscordSettings) {
-  const sample = samples.get("embedded") ?? samples.get("mpv");
+  const sample =
+    samples.get("embedded") ??
+    samples.get("mpv") ??
+    (settings.tv ? samples.get("tv") : undefined);
   if (!sample) return null;
   const now = Date.now();
   if (sample.idleSince !== undefined && now - sample.idleSince >= 300_000) return null;
@@ -297,7 +326,8 @@ export function startDiscord() {
   };
 }
 
-export function useDiscordPresence(mpv: Playback | null) {
+export function useDiscordPresence(mpv: Playback | null, cast: CastSnapshot | null) {
   useEffect(startDiscord, []);
   useEffect(() => reportPlayback("mpv", mpv), [mpv]);
+  useEffect(() => reportPlayback("tv", tvPlayback(cast)), [cast]);
 }

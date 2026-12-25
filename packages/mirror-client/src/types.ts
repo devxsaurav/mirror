@@ -36,6 +36,10 @@ export interface SubtitleStyle {
   color: string;
   bgOpacity: number;
   bottomOffset: number;
+  /** 0 is the bottom edge, 100 the top. Unset until the viewer moves the subtitles. */
+  heightPercent?: number | null;
+  shadow?: boolean;
+  outline?: boolean;
 }
 
 export interface ApiConfig {

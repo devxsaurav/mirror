@@ -8,6 +8,8 @@ use base64::Engine;
 use regex::Regex;
 use url::Url;
 
+use crate::netmirror::Ott;
+
 pub fn encode_proxy_url(url: &str) -> String {
     URL_SAFE_NO_PAD.encode(url.as_bytes())
 }
@@ -1199,6 +1201,85 @@ pub fn normalize_subtitle_to_vtt(raw: &str) -> String {
     }
 }
 
+/// NetMirror's subtitle files run this far behind the speech, measured across Netflix, Prime
+/// and Hotstar titles in several languages. Anime subtitles come from elsewhere and are on time.
+pub const NETMIRROR_SUBTITLE_LAG_MS: i64 = 800;
+
+/// NetMirror's segments start at 1.4 s on the MPEG-TS clock, not 0. The subtitle files don't say
+/// so, and players that follow the HLS spec then show every cue 1.4 s early.
+pub const NETMIRROR_STREAM_START_MS: i64 = 1_400;
+
+/// Lines NetMirror WebVTT up with the speech: takes out the file's lag and pins cue times to the
+/// start of the stream. Anime and unknown sources are returned unchanged.
+pub fn align_subtitle_vtt(ott: Option<Ott>, vtt: String) -> String {
+    match ott {
+        Some(Ott::Nf | Ott::Pv | Ott::Hs) => {}
+        Some(Ott::Anime) | None => return vtt,
+    }
+    let has_map = vtt.contains("X-TIMESTAMP-MAP");
+    let mut out = String::with_capacity(vtt.len() + 64);
+    for (idx, line) in vtt.lines().enumerate() {
+        match shift_cue_timing(line, -NETMIRROR_SUBTITLE_LAG_MS) {
+            Some(shifted) => out.push_str(&shifted),
+            None => out.push_str(line),
+        }
+        out.push('\n');
+        if idx == 0 && !has_map {
+            out.push_str(&format!(
+                "X-TIMESTAMP-MAP=MPEGTS:{},LOCAL:00:00:00.000\n",
+                NETMIRROR_STREAM_START_MS * 90
+            ));
+        }
+    }
+    out
+}
+
+/// Moves a `start --> end [settings]` line by `delta_ms`, never before zero. `None` for any
+/// other line.
+fn shift_cue_timing(line: &str, delta_ms: i64) -> Option<String> {
+    let (start, rest) = line.split_once("-->")?;
+    let rest = rest.trim_start();
+    let (end, settings) = rest
+        .split_once(char::is_whitespace)
+        .unwrap_or((rest.trim_end(), ""));
+    let start = (parse_vtt_time_ms(start.trim())? + delta_ms).max(0);
+    let end = (parse_vtt_time_ms(end)? + delta_ms).max(0);
+    let mut out = format!("{} --> {}", format_vtt_time(start), format_vtt_time(end));
+    if !settings.trim().is_empty() {
+        out.push(' ');
+        out.push_str(settings.trim());
+    }
+    Some(out)
+}
+
+/// Parses `[hh:]mm:ss.mmm`.
+fn parse_vtt_time_ms(raw: &str) -> Option<i64> {
+    let (clock, millis) = raw.split_once('.')?;
+    if millis.len() != 3 {
+        return None;
+    }
+    let mut secs = 0i64;
+    let parts: Vec<&str> = clock.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    for part in parts {
+        secs = secs * 60 + i64::from(part.parse::<u32>().ok()?);
+    }
+    Some(secs * 1000 + i64::from(millis.parse::<u32>().ok()?))
+}
+
+fn format_vtt_time(ms: i64) -> String {
+    let secs = ms / 1000;
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60,
+        ms % 1000
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HlsExternalSubtitle {
     pub label: String,
@@ -1744,5 +1825,27 @@ seg_001.m4s\n\
 
         let byterange = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"720@0\"\n#EXTINF:5.0,\nseg0.m4s\n";
         assert!(parse_hls_media_playlist(byterange, "https://cdn.example/v.m3u8").has_byterange);
+    }
+
+    #[test]
+    fn netmirror_subtitles_are_moved_onto_the_speech_and_anime_is_left_alone() {
+        let raw = "WEBVTT\n\n1\n00:00:00.300 --> 00:00:02.000\nFirst --> not a cue\n\n\
+                   59:59.900 --> 01:00:01.000 line:90% align:center\nSecond\n";
+        let vtt = align_subtitle_vtt(Some(Ott::Nf), raw.to_string());
+        assert_eq!(
+            vtt,
+            "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:126000,LOCAL:00:00:00.000\n\n1\n\
+             00:00:00.000 --> 00:00:01.200\nFirst --> not a cue\n\n\
+             00:59:59.100 --> 01:00:00.200 line:90% align:center\nSecond\n"
+        );
+        for ott in [Some(Ott::Anime), None] {
+            assert_eq!(align_subtitle_vtt(ott, raw.to_string()), raw);
+        }
+        // A file that states its own mapping keeps it.
+        let mapped = "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n00:05.000 --> 00:06.000\nHi\n";
+        let vtt = align_subtitle_vtt(Some(Ott::Hs), mapped.to_string());
+        assert_eq!(vtt.matches("X-TIMESTAMP-MAP").count(), 1);
+        assert!(vtt.contains("MPEGTS:900000"));
+        assert!(vtt.contains("00:00:04.200 --> 00:00:05.200"));
     }
 }

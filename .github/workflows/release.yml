@@ -458,10 +458,27 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Discord's SDK can't be published, so it lives in a private repo that this key can only read.
+      - name: Fetch Discord SDK
+        uses: actions/checkout@v4
+        with:
+          repository: devxsaurav/mirror-private-sdk
+          ssh-key: ${{ secrets.DISCORD_SDK_DEPLOY_KEY }}
+          path: discord-sdk
+          persist-credentials: false
+
+      - name: Add Discord SDK to the TV app
+        run: |
+          set -euo pipefail
+          mkdir -p app-tv/libs
+          cp ../discord-sdk/discord_partner_sdk.aar app-tv/libs/
+          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -name sdkmanager | head -n 1)"
+          "$SDKMANAGER" --install "ndk;28.2.13676358" "cmake;3.22.1" > /dev/null
+
       - name: Run Android TV & core unit tests
         run: ./gradlew :core-data:testDebugUnitTest :core-player:testDebugUnitTest :core-cast:testDebugUnitTest :app-tv:testDebugUnitTest
 
-      - name: Build Android TV APK
+      - name: Build Android TV APKs
         env:
           VERSION_NAME: ${{ needs.plan.outputs.version }}
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -470,29 +487,50 @@ jobs:
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          OUT_NAME="Mirror-v${VERSION_NAME}-tv.apk"
           mkdir -p release-out
+          SIGNED="false"
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
-            ./gradlew :app-tv:assembleRelease "-PmirrorVersionName=${VERSION_NAME}"
+            SIGNED="true"
+            trap 'rm -f release.keystore' EXIT
             echo "$KEYSTORE_B64" | base64 --decode > release.keystore
             BUILD_TOOLS_DIR="$(dirname "$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)")"
-            UNSIGNED_APK="$(find app-tv/build/outputs/apk/release -name '*.apk' | head -n 1)"
-            ALIGNED_APK="release-out/aligned-${OUT_NAME}"
-            OUT_APK="release-out/${OUT_NAME}"
-            "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
-            "${BUILD_TOOLS_DIR}/apksigner" sign \
-              --ks release.keystore \
-              --ks-pass "pass:${KEYSTORE_PASS}" \
-              --ks-key-alias "${KEY_ALIAS}" \
-              --key-pass "pass:${KEY_PASS:-$KEYSTORE_PASS}" \
-              --out "$OUT_APK" \
-              "$ALIGNED_APK"
-            "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "$OUT_APK"
-            rm -f "$ALIGNED_APK" "${OUT_APK}.idsig" release.keystore
-          else
-            ./gradlew :app-tv:assembleDebug "-PmirrorVersionName=${VERSION_NAME}"
-            cp app-tv/build/outputs/apk/debug/app-tv-debug.apk "release-out/${OUT_NAME}"
           fi
+
+          # build <output name> <true|false: include Discord>
+          build() {
+            local out="release-out/$1" args=("-PmirrorVersionName=${VERSION_NAME}" "-PmirrorDiscord=$2")
+            rm -rf app-tv/build/outputs/apk
+            if [ "$SIGNED" = "true" ]; then
+              ./gradlew :app-tv:assembleRelease "${args[@]}"
+              "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 app-tv/build/outputs/apk/release/*.apk aligned.apk
+              "${BUILD_TOOLS_DIR}/apksigner" sign \
+                --ks release.keystore \
+                --ks-pass "pass:${KEYSTORE_PASS}" \
+                --ks-key-alias "${KEY_ALIAS}" \
+                --key-pass "pass:${KEY_PASS:-$KEYSTORE_PASS}" \
+                --out "$out" \
+                aligned.apk
+              "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "$out"
+              rm -f aligned.apk "${out}.idsig"
+            else
+              ./gradlew :app-tv:assembleDebug "${args[@]}"
+              cp app-tv/build/outputs/apk/debug/app-tv-debug.apk "$out"
+            fi
+          }
+          build "Mirror-v${VERSION_NAME}-tv.apk" true
+          build "Mirror-v${VERSION_NAME}-tv-lite.apk" false
+
+      - name: Check which APK has Discord
+        env:
+          VERSION_NAME: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          FULL="$(unzip -Z1 "release-out/Mirror-v${VERSION_NAME}-tv.apk")"
+          LITE="$(unzip -Z1 "release-out/Mirror-v${VERSION_NAME}-tv-lite.apk")"
+          for lib in {arm64-v8a,armeabi-v7a}/lib{discord_partner_sdk,mirror_discord}.so; do
+            grep -qx "lib/${lib}" <<< "$FULL" || { echo "::error::${lib} is missing from the TV APK"; exit 1; }
+          done
+          if grep -i discord <<< "$LITE"; then echo "::error::The lite TV APK contains Discord files"; exit 1; fi
 
       - name: Upload Android TV APK asset
         uses: actions/upload-artifact@v4
@@ -620,7 +658,7 @@ jobs:
               echo "- **Android (Mobile):** \`Mirror-v*-android.apk\`"
             fi
             if [ "$BUILD_TV" = "true" ]; then
-              echo "- **Android TV:** \`Mirror-v*-tv.apk\`"
+              echo "- **Android TV:** \`Mirror-v*-tv.apk\`, or \`Mirror-v*-tv-lite.apk\` without Discord Rich Presence"
             fi
             if [ "$BUILD_IOS" = "true" ]; then
               echo "- **iOS / iPadOS (Sideload):** \`Mirror-v*-ios-unsigned.ipa\` (sign via AltStore, SideStore, or Sideloadly)"

@@ -161,7 +161,7 @@ export function App() {
   }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSavedSidebarCollapsed);
   const [mpvStatus, setMpvStatus] = useState<MpvLiveStatus | null>(null);
-  useDiscordPresence(mpvStatus);
+  useDiscordPresence(mpvStatus, castSnapshot);
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );

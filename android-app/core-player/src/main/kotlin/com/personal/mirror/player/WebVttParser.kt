@@ -2,6 +2,7 @@ package com.personal.mirror.player
 
 import android.util.Log
 import com.personal.mirror.data.api.ExternalSubtitleSpec
+import com.personal.mirror.data.api.Ott
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -63,6 +64,32 @@ data class VttCue(
 )
 
 object WebVttParser {
+    /** One press of the "earlier" and "later" timing buttons, and how far they can go. */
+    const val OFFSET_STEP_MS = 200L
+    const val MAX_OFFSET_MS = 10_000L
+
+    /**
+     * NetMirror's subtitle files run about this far behind the speech, measured across Netflix,
+     * Prime and Hotstar titles in several languages. Anime subtitles are on time.
+     */
+    private const val NETMIRROR_LAG_MS = 800L
+
+    /**
+     * Offset for [activeCuesAt] that puts [ott]'s subtitles on the speech. Applied while playing,
+     * not to the saved file, so downloads made by older versions are corrected too.
+     */
+    fun sourceOffsetMs(ott: Ott?): Long = when (ott) {
+        Ott.ANIME, null -> 0L
+        else -> -NETMIRROR_LAG_MS
+    }
+
+    /** "0.4 s earlier", "0.2 s later" or "In sync". */
+    fun offsetLabel(offsetMs: Long): String {
+        if (offsetMs == 0L) return "In sync"
+        val seconds = String.format(Locale.getDefault(), "%.1f", kotlin.math.abs(offsetMs) / 1000.0)
+        return if (offsetMs < 0L) "$seconds s earlier" else "$seconds s later"
+    }
+
     private val attrRe = Regex("""([A-Z0-9-]+)=("([^"]*)"|([^,]*))""")
     private val cueTimingRe = Regex(
         """^\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3}).*$""",

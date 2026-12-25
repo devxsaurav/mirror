@@ -2,6 +2,7 @@ package com.personal.mirror.data.local
 
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import com.personal.mirror.data.api.Ott
 import com.personal.mirror.player.SkipMode
 import com.personal.mirror.player.SubtitleColor
 import com.personal.mirror.player.SubtitleFont
@@ -157,6 +158,29 @@ class AppPrefsTest {
         assertEquals(SubtitleFont.SANS, fallbackPrefs.subtitleFont)
         assertNull(fallbackPrefs.customSubtitleColor)
         assertEquals(SubtitleColor.WHITE.argb, fallbackPrefs.subtitleArgb)
+    }
+
+    @Test
+    fun subtitleTimingIsRememberedPerTitle() {
+        val store = InMemorySharedPreferences()
+        fun load() = AppPrefs(fakeContext(store))
+        load().setSubtitleOffsetMs(Ott.NF, "a", -400L)
+        assertEquals(-400L, load().subtitleOffsetMs(Ott.NF, "a"))
+        assertEquals(0L, load().subtitleOffsetMs(Ott.PV, "a"))
+        assertEquals(0L, load().subtitleOffsetMs(Ott.NF, "b"))
+        load().setSubtitleOffsetMs(Ott.NF, "a", 0L)
+        assertEquals(0L, load().subtitleOffsetMs(Ott.NF, "a"))
+        load().setSubtitleOffsetMs(Ott.NF, "", 200L)
+        assertEquals(0L, load().subtitleOffsetMs(Ott.NF, ""))
+    }
+
+    @Test
+    fun outlineAndNoShadowStylesSurviveReload() {
+        val store = InMemorySharedPreferences()
+        for (style in listOf(SubtitleStyle.OUTLINE, SubtitleStyle.NONE)) {
+            AppPrefs(fakeContext(store)).updateTrackPrefs { it.copy(subtitleStyle = style) }
+            assertEquals(style, AppPrefs(fakeContext(store)).currentTrackPrefs().subtitleStyle)
+        }
     }
 
     @Test

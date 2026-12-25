@@ -116,12 +116,16 @@ pub struct TrackPref {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct SubtitleStyle {
     pub font_size: u32,     // px, default 24
     pub color: String,      // default "#ffffff"
     pub bg_opacity: f32,    // 0.0..1.0, default 0.65
     pub bottom_offset: u32, // px, default 64
+    /// 0 is the bottom edge, 100 the top. `None` keeps using `bottom_offset`.
+    pub height_percent: Option<u32>,
+    pub shadow: bool,
+    pub outline: bool,
 }
 
 impl Default for SubtitleStyle {
@@ -131,6 +135,9 @@ impl Default for SubtitleStyle {
             color: "#ffffff".to_string(),
             bg_opacity: 0.72,
             bottom_offset: 76,
+            height_percent: None,
+            shadow: true,
+            outline: false,
         }
     }
 }

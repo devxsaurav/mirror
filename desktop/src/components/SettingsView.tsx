@@ -46,6 +46,7 @@ import type {
 import { Select, SelectOption } from "./Select";
 import { DiscordSettings } from "./DiscordSettings";
 import { MirrorLogo } from "./MirrorLogo";
+import { subtitleHeightPercent, subtitleTextShadow } from "../subtitleStyle";
 import { getManualUpdateOpenLabel } from "./UpdateBanners";
 
 const CONCURRENT_DOWNLOAD_OPTIONS = Array.from({ length: MAX_CONCURRENT_DOWNLOADS }, (_, i) => ({
@@ -766,16 +767,16 @@ export function SettingsView({
               Audio &amp; subtitles
             </h2>
             <div className="rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] divide-y divide-[var(--hairline)] overflow-hidden">
-              <div className="relative px-4 pt-5 bg-[var(--surface-inset)] flex flex-col items-center justify-end h-[128px] overflow-hidden">
+              <div className="relative px-4 bg-[var(--surface-inset)] flex flex-col items-center h-[128px] overflow-hidden">
                 <div
-                  className="px-3.5 py-1.5 rounded-lg text-center leading-[1.38] transition-[transform,opacity] duration-150 ease-[var(--ease-out)] motion-reduce:transition-none"
+                  className="absolute px-3.5 py-1.5 rounded-lg text-center leading-[1.38]"
                   style={{
-                    transform: `translate3d(0, ${-Math.round(subDraft.bottomOffset * 0.25)}px, 0)`,
+                    bottom: `${subtitleHeightPercent(subDraft)}%`,
+                    transform: `translate3d(0, ${subtitleHeightPercent(subDraft)}%, 0)`,
                     fontSize: `${Math.round(subDraft.fontSize * 0.78)}px`,
                     color: subDraft.color,
                     backgroundColor: `rgba(8, 8, 10, ${subDraft.bgOpacity})`,
-                    textShadow:
-                      "0 2px 6px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 0.95)",
+                    textShadow: subtitleTextShadow(subDraft),
                   }}
                 >
                   Subtitle preview
@@ -893,30 +894,43 @@ export function SettingsView({
                 </div>
               </div>
 
+              <ToggleRow
+                label="Subtitle shadow"
+                checked={subDraft.shadow !== false}
+                onChange={(shadow) => patchSubStyle({ shadow })}
+              />
+
+              <ToggleRow
+                label="Subtitle outline"
+                checked={Boolean(subDraft.outline)}
+                onChange={(outline) => patchSubStyle({ outline })}
+              />
+
               <div className="px-4 py-3.5 flex items-center justify-between gap-4">
                 <div className="min-w-0">
                   <div className="text-[14px] font-medium text-[var(--ink-primary)]">
-                    Subtitle height
+                    Subtitle position
                   </div>
                   <div className="text-[12px] text-[var(--ink-muted)]">
-                    Lifts automatically when controls are open
+                    From the bottom edge to the top. Lifts when controls are open
                   </div>
                 </div>
                 <div className="flex items-center gap-3 shrink-0">
                   <input
                     type="range"
-                    aria-label="Subtitle bottom margin"
-                    min={28}
-                    max={180}
-                    step={8}
-                    value={subDraft.bottomOffset}
+                    aria-label="Subtitle position"
+                    aria-valuetext={`${subtitleHeightPercent(subDraft)}% up`}
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={subtitleHeightPercent(subDraft)}
                     onChange={(e) =>
-                      patchSubStyle({ bottomOffset: Number(e.target.value) }, true)
+                      patchSubStyle({ heightPercent: Number(e.target.value) }, true)
                     }
                     className="player-range w-32 sm:w-36"
                   />
                   <span className="tabular-nums text-[12px] text-[var(--ink-secondary)] w-11 text-right">
-                    {subDraft.bottomOffset}px
+                    {subtitleHeightPercent(subDraft)}%
                   </span>
                 </div>
               </div>

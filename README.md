@@ -33,7 +33,7 @@ Pre-built binaries for **Linux**, **Windows**, **macOS**, **Android**, and **iOS
 | **Windows** | `*-setup.exe` (NSIS installer with bundled `ffmpeg`), `.msi` |
 | **macOS** | `*_universal.dmg` (macOS 11+, Apple Silicon &amp; Intel), `*_universal.app.tar.gz` (in-app updater) |
 | **Android (Mobile)** | `Mirror-*-android.apk` (Android 7.0+ / API 24+) |
-| **Android TV** | `Mirror-*-tv.apk` (Android TV 7.0+ / API 24+, lean & R8-optimized, no downloads) |
+| **Android TV** | `Mirror-*-tv.apk` (Android TV 7.0+ / API 24+, lean & R8-optimized, no downloads), or `Mirror-*-tv-lite.apk` without Discord |
 | **iOS / iPadOS (Sideload)** | `Mirror-*-ios-unsigned.ipa` (iOS 15.0+, sign via AltStore, SideStore, or Sideloadly; live `altstore-source.json` feed) |
 
 ### Installing on macOS

@@ -538,6 +538,12 @@ export function DiscordSettings({ onToast }: DiscordSettingsProps) {
               checked={settings.showPaused}
               onChange={(showPaused) => update({ showPaused })}
             />
+            <SwitchRow
+              label="Show what’s on your TV"
+              note="Uses the TV paired with this computer. Mirror must stay open here"
+              checked={settings.tv}
+              onChange={(tv) => update({ tv })}
+            />
             {settings.mode === "full" && (
               <div className="divide-y divide-[var(--hairline)]">
                 <SwitchRow

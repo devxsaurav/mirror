@@ -155,6 +155,9 @@ import com.personal.mirror.player.SubtitleColor
 import com.personal.mirror.player.SubtitleFetcher
 import com.personal.mirror.player.SubtitleFont
 import com.personal.mirror.player.SubtitlePosition
+import com.personal.mirror.player.WebVttParser
+import com.personal.mirror.tv.ui.components.TvSubtitleText
+import com.personal.mirror.tv.ui.components.subtitleAlignment
 import com.personal.mirror.player.SubtitleSize
 import com.personal.mirror.player.SubtitleStyle
 import com.personal.mirror.player.SubtitleWeight
@@ -241,6 +244,7 @@ class TvPlayerActivity : ComponentActivity() {
     private var externalSubTracks by mutableStateOf<List<ExternalSubtitleTrack>>(emptyList())
     private var subtitlesLoading by mutableStateOf(false)
     private var activeSubTrackId by mutableStateOf<String?>(null)
+    private var subtitleOffsetMs by mutableStateOf(0L)
     private var activeSubCues by mutableStateOf<List<VttCue>>(emptyList())
     private var activeSubLines by mutableStateOf<List<String>>(emptyList())
 
@@ -370,6 +374,8 @@ class TvPlayerActivity : ComponentActivity() {
                     subtitleSize = trackPrefs.subtitleSize,
                     subtitleStyle = trackPrefs.subtitleStyle,
                     subtitlePosition = trackPrefs.subtitlePosition,
+                    subtitleHeightOverride = trackPrefs.customSubtitleHeightPercent,
+                    subtitleOffsetMs = subtitleOffsetMs,
                     subtitleWeight = trackPrefs.subtitleWeight,
                     subtitleColor = trackPrefs.subtitleColor,
                     subtitleFont = trackPrefs.subtitleFont,
@@ -425,7 +431,13 @@ class TvPlayerActivity : ComponentActivity() {
                     onSelectSubFont = { f -> app.prefs.updateTrackPrefs { it.copy(subtitleFont = f) } },
                     onSelectSubColor = { c -> app.prefs.updateTrackPrefs { it.copy(subtitleColor = c) } },
                     onSelectSubWeight = { w -> app.prefs.updateTrackPrefs { it.copy(subtitleWeight = w) } },
-                    onSelectSubPosition = { p -> app.prefs.updateTrackPrefs { it.copy(subtitlePosition = p) } },
+                    onSelectSubPosition = { p -> app.prefs.updateTrackPrefs { it.copy(subtitlePosition = p, customSubtitleHeightPercent = null) } },
+                    onNudgeSubHeight = { delta ->
+                        app.prefs.updateTrackPrefs {
+                            it.copy(customSubtitleHeightPercent = (it.subtitleHeightPercent + delta).coerceIn(0, 100))
+                        }
+                    },
+                    onChangeSubOffset = { changeSubtitleOffset(it) },
                     onResetSubAppearance = { app.prefs.updateTrackPrefs { it.resetSubtitleAppearance() } },
                     onSelectVideoQualityOption = { opt -> selectVideoQualityOption(opt) },
                     onSelectQuality = { applyMaxHeight(it) },
@@ -972,6 +984,13 @@ class TvPlayerActivity : ComponentActivity() {
                     }
                 }
                 launch {
+                    // Separate from the 250 ms ticker below, which would show lines noticeably late.
+                    while (isActive) {
+                        refreshSubtitleLines()
+                        delay(if (activeSubCues.isEmpty()) 250L else 80L)
+                    }
+                }
+                launch {
                     var ticks = 0
                     while (isActive) {
                         val player = exoPlayer
@@ -1020,11 +1039,6 @@ class TvPlayerActivity : ComponentActivity() {
                                     if (player.isPlaying && dur > 0L && rawPos >= dur) {
                                         player.playWhenReady = false
                                         handlePlaybackEnded()
-                                    }
-                                    if (activeSubCues.isNotEmpty()) {
-                                        activeSubLines = com.personal.mirror.player.WebVttParser.activeCuesAt(activeSubCues, rawPos)
-                                    } else if (activeSubLines.isNotEmpty()) {
-                                        activeSubLines = emptyList()
                                     }
                                     if (segmentSkipper.hasRanges() && dur > 0L && pendingSeekTargetMs == null) {
                                         val prompt = segmentSkipper.activePrompt(rawPos, dur)
@@ -1173,6 +1187,7 @@ class TvPlayerActivity : ComponentActivity() {
         activeSubTrackId = null
         activeSubCues = emptyList()
         activeSubLines = emptyList()
+        subtitleOffsetMs = app.prefs.subtitleOffsetMs(req.ott, req.titleId)
         nextEpisode = null
         nextQueue = req.queue
         positionMs = pendingSeekMs
@@ -1800,6 +1815,26 @@ class TvPlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun refreshSubtitleLines() {
+        val player = exoPlayer
+        activeSubLines = when {
+            activeSubCues.isEmpty() -> emptyList()
+            player == null || !hasPreparedCurrentStream -> activeSubLines
+            else -> WebVttParser.activeCuesAt(
+                activeSubCues,
+                player.currentPosition.coerceAtLeast(0L),
+                subtitleOffsetMs + WebVttParser.sourceOffsetMs(currentRequest?.ott),
+            )
+        }
+    }
+
+    private fun changeSubtitleOffset(offsetMs: Long) {
+        val req = currentRequest ?: return
+        subtitleOffsetMs = offsetMs.coerceIn(-WebVttParser.MAX_OFFSET_MS, WebVttParser.MAX_OFFSET_MS)
+        app.prefs.setSubtitleOffsetMs(req.ott, req.titleId, subtitleOffsetMs)
+        refreshSubtitleLines()
+    }
+
     private fun selectSubtitleTrack(track: ExternalSubtitleTrack?, persist: Boolean = true) {
         subtitleLoadJob?.cancel()
         if (track == null) {
@@ -2280,6 +2315,8 @@ private fun TvPlayerScreen(
     subtitleSize: SubtitleSize,
     subtitleStyle: SubtitleStyle,
     subtitlePosition: SubtitlePosition,
+    subtitleHeightOverride: Int?,
+    subtitleOffsetMs: Long,
     subtitleWeight: SubtitleWeight,
     subtitleColor: SubtitleColor,
     subtitleFont: SubtitleFont,
@@ -2319,6 +2356,8 @@ private fun TvPlayerScreen(
     onSelectSubColor: (SubtitleColor) -> Unit,
     onSelectSubWeight: (SubtitleWeight) -> Unit,
     onSelectSubPosition: (SubtitlePosition) -> Unit,
+    onNudgeSubHeight: (Int) -> Unit,
+    onChangeSubOffset: (Long) -> Unit,
     onResetSubAppearance: () -> Unit,
     onSelectVideoQualityOption: (VideoQualityOption?) -> Unit,
     onSelectQuality: (Int) -> Unit,
@@ -2412,6 +2451,7 @@ private fun TvPlayerScreen(
                 subtitleFontSp = subtitleFontSp,
                 subtitleStyle = subtitleStyle,
                 subtitlePosition = subtitlePosition,
+                subtitleHeightOverride = subtitleHeightOverride,
                 subtitleWeight = subtitleWeight,
                 subtitleColor = subtitleColor,
                 subtitleFont = subtitleFont,
@@ -2968,6 +3008,7 @@ private fun TvPlayerScreen(
                         subtitleFontSp = subtitleFontSp,
                         subtitleStyle = subtitleStyle,
                         subtitlePosition = subtitlePosition,
+                        subtitleHeightOverride = subtitleHeightOverride,
                         subtitleWeight = subtitleWeight,
                         subtitleColor = subtitleColor,
                         subtitleFont = subtitleFont,
@@ -3251,6 +3292,32 @@ private fun TvPlayerScreen(
                         }
                     }
 
+                    if (activeSubTrackId != null) {
+                        item(key = "sub_timing_row") {
+                            Column(
+                                modifier = clearSubPreviewMod,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "Timing · ${WebVttParser.offsetLabel(subtitleOffsetMs)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TvColors.TextSecondary,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    DrawerActionChip(
+                                        "Earlier 0.2 s",
+                                        enabled = subtitleOffsetMs > -WebVttParser.MAX_OFFSET_MS,
+                                    ) { onChangeSubOffset(subtitleOffsetMs - WebVttParser.OFFSET_STEP_MS) }
+                                    DrawerActionChip(
+                                        "Later 0.2 s",
+                                        enabled = subtitleOffsetMs < WebVttParser.MAX_OFFSET_MS,
+                                    ) { onChangeSubOffset(subtitleOffsetMs + WebVttParser.OFFSET_STEP_MS) }
+                                    DrawerActionChip("Reset", enabled = subtitleOffsetMs != 0L) { onChangeSubOffset(0L) }
+                                }
+                            }
+                        }
+                    }
+
                     item(key = "sub_appearance_hdr") {
                         Row(
                             modifier = Modifier
@@ -3403,8 +3470,9 @@ private fun TvPlayerScreen(
                             modifier = showSubPreviewMod,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            val heightPercent = subtitleHeightOverride ?: subtitlePosition.heightPercent
                             Text(
-                                text = "Position",
+                                text = "Position · $heightPercent% up",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TvColors.TextSecondary,
                             )
@@ -3416,10 +3484,12 @@ private fun TvPlayerScreen(
                                 SubtitlePosition.entries.forEach { pos ->
                                     DrawerSubtitleOptionChip(
                                         label = pos.label,
-                                        selected = subtitlePosition == pos,
+                                        selected = heightPercent == pos.heightPercent,
                                         onClick = { onSelectSubPosition(pos) },
                                     )
                                 }
+                                DrawerActionChip("Lower", enabled = heightPercent > 0) { onNudgeSubHeight(-5) }
+                                DrawerActionChip("Higher", enabled = heightPercent < 100) { onNudgeSubHeight(5) }
                             }
                         }
                     }
@@ -3576,6 +3646,7 @@ private fun TvSubtitleOverlay(
     subtitleFontSp: Float,
     subtitleStyle: SubtitleStyle,
     subtitlePosition: SubtitlePosition,
+    subtitleHeightOverride: Int?,
     subtitleWeight: SubtitleWeight,
     subtitleColor: SubtitleColor,
     subtitleFont: SubtitleFont,
@@ -3597,51 +3668,29 @@ private fun TvSubtitleOverlay(
             .fillMaxSize()
             .then(if (drawerOpen) Modifier.padding(end = 440.dp) else Modifier),
     ) {
-        val lowerBottomPad = this.maxHeight * 0.25f
-        val subAlignment: Alignment
-        val subPadding = when (subtitlePosition) {
-            SubtitlePosition.TOP -> {
-                subAlignment = Alignment.TopCenter
-                val topPad = when {
-                    drawerOpen -> 40.dp
-                    osdVisible -> 108.dp
-                    statusBannerVisible -> 92.dp
-                    else -> 40.dp
-                }
-                Modifier.padding(top = topPad, start = sidePad, end = sidePad)
-            }
-            SubtitlePosition.CENTER -> {
-                subAlignment = Alignment.Center
-                Modifier.padding(horizontal = sidePad)
-            }
-            SubtitlePosition.LOWER -> {
-                subAlignment = Alignment.BottomCenter
-                val bottomPad = when {
-                    osdVisible -> maxOf(lowerBottomPad, 156.dp)
-                    quickSeekBarVisible -> maxOf(lowerBottomPad, 96.dp)
-                    else -> lowerBottomPad
-                }
-                Modifier.padding(bottom = bottomPad, start = sidePad, end = sidePad)
-            }
-            SubtitlePosition.BOTTOM -> {
-                subAlignment = Alignment.BottomCenter
-                val bottomPad = when {
-                    osdVisible -> 136.dp
-                    quickSeekBarVisible -> 76.dp
-                    else -> 40.dp
-                }
-                Modifier.padding(bottom = bottomPad, start = sidePad, end = sidePad)
-            }
+        val heightPercent = subtitleHeightOverride ?: subtitlePosition.heightPercent
+        // A height the viewer picked can go right to the edge of the picture.
+        val edge = if (subtitleHeightOverride != null) 8.dp else 40.dp
+        val topPad = when {
+            drawerOpen -> edge
+            osdVisible -> 108.dp
+            statusBannerVisible -> 92.dp
+            else -> edge
+        }
+        val bottomPad = when {
+            osdVisible -> 136.dp
+            quickSeekBarVisible -> 76.dp
+            else -> edge
         }
 
         if (showingSample) {
-            val badgeAlign = if (subtitlePosition == SubtitlePosition.TOP) {
+            val badgeAlign = if (heightPercent > 80) {
                 Alignment.BottomStart
             } else {
                 Alignment.TopStart
             }
             Text(
-                text = "Preview · ${subtitlePosition.label}",
+                text = "Preview · $heightPercent% up",
                 style = MaterialTheme.typography.labelSmall,
                 color = TvColors.TextSecondary,
                 modifier = Modifier
@@ -3656,8 +3705,8 @@ private fun TvSubtitleOverlay(
 
         Column(
             modifier = Modifier
-                .align(subAlignment)
-                .then(subPadding),
+                .align(subtitleAlignment(heightPercent))
+                .padding(top = topPad, bottom = bottomPad, start = sidePad, end = sidePad),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             subtitleLines.forEach { rawLine ->
@@ -3677,37 +3726,18 @@ private fun TvSubtitleOverlay(
                         }
                     }
                     if (styled.text.isNotBlank()) {
-                        val bgModifier = when (subtitleStyle) {
-                            SubtitleStyle.SHADOW -> Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            SubtitleStyle.PILL -> Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Color(0x99000000))
-                                .padding(horizontal = 14.dp, vertical = 4.dp)
-                            SubtitleStyle.BOX -> Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xCC000000))
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                        }
-                        Text(
+                        TvSubtitleText(
                             text = styled,
-                            fontSize = resolvedFontSp.sp,
-                            color = subTextColor,
-                            fontFamily = baseFontFamily,
-                            fontWeight = baseFontWeight,
-                            textAlign = TextAlign.Center,
-                            maxLines = if (showingSample) 2 else Int.MAX_VALUE,
-                            overflow = if (showingSample) TextOverflow.Ellipsis else TextOverflow.Clip,
+                            subtitleStyle = subtitleStyle,
                             style = MaterialTheme.typography.titleLarge.copy(
+                                color = subTextColor,
+                                fontSize = resolvedFontSp.sp,
                                 lineHeight = (resolvedFontSp * 1.28f).sp,
-                                shadow = Shadow(
-                                    color = Color.Black,
-                                    offset = Offset(2f, 2f),
-                                    blurRadius = if (subtitleStyle == SubtitleStyle.SHADOW) 8f else 5f,
-                                ),
+                                fontFamily = baseFontFamily,
+                                fontWeight = baseFontWeight,
                             ),
-                            modifier = Modifier
-                                .padding(vertical = 2.dp)
-                                .then(bgModifier),
+                            modifier = Modifier.padding(vertical = 2.dp),
+                            maxLines = if (showingSample) 2 else Int.MAX_VALUE,
                         )
                     }
                 }
@@ -3737,6 +3767,30 @@ private fun PlayerMetaBadge(
             )
             .padding(horizontal = 8.dp, vertical = 4.dp),
     )
+}
+
+/** A button that acts on press, unlike [DrawerSubtitleOptionChip], which marks a choice. */
+@Composable
+private fun DrawerActionChip(label: String, enabled: Boolean, onClick: () -> Unit) {
+    TvFocusableSurface(
+        // Stays focusable at the end of its range so the D-pad focus doesn't jump away.
+        onClick = { if (enabled) onClick() },
+        modifier = Modifier.height(38.dp),
+        shape = RoundedCornerShape(9.dp),
+        backgroundColor = TvColors.Surface2,
+        focusedBackgroundColor = TvColors.Surface2,
+        borderColor = TvColors.HairlineSubtle,
+        focusedBorderColor = TvColors.FocusRing,
+        scaleOnFocus = 1.03f,
+        role = Role.Button,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) TvColors.TextPrimary else TvColors.TextTertiary,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+        )
+    }
 }
 
 @Composable

@@ -27,7 +27,7 @@ use crate::db::AppDb;
 use crate::downloader::sidecar_subs_dir_for;
 use crate::events::{emit_typed, EventSink};
 use crate::hls::{
-    build_external_subtitle_playlist, decode_proxy_url, encode_proxy_url,
+    align_subtitle_vtt, build_external_subtitle_playlist, decode_proxy_url, encode_proxy_url,
     find_candidate_variants_for_segment, find_matching_variant,
     inject_external_subtitles_into_m3u8, normalize_subtitle_to_vtt, resolve_rel_url,
     rewrite_local_m3u8, rewrite_m3u8, srt_to_vtt, HlsExternalSubtitle,
@@ -943,11 +943,12 @@ async fn handle_subtitle(
         .as_ref()
         .map(|s| s.referer.clone())
         .unwrap_or_else(|| state.client.stream_referer());
+    let ott = sess.as_ref().map(|s| s.ott);
     let extra_headers = sess.map(|s| s.headers).unwrap_or_default();
 
     match fetch_text_with_headers(&state.client, &target, &referer, &extra_headers).await {
         Ok((text, _)) => {
-            let body = normalize_subtitle_to_vtt(&text);
+            let body = align_subtitle_vtt(ott, normalize_subtitle_to_vtt(&text));
             (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, "text/vtt; charset=utf-8")],
@@ -1142,6 +1143,8 @@ async fn handle_offline_subtitle(
             } else {
                 srt_to_vtt(clean)
             };
+            // Downloads keep the subtitle file as it came, so it is aligned here on the way out.
+            let body = align_subtitle_vtt(Ott::from_str_opt(&rec.ott), body);
             (
                 StatusCode::OK,
                 [
@@ -1189,11 +1192,22 @@ async fn handle_offline_hls_asset(
             }
             Err(_) => (StatusCode::NOT_FOUND, "playlist not found").into_response(),
         }
+    } else if lower.ends_with(".vtt") {
+        match tokio::fs::read_to_string(&target_path).await {
+            Ok(text) => (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "text/vtt; charset=utf-8"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                align_subtitle_vtt(Ott::from_str_opt(&rec.ott), text),
+            )
+                .into_response(),
+            Err(_) => (StatusCode::NOT_FOUND, "subtitle file missing on disk").into_response(),
+        }
     } else {
         let ct = if lower.ends_with(".ts") || lower.ends_with(".m2ts") {
             "video/mp2t"
-        } else if lower.ends_with(".vtt") {
-            "text/vtt; charset=utf-8"
         } else if lower.ends_with(".m4s") || lower.ends_with(".mp4") {
             "video/mp4"
         } else {
@@ -1809,6 +1823,7 @@ mod tests {
             .is_some_and(|ct| ct.contains("text/vtt")));
         let body = ok_resp.text().await.unwrap();
         assert!(body.contains("Offline subtitle cue"));
+        assert!(body.contains("00:00:00.200 --> 00:00:02.200"), "{body}");
 
         let missing_resp = client
             .http_client()
@@ -1970,6 +1985,7 @@ mod tests {
                 .unwrap();
         assert!(sub_vtt.starts_with("WEBVTT\n\n"));
         assert!(sub_vtt.contains("Anime line"));
+        assert!(!sub_vtt.contains("X-TIMESTAMP-MAP"));
 
         // Direct MP4 proxy with Range support
         let (_mp4_id, mp4_url) = proxy

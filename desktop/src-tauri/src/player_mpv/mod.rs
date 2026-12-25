@@ -13,7 +13,8 @@ use uuid::Uuid;
 use mirror_core::anime::{parse_episode_id, parse_season_id, AnimeService, ExternalSubtitleTrack};
 use mirror_core::db::{AppDb, WatchProgress};
 use mirror_core::events::EventSink;
-use mirror_core::netmirror::NetMirrorClient;
+use mirror_core::hls::{NETMIRROR_STREAM_START_MS, NETMIRROR_SUBTITLE_LAG_MS};
+use mirror_core::netmirror::{NetMirrorClient, Ott};
 use mirror_core::resume::{save_progress_and_spawn_up_next, CachedEpisodeSource};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +190,9 @@ impl MpvManager {
             if !fields.is_empty() {
                 cmd.arg(format!("--http-header-fields={}", fields.join(",")));
             }
+        }
+        if let Some(delay) = netmirror_sub_delay_sec(&req.ott, &req.url) {
+            cmd.arg(format!("--sub-delay={delay:.1}"));
         }
         for sub in &req.subtitles {
             let sub_target = if !sub.url.trim().is_empty() {
@@ -482,9 +486,27 @@ async fn send_ipc_command(ipc_path: &str, json_line: &str) -> Option<String> {
     Some(line)
 }
 
+/// mpv plays NetMirror's HLS directly and shows its cues early by the stream's start offset,
+/// which more than cancels the lag in the files. This is the delay that puts them on the speech.
+fn netmirror_sub_delay_sec(ott: &str, url: &str) -> Option<f64> {
+    let netmirror = Ott::from_str_opt(ott).is_some_and(|o| !o.is_anime());
+    if !netmirror || !url.to_ascii_lowercase().contains(".m3u8") {
+        return None;
+    }
+    Some((NETMIRROR_STREAM_START_MS - NETMIRROR_SUBTITLE_LAG_MS) as f64 / 1000.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delays_subtitles_only_for_netmirror_hls() {
+        assert_eq!(netmirror_sub_delay_sec("nf", "https://cdn/x.m3u8?in=1"), Some(0.6));
+        assert_eq!(netmirror_sub_delay_sec("hs", "/dl/show/master.m3u8"), Some(0.6));
+        assert_eq!(netmirror_sub_delay_sec("nf", "/dl/movie.mp4"), None);
+        assert_eq!(netmirror_sub_delay_sec("anime", "https://cdn/x.m3u8"), None);
+    }
 
     #[test]
     fn resolves_anime_audio_from_episode_or_season_ids() {

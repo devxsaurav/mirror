@@ -6,9 +6,12 @@ import {
   defaults,
   reportPlayback,
   startDiscord,
+  tvPlayback,
   useDiscord,
   type Playback,
 } from "./discord";
+
+import type { CastSnapshot } from "./types";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => "connected") }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -158,5 +161,44 @@ describe("Discord activity", () => {
       activity: null,
     });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("shares the paired TV only when asked, after anything playing on this computer", () => {
+    const snapshot = {
+      activeTv: { deviceId: "tv" },
+      reachable: true,
+      status: {
+        state: "playing",
+        ott: "nf",
+        contentId: "hidden-id",
+        seasonId: "",
+        title: "TV Show",
+        episodeLabel: "S1 E2",
+        episodeTitle: "Pilot",
+        poster: playing.poster,
+        positionMs: 60_000,
+        durationMs: 600_000,
+      },
+    } as unknown as CastSnapshot;
+    const tv = tvPlayback(snapshot);
+    expect(tv).toMatchObject({ title: "TV Show", epLabel: "S1 E2", positionSec: 60 });
+    expect(tvPlayback({ ...snapshot, reachable: false })).toBeNull();
+    expect(tvPlayback({ ...snapshot, activeTv: null })).toBeNull();
+    expect(
+      tvPlayback({ ...snapshot, status: { ...snapshot.status, state: "idle" } }),
+    ).toBeNull();
+
+    stop = startDiscord();
+    current().update(full);
+    reportPlayback("tv", tv);
+    expect(current().preview).toBeNull();
+    current().update({ tv: true });
+    expect(current().preview?.details).toBe("TV Show");
+    reportPlayback("embedded", playing);
+    expect(current().preview?.details).toBe(playing.title);
+    reportPlayback("embedded", null);
+    expect(current().preview?.details).toBe("TV Show");
+    current().setPrivateSession(true);
+    expect(current().preview).toBeNull();
   });
 });

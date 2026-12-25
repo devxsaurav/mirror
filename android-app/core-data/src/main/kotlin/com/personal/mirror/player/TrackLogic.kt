@@ -16,7 +16,9 @@ enum class SubtitleSize(val code: String, val label: String, val fontSp: Float) 
 enum class SubtitleStyle(val code: String, val label: String) {
     SHADOW("shadow", "Shadow"),
     PILL("pill", "Pill"),
-    BOX("box", "Box");
+    BOX("box", "Box"),
+    OUTLINE("outline", "Outline"),
+    NONE("none", "None");
 
     companion object {
         fun fromCode(code: String?): SubtitleStyle =
@@ -24,11 +26,12 @@ enum class SubtitleStyle(val code: String, val label: String) {
     }
 }
 
-enum class SubtitlePosition(val code: String, val label: String) {
-    BOTTOM("bottom", "Bottom"),
-    LOWER("lower", "Raised"),
-    CENTER("center", "Center"),
-    TOP("top", "Top");
+/** [heightPercent] runs from 0 at the bottom of the picture to 100 at the top. */
+enum class SubtitlePosition(val code: String, val label: String, val heightPercent: Int) {
+    BOTTOM("bottom", "Bottom", 0),
+    LOWER("lower", "Raised", 25),
+    CENTER("center", "Center", 50),
+    TOP("top", "Top", 100);
 
     companion object {
         fun fromCode(code: String?): SubtitlePosition =
@@ -110,12 +113,7 @@ data class TrackPrefs(
     val subtitleSizeSp: Float
         get() = customSubtitleSizeSp?.takeIf { it in 10f..36f } ?: subtitleSize.fontSp
     val subtitleHeightPercent: Int
-        get() = customSubtitleHeightPercent?.takeIf { it in 0..100 } ?: when (subtitlePosition) {
-            SubtitlePosition.BOTTOM -> 0
-            SubtitlePosition.LOWER -> 25
-            SubtitlePosition.CENTER -> 50
-            SubtitlePosition.TOP -> 100
-        }
+        get() = customSubtitleHeightPercent?.takeIf { it in 0..100 } ?: subtitlePosition.heightPercent
     val subtitleWeightValue: Int
         get() = customSubtitleWeight?.takeIf { it in 100..900 } ?: subtitleWeight.value
 
