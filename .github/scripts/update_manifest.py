@@ -147,6 +147,9 @@ def filter_assets_for_client(
         if digest and SHA256_RE.match(digest):
             entry["sha256"] = digest.lower()
         selected.append(entry)
+    if client == "tv":
+        # TVs on v0.5.3 and older install the first APK listed, so the standard build leads.
+        selected.sort(key=lambda a: "-tv-lite." in a["name"].lower())
     return selected
 
 

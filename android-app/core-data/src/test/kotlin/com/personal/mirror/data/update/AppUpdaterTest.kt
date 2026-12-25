@@ -149,6 +149,26 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun eachTvBuildUpdatesOnlyToItsOwnKind() {
+        fun release(vararg names: String) = """{ "tag_name": "v0.6.0", "assets": [${
+            names.joinToString { """{ "name": "$it", "browser_download_url": "https://example.com/$it", "size": 1 }""" }
+        }] }"""
+        fun pick(json: String, target: UpdateTarget) =
+            AppUpdater.parseReleaseJson(json, currentVersion = "0.5.4", target = target)
+
+        val full = "Mirror-v0.6.0-tv.apk"
+        val lite = "Mirror-v0.6.0-tv-lite.apk"
+        val mobile = "Mirror-v0.6.0-android.apk"
+        for (json in listOf(release(full, lite, mobile), release(lite, mobile, full))) {
+            assertEquals(full, pick(json, UpdateTarget.TV).apkName)
+            assertEquals(lite, pick(json, UpdateTarget.TV_LITE).apkName)
+            assertEquals(mobile, pick(json, UpdateTarget.MOBILE).apkName)
+        }
+        assertFalse(pick(release(full), UpdateTarget.TV_LITE).updateAvailable)
+        assertFalse(pick(release(lite), UpdateTarget.TV).updateAvailable)
+    }
+
+    @Test
     fun isPackageCompatibleBlocksCrossTargetInstalls() {
         assertTrue(AppUpdater.isPackageCompatible("com.personal.mirror", "com.personal.mirror"))
         assertTrue(AppUpdater.isPackageCompatible("com.personal.mirror", "com.personal.mirror.debug"))

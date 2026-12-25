@@ -277,6 +277,11 @@ if site_index.is_file():
             r'https://github\.com/devxsaurav/mirror/releases/download/[^"/]+/Mirror-v[^"/]+-tv\.apk',
             f"{base}Mirror-v{new_ver}-tv.apk",
         )
+        replace_once(
+            "site/index.html",
+            r'https://github\.com/devxsaurav/mirror/releases/download/[^"/]+/Mirror-v[^"/]+-tv-lite\.apk',
+            f"{base}Mirror-v{new_ver}-tv-lite.apk",
+        )
 
     if scope in ("ios", "all"):
         replace_once(

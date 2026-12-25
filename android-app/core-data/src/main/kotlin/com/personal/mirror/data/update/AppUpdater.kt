@@ -62,6 +62,9 @@ enum class InstallApkResult {
 enum class UpdateTarget {
     MOBILE,
     TV,
+
+    /** The TV build without Discord's SDK. It only ever updates to itself. */
+    TV_LITE,
 }
 
 class AppUpdater(
@@ -331,7 +334,7 @@ class AppUpdater(
                     lower.startsWith("desktop-") || lower.startsWith("tv-") -> false
                     else -> parseSemVer(lower) != null
                 }
-                UpdateTarget.TV -> when {
+                UpdateTarget.TV, UpdateTarget.TV_LITE -> when {
                     lower.startsWith("tv-") -> parseSemVer(lower.removePrefix("tv-")) != null
                     lower.startsWith("desktop-") || lower.startsWith("android-") -> false
                     else -> parseSemVer(lower) != null
@@ -381,6 +384,10 @@ class AppUpdater(
 
         private val TV_APK_TOKEN = Regex("""(?:^|[-_.])tv(?=[-_.])""", RegexOption.IGNORE_CASE)
 
+        private val TV_LITE_APK_TOKEN = Regex("""(?:^|[-_.])tv-lite(?=[-_.])""", RegexOption.IGNORE_CASE)
+
+        fun isTvLiteApkName(name: String): Boolean = TV_LITE_APK_TOKEN.containsMatchIn(name)
+
         fun isTvApkName(name: String): Boolean = TV_APK_TOKEN.containsMatchIn(name)
 
         /**
@@ -413,7 +420,10 @@ class AppUpdater(
             target: UpdateTarget,
         ): Triple<String, String, Long>? {
             val platformCandidates = when (target) {
-                UpdateTarget.TV -> apkCandidates.filter { isTvApkName(it.first) }
+                UpdateTarget.TV -> apkCandidates.filter {
+                    isTvApkName(it.first) && !isTvLiteApkName(it.first)
+                }
+                UpdateTarget.TV_LITE -> apkCandidates.filter { isTvLiteApkName(it.first) }
                 UpdateTarget.MOBILE -> apkCandidates.filter { !isTvApkName(it.first) }
             }
             // Prefer release/universal APK over a debug APK if multiple APKs exist
@@ -482,7 +492,7 @@ class AppUpdater(
             val clients = root.optJSONObject("clients") ?: return null
             val clientKey = when (target) {
                 UpdateTarget.MOBILE -> "android"
-                UpdateTarget.TV -> "tv"
+                UpdateTarget.TV, UpdateTarget.TV_LITE -> "tv"
             }
             val entry = clients.optJSONObject(clientKey) ?: return null
             val rawVersion = entry.optString("version", "").trim()

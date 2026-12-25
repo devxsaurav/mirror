@@ -84,7 +84,7 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             http = httpClient,
             currentVersion = BuildConfig.VERSION_NAME,
             applicationId = BuildConfig.APPLICATION_ID,
-            target = UpdateTarget.TV,
+            target = if (BuildConfig.HAS_DISCORD) UpdateTarget.TV else UpdateTarget.TV_LITE,
         )
         castController = TvCastController(
             context = this,

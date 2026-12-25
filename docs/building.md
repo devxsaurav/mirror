@@ -171,6 +171,8 @@ To include it:
 
 Releases built on GitHub fetch the same file from the private `mirror-private-sdk` repository, using the read-only `DISCORD_SDK_DEPLOY_KEY` secret. The release fails if the SDK is missing. To update it, replace the file in that repository.
 
+Every release ships two TV apps: `Mirror-v<version>-tv.apk` with Discord and `Mirror-v<version>-tv-lite.apk` without it. Each one updates only to its own kind. They share a package name, so installing one over the other switches and keeps settings. To build the lite app when you have the SDK, add `-PmirrorDiscord=false`.
+
 It adds about 7 MB to the release APK. The Discord application must have **Public Client** turned on. Its ID is `DISCORD_CLIENT_ID` in `app-tv/build.gradle.kts`, and an art asset named `mirror` is shown when a title has no poster.
 
 ## Mirror iOS / iPadOS (`ios/`)
