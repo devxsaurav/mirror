@@ -1,6 +1,7 @@
 package com.personal.mirror.data.anime
 
 import android.content.Context
+import com.personal.mirror.data.local.ProfileScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,17 +41,37 @@ class InMemoryAnimeAudioPreferenceStore(
 class AnimePlaybackPrefs private constructor(context: Context) : AnimeAudioPreferenceStore {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val _defaultAudio = MutableStateFlow(
-        AnimeCanonicalId.normalizeAudio(prefs.getString(KEY_DEFAULT_AUDIO, AnimeCanonicalId.AUDIO_SUB)),
-    )
+    private val _defaultAudio = MutableStateFlow(load(ProfileScope.state.prefix))
     override val defaultAudio: StateFlow<String> = _defaultAudio.asStateFlow()
 
     override fun currentDefaultAudio(): String = _defaultAudio.value
 
     override fun setDefaultAudio(audio: String) {
+        val state = ProfileScope.state
+        if (state.locked) return
         val normalized = AnimeCanonicalId.normalizeAudio(audio)
-        prefs.edit().putString(KEY_DEFAULT_AUDIO, normalized).apply()
+        prefs.edit().putString(state.prefix + KEY_DEFAULT_AUDIO, normalized).apply()
         _defaultAudio.value = normalized
+    }
+
+    private fun load(prefix: String) =
+        AnimeCanonicalId.normalizeAudio(prefs.getString(prefix + KEY_DEFAULT_AUDIO, AnimeCanonicalId.AUDIO_SUB))
+
+    init {
+        ProfileScope.register(object : ProfileScope.Listener {
+            override fun onProfileChanged(state: ProfileScope.State) {
+                // Retry-safe: copied only while the original profile has no value of its own.
+                val key = state.prefix + KEY_DEFAULT_AUDIO
+                if (state.original && state.profileId != null && !prefs.contains(key)) {
+                    prefs.getString(KEY_DEFAULT_AUDIO, null)?.let { prefs.edit().putString(key, it).commit() }
+                }
+                _defaultAudio.value = load(state.prefix)
+            }
+
+            override fun onProfileDeleted(profileId: String) {
+                prefs.edit().remove(ProfileScope.prefixFor(profileId) + KEY_DEFAULT_AUDIO).apply()
+            }
+        })
     }
 
     companion object {

@@ -1,8 +1,10 @@
 package com.personal.mirror.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,8 +46,8 @@ import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -78,7 +80,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -99,6 +100,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.personal.mirror.MirrorApp
 import com.personal.mirror.data.anime.AnimeCanonicalId
 import com.personal.mirror.data.anime.AnimeEpisodeUxLogic
 import com.personal.mirror.data.anime.AnimePlaybackPrefs
@@ -116,7 +118,6 @@ import com.personal.mirror.data.download.DownloadEntry
 import com.personal.mirror.data.download.DownloadFormatters
 import com.personal.mirror.data.download.DownloadStatus
 import com.personal.mirror.data.download.LiveDownloadMetrics
-import com.personal.mirror.MirrorApp
 import com.personal.mirror.data.local.AppPrefs
 import com.personal.mirror.data.local.EpisodeProgressEntry
 import com.personal.mirror.data.local.LocalRepository
@@ -141,6 +142,7 @@ import com.personal.mirror.ui.components.AnimeSeasonChipStrip
 import com.personal.mirror.ui.components.AnimeTargetedEpisodeCard
 import com.personal.mirror.ui.components.DownloadStatusButton
 import com.personal.mirror.ui.components.DownloadedBadgePill
+import com.personal.mirror.ui.components.MirrorImage
 import com.personal.mirror.ui.components.OttDotBadge
 import com.personal.mirror.ui.components.PosterCard
 import com.personal.mirror.ui.components.ScaleProgressBar
@@ -150,6 +152,7 @@ import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.components.TitleCastRow
 import com.personal.mirror.ui.components.downloadStatusInlineSummary
 import com.personal.mirror.ui.components.friendlyErrorMessage
+import com.personal.mirror.ui.components.rememberAnimationsEnabled
 import com.personal.mirror.ui.components.sanitizeCastMembers
 import com.personal.mirror.ui.discovery.MovieDiscoveryLogic
 import com.personal.mirror.ui.theme.MirrorColors
@@ -378,6 +381,8 @@ fun DetailScreen(
     val animePrefs = remember(context) { AnimePlaybackPrefs.get(context) }
     val defaultAnimeAudio by animePrefs.defaultAudio.collectAsState()
 
+    // Late next-episode lookups stay with the viewer who opened this title.
+    val owner = remember(ott, titleId) { local.captureOwner() }
     var detail by remember(ott, titleId) { mutableStateOf<TitleDetail?>(null) }
     var imdbRating by remember(ott, titleId) { mutableStateOf<Double?>(null) }
     var castMembers by remember(ott, titleId) { mutableStateOf<List<CastMember>>(emptyList()) }
@@ -777,6 +782,7 @@ fun DetailScreen(
                 }
                 if (nextEp != null) {
                     local.updateNextEpisodeAsync(
+                        owner = owner,
                         ott = ott,
                         titleId = d.id,
                         expectedLastContentId = hist.lastContentId,
@@ -812,6 +818,7 @@ fun DetailScreen(
                     val firstEp = nextPageOne?.items?.firstOrNull()
                     if (firstEp != null) {
                         local.updateNextEpisodeAsync(
+                            owner = owner,
                             ott = ott,
                             titleId = d.id,
                             expectedLastContentId = hist.lastContentId,
@@ -838,6 +845,7 @@ fun DetailScreen(
                     }
                 } else {
                     local.updateNextEpisodeAsync(
+                        owner = owner,
                         ott = ott,
                         titleId = d.id,
                         expectedLastContentId = hist.lastContentId,
@@ -858,6 +866,7 @@ fun DetailScreen(
                     )
                 ) {
                     is NextEpisodeResolution.Next -> local.updateNextEpisodeAsync(
+                        owner = owner,
                         ott = ott,
                         titleId = d.id,
                         expectedLastContentId = hist.lastContentId,
@@ -865,6 +874,7 @@ fun DetailScreen(
                         seriesFinished = false,
                     )
                     NextEpisodeResolution.SeriesFinished -> local.updateNextEpisodeAsync(
+                        owner = owner,
                         ott = ott,
                         titleId = d.id,
                         expectedLastContentId = hist.lastContentId,
@@ -1145,11 +1155,7 @@ fun DetailScreen(
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > stickyHeaderThresholdPx
         }
     }
-    val stickyAlpha by animateFloatAsState(
-        targetValue = if (showStickyHeader && detail != null) 1f else 0f,
-        animationSpec = tween(180),
-        label = "detailStickyBar",
-    )
+    val motionDuration = if (rememberAnimationsEnabled()) 180 else 0
 
     Box(
         modifier = Modifier
@@ -1162,7 +1168,7 @@ fun DetailScreen(
                     ShimmerBox(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(280.dp),
+                            .height(290.dp),
                         cornerRadius = 0.dp,
                     )
                     Column(
@@ -1265,7 +1271,7 @@ fun DetailScreen(
                             if (d.ott == Ott.ANIME) {
                                 AnimeArtwork(d.backdrop, d.poster, d.title, Modifier.fillMaxSize())
                             } else {
-                                AsyncImage(
+                                MirrorImage(
                                     model = d.backdrop.ifEmpty { d.poster },
                                     contentDescription = d.title,
                                     contentScale = ContentScale.Crop,
@@ -1548,7 +1554,7 @@ fun DetailScreen(
                                     )
                                 }
 
-                                if (!d.isSeries) {
+                                if (!d.isSeries && !d.ott.embeddedOnly) {
                                     Box(
                                         modifier = Modifier
                                             .size(48.dp)
@@ -1627,7 +1633,7 @@ fun DetailScreen(
                                 }
 
                                 // Play on Mirror TV button
-                                Box(
+                                if (!d.ott.embeddedOnly) Box(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(RoundedCornerShape(MirrorDimens.ControlRadius))
@@ -1686,7 +1692,7 @@ fun DetailScreen(
                                 Column(
                                     modifier = Modifier
                                         .padding(top = 4.dp)
-                                        .animateContentSize(tween(180))
+                                        .animateContentSize(tween(motionDuration))
                                         .then(
                                             if (descOverflows || expandDesc) {
                                                 Modifier.clickable { expandDesc = !expandDesc }
@@ -2162,7 +2168,7 @@ fun DetailScreen(
                                             onPauseDownload = { epDownload?.let(onPauseDownload) },
                                             onResumeDownload = { epDownload?.let(onResumeDownload) },
                                             onManageDownload = { onManageDownload(it) },
-                                            onCastClick = if (isTvConnected) {
+                                            onCastClick = if (isTvConnected && !d.ott.embeddedOnly) {
                                                 { playEpisodeItem(ep, cast = true) }
                                             } else {
                                                 null
@@ -2216,7 +2222,7 @@ fun DetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    if (curSeason != null) {
+                                    if (curSeason != null && !d.ott.embeddedOnly) {
                                         Row(
                                             modifier = Modifier
                                                 .defaultMinSize(minHeight = 48.dp)
@@ -2399,7 +2405,7 @@ fun DetailScreen(
                                     progress = episodeProgress[ep.id],
                                     download = epDownload,
                                     downloadMetrics = epMetrics,
-                                    showDownloadAction = d.ott != Ott.ANIME,
+                                    showDownloadAction = d.ott != Ott.ANIME && !d.ott.embeddedOnly,
                                     highlighted = ep.id == highlightedEpisodeId,
                                     onDownloadClick = {
                                         val season = selectedSeason ?: SeasonInfo("", 1, "Season 1", episodes.size)
@@ -2408,7 +2414,7 @@ fun DetailScreen(
                                     onPauseDownload = { epDownload?.let(onPauseDownload) },
                                     onResumeDownload = { epDownload?.let(onResumeDownload) },
                                     onManageDownload = { onManageDownload(it) },
-                                    onCastClick = if (isTvConnected) {
+                                    onCastClick = if (isTvConnected && !d.ott.embeddedOnly) {
                                         {
                                             highlightedEpisodeId = null
                                             val prog = episodeProgress[ep.id]
@@ -2555,11 +2561,15 @@ fun DetailScreen(
                 .fillMaxWidth()
                 .align(Alignment.TopStart),
         ) {
-            if (stickyAlpha > 0.01f) {
+            AnimatedVisibility(
+                visible = showStickyHeader && detail != null,
+                enter = fadeIn(tween(motionDuration)),
+                exit = fadeOut(tween(motionDuration)),
+                label = "detailStickyBar",
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .alpha(stickyAlpha)
                         .background(MirrorColors.Canvas.copy(alpha = 0.94f)),
                 ) {
                     Row(

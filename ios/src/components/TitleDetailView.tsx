@@ -29,6 +29,8 @@ import {
   getAnimeAudioLabel,
   getReleasedEpisodeCount,
   isAnimeOtt,
+  isVegaOtt,
+  usesPosterArt,
   isWatchProgressCompleted,
   parseRuntimeSeconds,
   pickInitialSeasonId,
@@ -173,7 +175,8 @@ export function TitleDetailView({
   const episodeActionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
   const isAnime = isAnimeOtt(ott);
-  const downloadsEnabled = canStartDownloads(capabilities, false);
+  // VegaPlay only plays in its own page, so there is nothing to download.
+  const downloadsEnabled = !isVegaOtt(ott) && canStartDownloads(capabilities, false);
   const preferredAnimeAudio = resolveAnimePreferences(settings).audioEdition;
   const preferredAnimeAudioRef = useRef<AnimeAudioEdition>(preferredAnimeAudio);
   preferredAnimeAudioRef.current = preferredAnimeAudio;
@@ -1751,7 +1754,7 @@ export function TitleDetailView({
                     key={`${item.ott}-${item.id}`}
                     item={item}
                     proxyBaseUrl={proxyBaseUrl}
-                    vertical={item.ott === "anime" || isPortraitPosterUrl(item.poster)}
+                    vertical={usesPosterArt(item.ott) || isPortraitPosterUrl(item.poster)}
                     onSelect={onOpenTitle}
                   />
                 ))}

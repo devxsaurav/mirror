@@ -1,0 +1,13 @@
+trace,policy,startup_s,stall_s,background_MB
+stable,mobile,0.6,0.0,0.0
+stable,more-buffer,1.2,0.0,0.0
+stable,equal-share,1.2,0.0,113.19
+stable,playback-priority,0.6,0.0,133.13
+variable,mobile,0.8,0.0,0.0
+variable,more-buffer,1.5,0.0,0.0
+variable,equal-share,1.5,104.3,90.87
+variable,playback-priority,0.8,22.5,38.7
+outage,mobile,1.1,5.9,0.0
+outage,more-buffer,2.1,6.3,0.0
+outage,equal-share,2.1,122.2,91.15
+outage,playback-priority,1.1,36.6,38.08

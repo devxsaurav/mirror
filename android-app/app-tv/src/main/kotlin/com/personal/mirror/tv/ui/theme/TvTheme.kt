@@ -63,12 +63,14 @@ object TvColors {
     val OttPrime = Color(0xFF00A8E1)
     val OttHotstar = Color(0xFF3E7BFA)
     val OttAnime = Color(0xFFE070A8)
+    val OttVega = Color(0xFF4FBE90)
 
     fun ottDot(ott: Ott): Color = when (ott) {
         Ott.NF -> OttNetflix
         Ott.PV -> OttPrime
         Ott.HS -> OttHotstar
         Ott.ANIME -> OttAnime
+        Ott.VEGA -> OttVega
     }
 }
 

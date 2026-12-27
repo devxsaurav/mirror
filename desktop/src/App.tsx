@@ -10,6 +10,7 @@ import {
   formatAnimePlaybackError,
   getAnimeAudioFromIds,
   isAnimeOtt,
+  isVegaOtt,
   isWatchProgressCompleted,
   parseEpisodeLabelNumbers,
   patchAnimePreferencesInSettings,
@@ -25,13 +26,14 @@ import {
   useUpdaterStore,
   type AnimeAudioEdition,
 } from "@mirror/client";
-import { SplashScreen, type ExploreViewState } from "@mirror/ui";
+import { type ExploreViewState } from "@mirror/ui";
 import pkg from "../package.json";
 import { api, buildCastPlayRequest } from "./api";
 import { CastMiniBar, isCastStatusActive, isCastStatusError } from "./components/CastMiniBar";
 import { DiscoverView } from "./components/DiscoverView";
 import { DownloadsView } from "./components/DownloadsView";
 import { ExploreView } from "./components/ExploreView";
+import { HistoryView } from "./components/HistoryView";
 import { OtpModal } from "./components/OtpModal";
 import { SearchPalette, SearchView } from "./components/SearchView";
 import { SettingsView } from "./components/SettingsView";
@@ -50,6 +52,7 @@ import {
   useWindowZoom,
   writeSavedSidebarCollapsed,
 } from "./hooks/useDesktopShell";
+import { useViewer } from "./profiles/context";
 import type {
   ActivePlaybackTarget,
   AppSettings,
@@ -128,7 +131,7 @@ export function App() {
   const clearDetails = useCatalogStore((s) => s.clearDetails);
   const closeDetail = useCatalogStore((s) => s.closeDetail);
 
-  const { visible: continueWatching, remove: deferRemoval } = useContinueWatching();
+  const { visible: continueWatching, remove: deferRemoval, flush: flushRemovals } = useContinueWatching();
   const watchlist = useLibraryStore((s) => s.watchlist);
   const progressSyncVersion = useLibraryStore((s) => s.progressSyncVersion);
 
@@ -162,6 +165,8 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSavedSidebarCollapsed);
   const [mpvStatus, setMpvStatus] = useState<MpvLiveStatus | null>(null);
   useDiscordPresence(mpvStatus, castSnapshot);
+  const viewer = useViewer();
+  useEffect(() => viewer.registerFlush(flushRemovals), [viewer, flushRemovals]);
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );
@@ -180,6 +185,9 @@ export function App() {
     session: PlaybackSession | null;
     initialError?: string | null;
   } | null>(null);
+
+  const playing = Boolean(activePlayback) || Boolean(mpvStatus?.running);
+  useEffect(() => viewer.setPlaybackActive(playing), [viewer, playing]);
 
   const castFromPlayerRef = useRef(false);
   const reopenDrawerAfterOtpRef = useRef(false);
@@ -451,6 +459,22 @@ export function App() {
       forceMpv = false,
       prefetchedSession?: PlaybackSession,
     ) => {
+      if (isVegaOtt(target.ott)) {
+        if (isOffline) {
+          showToast("You're offline — only downloaded titles can be played");
+          return;
+        }
+        try {
+          await api.openVegaPlay(
+            target.contentId,
+            [target.title, target.epLabel].filter(Boolean).join(" · "),
+          );
+        } catch (e) {
+          showToast(viewerError(e, "Couldn’t open the player. Try again."));
+        }
+        return;
+      }
+
       const localDownload = findCompletedDownload(
         target.ott,
         target.contentId,
@@ -1100,17 +1124,6 @@ export function App() {
 
   return (
     <div className="h-screen w-screen flex bg-[var(--canvas)] text-[var(--ink-primary)] overflow-hidden">
-      <SplashScreen
-        ready={boot !== null || Boolean(bootError)}
-        status={
-          boot === null
-            ? "Starting cinema engine…"
-            : isOffline
-              ? "Offline mode · Loading Downloads"
-              : "Ready"
-        }
-      />
-
       {boot === null && bootError && (
         <div
           role="alertdialog"
@@ -1265,6 +1278,20 @@ export function App() {
                     showToast("Couldn’t update Watchlist. Try again.");
                   }
                 }}
+                onGoDiscover={() => setNav("discover")}
+              />
+            </div>
+          )}
+
+          {nav === "history" && (
+            <div className={detailTarget ? "hidden" : "h-full w-full animate-view"}>
+              <HistoryView
+                proxyBaseUrl={proxyBaseUrl}
+                isMac={isMac}
+                isWindowFullscreen={isWindowFullscreen}
+                onPlay={(target) => startPlayback(target)}
+                onOpenTitle={openDetail}
+                onToast={showToast}
                 onGoDiscover={() => setNav("discover")}
               />
             </div>

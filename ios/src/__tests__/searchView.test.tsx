@@ -146,7 +146,7 @@ describe("SearchView provider search helpers", () => {
         scopeLabel: "all platforms",
         results: [],
         pending: [],
-        failed: ["nf", "pv", "hs", "anime"],
+        failed: ["nf", "pv", "hs", "anime", "vega"],
         loading: false,
       }),
     ).toBe("Couldn’t search all platforms for dark");
@@ -204,7 +204,7 @@ describe("SearchResultsContent states", () => {
   it("shows labeled skeletons per pending provider when nothing has resolved yet", () => {
     const html = renderResults({
       loading: true,
-      pending: ["nf", "pv", "hs", "anime"],
+      pending: ["nf", "pv", "hs", "anime", "vega"],
       failed: [],
       results: [],
     });
@@ -289,7 +289,7 @@ describe("SearchResultsContent states", () => {
       loading: false,
       results: [],
       pending: [],
-      failed: ["nf", "pv", "hs", "anime"],
+      failed: ["nf", "pv", "hs", "anime", "vega"],
     });
 
     expect(html).toContain('role="alert"');

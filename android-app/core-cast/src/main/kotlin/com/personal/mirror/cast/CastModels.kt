@@ -102,6 +102,11 @@ data class CastPlayCommand(
     val subtitleLang: String = "",
     val userToken: String = "",
     val apiConfig: ApiConfig? = null,
+    /**
+     * Opaque ID of this playback, minted by the sender. The sender maps it to its own viewer
+     * profile locally; it never identifies a profile on the wire. Blank from legacy senders.
+     */
+    val sessionId: String = "",
 ) {
     fun toPlayRequest(): PlayRequest = PlayRequest(
         ott = ott,
@@ -137,6 +142,7 @@ data class CastPlayCommand(
         put("positionMs", positionMs)
         put("audioLang", audioLang)
         put("subtitleLang", subtitleLang)
+        if (sessionId.isNotBlank()) put("sessionId", sessionId)
         if (userToken.isNotBlank()) put("userToken", userToken)
         if (apiConfig != null) {
             put(
@@ -158,6 +164,7 @@ data class CastPlayCommand(
             audioLang: String = "",
             subtitleLang: String = "",
             apiConfig: ApiConfig? = null,
+            sessionId: String = newCastSessionId(),
         ): CastPlayCommand = CastPlayCommand(
             ott = req.ott,
             titleId = req.titleId,
@@ -176,6 +183,7 @@ data class CastPlayCommand(
             subtitleLang = subtitleLang,
             userToken = userToken,
             apiConfig = apiConfig,
+            sessionId = sessionId,
         )
 
         fun fromJson(obj: JSONObject): CastPlayCommand {
@@ -212,10 +220,18 @@ data class CastPlayCommand(
                 subtitleLang = obj.optString("subtitleLang", ""),
                 userToken = obj.optString("userToken", ""),
                 apiConfig = cfg,
+                sessionId = sanitizeCastSessionId(obj.optString("sessionId", "")),
             )
         }
     }
 }
+
+private const val MAX_CAST_SESSION_ID = 64
+
+fun newCastSessionId(): String = java.util.UUID.randomUUID().toString()
+
+internal fun sanitizeCastSessionId(raw: String): String =
+    raw.takeIf { id -> id.length <= MAX_CAST_SESSION_ID && id.all { it.isLetterOrDigit() || it == '-' } }.orEmpty()
 
 enum class CastControlAction(val code: String) {
     PLAY("play"),
@@ -345,7 +361,16 @@ data class CastPlaybackStatus(
     val audioTracks: List<CastTrackItem> = emptyList(),
     val subtitleTracks: List<CastTrackItem> = emptyList(),
     val activeSubtitleId: String = "",
+    /** Echo of [CastPlayCommand.sessionId]; blank for TV-started playback and legacy TVs. */
+    val sessionId: String = "",
 ) {
+    /**
+     * Whether this status reports the playback the sender started as [ownedSessionId]. Only then
+     * may its progress be saved, and only to the viewer that started it. Legacy TVs never match.
+     */
+    fun reportsSession(ownedSessionId: String): Boolean =
+        ownedSessionId.isNotBlank() && sessionId == ownedSessionId
+
     val isActive: Boolean
         get() = state == STATE_PLAYING || state == STATE_PAUSED || state == STATE_BUFFERING
 
@@ -372,6 +397,7 @@ data class CastPlaybackStatus(
         put("errorMessage", errorMessage)
         put("maxHeight", maxHeight)
         put("activeSubtitleId", activeSubtitleId)
+        if (sessionId.isNotBlank()) put("sessionId", sessionId)
         if (audioTracks.isNotEmpty()) {
             put("audioTracks", JSONArray().apply { audioTracks.forEach { put(it.toJson()) } })
         }
@@ -421,6 +447,7 @@ data class CastPlaybackStatus(
             audioTracks = parseTrackList(obj.optJSONArray("audioTracks")),
             subtitleTracks = parseTrackList(obj.optJSONArray("subtitleTracks")),
             activeSubtitleId = obj.optString("activeSubtitleId", ""),
+            sessionId = sanitizeCastSessionId(obj.optString("sessionId", "")),
         )
     }
 }

@@ -1214,7 +1214,7 @@ pub const NETMIRROR_STREAM_START_MS: i64 = 1_400;
 pub fn align_subtitle_vtt(ott: Option<Ott>, vtt: String) -> String {
     match ott {
         Some(Ott::Nf | Ott::Pv | Ott::Hs) => {}
-        Some(Ott::Anime) | None => return vtt,
+        Some(Ott::Anime | Ott::Vega) | None => return vtt,
     }
     let has_map = vtt.contains("X-TIMESTAMP-MAP");
     let mut out = String::with_capacity(vtt.len() + 64);

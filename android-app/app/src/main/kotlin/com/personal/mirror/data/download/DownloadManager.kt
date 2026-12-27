@@ -1,5 +1,6 @@
 package com.personal.mirror.data.download
 
+import com.personal.mirror.MirrorApp
 import com.personal.mirror.data.api.StreamVariant
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.Semaphore
@@ -105,7 +106,10 @@ class DownloadManager(
     private val scheduleMutex = Mutex()
 
     private val http = ParallelSegmentDownloader.createDownloadHttpClient()
-    private val downloader = ParallelSegmentDownloader(http)
+    private val downloader = ParallelSegmentDownloader(
+        http,
+        Media3SegmentCache { (context.applicationContext as? MirrorApp)?.mediaCache },
+    )
     private val subtitleFetcher = SubtitleFetcher(http)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val manualPauseKeys = ConcurrentHashMap.newKeySet<String>()
@@ -1236,6 +1240,8 @@ class DownloadManager(
         val expectedVideoHasInit = resolved.videoPlaylist.initMapUrl != null
         val downloadedBytes = downloader.downloadSegments(
             initialTasks = tasks,
+            animeEpisode = current.contentId.takeIf { isAnime },
+            onDelivery = if (isAnime) { bytes, ms -> api.observeAnimeDelivery(resolved.masterUrl, bytes, ms) } else null,
             initialReferer = resolved.referer,
             userAgent = userAgent,
             concurrency = concurrency,

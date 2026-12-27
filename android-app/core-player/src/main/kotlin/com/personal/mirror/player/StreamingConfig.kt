@@ -279,6 +279,22 @@ object StreamingConfig {
         }
     }
 
+    /** Network requests for one stream, with its signed headers. Preload and playback share it. */
+    internal fun upstreamFactory(
+        referer: String,
+        userAgent: String,
+        streamHttpClient: OkHttpClient,
+        headers: Map<String, String>,
+    ): OkHttpDataSource.Factory {
+        val effectiveUserAgent = headers.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) && it.value.isNotBlank() }
+            ?.value
+            ?: userAgent
+        return OkHttpDataSource.Factory(streamHttpClient)
+            .setUserAgent(effectiveUserAgent)
+            .setDefaultRequestProperties(buildStreamHeaders(referer = referer, extraHeaders = headers))
+    }
+
     fun createMediaSource(
         streamUrl: String,
         referer: String,
@@ -288,22 +304,19 @@ object StreamingConfig {
         retryCount: Int = MIN_LOADABLE_RETRY_COUNT,
         headers: Map<String, String> = emptyMap(),
         mimeType: String = "",
+        animeEpisode: String? = null,
     ): MediaSource {
-        val requestHeaders = buildStreamHeaders(referer = referer, extraHeaders = headers)
-        val effectiveUserAgent = headers.entries
-            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) && it.value.isNotBlank() }
-            ?.value
-            ?: userAgent
-
-        val upstreamFactory = OkHttpDataSource.Factory(streamHttpClient)
-            .setUserAgent(effectiveUserAgent)
-            .setDefaultRequestProperties(requestHeaders)
+        val upstreamFactory = upstreamFactory(referer, userAgent, streamHttpClient, headers)
 
         val dataSourceFactory: DataSource.Factory = if (mediaCache != null) {
             val cacheDsFactory = CacheDataSource.Factory()
                 .setCache(mediaCache)
                 .setUpstreamDataSourceFactory(upstreamFactory)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            if (animeEpisode != null) {
+                val keys = AnimeMediaKey(animeEpisode, referer, userAgent, headers)
+                cacheDsFactory.setCacheKeyFactory { spec -> keys.key(spec.uri.toString()) }
+            }
             SegmentCachingDataSourceFactory(
                 upstreamFactory = upstreamFactory,
                 cacheFactory = cacheDsFactory,
@@ -316,7 +329,11 @@ object StreamingConfig {
         val mediaItem = MediaItem.fromUri(streamUrl)
 
         return if (isHlsStream(streamUrl, mimeType)) {
-            HlsMediaSource.Factory(dataSourceFactory)
+            // Some providers serve playlists and keys at extensionless URLs.
+            HlsMediaSource.Factory(androidx.media3.exoplayer.hls.HlsDataSourceFactory { type ->
+                if (type == C.DATA_TYPE_MANIFEST || type == C.DATA_TYPE_DRM) upstreamFactory.createDataSource()
+                else dataSourceFactory.createDataSource()
+            })
                 .setAllowChunklessPreparation(true)
                 .setLoadErrorHandlingPolicy(retryPolicy)
                 .createMediaSource(mediaItem)

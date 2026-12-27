@@ -201,7 +201,7 @@ jobs:
             target/release/bundle/deb/*.deb
             target/release/bundle/rpm/*.rpm
             target/release/bundle/tarball/*.tar.gz
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   build-desktop-windows:
     needs: [plan]
@@ -281,7 +281,7 @@ jobs:
           path: |
             target/release/bundle/nsis/*.exe
             target/release/bundle/msi/*.msi
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   build-desktop-macos:
     needs: [plan]
@@ -617,13 +617,20 @@ jobs:
 
   publish-release:
     needs: [plan, build-desktop-linux, build-desktop-windows, build-desktop-macos, build-android-mobile, build-android-tv, build-ios]
+    # Every build has finished by now. Publish the platforms that succeeded; "Re-run failed jobs"
+    # adds the others to the same release.
     if: |
       always() &&
       needs.plan.result == 'success' &&
-      (needs.plan.outputs.build_desktop != 'true' || (needs.build-desktop-linux.result == 'success' && needs.build-desktop-windows.result == 'success' && needs.build-desktop-macos.result == 'success')) &&
-      (needs.plan.outputs.build_android != 'true' || needs.build-android-mobile.result == 'success') &&
-      (needs.plan.outputs.build_tv != 'true' || needs.build-android-tv.result == 'success') &&
-      (needs.plan.outputs.build_ios != 'true' || needs.build-ios.result == 'success')
+      !cancelled() &&
+      (needs.build-desktop-linux.result == 'success' ||
+       needs.build-desktop-windows.result == 'success' ||
+       needs.build-desktop-macos.result == 'success' ||
+       needs.build-android-mobile.result == 'success' ||
+       needs.build-android-tv.result == 'success' ||
+       needs.build-ios.result == 'success')
+    outputs:
+      first_publish: ${{ steps.existing.outputs.first_publish }}
     runs-on: ubuntu-latest
     steps:
       - name: Download build artifacts
@@ -646,26 +653,54 @@ jobs:
           BUILD_ANDROID: ${{ needs.plan.outputs.build_android }}
           BUILD_TV: ${{ needs.plan.outputs.build_tv }}
           BUILD_IOS: ${{ needs.plan.outputs.build_ios }}
+          LINUX: ${{ needs.build-desktop-linux.result }}
+          WINDOWS: ${{ needs.build-desktop-windows.result }}
+          MACOS: ${{ needs.build-desktop-macos.result }}
+          ANDROID: ${{ needs.build-android-mobile.result }}
+          TV: ${{ needs.build-android-tv.result }}
+          IOS: ${{ needs.build-ios.result }}
         run: |
+          set -euo pipefail
+          missing=()
+          # add <wanted> <build result> <platform name> <download line>
+          add() {
+            [ "$1" = "true" ] || return 0
+            if [ "$2" = "success" ]; then
+              echo "$4" >> release-body.md
+            else
+              missing+=("$3")
+              echo "::warning::$3 did not build (${2}), so it is not in this release."
+            fi
+          }
+          echo "### Downloads" > release-body.md
+          add "$BUILD_DESKTOP" "$LINUX" "Linux" "- **Linux:** \`.AppImage\`, \`.deb\`, \`.rpm\`, \`*_linux_x64.tar.gz\`"
+          add "$BUILD_DESKTOP" "$WINDOWS" "Windows" "- **Windows:** \`*-setup.exe\` (NSIS installer with bundled \`ffmpeg\`) or \`.msi\`"
+          add "$BUILD_DESKTOP" "$MACOS" "macOS" "- **macOS (Universal — Apple Silicon & Intel):** \`*_universal.dmg\` (drag to Applications; ad-hoc signed) and \`*_universal.app.tar.gz\` (in-app updater)"
+          add "$BUILD_ANDROID" "$ANDROID" "Android" "- **Android (Mobile):** \`Mirror-v*-android.apk\`"
+          add "$BUILD_TV" "$TV" "Android TV" "- **Android TV:** \`Mirror-v*-tv.apk\`, or \`Mirror-v*-tv-lite.apk\` without Discord Rich Presence"
+          add "$BUILD_IOS" "$IOS" "iOS / iPadOS" "- **iOS / iPadOS (Sideload):** \`Mirror-v*-ios-unsigned.ipa\` (sign via AltStore, SideStore, or Sideloadly)"
           {
-            echo "### Downloads"
-            if [ "$BUILD_DESKTOP" = "true" ]; then
-              echo "- **Linux:** \`.AppImage\`, \`.deb\`, \`.rpm\`, \`*_linux_x64.tar.gz\`"
-              echo "- **Windows:** \`*-setup.exe\` (NSIS installer with bundled \`ffmpeg\`) or \`.msi\`"
-              echo "- **macOS (Universal — Apple Silicon & Intel):** \`*_universal.dmg\` (drag to Applications; ad-hoc signed) and \`*_universal.app.tar.gz\` (in-app updater)"
-            fi
-            if [ "$BUILD_ANDROID" = "true" ]; then
-              echo "- **Android (Mobile):** \`Mirror-v*-android.apk\`"
-            fi
-            if [ "$BUILD_TV" = "true" ]; then
-              echo "- **Android TV:** \`Mirror-v*-tv.apk\`, or \`Mirror-v*-tv-lite.apk\` without Discord Rich Presence"
-            fi
-            if [ "$BUILD_IOS" = "true" ]; then
-              echo "- **iOS / iPadOS (Sideload):** \`Mirror-v*-ios-unsigned.ipa\` (sign via AltStore, SideStore, or Sideloadly)"
-            fi
             echo ""
+            if [ "${#missing[@]}" -gt 0 ]; then
+              printf -v names '%s, ' "${missing[@]}"
+              echo "**Not available in this release yet:** ${names%, }. Keep using the previous version on those platforms."
+              echo ""
+            fi
             echo "> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation."
-          } > release-body.md
+          } >> release-body.md
+          cat release-body.md
+
+      - name: Check whether this tag was already published
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "first_publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "first_publish=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -764,8 +799,9 @@ jobs:
           fi
 
   notify-discord:
-    needs: [plan, update-manifest]
-    if: always() && needs.update-manifest.result == 'success'
+    needs: [plan, publish-release, update-manifest]
+    # Adding a late platform doesn't announce twice; use announce.yml for that.
+    if: always() && needs.update-manifest.result == 'success' && needs.publish-release.outputs.first_publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -785,8 +821,9 @@ jobs:
         run: python3 .github/scripts/notify_release.py
 
   notify-telegram:
-    needs: [plan, update-manifest]
-    if: always() && needs.update-manifest.result == 'success'
+    needs: [plan, publish-release, update-manifest]
+    # Adding a late platform doesn't announce twice; use announce.yml for that.
+    if: always() && needs.update-manifest.result == 'success' && needs.publish-release.outputs.first_publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

@@ -17,6 +17,7 @@ import {
   type UpdateDownloadProgress,
 } from "@mirror/client";
 import { api } from "../api";
+import { getViewerId } from "../profiles/session";
 import { isCastStatusActive } from "../components/CastMiniBar";
 import type { MpvLiveStatus, NavTab } from "../components/Sidebar";
 
@@ -229,7 +230,8 @@ export function useDesktopEvents(
       useLibraryStore.getState().bumpProgressSync();
       useLibraryStore.getState().refreshLibrary().catch(() => {});
     });
-    const u9 = listen<void>(MIRROR_EVENTS.PROGRESS_UPDATED, () => {
+    const u9 = listen<{ profileId?: string } | null>(MIRROR_EVENTS.PROGRESS_UPDATED, (ev) => {
+      if (ev.payload?.profileId && ev.payload.profileId !== getViewerId()) return;
       useLibraryStore.getState().bumpProgressSync();
       useLibraryStore.getState().refreshLibrary().catch(() => {});
     });
@@ -425,6 +427,10 @@ export function useDesktopShortcuts(params: {
         onCloseDetail();
         onSetNav("discover");
         onSelectOtt("anime");
+      } else if (e.key === "5") {
+        onCloseDetail();
+        onSetNav("discover");
+        onSelectOtt("vega");
       } else if (e.key === "Escape" && hasDetailTarget) {
         onCloseDetail();
       }

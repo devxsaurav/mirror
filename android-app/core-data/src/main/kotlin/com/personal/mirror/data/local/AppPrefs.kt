@@ -21,7 +21,7 @@ open class AppPrefs(context: Context) {
     private val _apiConfig = MutableStateFlow(loadApiConfig())
     val apiConfig: StateFlow<ApiConfig> = _apiConfig.asStateFlow()
 
-    private val _trackPrefs = MutableStateFlow(loadTrackPrefs())
+    private val _trackPrefs = MutableStateFlow(loadTrackPrefs(ProfileScope.state.prefix))
     val trackPrefs: StateFlow<TrackPrefs> = _trackPrefs.asStateFlow()
 
     private val _userToken = MutableStateFlow(prefs.getString(KEY_TOKEN, "").orEmpty())
@@ -32,6 +32,39 @@ open class AppPrefs(context: Context) {
 
     private val _castStripOpen = MutableStateFlow(prefs.getBoolean(KEY_CAST_STRIP_OPEN, true))
     val castStripOpen: StateFlow<Boolean> = _castStripOpen.asStateFlow()
+
+    init {
+        ProfileScope.register(object : ProfileScope.Listener {
+            override fun onProfileChanged(state: ProfileScope.State) {
+                if (state.original && state.profileId != null) adoptLegacySettings(state.prefix)
+                _trackPrefs.value = loadTrackPrefs(state.prefix)
+            }
+
+            override fun onProfileDeleted(profileId: String) {
+                val prefix = ProfileScope.prefixFor(profileId)
+                val editor = prefs.edit()
+                prefs.all.keys.filter { it.startsWith(prefix) }.forEach(editor::remove)
+                editor.apply()
+            }
+        })
+    }
+
+    /** One atomic copy of the pre-profiles settings; a crash before it commits just repeats it. */
+    private fun adoptLegacySettings(prefix: String) {
+        if (prefs.getBoolean(KEY_LEGACY_ADOPTED, false)) return
+        val editor = prefs.edit()
+        for ((key, value) in prefs.all) {
+            if (PERSONAL_KEY_PREFIXES.none(key::startsWith)) continue
+            when (value) {
+                is String -> editor.putString(prefix + key, value)
+                is Int -> editor.putInt(prefix + key, value)
+                is Long -> editor.putLong(prefix + key, value)
+                is Float -> editor.putFloat(prefix + key, value)
+                is Boolean -> editor.putBoolean(prefix + key, value)
+            }
+        }
+        editor.putBoolean(KEY_LEGACY_ADOPTED, true).commit()
+    }
 
     fun currentApiConfig(): ApiConfig = _apiConfig.value
     fun currentToken(): String = _userToken.value
@@ -76,42 +109,54 @@ open class AppPrefs(context: Context) {
     fun resetApiConfig() = updateApiConfig(ApiConfig())
 
     fun updateTrackPrefs(update: (TrackPrefs) -> TrackPrefs) {
-        val raw = update(_trackPrefs.value)
+        val state = ProfileScope.state
+        if (!state.locked) saveTrackPrefs(state.prefix, update)
+    }
+
+    /** Saves a choice made by [profileId], even if another viewer is active by now. */
+    fun updateTrackPrefs(profileId: String, update: (TrackPrefs) -> TrackPrefs) {
+        saveTrackPrefs(ProfileScope.prefixFor(profileId), update)
+    }
+
+    private fun saveTrackPrefs(prefix: String, update: (TrackPrefs) -> TrackPrefs) {
+        val active = prefix == ProfileScope.state.prefix
+        val raw = update(if (active) _trackPrefs.value else loadTrackPrefs(prefix))
         val validCustomColor = raw.customSubtitleColor?.takeIf { (it ushr 24) == 0xFFL }
         val next = if (validCustomColor == raw.customSubtitleColor) raw else raw.copy(customSubtitleColor = validCustomColor)
         val editor = prefs.edit()
-            .putString(KEY_AUDIO_LANG, next.audioLang)
-            .putString(KEY_SUB_LANG, next.subtitleLang)
-            .putInt(KEY_MAX_HEIGHT, next.maxHeight)
-            .putFloat(KEY_SPEED, next.playbackSpeed)
-            .putBoolean(KEY_AUTO_NEXT, next.autoNext)
-            .putString(KEY_SUB_SIZE, next.subtitleSize.code)
-            .putString(KEY_SUB_STYLE, next.subtitleStyle.code)
-            .putString(KEY_SUB_POSITION, next.subtitlePosition.code)
-            .putString(KEY_SUB_WEIGHT, next.subtitleWeight.code)
-            .putString(KEY_SUB_COLOR, next.subtitleColor.code)
-            .putString(KEY_SUB_FONT, next.subtitleFont.code)
-            .putString(KEY_INTRO_SKIP_MODE, next.introSkipMode.code)
-            .putString(KEY_OUTRO_SKIP_MODE, next.outroSkipMode.code)
-        next.customSubtitleSizeSp?.let { editor.putFloat(KEY_SUB_SIZE_SP, it) } ?: editor.remove(KEY_SUB_SIZE_SP)
-        next.customSubtitleHeightPercent?.let { editor.putInt(KEY_SUB_HEIGHT, it) } ?: editor.remove(KEY_SUB_HEIGHT)
-        next.customSubtitleWeight?.let { editor.putInt(KEY_SUB_WEIGHT_VALUE, it) } ?: editor.remove(KEY_SUB_WEIGHT_VALUE)
+            .putString(prefix + KEY_AUDIO_LANG, next.audioLang)
+            .putString(prefix + KEY_SUB_LANG, next.subtitleLang)
+            .putInt(prefix + KEY_MAX_HEIGHT, next.maxHeight)
+            .putFloat(prefix + KEY_SPEED, next.playbackSpeed)
+            .putBoolean(prefix + KEY_AUTO_NEXT, next.autoNext)
+            .putString(prefix + KEY_SUB_SIZE, next.subtitleSize.code)
+            .putString(prefix + KEY_SUB_STYLE, next.subtitleStyle.code)
+            .putString(prefix + KEY_SUB_POSITION, next.subtitlePosition.code)
+            .putString(prefix + KEY_SUB_WEIGHT, next.subtitleWeight.code)
+            .putString(prefix + KEY_SUB_COLOR, next.subtitleColor.code)
+            .putString(prefix + KEY_SUB_FONT, next.subtitleFont.code)
+            .putString(prefix + KEY_INTRO_SKIP_MODE, next.introSkipMode.code)
+            .putString(prefix + KEY_OUTRO_SKIP_MODE, next.outroSkipMode.code)
+        next.customSubtitleSizeSp?.let { editor.putFloat(prefix + KEY_SUB_SIZE_SP, it) } ?: editor.remove(prefix + KEY_SUB_SIZE_SP)
+        next.customSubtitleHeightPercent?.let { editor.putInt(prefix + KEY_SUB_HEIGHT, it) } ?: editor.remove(prefix + KEY_SUB_HEIGHT)
+        next.customSubtitleWeight?.let { editor.putInt(prefix + KEY_SUB_WEIGHT_VALUE, it) } ?: editor.remove(prefix + KEY_SUB_WEIGHT_VALUE)
         if (validCustomColor != null) {
-            editor.putLong(KEY_SUB_CUSTOM_COLOR, validCustomColor)
+            editor.putLong(prefix + KEY_SUB_CUSTOM_COLOR, validCustomColor)
         } else {
-            editor.remove(KEY_SUB_CUSTOM_COLOR)
+            editor.remove(prefix + KEY_SUB_CUSTOM_COLOR)
         }
         editor.apply()
-        _trackPrefs.value = next
+        if (active) _trackPrefs.value = next
     }
 
     /** Subtitle timing the viewer set for a title, kept so the next episode starts in sync. */
     fun subtitleOffsetMs(ott: Ott, titleId: String): Long =
-        if (titleId.isBlank()) 0L else prefs.getLong(subtitleOffsetKey(ott, titleId), 0L)
+        if (titleId.isBlank()) 0L else prefs.getLong(ProfileScope.state.prefix + subtitleOffsetKey(ott, titleId), 0L)
 
-    fun setSubtitleOffsetMs(ott: Ott, titleId: String, offsetMs: Long) {
-        if (titleId.isBlank()) return
-        val key = subtitleOffsetKey(ott, titleId)
+    fun setSubtitleOffsetMs(ott: Ott, titleId: String, offsetMs: Long, profileId: String? = null) {
+        val state = ProfileScope.state
+        if (titleId.isBlank() || (profileId == null && state.locked)) return
+        val key = (profileId?.let(ProfileScope::prefixFor) ?: state.prefix) + subtitleOffsetKey(ott, titleId)
         prefs.edit().apply { if (offsetMs == 0L) remove(key) else putLong(key, offsetMs) }.apply()
     }
 
@@ -128,25 +173,25 @@ open class AppPrefs(context: Context) {
             ?.ifBlank { ApiConfig.DEFAULT_STREAM_REFERER } ?: ApiConfig.DEFAULT_STREAM_REFERER,
     )
 
-    private fun loadTrackPrefs(): TrackPrefs = TrackPrefs(
-        audioLang = prefs.getString(KEY_AUDIO_LANG, "").orEmpty(),
-        subtitleLang = prefs.getString(KEY_SUB_LANG, "en").orEmpty().ifBlank { "en" },
-        maxHeight = prefs.getInt(KEY_MAX_HEIGHT, 0),
-        playbackSpeed = prefs.getFloat(KEY_SPEED, 1.0f),
+    private fun loadTrackPrefs(p: String): TrackPrefs = TrackPrefs(
+        audioLang = prefs.getString(p + KEY_AUDIO_LANG, "").orEmpty(),
+        subtitleLang = prefs.getString(p + KEY_SUB_LANG, "en").orEmpty().ifBlank { "en" },
+        maxHeight = prefs.getInt(p + KEY_MAX_HEIGHT, 0),
+        playbackSpeed = prefs.getFloat(p + KEY_SPEED, 1.0f),
         autoNext = prefs.getBoolean(KEY_AUTO_NEXT, true),
-        subtitleSize = SubtitleSize.fromCode(prefs.getString(KEY_SUB_SIZE, null)),
-        subtitleStyle = SubtitleStyle.fromCode(prefs.getString(KEY_SUB_STYLE, null)),
-        introSkipMode = SkipMode.fromCode(prefs.getString(KEY_INTRO_SKIP_MODE, null)),
-        outroSkipMode = SkipMode.fromCode(prefs.getString(KEY_OUTRO_SKIP_MODE, null)),
-        subtitlePosition = SubtitlePosition.fromCode(prefs.getString(KEY_SUB_POSITION, null)),
-        subtitleWeight = SubtitleWeight.fromCode(prefs.getString(KEY_SUB_WEIGHT, null)),
-        subtitleColor = SubtitleColor.fromCode(prefs.getString(KEY_SUB_COLOR, null)),
-        subtitleFont = SubtitleFont.fromCode(prefs.getString(KEY_SUB_FONT, null)),
-        customSubtitleSizeSp = prefs.getFloat(KEY_SUB_SIZE_SP, -1f).takeIf { it in 10f..36f },
-        customSubtitleHeightPercent = prefs.getInt(KEY_SUB_HEIGHT, -1).takeIf { it in 0..100 },
-        customSubtitleWeight = prefs.getInt(KEY_SUB_WEIGHT_VALUE, -1).takeIf { it in 100..900 },
-        customSubtitleColor = if (prefs.contains(KEY_SUB_CUSTOM_COLOR)) {
-            prefs.getLong(KEY_SUB_CUSTOM_COLOR, 0L).takeIf { (it ushr 24) == 0xFFL }
+        subtitleSize = SubtitleSize.fromCode(prefs.getString(p + KEY_SUB_SIZE, null)),
+        subtitleStyle = SubtitleStyle.fromCode(prefs.getString(p + KEY_SUB_STYLE, null)),
+        introSkipMode = SkipMode.fromCode(prefs.getString(p + KEY_INTRO_SKIP_MODE, null)),
+        outroSkipMode = SkipMode.fromCode(prefs.getString(p + KEY_OUTRO_SKIP_MODE, null)),
+        subtitlePosition = SubtitlePosition.fromCode(prefs.getString(p + KEY_SUB_POSITION, null)),
+        subtitleWeight = SubtitleWeight.fromCode(prefs.getString(p + KEY_SUB_WEIGHT, null)),
+        subtitleColor = SubtitleColor.fromCode(prefs.getString(p + KEY_SUB_COLOR, null)),
+        subtitleFont = SubtitleFont.fromCode(prefs.getString(p + KEY_SUB_FONT, null)),
+        customSubtitleSizeSp = prefs.getFloat(p + KEY_SUB_SIZE_SP, -1f).takeIf { it in 10f..36f },
+        customSubtitleHeightPercent = prefs.getInt(p + KEY_SUB_HEIGHT, -1).takeIf { it in 0..100 },
+        customSubtitleWeight = prefs.getInt(p + KEY_SUB_WEIGHT_VALUE, -1).takeIf { it in 100..900 },
+        customSubtitleColor = if (prefs.contains(p + KEY_SUB_CUSTOM_COLOR)) {
+            prefs.getLong(p + KEY_SUB_CUSTOM_COLOR, 0L).takeIf { (it ushr 24) == 0xFFL }
         } else {
             null
         },
@@ -154,6 +199,11 @@ open class AppPrefs(context: Context) {
 
     companion object {
         const val PREFS_NAME = "mirror_prefs"
+        private const val KEY_LEGACY_ADOPTED = "profiles_legacy_adopted"
+        private val PERSONAL_KEY_PREFIXES = listOf(
+            "pref_audio_lang", "pref_sub_", "pref_max_height", "pref_speed", "pref_auto_next",
+            "pref_intro_skip_mode", "pref_outro_skip_mode", "sub_offset_",
+        )
         private const val KEY_TOKEN = "usertoken"
         private const val KEY_BASE_URL = "api_base_url"
         private const val KEY_REQUESTED_WITH = "api_requested_with"

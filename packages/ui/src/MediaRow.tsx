@@ -1,6 +1,6 @@
 import { memo, useRef } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import type { Ott, Row } from "@mirror/client";
+import { usesPosterArt, type Ott, type Row } from "@mirror/client";
 import { PosterCard } from "./PosterCard.tsx";
 
 export interface MediaRowProps {
@@ -24,8 +24,8 @@ export const MediaRow = memo(function MediaRow({
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const hasOnlyLandscapeUrls =
     row.items.length > 0 && row.items.every((item) => KNOWN_LANDSCAPE_POSTER_RE.test(item.poster));
-  const isAnimeRow = row.items.length > 0 && row.items.every((item) => item.ott === "anime");
-  const isVertical = vertical ?? ((row.layout === "v" || isAnimeRow) && !hasOnlyLandscapeUrls);
+  const isPosterRow = row.items.length > 0 && row.items.every((item) => usesPosterArt(item.ott));
+  const isVertical = vertical ?? ((row.layout === "v" || isPosterRow) && !hasOnlyLandscapeUrls);
 
   const scrollBy = (dir: number) => {
     const el = scrollerRef.current;

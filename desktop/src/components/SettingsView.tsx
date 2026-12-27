@@ -44,6 +44,9 @@ import type {
   UpdateInfo,
 } from "../types";
 import { Select, SelectOption } from "./Select";
+import { Avatar } from "../profiles/Avatar";
+import { useViewer } from "../profiles/context";
+import { quietButton } from "../profiles/ui";
 import { DiscordSettings } from "./DiscordSettings";
 import { MirrorLogo } from "./MirrorLogo";
 import { subtitleHeightPercent, subtitleTextShadow } from "../subtitleStyle";
@@ -175,7 +178,7 @@ function buildShortcuts(isMac: boolean): [string, string][] {
       : []),
     [`${mod}+ / -`, "Zoom in / out"],
     [`${mod}0`, "Reset zoom"],
-    ["1 / 2 / 3 / 4", "Switch platform"],
+    ["1 – 5", "Switch platform"],
     ["Space / K", "Play or pause"],
     ["← / →", "Seek ±10s"],
     ["J / L", "Seek ±15s"],
@@ -191,6 +194,31 @@ function buildShortcuts(isMac: boolean): [string, string][] {
     ["Shift + N", "Next episode"],
     ["Esc", "Close / exit player"],
   ];
+}
+
+function ProfileCard() {
+  const { active, switchProfile, editProfile } = useViewer();
+  if (!active) return null;
+  return (
+    <section
+      aria-label="Profile"
+      className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-4"
+    >
+      <Avatar id={active.avatarId} name={active.name} className="h-11 w-11 rounded-xl" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[14px] font-medium text-[var(--ink-primary)]">{active.name}</p>
+        <p className="text-[12px] text-[var(--ink-muted)]">
+          Playback, audio and Discord choices here belong to this profile
+        </p>
+      </div>
+      <button type="button" onClick={editProfile} className={quietButton}>
+        Edit profile
+      </button>
+      <button type="button" onClick={switchProfile} className={quietButton}>
+        Switch profile
+      </button>
+    </section>
+  );
 }
 
 export function SettingsView({
@@ -230,6 +258,7 @@ export function SettingsView({
   onToast,
 }: SettingsViewProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const { active } = useViewer();
   const scrollLockRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [activeSection, setActiveSection] = useState<SectionId>("playback");
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -564,6 +593,8 @@ export function SettingsView({
         {/* Single focused reading column */}
         <div className="flex-1 min-w-0 max-w-[740px] space-y-8">
           {/* 1. Playback */}
+          <ProfileCard />
+
           <section id="settings-playback" className="scroll-mt-28 space-y-2.5">
             <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
               Playback
@@ -998,6 +1029,11 @@ export function SettingsView({
                 />
               </div>
 
+              {active && (
+                <p className="text-[12px] text-[var(--ink-muted)]">
+                  Imported titles go to {active.name}’s watchlist.
+                </p>
+              )}
               <MalImportSection
                 api={api}
                 variant="desktop"
@@ -1543,7 +1579,7 @@ export function SettingsView({
                                     onClick={handleClearTaste}
                                     className="btn-press h-8 px-3 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/40 text-[12px] font-semibold text-rose-100 cursor-pointer"
                                   >
-                                    Confirm clear
+                                    Clear for {active?.name ?? "this profile"}
                                   </button>
                                 </div>
                               ) : (

@@ -22,6 +22,18 @@ tauri::ios_plugin_binding!(init_plugin_mirror_player);
 
 #[cfg(target_os = "ios")]
 #[derive(Serialize)]
+struct OpenVegaPlayArgs {
+    url: String,
+}
+
+#[cfg(target_os = "ios")]
+#[derive(Serialize)]
+struct PrivacyCoverArgs {
+    enabled: bool,
+}
+
+#[cfg(target_os = "ios")]
+#[derive(Serialize)]
 struct RegisterListenerArgs {
     event: &'static str,
     handler: IpcChannel,
@@ -36,6 +48,7 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
     let active_context: Arc<Mutex<Option<PlaybackProgressContext>>> = Arc::new(Mutex::new(None));
     let event_handler: Arc<Mutex<Option<PlayerEventHandler>>> = Arc::new(Mutex::new(None));
     let foreground_handler: Arc<Mutex<Option<ForegroundHandler>>> = Arc::new(Mutex::new(None));
+    let background_handler: Arc<Mutex<Option<ForegroundHandler>>> = Arc::new(Mutex::new(None));
     let (event_tx, mut event_rx) = unbounded_channel::<PlayerEvent>();
 
     // Drain native AVPlayer events on a single ordered Tokio task so:
@@ -57,6 +70,7 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
         active_context,
         event_handler,
         foreground_handler,
+        background_handler,
         event_tx,
     };
 
@@ -80,6 +94,7 @@ pub struct MirrorPlayer<R: Runtime> {
     active_context: Arc<Mutex<Option<PlaybackProgressContext>>>,
     event_handler: Arc<Mutex<Option<PlayerEventHandler>>>,
     foreground_handler: Arc<Mutex<Option<ForegroundHandler>>>,
+    background_handler: Arc<Mutex<Option<ForegroundHandler>>>,
     #[cfg(target_os = "ios")]
     event_tx: UnboundedSender<PlayerEvent>,
 }
@@ -116,6 +131,48 @@ impl<R: Runtime> MirrorPlayer<R> {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Presents the isolated vegaplay.im web player. `close_async` dismisses it too.
+    pub async fn open_vegaplay_async(&self, url: String) -> Result<()> {
+        #[cfg(target_os = "ios")]
+        {
+            self.handle
+                .run_mobile_plugin_async::<()>("openVegaPlay", OpenVegaPlayArgs { url })
+                .await?;
+            Ok(())
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = url;
+            Err(Error::Unsupported)
+        }
+    }
+
+    pub async fn set_privacy_cover_async(&self, enabled: bool) -> Result<()> {
+        #[cfg(target_os = "ios")]
+        self.handle
+            .run_mobile_plugin_async::<()>("setPrivacyCover", PrivacyCoverArgs { enabled })
+            .await?;
+        #[cfg(not(target_os = "ios"))]
+        let _ = enabled;
+        Ok(())
+    }
+
+    pub async fn reveal_privacy_cover_async(&self) -> Result<()> {
+        #[cfg(target_os = "ios")]
+        self.handle
+            .run_mobile_plugin_async::<()>("revealPrivacyCover", ())
+            .await?;
+        Ok(())
+    }
+
+    /// Runs inline on the native callback: iOS may suspend the process right afterwards, and the
+    /// time away has to start now.
+    pub fn set_background_handler(&self, handler: ForegroundHandler) {
+        if let Ok(mut guard) = self.background_handler.lock() {
+            *guard = Some(handler);
+        }
     }
 
     pub fn active_context(&self) -> Option<PlaybackProgressContext> {
@@ -273,6 +330,7 @@ impl<R: Runtime> MirrorPlayer<R> {
             self.register_listener(event_name)?;
         }
         self.register_foreground_listener()?;
+        self.register_background_listener()?;
         Ok(())
     }
 
@@ -294,6 +352,28 @@ impl<R: Runtime> MirrorPlayer<R> {
                 "registerListener",
                 RegisterListenerArgs {
                     event: "didBecomeActive",
+                    handler: channel,
+                },
+            )
+            .map_err(Into::into)
+    }
+
+    #[cfg(target_os = "ios")]
+    fn register_background_listener(&self) -> Result<()> {
+        let background_handler = Arc::clone(&self.background_handler);
+        let channel = IpcChannel::new(move |_| {
+            let cb = background_handler.lock().ok().and_then(|g| g.clone());
+            if let Some(cb) = cb {
+                cb();
+            }
+            Ok(())
+        });
+
+        self.handle
+            .run_mobile_plugin::<()>(
+                "registerListener",
+                RegisterListenerArgs {
+                    event: "didEnterBackground",
                     handler: channel,
                 },
             )

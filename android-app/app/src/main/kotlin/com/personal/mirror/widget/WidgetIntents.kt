@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import com.personal.mirror.MainActivity
+import com.personal.mirror.MirrorApp
 import com.personal.mirror.R
 import com.personal.mirror.data.api.Ott
 
@@ -53,6 +54,7 @@ internal object WidgetIntents {
             data = Uri.parse("mirror-widget://detail/${ott.code}/$titleId/$appWidgetId/$slot")
             putExtra(MainActivity.EXTRA_OPEN_DETAIL_OTT, ott.code)
             putExtra(MainActivity.EXTRA_OPEN_DETAIL_TITLE_ID, titleId)
+            putViewer()
         }
         return PendingIntent.getActivity(
             context,
@@ -74,6 +76,7 @@ internal object WidgetIntents {
             data = Uri.parse("mirror-widget://resume/${ott.code}/$titleId/$appWidgetId/$slot")
             putExtra(MainActivity.EXTRA_RESUME_OTT, ott.code)
             putExtra(MainActivity.EXTRA_RESUME_TITLE_ID, titleId)
+            putViewer()
         }
         return PendingIntent.getActivity(
             context,
@@ -92,6 +95,7 @@ internal object WidgetIntents {
             flags = LAUNCH_FLAGS
             data = Uri.parse("mirror-widget://resume-latest/$appWidgetId/$slot")
             putExtra(MainActivity.EXTRA_RESUME_LATEST, true)
+            putViewer()
         }
         return PendingIntent.getActivity(
             context,
@@ -123,7 +127,12 @@ internal object WidgetIntents {
         )
     }
 
+    private fun Intent.putViewer() {
+        WidgetViewer.current(MirrorApp.instance)?.let { putExtra(MainActivity.EXTRA_PROFILE_ID, it.id) }
+    }
+
     fun watchlistFillInIntent(row: WatchlistWidgetRow): Intent = Intent().apply {
+        putViewer()
         if (row.isContinueWatching) {
             putExtra(MainActivity.EXTRA_RESUME_OTT, row.ott.code)
             putExtra(MainActivity.EXTRA_RESUME_TITLE_ID, row.titleId)
@@ -155,6 +164,7 @@ internal object WidgetIntents {
         Ott.PV -> R.drawable.widget_ott_dot_pv
         Ott.HS -> R.drawable.widget_ott_dot_hs
         Ott.ANIME -> R.drawable.widget_ott_dot_anime
+        Ott.VEGA -> R.drawable.widget_ott_dot_vega
     }
 
     private fun requestCode(base: Int, appWidgetId: Int, slot: Int): Int =

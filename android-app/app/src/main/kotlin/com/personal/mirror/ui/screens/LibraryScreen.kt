@@ -1,5 +1,9 @@
 package com.personal.mirror.ui.screens
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,12 +67,24 @@ import coil.compose.AsyncImage
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.local.BookmarkEntry
 import com.personal.mirror.data.local.WatchHistoryEntry
+import com.personal.mirror.data.local.EpisodeProgressEntry
+import com.personal.mirror.ui.profiles.LocalProfileUi
+import com.personal.mirror.ui.profiles.ProfileChip
+import android.text.format.DateUtils
+import androidx.compose.animation.animateContentSize
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.runtime.produceState
 import com.personal.mirror.data.mal.MalImportedEntry
 import com.personal.mirror.data.mal.MalWatchStatus
 import com.personal.mirror.player.TrackLogic
+import com.personal.mirror.ui.components.MirrorImage
+import com.personal.mirror.ui.components.PosterSource
 import com.personal.mirror.ui.components.ScaleProgressBar
 import com.personal.mirror.ui.components.StateMessageBlock
+import com.personal.mirror.ui.components.posterClick
 import com.personal.mirror.ui.components.remainingTimeLabel
+import com.personal.mirror.ui.components.rememberAnimationsEnabled
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
@@ -82,6 +98,7 @@ fun LibraryScreen(
     onResumeHistory: (WatchHistoryEntry) -> Unit,
     onRemoveHistory: (WatchHistoryEntry) -> Unit,
     onClearHistory: () -> Unit,
+    episodeProgress: suspend (WatchHistoryEntry) -> Map<String, EpisodeProgressEntry> = { emptyMap() },
     onOpenSearch: () -> Unit = {},
     onBrowseHome: () -> Unit = {},
     contentPadding: PaddingValues,
@@ -96,6 +113,8 @@ fun LibraryScreen(
     var malStatusFilter by rememberSaveable { mutableIntStateOf(0) } // 0 = All, 1 = Watching, 2 = Completed
     var confirmClearHistory by remember { mutableStateOf(false) }
     var confirmClearMalImported by remember { mutableStateOf(false) }
+    var confirmRemoveHistory by remember { mutableStateOf<WatchHistoryEntry?>(null) }
+    val profileName = LocalProfileUi.current?.active?.name ?: "this profile"
 
     LaunchedEffect(selectedTabOverride, malImported.isNotEmpty()) {
         if (selectedTabOverride != null) {
@@ -105,6 +124,8 @@ fun LibraryScreen(
             selectedTab = 0
         }
     }
+
+    val animationsEnabled = rememberAnimationsEnabled()
 
     val showClearAction = (selectedTab == 1 && history.isNotEmpty()) ||
         (selectedTab == 2 && malImported.isNotEmpty())
@@ -132,6 +153,7 @@ fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    ProfileChip()
                     if (selectedTab == 1 && history.isNotEmpty()) {
                         TextButton(onClick = { confirmClearHistory = true }) {
                             Text("Clear All", color = MirrorColors.TextSecondary)
@@ -237,155 +259,86 @@ fun LibraryScreen(
             }
         }
 
-        if (selectedTab == 0) {
-            if (bookmarks.isEmpty()) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
+        Crossfade(
+            targetState = selectedTab,
+            animationSpec = if (animationsEnabled) tween(180) else snap(),
+            modifier = Modifier.fillMaxSize(),
+            label = "libraryTab",
+        ) { tab ->
+            if (tab == 0) {
+                if (bookmarks.isEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        StateMessageBlock(
+                            title = "Your watchlist is empty",
+                            subtitle = "Save movies and series from Home, Search, or any title page, or import your MyAnimeList export.",
+                            actionLabel = "Browse Home",
+                            actionIcon = Icons.Rounded.Home,
+                            onAction = onBrowseHome,
+                        )
+                        OutlinedButton(
+                            onClick = onOpenMalImport,
+                            shape = RoundedCornerShape(MirrorDimens.ControlRadius),
+                            border = BorderStroke(0.75.dp, MirrorColors.Hairline),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MirrorColors.Surface1,
+                                contentColor = MirrorColors.TextPrimary,
+                            ),
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.UploadFile,
+                                contentDescription = null,
+                                tint = MirrorColors.Accent,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Import from MyAnimeList",
+                                style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.TextPrimary),
+                            )
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(160.dp),
+                        contentPadding = PaddingValues(
+                            start = MirrorDimens.ScreenHorizontal,
+                            end = MirrorDimens.ScreenHorizontal,
+                            top = 4.dp,
+                            bottom = contentPadding.calculateBottomPadding() + 24.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(
+                            items = bookmarks,
+                            key = { "${it.ott.code}:${it.titleId}" },
+                        ) { item ->
+                            Box(
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier,
+                                propagateMinConstraints = true,
+                            ) {
+                                BookmarkCard(
+                                    entry = item,
+                                    onClick = { onOpenTitle(item.ott, item.titleId) },
+                                    onRemove = { onRemoveBookmark(item) },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (tab == 1) {
+                if (history.isEmpty()) {
                     StateMessageBlock(
-                        title = "Your watchlist is empty",
-                        subtitle = "Save movies and series from Home, Search, or any title page, or import your MyAnimeList export.",
+                        title = "Nothing watched yet",
+                        subtitle = "Everything you play is tracked here with exact resume timestamps.",
                         actionLabel = "Browse Home",
                         actionIcon = Icons.Rounded.Home,
                         onAction = onBrowseHome,
-                    )
-                    OutlinedButton(
-                        onClick = onOpenMalImport,
-                        shape = RoundedCornerShape(MirrorDimens.ControlRadius),
-                        border = BorderStroke(0.75.dp, MirrorColors.Hairline),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = MirrorColors.Surface1,
-                            contentColor = MirrorColors.TextPrimary,
-                        ),
-                        modifier = Modifier.height(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.UploadFile,
-                            contentDescription = null,
-                            tint = MirrorColors.Accent,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Import from MyAnimeList",
-                            style = MaterialTheme.typography.labelLarge.copy(color = MirrorColors.TextPrimary),
-                        )
-                    }
-                }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(160.dp),
-                    contentPadding = PaddingValues(
-                        start = MirrorDimens.ScreenHorizontal,
-                        end = MirrorDimens.ScreenHorizontal,
-                        top = 4.dp,
-                        bottom = contentPadding.calculateBottomPadding() + 24.dp,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(
-                        items = bookmarks,
-                        key = { "${it.ott.code}:${it.titleId}" },
-                    ) { item ->
-                        BookmarkCard(
-                            entry = item,
-                            onClick = { onOpenTitle(item.ott, item.titleId) },
-                            onRemove = { onRemoveBookmark(item) },
-                        )
-                    }
-                }
-            }
-        } else if (selectedTab == 1) {
-            if (history.isEmpty()) {
-                StateMessageBlock(
-                    title = "Nothing watched yet",
-                    subtitle = "Everything you play is tracked here with exact resume timestamps.",
-                    actionLabel = "Browse Home",
-                    actionIcon = Icons.Rounded.Home,
-                    onAction = onBrowseHome,
-                )
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(
-                        start = MirrorDimens.ScreenHorizontal,
-                        end = MirrorDimens.ScreenHorizontal,
-                        top = 4.dp,
-                        bottom = contentPadding.calculateBottomPadding() + 24.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(
-                        items = history,
-                        key = { "${it.ott.code}:${it.titleId}" },
-                    ) { entry ->
-                        HistoryRowCard(
-                            entry = entry,
-                            onResume = { onResumeHistory(entry) },
-                            onOpenDetail = { onOpenTitle(entry.ott, entry.titleId) },
-                            onRemove = { onRemoveHistory(entry) },
-                        )
-                    }
-                }
-            }
-        } else {
-            val watchingCount = remember(malImported) {
-                malImported.count { it.status == MalWatchStatus.WATCHING }
-            }
-            val completedCount = remember(malImported) {
-                malImported.count { it.status == MalWatchStatus.COMPLETED }
-            }
-            val filteredImported = remember(malImported, malStatusFilter) {
-                when (malStatusFilter) {
-                    1 -> malImported.filter { it.status == MalWatchStatus.WATCHING }
-                    2 -> malImported.filter { it.status == MalWatchStatus.COMPLETED }
-                    else -> malImported
-                }
-            }
-
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = MirrorDimens.ScreenHorizontal)
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    MalFilterChip(
-                        label = "All (${malImported.size})",
-                        selected = malStatusFilter == 0,
-                        onClick = { malStatusFilter = 0 },
-                    )
-                    MalFilterChip(
-                        label = "Watching ($watchingCount)",
-                        selected = malStatusFilter == 1,
-                        onClick = { malStatusFilter = 1 },
-                    )
-                    MalFilterChip(
-                        label = "Completed ($completedCount)",
-                        selected = malStatusFilter == 2,
-                        onClick = { malStatusFilter = 2 },
-                    )
-                }
-
-                Text(
-                    text = "Imported from MyAnimeList · Local Watch History is unchanged",
-                    style = MaterialTheme.typography.labelSmall.copy(color = MirrorColors.TextTertiary),
-                    modifier = Modifier
-                        .padding(horizontal = MirrorDimens.ScreenHorizontal)
-                        .padding(bottom = 8.dp),
-                )
-
-                if (filteredImported.isEmpty()) {
-                    StateMessageBlock(
-                        title = "No titles in this filter",
-                        subtitle = "Switch filters or import another MyAnimeList export.",
-                        actionLabel = "Show All",
-                        onAction = { malStatusFilter = 0 },
                     )
                 } else {
                     LazyColumn(
@@ -395,18 +348,110 @@ fun LibraryScreen(
                             top = 4.dp,
                             bottom = contentPadding.calculateBottomPadding() + 24.dp,
                         ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         items(
-                            items = filteredImported,
-                            key = { "mal:${it.anilistId}" },
+                            items = history,
+                            key = { "${it.ott.code}:${it.titleId}" },
                         ) { entry ->
-                            MalImportedRowCard(
-                                entry = entry,
-                                onOpenDetail = { onOpenTitle(Ott.ANIME, entry.anilistId) },
-                                onRemove = { onRemoveMalImported(entry) },
-                            )
+                            Box(
+                                modifier = if (animationsEnabled) Modifier.animateItem() else Modifier,
+                                propagateMinConstraints = true,
+                            ) {
+                                HistoryRowCard(
+                                    entry = entry,
+                                    onResume = { onResumeHistory(entry) },
+                                    onOpenDetail = { onOpenTitle(entry.ott, entry.titleId) },
+                                    onRemove = { confirmRemoveHistory = entry },
+                                    episodeProgress = episodeProgress,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val watchingCount = remember(malImported) {
+                    malImported.count { it.status == MalWatchStatus.WATCHING }
+                }
+                val completedCount = remember(malImported) {
+                    malImported.count { it.status == MalWatchStatus.COMPLETED }
+                }
+                val filteredImported = remember(malImported, malStatusFilter) {
+                    when (malStatusFilter) {
+                        1 -> malImported.filter { it.status == MalWatchStatus.WATCHING }
+                        2 -> malImported.filter { it.status == MalWatchStatus.COMPLETED }
+                        else -> malImported
+                    }
+                }
+
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = MirrorDimens.ScreenHorizontal)
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MalFilterChip(
+                            label = "All (${malImported.size})",
+                            selected = malStatusFilter == 0,
+                            onClick = { malStatusFilter = 0 },
+                        )
+                        MalFilterChip(
+                            label = "Watching ($watchingCount)",
+                            selected = malStatusFilter == 1,
+                            onClick = { malStatusFilter = 1 },
+                        )
+                        MalFilterChip(
+                            label = "Completed ($completedCount)",
+                            selected = malStatusFilter == 2,
+                            onClick = { malStatusFilter = 2 },
+                        )
+                    }
+
+                    Text(
+                        text = "Imported from MyAnimeList · Local Watch History is unchanged",
+                        style = MaterialTheme.typography.labelSmall.copy(color = MirrorColors.TextTertiary),
+                        modifier = Modifier
+                            .padding(horizontal = MirrorDimens.ScreenHorizontal)
+                            .padding(bottom = 8.dp),
+                    )
+
+                    if (filteredImported.isEmpty()) {
+                        StateMessageBlock(
+                            title = "No titles in this filter",
+                            subtitle = "Switch filters or import another MyAnimeList export.",
+                            actionLabel = "Show All",
+                            onAction = { malStatusFilter = 0 },
+                        )
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(
+                                start = MirrorDimens.ScreenHorizontal,
+                                end = MirrorDimens.ScreenHorizontal,
+                                top = 4.dp,
+                                bottom = contentPadding.calculateBottomPadding() + 24.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            items(
+                                items = filteredImported,
+                                key = { "mal:${it.anilistId}" },
+                            ) { entry ->
+                                Box(
+                                    modifier = if (animationsEnabled) Modifier.animateItem() else Modifier,
+                                    propagateMinConstraints = true,
+                                ) {
+                                    MalImportedRowCard(
+                                        entry = entry,
+                                        onOpenDetail = { onOpenTitle(Ott.ANIME, entry.anilistId) },
+                                        onRemove = { onRemoveMalImported(entry) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -414,14 +459,39 @@ fun LibraryScreen(
         }
     }
 
+    confirmRemoveHistory?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { confirmRemoveHistory = null },
+            containerColor = MirrorColors.Surface1,
+            title = { Text("Remove from History?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    "This also resets $profileName's resume position and watched markers for ${entry.title}. Your Watchlist keeps it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoveHistory = null
+                    onRemoveHistory(entry)
+                }) { Text("Remove", color = MirrorColors.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveHistory = null }) {
+                    Text("Cancel", color = MirrorColors.TextSecondary)
+                }
+            },
+        )
+    }
+
     if (confirmClearHistory) {
         AlertDialog(
             onDismissRequest = { confirmClearHistory = false },
             containerColor = MirrorColors.Surface1,
-            title = { Text("Clear watch history?", style = MaterialTheme.typography.titleMedium) },
+            title = { Text("Clear $profileName's history?", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(
-                    "This removes all watched titles and saved resume timestamps from Library and Continue Watching.",
+                    "This removes $profileName's watched titles, resume positions and watched markers. Other profiles and the Watchlist aren't affected.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -494,7 +564,13 @@ private fun SegmentButton(
         modifier = modifier
             .defaultMinSize(minHeight = 38.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) MirrorColors.Surface3 else Color.Transparent)
+            .background(
+                animateColorAsState(
+                    targetValue = if (selected) MirrorColors.Surface3 else Color.Transparent,
+                    animationSpec = if (rememberAnimationsEnabled()) tween(180) else snap(),
+                    label = "segment",
+                ).value,
+            )
             .clickable(role = Role.Tab, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
@@ -522,7 +598,13 @@ private fun MalFilterChip(
         modifier = Modifier
             .defaultMinSize(minHeight = 36.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(if (selected) MirrorColors.Surface3 else MirrorColors.Surface1)
+            .background(
+                animateColorAsState(
+                    targetValue = if (selected) MirrorColors.Surface3 else MirrorColors.Surface1,
+                    animationSpec = if (rememberAnimationsEnabled()) tween(180) else snap(),
+                    label = "malChip",
+                ).value,
+            )
             .border(
                 width = 0.75.dp,
                 color = if (selected) MirrorColors.Accent.copy(alpha = 0.6f) else MirrorColors.Hairline,
@@ -653,12 +735,12 @@ private fun BookmarkCard(
     onClick: () -> Unit,
     onRemove: () -> Unit,
 ) {
+    val source = remember(entry.poster) { PosterSource() }
     val shape = RoundedCornerShape(MirrorDimens.PosterRadius)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .clickable(onClick = onClick),
+            .posterClick(source, onClick),
     ) {
         Box(
             modifier = Modifier
@@ -667,7 +749,8 @@ private fun BookmarkCard(
                 .clip(shape)
                 .background(MirrorColors.Surface2),
         ) {
-            AsyncImage(
+            MirrorImage(
+                source = source,
                 model = entry.poster.ifEmpty { entry.backdrop },
                 contentDescription = entry.title,
                 contentScale = ContentScale.Crop,
@@ -723,16 +806,28 @@ private fun HistoryRowCard(
     onResume: () -> Unit,
     onOpenDetail: () -> Unit,
     onRemove: () -> Unit,
+    episodeProgress: suspend (WatchHistoryEntry) -> Map<String, EpisodeProgressEntry>,
 ) {
     val progress = TrackLogic.progressFraction(entry.positionMs, entry.durationMs)
     val completed = TrackLogic.isCompleted(entry.positionMs, entry.durationMs)
+    var expanded by rememberSaveable(entry.ott, entry.titleId) { mutableStateOf(false) }
+    val episodes by produceState(emptyList<EpisodeProgressEntry>(), expanded, entry.updatedAt) {
+        if (expanded) {
+            value = episodeProgress(entry).values.sortedWith(compareBy({ it.seasonNum }, { it.episodeNum }))
+        }
+    }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(MirrorColors.Surface1)
             .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(10.dp))
+            .animateContentSize(),
+    ) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
             .clickable(onClick = onOpenDetail)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -826,15 +921,62 @@ private fun HistoryRowCard(
                     color = MirrorColors.TextTertiary,
                 ),
             )
-        }
-
-        IconButton(onClick = onRemove) {
-            Icon(
-                imageVector = Icons.Rounded.DeleteOutline,
-                contentDescription = "Remove from history",
-                tint = MirrorColors.TextTertiary,
-                modifier = Modifier.size(20.dp),
+            Text(
+                text = if (System.currentTimeMillis() - entry.updatedAt < DateUtils.MINUTE_IN_MILLIS) {
+                    "Last watched just now"
+                } else {
+                    "Last watched " + DateUtils.getRelativeTimeSpanString(
+                        entry.updatedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
+                    )
+                },
+                style = MaterialTheme.typography.labelSmall.copy(color = MirrorColors.TextTertiary),
             )
         }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            IconButton(onClick = onRemove) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Remove from history",
+                    tint = MirrorColors.TextTertiary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            if (entry.isSeries) {
+                IconButton(onClick = { expanded = !expanded }) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Hide episode progress" else "Show episode progress",
+                        tint = MirrorColors.TextSecondary,
+                    )
+                }
+            }
+        }
+    }
+    if (expanded) {
+        episodes.forEach { episode ->
+            val done = TrackLogic.isCompleted(episode.positionMs, episode.durationMs)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Text(
+                    text = buildString {
+                        if (episode.seasonNum > 0) append("S${episode.seasonNum} · ")
+                        append("E${episode.episodeNum}")
+                        if (episode.episodeTitle.isNotEmpty()) append(" — ${episode.episodeTitle}")
+                        append(if (done) " · Watched" else " · ${TrackLogic.formatTimeMs(episode.positionMs)}")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                ScaleProgressBar(
+                    progress = if (done) 1f else TrackLogic.progressFraction(episode.positionMs, episode.durationMs),
+                    color = if (done) MirrorColors.TextSecondary else MirrorColors.Accent,
+                    trackColor = Color(0x44FFFFFF),
+                    modifier = Modifier.padding(top = 4.dp).fillMaxWidth().height(3.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+    }
     }
 }

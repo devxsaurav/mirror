@@ -1,6 +1,7 @@
 package com.personal.mirror.data.api
 
 import com.personal.mirror.data.anime.AnimeService
+import com.personal.mirror.data.vegaplay.VegaPlayCatalog
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -15,6 +16,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -27,6 +29,7 @@ class NetMirrorClient(
     private val tokenProvider: () -> String,
     private val http: OkHttpClient = defaultHttpClient(),
     private val animeService: AnimeService? = null,
+    private val vegaPlay: VegaPlayCatalog? = null,
 ) {
     private val stillTemplates = ConcurrentHashMap<Ott, String>()
     private val homeCache = ConcurrentHashMap<Ott, HomeFeed>()
@@ -35,6 +38,29 @@ class NetMirrorClient(
     }
 
     private fun requireAnime(): AnimeService = animeService ?: fallbackAnimeService
+
+    private fun requireVegaPlay(): VegaPlayCatalog =
+        vegaPlay ?: throw NetMirrorException.InvalidArgument("VegaPlay is not set up")
+
+    fun observeAnimeDelivery(url: String, bytes: Long, elapsedMs: Long) =
+        requireAnime().observeDelivery(url, bytes, elapsedMs)
+
+    /** Reuse the winning probe only for the exact master GET. Variants and segments pass through. */
+    fun animePlaybackClient(client: OkHttpClient, stream: StreamInfo): OkHttpClient {
+        val service = requireAnime()
+        if (service.cachedMaster(stream) == null) return client
+        return client.newBuilder().addInterceptor { chain ->
+            val req = chain.request()
+            val match = req.method == "GET" && req.url.toString() == stream.url &&
+                req.header("Range") == null && stream.headers.all { (k, v) -> req.header(k) == v } &&
+                (stream.referer.isBlank() || req.header("Referer") == stream.referer)
+            val text = if (match) service.cachedMaster(stream) else null
+            if (text == null) chain.proceed(req)
+            else okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200).message("OK").header("Content-Type", "application/vnd.apple.mpegurl")
+                .body(text.toResponseBody()).build()
+        }.build()
+    }
 
     fun clearCache() {
         homeCache.clear()
@@ -50,6 +76,7 @@ class NetMirrorClient(
             homeCache[ott] = feed
             return feed
         }
+        if (ott == Ott.VEGA) return requireVegaPlay().home().also { homeCache[ott] = it }
         val json = getJson(ott, "main.php")
         val wide = json.looseString("imgcdn_h").ifEmpty { json.looseString("imgcdn") }
         val tall = json.looseString("imgcdn_v").ifEmpty { wide }
@@ -112,6 +139,7 @@ class NetMirrorClient(
         if (ott == Ott.ANIME) {
             return requireAnime().search(trimmed)
         }
+        if (ott == Ott.VEGA) return requireVegaPlay().search(trimmed)
         suspend fun request() = getJson(ott, "search.php", mapOf("s" to trimmed))
         val json = try {
             request()
@@ -144,7 +172,13 @@ class NetMirrorClient(
     }
 
     fun searchPlatforms(): List<Ott> =
-        Ott.entries.filter { it != Ott.ANIME || animeService != null }
+        Ott.entries.filter {
+            when (it) {
+                Ott.ANIME -> animeService != null
+                Ott.VEGA -> vegaPlay != null
+                else -> true
+            }
+        }
 
     suspend fun unifiedSearch(
         query: String,
@@ -158,6 +192,7 @@ class NetMirrorClient(
         if (ott == Ott.ANIME) {
             return requireAnime().title(id)
         }
+        if (ott == Ott.VEGA) return requireVegaPlay().title(id)
         val json = getJson(ott, "post.php", mapOf("id" to id))
         val type = json.looseString("type")
         val isSeries = when (type) {
@@ -245,6 +280,7 @@ class NetMirrorClient(
         if (ott == Ott.ANIME) {
             return requireAnime().season(seasonId, page)
         }
+        if (ott == Ott.VEGA) return requireVegaPlay().season(seasonId)
         val json = getJson(ott, "episodes.php", mapOf("id" to seasonId, "page" to page.toString()))
         val tmpl = stillTemplates[ott].orEmpty()
         return parseEpisodes(json, tmpl)
@@ -254,6 +290,7 @@ class NetMirrorClient(
         if (ott == Ott.ANIME) {
             return requireAnime().resolve(contentId)
         }
+        if (ott.embeddedOnly) throw NetMirrorException.InvalidArgument("VegaPlay plays in its own page")
         val token = tokenProvider().trim()
         if (token.isEmpty()) {
             throw NetMirrorException.NoToken()

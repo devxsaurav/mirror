@@ -125,10 +125,8 @@ class DownloadForegroundService : Service() {
 
         val title = when {
             primary == null -> "Preparing downloads…"
-            active.size == 1 -> {
-                val ep = primary.displayEpisodeTag
-                if (ep.isNotEmpty()) "${primary.title} · $ep" else primary.title
-            }
+            // A notification can outlive the viewer who started this shared download.
+            active.size == 1 -> "Downloading 1 item"
             else -> "Downloading ${active.size} items"
         }
 
@@ -248,8 +246,7 @@ class DownloadForegroundService : Service() {
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            val ep = entry.displayEpisodeTag
-            val title = if (ep.isNotEmpty()) "${entry.title} · $ep" else entry.title
+            val title = "Download complete"
             val detail = buildString {
                 append("Downloaded · ${entry.qualityLabel}")
                 if (entry.downloadedBytes > 0L) {

@@ -1,3 +1,4 @@
+mod vegaplay;
 #[cfg(desktop)]
 #[cfg(desktop)]
 mod host;
@@ -6,6 +7,7 @@ pub mod device_name;
 #[cfg(desktop)]
 pub mod discord;
 pub mod events_tauri;
+pub mod profiles;
 #[cfg(desktop)]
 pub mod media_controls;
 #[cfg(desktop)]
@@ -791,14 +793,19 @@ async fn get_continue_watching(state: State<'_, AppState>) -> Result<Vec<WatchPr
 }
 
 #[tauri::command]
-async fn save_progress(state: State<'_, AppState>, progress: WatchProgress) -> Result<(), String> {
+async fn save_progress(
+    state: State<'_, AppState>,
+    progress: WatchProgress,
+    playback_id: String,
+) -> Result<(), String> {
+    let db = Arc::new(state.db.for_playback(&playback_id).map_err(|e| e.to_string())?);
     let source = Arc::new(CachedEpisodeSource::with_anime(
         Arc::clone(&state.client),
-        Arc::clone(&state.db),
+        Arc::clone(&db),
         Arc::clone(&state.anime),
     ));
     save_progress_and_spawn_up_next(
-        Arc::clone(&state.db),
+        db,
         source,
         Arc::clone(&state.up_next_inflight),
         Some(Arc::clone(&state.event_sink)),
@@ -1482,7 +1489,7 @@ pub fn run() {
         );
         let initial_api_cfg = db.get_settings().map(|s| s.api_config).unwrap_or_default();
         let client = Arc::new(NetMirrorClient::with_api_config(initial_api_cfg));
-        let anime = Arc::new(AnimeService::default());
+        let anime = Arc::new(AnimeService::for_client(&client));
         let images = Arc::new(ImageCache::new(
             cache_dir.join("images"),
             client.stream_client().clone(),
@@ -1626,8 +1633,25 @@ pub fn run() {
             }
         });
 
-    builder
-        .invoke_handler(tauri::generate_handler![
+    fn commands() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
+        tauri::generate_handler![
+            vegaplay::vegaplay_open,
+            profiles::profile_state,
+            profiles::create_profile,
+            profiles::update_profile,
+            profiles::set_profile_pin,
+            profiles::delete_profile,
+            profiles::unlock_profile,
+            profiles::recover_profile,
+            profiles::lock_session,
+            profiles::app_backgrounded,
+            profiles::app_foregrounded,
+            profiles::begin_playback,
+            profiles::get_history,
+            profiles::get_title_progress,
+            profiles::remove_from_history,
+            profiles::clear_history,
+            profiles::preview_avatar,
             platform_capabilities,
             get_bootstrap,
             get_home,
@@ -1715,7 +1739,21 @@ pub fn run() {
             cast_play,
             cast_control,
             cast_sync_token,
-        ])
+        ]
+    }
+    let commands = commands();
+    builder
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                if let Some(player) = window.get_webview_window("vegaplay") {
+                    let _ = player.destroy();
+                }
+            }
+        })
+        .invoke_handler(move |invoke| {
+            // Never expose application commands to the remote player.
+            invoke.message.webview().label() == "main" && commands(invoke)
+        })
         .build(tauri::generate_context!())
         .expect("error while building NetMirror desktop application")
         .run(|app_handle, event| {

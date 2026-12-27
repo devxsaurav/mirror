@@ -40,6 +40,7 @@ import {
   shouldConfirmDownloadCancel,
 } from "./DownloadPickerModal";
 import { MediaImage } from "./MediaImage";
+import { useViewer } from "../profiles/context";
 
 interface DownloadsViewProps {
   downloads: DownloadRecord[];
@@ -544,6 +545,7 @@ function DownloadList({
   onOpenOtp: () => void;
 }) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const shared = useViewer().profiles.length > 1;
 
   return (
     <div className="divide-y divide-white/[0.06] rounded-xl bg-[var(--surface-1)] border border-[var(--hairline)] overflow-hidden">
@@ -762,7 +764,12 @@ function DownloadList({
                       </button>
                     ))}
                   {confirmDeleteId === d.id ? (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {shared && (
+                        <p role="alert" className="max-w-56 text-[12px] text-[var(--ink-secondary)]">
+                          Delete this download for all profiles on this device?
+                        </p>
+                      )}
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(null)}

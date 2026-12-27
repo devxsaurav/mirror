@@ -45,3 +45,14 @@ it("commits after five seconds unless the viewer has resumed the title", async (
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(remove).toHaveBeenCalledTimes(1);
 });
+
+it("flushes once before switching, even if the next viewer has identical progress", async () => {
+  const { result, unmount } = renderHook(useContinueWatching);
+  act(() => { result.current.remove("nf", "show", vi.fn()); });
+  await act(async () => { await result.current.flush(); });
+  expect(remove).toHaveBeenCalledTimes(1);
+  unmount();
+  useLibraryStore.setState({ continueWatching: [{ ...item }] });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(remove).toHaveBeenCalledTimes(1);
+});

@@ -15,7 +15,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.imageLoader
-import com.personal.mirror.cast.CastHistoryItem
+import com.personal.mirror.cast.CastPlaybackStatus
 import com.personal.mirror.data.anime.AnimeService
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.local.AppPrefs
@@ -24,11 +24,18 @@ import com.personal.mirror.data.local.MirrorDatabase
 import com.personal.mirror.data.telemetry.Telemetry
 import com.personal.mirror.data.update.AppUpdater
 import com.personal.mirror.data.update.UpdateTarget
+import com.personal.mirror.data.vegaplay.VegaPlayCatalog
 import com.personal.mirror.player.PreferIpv4Dns
 import com.personal.mirror.player.StreamingConfig
 import com.personal.mirror.player.StreamingProfile
 import com.personal.mirror.tv.discord.TvDiscordPresence
 import com.personal.mirror.tv.remote.TvCastController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -61,6 +68,9 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
     var isLowRamTv: Boolean = false
         private set
 
+    /** For work that must finish even if the screen that started it is gone. */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -77,6 +87,7 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             tokenProvider = { prefs.currentToken() },
             http = httpClient,
             animeService = AnimeService.createDefault(httpClient),
+            vegaPlay = VegaPlayCatalog(),
         )
         val database = MirrorDatabase(this)
         local = LocalRepository(database)
@@ -91,9 +102,6 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             context = this,
             prefs = prefs,
             appVersion = BuildConfig.VERSION_NAME,
-            historyProvider = {
-                local.watchHistory.value.take(30).map(CastHistoryItem::fromWatchHistoryEntry)
-            },
             onApiConfigChanged = { api.clearCache() },
         )
         val telemetry = Telemetry(
@@ -104,12 +112,20 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
         )
         registerActivityLifecycleCallbacks(
             object : ActivityLifecycleCallbacks {
+                private var startedActivities = 0
+
                 override fun onActivityStarted(activity: Activity) {
+                    // A locked profile relocks here after five minutes away.
+                    if (startedActivities++ == 0) local.onForegrounded()
                     castController.onActivityStarted()
                     if (!BuildConfig.DEBUG) telemetry.pingIfDue()
                 }
                 override fun onActivityStopped(activity: Activity) {
                     castController.onActivityStopped()
+                    // Playback pauses as the player stops, so it never holds the lock open.
+                    if (--startedActivities == 0 && !activity.isChangingConfigurations) {
+                        local.onBackgrounded(playbackActive = false)
+                    }
                 }
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
                 override fun onActivityResumed(activity: Activity) = Unit
@@ -119,7 +135,17 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             },
         )
         castController.startIfEnabled()
-        discord = TvDiscordPresence(this, httpClient, castController.playbackStatus).also { it.start() }
+        // Only a signed-in viewer who opted in is ever visible on Discord.
+        val shared = combine(
+            castController.playbackStatus,
+            local.session,
+            local.profiles,
+            castController.privatePlayback,
+        ) { status, session, profiles, private ->
+            val optedIn = profiles.any { it.id == session?.profileId && it.shareActivity }
+            if (optedIn && !private) status else CastPlaybackStatus()
+        }.stateIn(appScope, SharingStarted.Eagerly, CastPlaybackStatus())
+        discord = TvDiscordPresence(this, httpClient, shared).also { it.start() }
     }
 
     /**

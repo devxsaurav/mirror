@@ -106,12 +106,18 @@ import com.personal.mirror.data.discovery.DiscoveryMovie
 import com.personal.mirror.data.discovery.ExploreDiscoveryLogic
 import com.personal.mirror.data.discovery.MovieDiscovery
 import com.personal.mirror.data.local.NextEpisodeResolution
+import com.personal.mirror.data.local.Profile
+import com.personal.mirror.tv.profile.TvAvatar
+import com.personal.mirror.tv.profile.TvProfileGate
+import com.personal.mirror.tv.profile.TvViewer
+import com.personal.mirror.tv.ui.components.TvFocusableSurface
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
 import com.personal.mirror.data.update.InstallApkResult
 import com.personal.mirror.player.PlayRequest
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.tv.player.TvPlayerActivity
+import com.personal.mirror.tv.player.TvVegaPlayerActivity
 import com.personal.mirror.tv.ui.components.MirrorLogoMark
 import com.personal.mirror.tv.ui.components.TvDiscoveryMoviePreviewDialog
 import com.personal.mirror.tv.ui.components.TvHistoryActionDialog
@@ -153,7 +159,7 @@ class TvMainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             TvMirrorTheme {
-                TvRoot()
+                TvProfileGate { viewer -> TvRoot(viewer) }
             }
         }
     }
@@ -161,7 +167,7 @@ class TvMainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
-private fun TvRoot() {
+private fun TvRoot(viewer: TvViewer) {
     val app = TvMirrorApp.instance
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -240,9 +246,11 @@ private fun TvRoot() {
         if (undoKey == key) undoKey = null
     }
 
+    // Runs outside this composition: switching viewers during the countdown still removes the
+    // item from the profile that asked (callers capture the owner first).
     fun deferRemoval(key: String, commit: suspend () -> Unit) {
         undoKey = key
-        removals[key] = scope.launch {
+        removals[key] = app.appScope.launch {
             delay(5_000L)
             if (undoKey == key) undoKey = null
             try {
@@ -254,7 +262,8 @@ private fun TvRoot() {
     }
 
     fun removeBookmark(ott: Ott, id: String) {
-        deferRemoval("list:${ott.code}:$id") { app.local.removeBookmark(ott, id) }
+        val owner = app.local.captureOwner()
+        deferRemoval("list:${ott.code}:$id") { app.local.removeBookmark(ott, id, owner) }
     }
     val recentSearches by app.local.recentSearches.collectAsState()
     val userToken by app.prefs.userToken.collectAsState()
@@ -286,6 +295,8 @@ private fun TvRoot() {
         }
     }
 
+    var pendingCastSessionId by remember { mutableStateOf("") }
+
     fun requestOtp(forPlay: PlayRequest? = null) {
         tokenAtOtpOpen = app.prefs.currentToken()
         pendingPlay = forPlay
@@ -294,12 +305,17 @@ private fun TvRoot() {
         loadOtpImage()
     }
 
-    fun launchPlayer(req: PlayRequest, bypassTokenGate: Boolean = false) {
+    fun launchPlayer(req: PlayRequest, bypassTokenGate: Boolean = false, castSessionId: String = "") {
+        if (req.ott.embeddedOnly) {
+            context.startActivity(TvVegaPlayerActivity.createIntent(context, req))
+            return
+        }
         if (!shouldBypassTvTokenGate(req.ott, bypassTokenGate) && app.prefs.currentToken().isBlank()) {
+            pendingCastSessionId = castSessionId
             requestOtp(forPlay = req)
             return
         }
-        context.startActivity(TvPlayerActivity.createIntent(context, req))
+        context.startActivity(TvPlayerActivity.createIntent(context, req, castSessionId))
     }
 
     // Auto-unlock OTP dialog and resume pending playback the moment Mirror Mobile syncs a NEW token!
@@ -311,18 +327,18 @@ private fun TvRoot() {
             val toPlay = pendingPlay
             pendingPlay = null
             if (toPlay != null) {
-                launchPlayer(toPlay, bypassTokenGate = true)
+                launchPlayer(toPlay, bypassTokenGate = true, castSessionId = pendingCastSessionId)
             }
         }
     }
 
     // Listen for remote -> TV cast commands when TvPlayerActivity is not already foreground!
-    LaunchedEffect(Unit) {
-        app.castController.incomingPlay.collect { cmd ->
-            if (app.castController.isPlayerForeground) return@collect
-            showBanner("Playing from Remote: ${cmd.title}")
-            launchPlayer(cmd.toPlayRequest(), bypassTokenGate = false)
-        }
+    // The gate has already decided whose cast this is.
+    LaunchedEffect(viewer.pendingCast) {
+        val cmd = viewer.pendingCast ?: return@LaunchedEffect
+        viewer.onCastStarted()
+        showBanner("Playing from Remote: ${cmd.title}")
+        launchPlayer(cmd.toPlayRequest(), castSessionId = cmd.sessionId)
     }
 
     LaunchedEffect(Unit) {
@@ -338,6 +354,7 @@ private fun TvRoot() {
     }
 
     fun resolveNextInBackground(entry: WatchHistoryEntry) {
+        val owner = app.local.captureOwner()
         scope.launch {
             when (
                 val res = resolveNextEpisodeFromApi(
@@ -356,6 +373,7 @@ private fun TvRoot() {
                     expectedLastContentId = entry.lastContentId,
                     next = res.ref,
                     seriesFinished = false,
+                    owner = owner,
                 )
                 NextEpisodeResolution.SeriesFinished -> app.local.updateNextEpisodeAsync(
                     ott = entry.ott,
@@ -363,6 +381,7 @@ private fun TvRoot() {
                     expectedLastContentId = entry.lastContentId,
                     next = null,
                     seriesFinished = true,
+                    owner = owner,
                 )
                 NextEpisodeResolution.Unknown -> Unit
             }
@@ -435,6 +454,7 @@ private fun TvRoot() {
             detailStack.add(TvDetailRoute(entry.ott, entry.titleId))
             return
         }
+        val owner = app.local.captureOwner()
         scope.launch {
             when (
                 val res = resolveNextEpisodeFromApi(
@@ -454,6 +474,7 @@ private fun TvRoot() {
                         expectedLastContentId = entry.lastContentId,
                         next = res.ref,
                         seriesFinished = false,
+                        owner = owner,
                     )
                     launchPlayer(
                         PlayRequest(
@@ -481,6 +502,7 @@ private fun TvRoot() {
                         expectedLastContentId = entry.lastContentId,
                         next = null,
                         seriesFinished = true,
+                        owner = owner,
                     )
                     detailStack.add(TvDetailRoute(entry.ott, entry.titleId))
                 }
@@ -715,6 +737,7 @@ private fun TvRoot() {
                                 onOpenHistoryActions = { historyActionEntry = it },
                                 onResolveNextEpisode = ::resolveNextInBackground,
                                 onToggleHeroBookmark = { slide ->
+                                    val owner = app.local.captureOwner()
                                     scope.launch {
                                         val key = "list:${slide.ott.code}:${slide.id}"
                                         if (key in removals) {
@@ -724,7 +747,7 @@ private fun TvRoot() {
                                         } else {
                                             val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
                                             if (detail != null) {
-                                                app.local.toggleBookmark(detail)
+                                                app.local.toggleBookmark(detail, owner)
                                                 showBanner("Saved \"${detail.title}\" to Watchlist")
                                             } else {
                                                 showBanner("Couldn't load title details to save")
@@ -855,7 +878,11 @@ private fun TvRoot() {
                             onOpenTitle = { ott, id -> detailStack.add(TvDetailRoute(ott, id)) },
                             onResumeHistory = ::resumeHistory,
                             onOpenHistoryActions = { historyActionEntry = it },
-                            onClearHistory = { scope.launch { app.local.clearHistory() } },
+                            profileName = viewer.profile.name,
+                            onClearHistory = {
+                                val owner = app.local.captureOwner()
+                                scope.launch { app.local.clearHistory(owner) }
+                            },
                             onBrowseHome = {
                                 currentDest = TvNavDestination.HOME
                                 preferRestoreFocus = false
@@ -901,6 +928,9 @@ private fun TvRoot() {
                                 entryFocusRequester = contentEntryFocusRequesters.getValue(TvNavDestination.SETTINGS),
                                 railFocusRequester = railFocusRequesters.getValue(TvNavDestination.SETTINGS),
                                 onOpenOtp = { requestOtp() },
+                                profile = viewer.profile,
+                                onSwitchProfile = viewer.onSwitchProfile,
+                                onManageProfiles = viewer.onManageProfiles,
                                 onOpenRemote = {
                                     currentDest = TvNavDestination.REMOTE
                                     preferRestoreFocus = false
@@ -972,6 +1002,8 @@ private fun TvRoot() {
             focusRequesters = railFocusRequesters,
             contentGroupFocusRequester = contentGroupFocusRequester,
             canFocus = topDetail == null,
+            profile = viewer.profile,
+            onSwitchProfile = viewer.onSwitchProfile,
             onFocusStateChanged = { railHasFocus = it },
             onSelect = { dest ->
                 val sameDest = dest == currentDest
@@ -1070,7 +1102,10 @@ private fun TvRoot() {
                         when {
                             key in removals -> undoRemoval(key)
                             isBookmarked -> removeBookmark(d.ott, d.id)
-                            else -> scope.launch { app.local.toggleBookmark(d) }
+                            else -> {
+                                val owner = app.local.captureOwner()
+                                scope.launch { app.local.toggleBookmark(d, owner) }
+                            }
                         }
                     },
                         onPlay = { req -> launchPlayer(req) },
@@ -1094,7 +1129,7 @@ private fun TvRoot() {
         ) {
             val message = when {
                 undoKey?.startsWith("list:") == true -> "Removed from Watchlist · Press Back to undo"
-                undoKey != null -> "Removed from Continue Watching · Press Back to undo"
+                undoKey != null -> "Removed from History · Press Back to undo"
                 else -> bannerMessage
             }
             message?.let { msg ->
@@ -1158,12 +1193,28 @@ private fun TvRoot() {
                         focusActiveContent(preferRestore = true)
                     }
                 }
+                val owner = app.local.captureOwner()
                 deferRemoval("history:${entry.ott.code}:${entry.titleId}") {
-                    if (app.local.getWatchHistoryEntry(entry.ott, entry.titleId)?.updatedAt == entry.updatedAt) {
-                        app.local.removeHistory(entry.ott, entry.titleId)
+                    // Skip if this viewer has watched it again since asking.
+                    if (
+                        !app.local.isCurrent(owner) ||
+                        app.local.getWatchHistoryEntry(entry.ott, entry.titleId, owner)?.updatedAt == entry.updatedAt
+                    ) {
+                        app.local.removeHistory(entry.ott, entry.titleId, owner)
                     }
                 }
             },
+            onHideFromContinueWatching = {
+                pendingHistoryPostAction = {
+                    scope.launch {
+                        focusActiveContent(preferRestore = true)
+                    }
+                }
+                val owner = app.local.captureOwner()
+                scope.launch { app.local.hideFromContinueWatching(entry.ott, entry.titleId, owner) }
+                showBanner("Hidden from Continue Watching. It stays in History.")
+            },
+            loadEpisodeProgress = { app.local.getEpisodeProgressMap(entry.ott, entry.titleId) },
             onDismiss = { historyActionEntry = null },
             onAfterExit = {
                 val action = pendingHistoryPostAction
@@ -1241,6 +1292,8 @@ private fun TvNavigationRail(
     focusRequesters: Map<TvNavDestination, FocusRequester>,
     contentGroupFocusRequester: FocusRequester,
     canFocus: Boolean,
+    profile: Profile,
+    onSwitchProfile: () -> Unit,
     onFocusStateChanged: (Boolean) -> Unit,
     onSelect: (TvNavDestination) -> Unit,
     modifier: Modifier = Modifier,
@@ -1313,8 +1366,10 @@ private fun TvNavigationRail(
 
         Spacer(Modifier.height(28.dp))
 
+        // One group for destinations and profile, so Left from content lands on the current tab.
         Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
                 .focusProperties {
                     onEnter = {
@@ -1327,164 +1382,203 @@ private fun TvNavigationRail(
                     }
                 }
                 .focusGroup(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            TvNavDestination.entries.forEachIndexed { idx, dest ->
-                val selected = current == dest
-                val interactionSource = remember { MutableInteractionSource() }
-                val focused by interactionSource.collectIsFocusedAsState()
-                val requester = focusRequesters[dest] ?: remember { FocusRequester() }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TvNavDestination.entries.forEachIndexed { idx, dest ->
+                    val selected = current == dest
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val focused by interactionSource.collectIsFocusedAsState()
+                    val requester = focusRequesters[dest] ?: remember { FocusRequester() }
 
-                val subtitle = when (dest) {
-                    TvNavDestination.REMOTE -> when {
-                        !castRunning -> "Off"
-                        pairedPhoneCount > 0 -> "$pairedPhoneCount paired"
+                    val subtitle = when (dest) {
+                        TvNavDestination.REMOTE -> when {
+                            !castRunning -> "Off"
+                            pairedPhoneCount > 0 -> "$pairedPhoneCount paired"
+                            else -> null
+                        }
+                        TvNavDestination.SETTINGS -> if (needsOtp) "Verification needed" else null
                         else -> null
                     }
-                    TvNavDestination.SETTINGS -> if (needsOtp) "Verification needed" else null
-                    else -> null
-                }
-                // T7: Show an amber dot only when playback is blocked (verification needed).
-                val dotColor = when {
-                    dest == TvNavDestination.SETTINGS && needsOtp -> TvColors.Accent
-                    else -> null
-                }
-                val itemShape = RoundedCornerShape(11.dp)
-
-                // Unified TV focus rule:
-                // - Focused: 2.5dp white outer ring + slight scale (no solid white fill)
-                // - Selected (unfocused): subtle grey fill + check (expanded) or left tick (collapsed)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .graphicsLayer {
-                            if (focused) {
-                                scaleX = 1.02f
-                                scaleY = 1.02f
-                            }
-                        }
-                        .focusRequester(requester)
-                        .focusProperties {
-                            left = FocusRequester.Cancel
-                            right = contentGroupFocusRequester
-                            if (idx == 0) up = FocusRequester.Cancel
-                            if (idx == TvNavDestination.entries.lastIndex) down = FocusRequester.Cancel
-                        }
-                        .onPreviewKeyEvent { keyEvent ->
-                            if (
-                                keyEvent.type == KeyEventType.KeyDown &&
-                                keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT &&
-                                !selected
-                            ) {
-                                // Pressing Right on a highlighted rail destination switches directly into it
-                                onSelect(dest)
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        .semantics(mergeDescendants = true) {
-                            contentDescription = dest.label
-                            role = Role.Tab
-                            this.selected = selected
-                            if (subtitle != null) {
-                                stateDescription = subtitle
-                            }
-                        }
-                        .tvFocusRing(
-                            focused = focused,
-                            shape = itemShape,
-                            color = TvColors.FocusRing,
-                        )
-                        .clip(itemShape)
-                        .background(
-                            when {
-                                selected -> TvColors.Surface3
-                                focused -> TvColors.Surface2
-                                else -> Color.Transparent
-                            },
-                        )
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                            role = Role.Tab,
-                            onClick = { onSelect(dest) },
-                        )
-                        .padding(horizontal = if (expanded) 12.dp else 0.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center,
-                ) {
-                    // Subtle active indicator bar only when selected & collapsed
-                    if (selected && !focused && !expanded) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .height(20.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(TvColors.TextPrimary),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    } else if (!expanded) {
-                        Spacer(Modifier.width(11.dp))
+                    // T7: Show an amber dot only when playback is blocked (verification needed).
+                    val dotColor = when {
+                        dest == TvNavDestination.SETTINGS && needsOtp -> TvColors.Accent
+                        else -> null
                     }
+                    val itemShape = RoundedCornerShape(11.dp)
 
-                    Box(contentAlignment = Alignment.TopEnd) {
-                        Icon(
-                            imageVector = dest.icon,
-                            contentDescription = null,
-                            tint = when {
-                                selected || focused -> TvColors.TextPrimary
-                                else -> TvColors.TextTertiary
-                            },
-                            modifier = Modifier.size(22.dp),
-                        )
-                        if (dotColor != null && !expanded) {
+                    // Unified TV focus rule:
+                    // - Focused: 2.5dp white outer ring + slight scale (no solid white fill)
+                    // - Selected (unfocused): subtle grey fill + check (expanded) or left tick (collapsed)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .graphicsLayer {
+                                if (focused) {
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                }
+                            }
+                            .focusRequester(requester)
+                            .focusProperties {
+                                left = FocusRequester.Cancel
+                                right = contentGroupFocusRequester
+                                if (idx == 0) up = FocusRequester.Cancel
+                            }
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (
+                                    keyEvent.type == KeyEventType.KeyDown &&
+                                    keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT &&
+                                    !selected
+                                ) {
+                                    // Pressing Right on a highlighted rail destination switches directly into it
+                                    onSelect(dest)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = dest.label
+                                role = Role.Tab
+                                this.selected = selected
+                                if (subtitle != null) {
+                                    stateDescription = subtitle
+                                }
+                            }
+                            .tvFocusRing(
+                                focused = focused,
+                                shape = itemShape,
+                                color = TvColors.FocusRing,
+                            )
+                            .clip(itemShape)
+                            .background(
+                                when {
+                                    selected -> TvColors.Surface3
+                                    focused -> TvColors.Surface2
+                                    else -> Color.Transparent
+                                },
+                            )
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { onSelect(dest) },
+                            )
+                            .padding(horizontal = if (expanded) 12.dp else 0.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center,
+                    ) {
+                        // Subtle active indicator bar only when selected & collapsed
+                        if (selected && !focused && !expanded) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor),
+                                    .width(3.dp)
+                                    .height(20.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(TvColors.TextPrimary),
                             )
+                            Spacer(Modifier.width(8.dp))
+                        } else if (!expanded) {
+                            Spacer(Modifier.width(11.dp))
                         }
-                    }
 
-                    if (!expanded) {
-                        Spacer(Modifier.width(11.dp))
-                    } else {
-                        Spacer(Modifier.width(12.dp))
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clearAndSetSemantics {},
-                        ) {
-                            Text(
-                                text = dest.label,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                color = if (selected || focused) TvColors.TextPrimary else TvColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(
+                                imageVector = dest.icon,
+                                contentDescription = null,
+                                tint = when {
+                                    selected || focused -> TvColors.TextPrimary
+                                    else -> TvColors.TextTertiary
+                                },
+                                modifier = Modifier.size(22.dp),
                             )
-                            if (subtitle != null) {
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = dotColor ?: TvColors.TextTertiary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            if (dotColor != null && !expanded) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor),
                                 )
                             }
                         }
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = TvColors.TextPrimary,
-                                modifier = Modifier.size(16.dp),
-                            )
+
+                        if (!expanded) {
+                            Spacer(Modifier.width(11.dp))
+                        } else {
+                            Spacer(Modifier.width(12.dp))
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clearAndSetSemantics {},
+                            ) {
+                                Text(
+                                    text = dest.label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = if (selected || focused) TvColors.TextPrimary else TvColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (subtitle != null) {
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = dotColor ?: TvColors.TextTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = TvColors.TextPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
+                    }
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+            TvFocusableSurface(
+                onClick = onSwitchProfile,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .focusProperties {
+                        left = FocusRequester.Cancel
+                        down = FocusRequester.Cancel
+                        right = contentGroupFocusRequester
+                    },
+                shape = RoundedCornerShape(11.dp),
+                backgroundColor = Color.Transparent,
+                borderColor = Color.Transparent,
+                scaleOnFocus = 1.02f,
+                contentDescription = "Switch profile, watching as ${profile.name}",
+            ) {
+                Row(
+                    modifier = Modifier.align(if (expanded) Alignment.CenterStart else Alignment.Center)
+                        .padding(horizontal = if (expanded) 8.dp else 0.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TvAvatar(profile.avatarId, profile.name, 32.dp)
+                    if (expanded) {
+                        Text(
+                            text = profile.name,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

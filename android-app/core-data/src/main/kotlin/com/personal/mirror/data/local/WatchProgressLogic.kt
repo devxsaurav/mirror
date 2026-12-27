@@ -15,6 +15,7 @@ import com.personal.mirror.player.TrackLogic
  *   leaving Continue Watching only once the entire series is marked [WatchHistoryEntry.seriesFinished].
  */
 fun isContinueWatchingVisible(entry: WatchHistoryEntry): Boolean {
+    if (entry.hiddenFromContinueWatching) return false
     val completed = TrackLogic.isCompleted(entry.positionMs, entry.durationMs)
     if (!entry.isSeries) return !completed
     if (!completed) return true

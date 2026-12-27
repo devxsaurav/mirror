@@ -2,6 +2,29 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, Android TV, and iOS / iPadOS) are documented in this file.
 
+## Unreleased
+
+## [v0.5.5] - 2026-12-27
+
+### shared
+- Added VegaPlay as a catalog beside Netflix, Prime Video, Hotstar and Anime, with its own rows, title pages, search results and watchlist entries. Playback uses VegaPlay's own embedded player, so downloads and casting are unavailable for its titles.
+- Added offline profiles. Existing libraries move into Main. Each viewer can choose an avatar and protect their library with a PIN.
+- Separated History from Continue Watching. Hiding a title preserves resume progress. Downloads stay shared across viewers on the same device.
+- Refreshed the interface.
+- Restricted TV progress updates to the viewer who started the cast. Update both devices to keep cast progress working.
+- Reduced repeated requests when choosing an anime source.
+
+### desktop
+- Prepares the next episode while you watch, and slows downloads during playback.
+- Press 5 to open VegaPlay.
+
+### android
+- Plays VegaPlay titles full screen in landscape, and saves your place in Continue Watching.
+- Prepares the next episode while you watch, and slows downloads when playback needs the bandwidth.
+
+### tv
+- Plays VegaPlay titles with Mirror's own remote controls, including episodes, audio, subtitles and quality. Your place is saved in Continue Watching.
+
 ## [v0.5.4] - 2026-12-25
 
 ### shared

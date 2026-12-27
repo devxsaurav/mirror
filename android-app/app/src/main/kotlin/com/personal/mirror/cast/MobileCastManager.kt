@@ -5,6 +5,7 @@ import android.os.Build
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.local.AppPrefs
 import com.personal.mirror.data.local.LocalRepository
+import com.personal.mirror.data.local.ProfileSession
 import com.personal.mirror.player.PlayRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +48,19 @@ class MobileCastManager(
     private val udpScanner = MobileUdpScanner(context)
     private val store = MobileTvStore(context)
     private val client = TvCastClient(baseHttpClient)
+    private val castPrefs = context.getSharedPreferences("mirror_cast_session", Context.MODE_PRIVATE)
+    private data class Binding(
+        val sessionId: String,
+        val profileId: String,
+        val owner: ProfileSession?,
+    )
+
+    private val binding = MutableStateFlow(Binding(
+        castPrefs.getString(KEY_SESSION, "").orEmpty(),
+        castPrefs.getString(KEY_PROFILE, "").orEmpty(),
+        null,
+    ))
+    @Volatile private var ownedContentId = ""
 
     private val _subnetDevices = MutableStateFlow<List<DiscoveredTv>>(emptyList())
     private val _subnetScanProgress = MutableStateFlow<Float?>(null)
@@ -85,7 +99,14 @@ class MobileCastManager(
     val activeTv: StateFlow<SavedTvDevice?> = _activeTv.asStateFlow()
 
     private val _tvStatus = MutableStateFlow(CastPlaybackStatus())
-    val tvStatus: StateFlow<CastPlaybackStatus> = _tvStatus.asStateFlow()
+    /** Title and artwork are withheld from anyone but the profile that started the playback. */
+    val tvStatus: StateFlow<CastPlaybackStatus> = if (local == null) {
+        _tvStatus.asStateFlow()
+    } else {
+        combine(_tvStatus, local.session, binding) { status, session, cast ->
+            status.visibleTo(session?.profileId, cast.profileId, cast.sessionId)
+        }.stateIn(scope, SharingStarted.Eagerly, CastPlaybackStatus())
+    }
 
     private val _reachable = MutableStateFlow(false)
     val reachable: StateFlow<Boolean> = _reachable.asStateFlow()
@@ -108,8 +129,6 @@ class MobileCastManager(
     private var lastSyncedAtMs: Long = 0L
     private var consecutiveFailures: Int = 0
     private var lastAutoHealAtMs: Long = 0L
-    private var lastHistorySyncDeviceId: String = ""
-    private var lastHistorySyncAtMs: Long = 0L
     private val syncedTokensByDevice = ConcurrentHashMap<String, String>()
     private val autoOtpAttemptedTokenByDevice = ConcurrentHashMap<String, String>()
     private var autoSyncJob: Job? = null
@@ -356,10 +375,23 @@ class MobileCastManager(
             subtitleLang = trackPrefs.subtitleLang,
             apiConfig = prefs.currentApiConfig(),
         )
+        val owner = local?.captureOwner()
+        if (local != null && (owner == null || !local.isCurrent(owner))) {
+            return Result.failure(IllegalStateException("Choose a profile before casting."))
+        }
         val res = client.sendPlay(tv.host, tv.port, tv.pairToken, cmd)
         if (res.isSuccess) {
+            // The mapping from playback to viewer stays on this phone.
+            val cast = Binding(cmd.sessionId, owner?.profileId.orEmpty(), owner)
+            binding.value = cast
+            ownedContentId = req.contentId
+            castPrefs.edit()
+                .putString(KEY_SESSION, cast.sessionId)
+                .putString(KEY_PROFILE, cast.profileId)
+                .apply()
             _reachable.value = true
             _tvStatus.value = CastPlaybackStatus(
+                sessionId = cmd.sessionId,
                 state = CastPlaybackStatus.STATE_BUFFERING,
                 ott = req.ott.code,
                 titleId = req.titleId,
@@ -549,15 +581,6 @@ class MobileCastManager(
                     mirrorTvProgressToLocal(status, force = false)
                 }
 
-                // Pull TV watch history on initial connect / reconnect (and at most once every 60s)
-                // so episodes watched while phone was asleep sync into Mobile Continue Watching.
-                val now = System.currentTimeMillis()
-                if (!wasReachable || lastHistorySyncDeviceId != tv.deviceId || (now - lastHistorySyncAtMs) > 60_000L) {
-                    lastHistorySyncDeviceId = tv.deviceId
-                    lastHistorySyncAtMs = now
-                    scope.launch { syncHistoryFromTv(tv) }
-                }
-
                 // Automatic, frictionless session token syncing:
                 // 1) If TV requests OTP, silently push phone's current token once before ever asking the user.
                 // 2) On connect/reconnect or whenever phone has a newer token, proactively sync it silently.
@@ -651,27 +674,30 @@ class MobileCastManager(
         }
     }
 
-    private suspend fun syncHistoryFromTv(tv: SavedTvDevice) {
-        val repo = local ?: return
-        client.fetchHistory(tv.host, tv.port, tv.pairToken)
-            .onSuccess { items ->
-                items.forEach { item ->
-                    repo.mergeRemoteHistoryAsync(item.toWatchHistoryEntry())
-                }
-            }
-    }
-
     private fun mirrorTvProgressToLocal(status: CastPlaybackStatus, force: Boolean) {
         val repo = local ?: return
+        val cast = binding.value
+        if (!status.reportsSession(cast.sessionId)) {
+            if (status.sessionId.isBlank() && ownedContentId.isNotBlank() && status.contentId == ownedContentId) {
+                ownedContentId = ""
+                _events.tryEmit("This TV can't report which playback it's showing, so progress isn't saved on this phone.")
+            }
+            return
+        }
+        // After a restart only the same profile, unlocked again, can still receive this progress.
+        val owner = cast.owner
+            ?: repo.captureOwner().takeIf { it.profileId == cast.profileId && repo.isCurrent(it) }
+            ?: return
         if (status.titleId.isBlank() || status.contentId.isBlank() || status.ott.isBlank()) return
         if (status.durationMs <= 0L || status.positionMs <= 2_000L) return
 
         val now = System.currentTimeMillis()
-        val sameContent = lastSyncedContentId == status.contentId
+        val key = status.sessionId + ":" + status.contentId
+        val sameContent = lastSyncedContentId == key
         if (!force && sameContent && (now - lastSyncedAtMs) < 10_000L && abs(status.positionMs - lastSyncedPosMs) < 8_000L) {
             return
         }
-        lastSyncedContentId = status.contentId
+        lastSyncedContentId = key
         lastSyncedPosMs = status.positionMs
         lastSyncedAtMs = now
 
@@ -690,6 +716,23 @@ class MobileCastManager(
             stillUrl = status.backdrop.ifBlank { status.poster },
             positionMs = status.positionMs,
             durationMs = status.durationMs,
+            owner = owner,
         )
     }
+
+    private companion object {
+        const val KEY_SESSION = "session_id"
+        const val KEY_PROFILE = "profile_id"
+    }
+}
+
+/** Keep transport controls usable without exposing another viewer's metadata. */
+internal fun CastPlaybackStatus.visibleTo(viewer: String?, owner: String, playback: String): CastPlaybackStatus {
+    if (owner.isNotBlank() && viewer == owner && reportsSession(playback)) return this
+    return CastPlaybackStatus(
+        state = state,
+        title = if (isActive) "Playing on TV" else "",
+        positionMs = positionMs,
+        durationMs = durationMs,
+    )
 }

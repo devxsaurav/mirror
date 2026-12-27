@@ -1,8 +1,8 @@
 (() => {
   "use strict";
 
-  const RELEASE_API_URL =
-    "https://api.github.com/repos/devxsaurav/mirror/releases/latest";
+  const RELEASES_API_URL =
+    "https://api.github.com/repos/devxsaurav/mirror/releases?per_page=30";
 
   const PLATFORM_NAMES = {
     windows: "Windows",
@@ -189,31 +189,43 @@
     const links = document.querySelectorAll("a[data-asset]");
     if (links.length === 0 && versionEls.length === 0) return;
 
-    let release;
+    let releases;
     try {
-      const response = await fetch(RELEASE_API_URL, {
+      const response = await fetch(RELEASES_API_URL, {
         headers: { Accept: "application/vnd.github+json" },
       });
       if (!response.ok) return;
-      release = await response.json();
+      releases = await response.json();
     } catch {
       return;
     }
 
-    if (!release || typeof release !== "object") return;
+    if (!Array.isArray(releases)) return;
+    // Newest first. Full releases only, as "latest" would give.
+    releases = releases.filter(
+      (release) =>
+        release &&
+        !release.draft &&
+        !release.prerelease &&
+        typeof release.tag_name === "string" &&
+        /^v\d/.test(release.tag_name),
+    );
+    if (releases.length === 0) return;
 
-    if (typeof release.tag_name === "string" && release.tag_name.trim()) {
-      const tag = release.tag_name.trim();
-      for (const el of versionEls) {
-        el.textContent = tag;
-      }
+    const tag = releases[0].tag_name.trim();
+    for (const el of versionEls) {
+      el.textContent = tag;
     }
 
     for (const link of links) {
       const suffix = link.getAttribute("data-asset");
-      const asset = findAssetBySuffix(release.assets, suffix);
-      if (asset) {
-        link.href = asset.browser_download_url;
+      // A platform can miss a release, so offer its newest build instead of a dead link.
+      for (const release of releases) {
+        const asset = findAssetBySuffix(release.assets, suffix);
+        if (asset) {
+          link.href = asset.browser_download_url;
+          break;
+        }
       }
     }
   }

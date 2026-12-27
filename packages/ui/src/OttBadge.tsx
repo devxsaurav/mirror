@@ -5,6 +5,7 @@ const OTT_NAMES: Record<Ott, { name: string; short: string }> = {
   pv: { name: "Prime Video", short: "PV" },
   hs: { name: "Hotstar", short: "HS" },
   anime: { name: "Anime", short: "ANI" },
+  vega: { name: "VegaPlay", short: "VP" },
 };
 
 export interface OttBadgeProps {

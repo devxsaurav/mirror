@@ -4,7 +4,7 @@ import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SearchItem
 import com.personal.mirror.data.api.UnifiedSearchResult
 
-internal val SEARCH_PROVIDER_ORDER: List<Ott> = listOf(Ott.NF, Ott.PV, Ott.HS, Ott.ANIME)
+internal val SEARCH_PROVIDER_ORDER: List<Ott> = listOf(Ott.NF, Ott.PV, Ott.HS, Ott.ANIME, Ott.VEGA)
 internal const val MIN_SEARCH_QUERY_LENGTH: Int = 2
 
 internal enum class SearchRowStatus {
@@ -30,7 +30,7 @@ internal data class SearchUiState(
 )
 
 internal fun defaultPortraitForOtt(ott: Ott): Boolean =
-    ott == Ott.HS || ott == Ott.ANIME
+    ott == Ott.HS || ott == Ott.ANIME || ott == Ott.VEGA
 
 internal fun defaultSkeletonCount(isPortrait: Boolean): Int =
     if (isPortrait) 4 else 3

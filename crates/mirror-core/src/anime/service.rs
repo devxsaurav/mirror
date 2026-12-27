@@ -48,6 +48,16 @@ impl Default for AnimeService {
 }
 
 impl AnimeService {
+    /// Share the same short-lived media cache with playback and offline transfers.
+    pub fn for_client(client: &crate::netmirror::NetMirrorClient) -> Self {
+        Self {
+            race: Arc::new(super::race::RaceState::with_cache(
+                client.anime_cache.clone(),
+            )),
+            ..Self::default()
+        }
+    }
+
     pub fn new(config: AnimeConfig) -> Self {
         let http = build_http_client();
         let metadata = Arc::new(AniListClient::new(config.anilist_url, http.clone()));
@@ -547,7 +557,7 @@ impl AnimeService {
                     }
                 });
                 let height = match &res {
-                    Ok(s) => super::race::height(&http, s).await,
+                    Ok(s) => super::race::height_with_cache(&http, s, &race.media).await,
                     Err(_) => 0,
                 };
                 race.record(&name, start.elapsed(), res.is_ok());

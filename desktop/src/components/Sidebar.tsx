@@ -1,4 +1,5 @@
-import { memo } from "react";
+import { memo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Bookmark,
   Cast,
@@ -9,6 +10,7 @@ import {
   PanelLeftOpen,
   Search,
   Settings,
+  History,
   Square,
   Tv,
   WifiOff,
@@ -17,8 +19,10 @@ import { formatTime } from "../api";
 import type { Playback } from "../discord";
 import type { SavedTvDevice } from "../types";
 import { MirrorLogo } from "./MirrorLogo";
+import { Avatar } from "../profiles/Avatar";
+import { useViewer } from "../profiles/context";
 
-export type NavTab = "discover" | "explore" | "watchlist" | "downloads" | "search" | "settings";
+export type NavTab = "discover" | "explore" | "watchlist" | "downloads" | "history" | "search" | "settings";
 
 export interface MpvLiveStatus extends Playback {
   running: boolean;
@@ -48,6 +52,87 @@ interface SidebarProps {
 const IS_MAC =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
+/** Who is watching, with the two things a viewer does about it. */
+function ProfileMenu({
+  collapsed,
+  padX,
+  labelClass,
+}: {
+  collapsed: boolean;
+  padX: string;
+  labelClass: string;
+}) {
+  const { active, profiles, switchProfile, editProfile } = useViewer();
+  // Where the menu hangs from; null while closed. The rail clips, so it lives on the body.
+  const [at, setAt] = useState<{ left: number; bottom: number } | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  if (!active) return null;
+  const open = at !== null;
+  // The profile upgraded installs start with, before anyone has personalised it.
+  const untouched =
+    profiles.length === 1 && active.name === "Main" && active.avatarId === "fox" && !active.locked;
+  const item =
+    "w-full cursor-pointer rounded-md px-2.5 py-2 text-left text-[13px] hover:bg-white/[0.08] focus-visible:bg-white/[0.08]";
+  const run = (action: () => void) => () => {
+    setAt(null);
+    action();
+  };
+  return (
+    <div
+      className={`${padX} pb-2 shrink-0`}
+      // Portalled children still bubble here through React.
+      onBlur={(e) => {
+        const next = e.relatedTarget as Node | null;
+        if (next !== button.current && !menu.current?.contains(next)) setAt(null);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && open) {
+          e.stopPropagation();
+          setAt(null);
+          button.current?.focus();
+        }
+      }}
+    >
+      {at &&
+        createPortal(
+          <div
+            ref={menu}
+            style={at}
+            className="profile-enter surface-popover fixed z-50 w-44 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-2)] p-1 text-[var(--ink-primary)]"
+          >
+            <button type="button" autoFocus onClick={run(switchProfile)} className={item}>
+              Switch profile
+            </button>
+            <button type="button" onClick={run(editProfile)} className={item}>
+              {untouched ? "Make it yours" : "Edit profile"}
+            </button>
+          </div>,
+          document.body,
+        )}
+      <button
+        ref={button}
+        type="button"
+        aria-expanded={open}
+        aria-label={`Profile: ${active.name}`}
+        title={collapsed ? active.name : undefined}
+        onClick={(e) => {
+          const box = e.currentTarget.getBoundingClientRect();
+          setAt(open ? null : { left: box.left, bottom: window.innerHeight - box.top + 4 });
+        }}
+        className="btn-press w-full h-10 rounded-lg flex items-center overflow-hidden text-[13px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-white/[0.035] cursor-pointer"
+      >
+        <span className="w-10 h-full flex items-center justify-center shrink-0">
+          <Avatar id={active.avatarId} name={active.name} className="h-7 w-7 rounded-lg" />
+        </span>
+        <span aria-hidden="true" className={`${labelClass} truncate pl-1 pr-2.5`}>
+          {active.name}
+        </span>
+      </button>
+    </div>
+  );
+}
 
 export const Sidebar = memo(function Sidebar({
   active,
@@ -83,6 +168,7 @@ export const Sidebar = memo(function Sidebar({
     { id: "explore", label: "Movies", icon: Compass },
     { id: "search", label: "Search", icon: Search },
     { id: "watchlist", label: "Watchlist", icon: Bookmark, badge: watchlistCount || undefined },
+    { id: "history", label: "History", icon: History },
     {
       id: "downloads",
       label: "Downloads",
@@ -223,6 +309,8 @@ export const Sidebar = memo(function Sidebar({
           </div>
         </div>
       )}
+
+      <ProfileMenu collapsed={collapsed} padX={railPadX} labelClass={labelClass} />
 
       {/* Bottom footer — Offline pill + Settings + Collapse toggle share the exact same 40px icon column */}
       <div className={`${railPadX} py-3 border-t border-white/[0.06] space-y-0.5 shrink-0`}>

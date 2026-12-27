@@ -89,6 +89,18 @@ Open **Explore** to browse **Trending** and **Highly rated** movies in separate 
 
 Movie and series details show the IMDb score beside the year when the provider supplies one or the title, type and release year identify a unique match. Series use their premiere year. No API key is required. See [how discovery and rating matches work](docs/movie-discovery.md).
 
+## VegaPlay
+
+Choose **VegaPlay** in the catalog switcher or press **5** on desktop. It browses like the other catalogs: a spotlight, rows, title pages with seasons and episodes, search and your watchlist. No NetMirror login is required.
+
+Playback runs in VegaPlay's own player, embedded in Mirror without the rest of the site.
+
+- **Android phone:** the player opens full screen in landscape. Tap for audio, subtitles, quality and episodes. Go back to leave.
+- **Android TV:** Mirror's own controls work with the remote. Press OK to pause, Left or Right to seek, and Up or Down for episodes, audio, subtitles and quality.
+- **Desktop:** the player opens in a window over the app. Press Play in the player if it doesn't start by itself.
+
+Android phone and TV save your place, so titles appear in Continue Watching. Downloads and casting are unavailable for VegaPlay.
+
 ## Anime
 
 Choose **Anime** in the catalog switcher or press **4** on desktop. Search by title, then choose **Subtitled** or **English dub** in the player. Anime uses AniList IDs for bookmarks and progress across source changes. No API key or NetMirror login is required.
@@ -107,6 +119,7 @@ See the [provider guide](docs/anime-backend.md) and [desktop and iOS integration
 | --- | --- | --- | --- | --- |
 | Multi-OTT catalog (`nf`, `pv`, `hs`, `anime`) | Yes (`1` / `2` / `3` / `4` hotkeys) | Yes (top switcher) | Yes (left sidebar rail) | Yes (top switcher + iPad sidebar) |
 | Unified parallel cross-OTT search | Yes (`Ctrl+K` / `/`) | Yes (debounced + platform chips + recent queries) | Yes (D-pad search) | Yes (debounced + platform chips + recent queries) |
+| Offline profiles, PIN locks and History | Yes | Yes | Yes | Yes |
 | Local Continue Watching & exact resume | Yes (SQLite + TV progress sync) | Yes (SQLite + TV progress sync) | Yes (SQLite) | Yes (SQLite) |
 | Watchlist / Bookmarks & watched episode state | Yes | Yes | Yes | Yes |
 | Per-series audio & subtitle track memory | Yes | Yes | Yes | Yes |
@@ -122,6 +135,17 @@ See the [provider guide](docs/anime-backend.md) and [desktop and iOS integration
 | GitHub Releases auto-updater (toggleable) | Yes (background in-place update / OS installer, SHA-256 verified) | Yes (checks, downloads & installs APK) | Yes (checks, downloads & installs TV APK) | Yes (in-app checker + one-tap SideStore / AltStore handoff & `altstore-source.json` feed) |
 | Smart genre-strict recommendations | Yes (keyless Cinemeta/Wikipedia/Wikidata + inline Refine tuner) | Catalog "More Like This" | Catalog "More Like This" | Catalog "More Like This" |
 | Optional TMDB metadata enrichment | Yes (bring your own key in Settings) | — | — | — |
+
+## Profiles on a shared device
+
+Your existing library stays with **Main**. Open the profile menu or Settings to add another viewer. Each viewer has a separate watchlist, History, search history and resume position. A profile stays on the device where you created it. Pairing a TV does not link viewers.
+
+- Choose a bundled picture or preview a public HTTPS image. Mirror keeps a square thumbnail for offline use and discards the link.
+- If you set a four-digit PIN, keep the optional recovery code somewhere safe. A PIN protects against casual access. It does not encrypt media or prevent access by a device administrator.
+- Removing a title from Continue Watching hides it until you play it again. Removing it from History resets its progress and watched episodes. Your watchlist stays intact.
+- **Downloads are shared.** Deleting a download removes it for everyone on this device. Deleting a profile leaves the downloads in place.
+
+**Before downgrading desktop or iOS**, keep a backup of your library from before the profiles upgrade. Older versions cannot save progress to the new database format.
 
 ## Quick Start
 

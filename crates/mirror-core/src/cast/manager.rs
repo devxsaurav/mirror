@@ -21,8 +21,19 @@ use super::discovery::{
 };
 use super::models::*;
 
+/// Which viewer started a cast. Kept on this device only.
+struct CastBinding {
+    session_id: String,
+    ott: String,
+    title_id: String,
+    owner: Arc<AppDb>,
+}
+
+const MAX_CAST_BINDINGS: usize = 16;
+
 #[derive(Default)]
 struct CastInner {
+    bindings: Vec<CastBinding>,
     saved_tvs: Vec<SavedTvDevice>,
     active_tv: Option<SavedTvRecord>,
     status: CastPlaybackStatus,
@@ -46,8 +57,6 @@ struct CastInner {
     stop_suppressed_until: Option<Instant>,
     consecutive_failures: u32,
     last_auto_heal_at: Option<Instant>,
-    last_history_sync_device_id: String,
-    last_history_sync_at: Option<Instant>,
     last_synced_content_id: String,
     last_synced_pos_ms: i64,
     last_synced_at: Option<Instant>,
@@ -237,7 +246,29 @@ impl DesktopCastManager {
 
     pub fn snapshot(&self) -> CastSnapshot {
         let g = self.lock_inner();
-        g.build_snapshot()
+        self.private_snapshot(&g)
+    }
+
+    /// Hides what is playing from anyone but the viewer who cast it, and on the picker.
+    fn private_snapshot(&self, g: &CastInner) -> CastSnapshot {
+        let mut snap = g.build_snapshot();
+        let status = &mut snap.status;
+        let viewer = self.db.profile_id();
+        let owned = viewer.is_some() && g.bindings.iter().any(|binding| {
+            binding.session_id == status.playback_session_id
+                && binding.ott == status.ott
+                && binding.title_id == status.title_id
+                && binding.owner.profile_id() == viewer
+        });
+        if !owned {
+            *status = CastPlaybackStatus {
+                state: std::mem::take(&mut status.state),
+                position_ms: status.position_ms,
+                duration_ms: status.duration_ms,
+                ..Default::default()
+            };
+        }
+        snap
     }
 
     fn emit_snapshot(&self) {
@@ -246,7 +277,7 @@ impl DesktopCastManager {
         };
         let next = {
             let mut g = self.lock_inner();
-            let snap = g.build_snapshot();
+            let snap = self.private_snapshot(&g);
             if g.last_emitted.as_ref() == Some(&snap) {
                 return;
             }
@@ -1124,9 +1155,11 @@ impl DesktopCastManager {
         }
         .ok_or_else(|| "No TV connected".to_string())?;
 
-        let settings = self.db.get_settings().unwrap_or_default();
-        let track_pref = self
-            .db
+        // Captured now, so a switch during the request cannot change who this cast belongs to.
+        let owner = Arc::new(self.db.pin().map_err(|e| e.to_string())?);
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let settings = owner.get_settings().unwrap_or_default();
+        let track_pref = owner
             .get_track_pref(&req.ott, &req.title_id)
             .ok()
             .flatten();
@@ -1168,9 +1201,23 @@ impl DesktopCastManager {
             position_ms: req.position_ms.max(0),
             audio_lang,
             subtitle_lang,
+            playback_session_id: session_id.clone(),
             user_token,
             api_config: Some(self.current_cast_api_config()),
         };
+
+        {
+            let mut g = self.lock_inner();
+            if g.bindings.len() >= MAX_CAST_BINDINGS {
+                g.bindings.remove(0);
+            }
+            g.bindings.push(CastBinding {
+                session_id: session_id.clone(),
+                ott: req.ott.clone(),
+                title_id: req.title_id.clone(),
+                owner,
+            });
+        }
 
         match self
             .client
@@ -1195,6 +1242,7 @@ impl DesktopCastManager {
                         g.stop_suppressed_until = None;
                         g.status = CastPlaybackStatus {
                             state: STATE_BUFFERING.to_string(),
+                            playback_session_id: session_id,
                             ott: req.ott,
                             title_id: req.title_id,
                             content_id: req.content_id,
@@ -1226,6 +1274,9 @@ impl DesktopCastManager {
                 Ok(())
             }
             Err(err) => {
+                self.lock_inner()
+                    .bindings
+                    .retain(|b| b.session_id != session_id);
                 if err.is_auth() {
                     self.handle_auth_expired(&tv);
                 }
@@ -1463,14 +1514,10 @@ impl DesktopCastManager {
             .await
         {
             Ok(status) => {
-                let should_sync_history;
                 {
                     let mut g = self.lock_inner();
                     // Guard against race if user switched TVs, disconnected, or issued a newer control while in flight
-                    if !g
-                        .active_tv
-                        .as_ref()
-                        .is_some_and(|a| a.device_id == tv.device_id)
+                    if g.active_tv.as_ref().is_none_or(|a| a.device_id != tv.device_id)
                     {
                         return None;
                     }
@@ -1491,16 +1538,6 @@ impl DesktopCastManager {
                     g.consecutive_failures = 0;
                     g.reachable = true;
                     g.status = status.clone();
-
-                    should_sync_history = !was_reachable
-                        || g.last_history_sync_device_id != tv.device_id
-                        || g.last_history_sync_at
-                            .map(|t| now.duration_since(t) > Duration::from_secs(60))
-                            .unwrap_or(true);
-                    if should_sync_history {
-                        g.last_history_sync_device_id = tv.device_id.clone();
-                        g.last_history_sync_at = Some(now);
-                    }
                 }
 
                 // Flush previous episode progress if TV auto-advanced or stopped.
@@ -1512,14 +1549,6 @@ impl DesktopCastManager {
                 }
                 if status.is_active() {
                     self.mirror_tv_progress_to_local(&status, false);
-                }
-
-                if should_sync_history {
-                    let mgr = Arc::clone(self);
-                    let tv_hist = tv.clone();
-                    tokio::spawn(async move {
-                        mgr.sync_history_from_tv(&tv_hist).await;
-                    });
                 }
 
                 self.handle_automatic_token_sync(&tv, &status, !was_reachable);
@@ -1543,10 +1572,7 @@ impl DesktopCastManager {
 
                 let (should_auto_heal, flush_stale) = {
                     let mut g = self.lock_inner();
-                    if !g
-                        .active_tv
-                        .as_ref()
-                        .is_some_and(|a| a.device_id == tv.device_id)
+                    if g.active_tv.as_ref().is_none_or(|a| a.device_id != tv.device_id)
                     {
                         return None;
                     }
@@ -1750,129 +1776,9 @@ impl DesktopCastManager {
         }
     }
 
-    async fn sync_history_from_tv(&self, tv: &SavedTvRecord) {
-        let Ok(items) = self
-            .client
-            .fetch_history(&tv.host, tv.port, &tv.pair_token)
-            .await
-        else {
-            return;
-        };
-        let mut any_changed = false;
-        for item in items {
-            let ott = item.ott.trim().to_ascii_lowercase();
-            if ott.is_empty()
-                || item.title_id.trim().is_empty()
-                || item.last_content_id.trim().is_empty()
-            {
-                continue;
-            }
-            let pos_sec = (item.position_ms.max(0) as f64) / 1000.0;
-            let dur_sec = (item.duration_ms.max(0) as f64) / 1000.0;
-            if dur_sec <= 0.0 || pos_sec <= 2.0 {
-                continue;
-            }
-            let ep_label = if item.is_series && item.last_episode_num > 0 {
-                format!(
-                    "S{} E{}",
-                    item.last_season_num.max(1),
-                    item.last_episode_num
-                )
-            } else {
-                String::new()
-            };
-            let updated_at_sec = normalize_epoch_seconds(item.updated_at);
-            let completed = item.series_finished
-                || crate::tracks::is_completed_ms(
-                    item.position_ms.max(0),
-                    item.duration_ms.max(0),
-                );
-            let title_text = if item.title.trim().is_empty() {
-                "Watched on TV".to_string()
-            } else {
-                item.title.clone()
-            };
-            let backdrop_url = if item.backdrop.trim().is_empty() {
-                item.poster.clone()
-            } else {
-                item.backdrop.clone()
-            };
-            let wp = WatchProgress {
-                ott: ott.clone(),
-                content_id: item.last_content_id,
-                title_id: item.title_id.clone(),
-                season_id: item.last_season_id,
-                title: title_text.clone(),
-                ep_label,
-                ep_title: item.last_episode_title,
-                poster: item.poster.clone(),
-                backdrop: backdrop_url.clone(),
-                position_sec: pos_sec,
-                duration_sec: dur_sec,
-                position_ms: item.position_ms.max(0),
-                duration_ms: item.duration_ms.max(0),
-                completed,
-                updated_at: updated_at_sec,
-                next_content_id: item.next_content_id.clone(),
-                next_season_id: item.next_season_id.clone(),
-                next_season_num: item.next_season_num,
-                next_episode_num: item.next_episode_num,
-                next_episode_title: item.next_episode_title.clone(),
-                next_still_url: item.next_still_url.clone(),
-                series_finished: item.series_finished,
-            };
-            if let Ok(true) = self.db.merge_remote_progress(&wp) {
-                any_changed = true;
-            }
-
-            // If TV finished an episode and provided the next episode ref, queue Up Next
-            // in Desktop's Continue Watching so the show doesn't vanish between episodes.
-            if item.is_series
-                && completed
-                && !item.series_finished
-                && !item.next_content_id.trim().is_empty()
-            {
-                let next_ep_label = if item.next_episode_num > 0 {
-                    format!(
-                        "S{} E{}",
-                        item.next_season_num.max(1),
-                        item.next_episode_num
-                    )
-                } else {
-                    "Up Next".to_string()
-                };
-                let next_wp = WatchProgress {
-                    ott,
-                    content_id: item.next_content_id,
-                    title_id: item.title_id,
-                    season_id: item.next_season_id,
-                    title: title_text,
-                    ep_label: next_ep_label,
-                    ep_title: item.next_episode_title,
-                    poster: item.poster,
-                    backdrop: if item.next_still_url.trim().is_empty() {
-                        backdrop_url
-                    } else {
-                        item.next_still_url
-                    },
-                    position_sec: 0.0,
-                    duration_sec: 0.0,
-                    position_ms: 0,
-                    duration_ms: 0,
-                    completed: false,
-                    updated_at: updated_at_sec.saturating_add(1),
-                    ..Default::default()
-                };
-                if let Ok(true) = self.db.merge_remote_progress(&next_wp) {
-                    any_changed = true;
-                }
-            }
-        }
-        if any_changed {
-            self.emit_progress_synced();
-        }
-    }
-
+    /// Saves progress only for a playback this device started, to the viewer who started it.
+    /// Bulk TV history is not imported: devices cannot yet link viewers, and legacy TVs echo
+    /// no session id, so neither can be attributed safely.
     fn mirror_tv_progress_to_local(&self, status: &CastPlaybackStatus, force: bool) {
         if status.title_id.trim().is_empty()
             || status.content_id.trim().is_empty()
@@ -1885,9 +1791,20 @@ impl DesktopCastManager {
         }
 
         let now = Instant::now();
-        {
+        let synced_key = format!("{}:{}", status.playback_session_id, status.content_id);
+        let owner = {
             let mut g = self.lock_inner();
-            let same_content = g.last_synced_content_id == status.content_id;
+            let Some(owner) = g
+                .bindings
+                .iter()
+                .find(|b| {
+                    b.session_id == status.playback_session_id && b.title_id == status.title_id
+                })
+                .map(|b| Arc::clone(&b.owner))
+            else {
+                return;
+            };
+            let same_content = g.last_synced_content_id == synced_key;
             let recent = g
                 .last_synced_at
                 .map(|t| now.duration_since(t) < Duration::from_secs(10))
@@ -1896,10 +1813,11 @@ impl DesktopCastManager {
             if !force && same_content && recent && small_delta {
                 return;
             }
-            g.last_synced_content_id = status.content_id.clone();
+            g.last_synced_content_id = synced_key;
             g.last_synced_pos_ms = status.position_ms;
             g.last_synced_at = Some(now);
-        }
+            owner
+        };
 
         let ep_label = if status.is_series && status.episode_num > 0 {
             format!("S{} E{}", status.season_num.max(1), status.episode_num)
@@ -1934,19 +1852,11 @@ impl DesktopCastManager {
             updated_at: Utc::now().timestamp(),
             ..Default::default()
         };
-        if let Err(e) = self.db.upsert_progress(&wp) {
+        if let Err(e) = owner.upsert_progress(&wp) {
             warn!("Failed to mirror TV progress: {e}");
         } else {
             self.emit_progress_synced();
         }
-    }
-}
-
-fn normalize_epoch_seconds(ts: i64) -> i64 {
-    if ts > 10_000_000_000 {
-        ts / 1000
-    } else {
-        ts
     }
 }
 

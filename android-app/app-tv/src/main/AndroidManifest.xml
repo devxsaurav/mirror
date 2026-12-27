@@ -52,6 +52,13 @@
         </activity>
 
         <activity
+            android:name=".player.TvVegaPlayerActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.MirrorTv.Player" />
+
+        <activity
             android:name=".player.TvPlayerActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|uiMode"
             android:exported="false"

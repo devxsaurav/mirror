@@ -1,12 +1,17 @@
 package com.personal.mirror.ui.screens
 
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -32,7 +37,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -41,10 +48,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Check
@@ -54,6 +61,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
@@ -85,13 +93,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,6 +129,9 @@ import androidx.compose.ui.unit.sp
 import coil.annotation.ExperimentalCoilApi
 import coil.imageLoader
 import com.personal.mirror.BuildConfig
+import com.personal.mirror.MainTab
+import com.personal.mirror.MirrorBottomBar
+import com.personal.mirror.NavigationScroll
 import com.personal.mirror.cast.SavedTvDevice
 import com.personal.mirror.data.api.ApiConfig
 import com.personal.mirror.data.download.DownloadFormatters
@@ -125,18 +139,21 @@ import com.personal.mirror.data.download.DownloadPrefs
 import com.personal.mirror.data.download.StorageStats
 import com.personal.mirror.data.update.UpdateInfo
 import com.personal.mirror.data.update.UpdateState
-import com.personal.mirror.player.SkipMode
 import com.personal.mirror.player.CinemaSubtitleOverlay
+import com.personal.mirror.player.SkipMode
 import com.personal.mirror.player.SubtitleAppearanceControls
-import com.personal.mirror.player.subtitleAlignment
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.player.TrackPrefs
+import com.personal.mirror.player.subtitleAlignment
 import com.personal.mirror.ui.components.DiscordMarkIcon
 import com.personal.mirror.ui.components.ScaleProgressBar
 import com.personal.mirror.ui.components.friendlyErrorMessage
-import com.personal.mirror.ui.components.rememberAnimationsEnabled
+import com.personal.mirror.ui.theme.AppearanceStore
+import com.personal.mirror.ui.theme.LocalNavigationStyle
+import com.personal.mirror.ui.theme.LocalReduceMotion
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
+import com.personal.mirror.ui.theme.NavigationStyle
 import com.personal.mirror.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -144,7 +161,32 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private val SettingsEaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
-private val CardRadius = 14.dp
+private val CardRadius = 20.dp
+private val IconTileSize = 36.dp
+// Row start padding + icon tile + gap, so dividers line up with row text.
+private val IconRowDividerInset = 62.dp
+private val GroupDividerColor = MirrorColors.Hairline.copy(alpha = 0.6f)
+
+private val TintPlayback = Color(0xFFE5A93B)
+private val TintSubtitles = Color(0xFF8FB4FF)
+private val TintDownloads = Color(0xFF6FD3A0)
+private val TintAppearance = Color(0xFFC79BFF)
+private val TintStorage = Color(0xFF64D2D2)
+private val TintUpdates = Color(0xFFF4F4F6)
+private val TintDiscord = Color(0xFFA5AEFF)
+private val TintTelegram = Color(0xFF65C7FA)
+private val TintServer = Color(0xFFF29B76)
+
+/** Space the last list item must clear: the floating nav, or the system bar without one. */
+private val LocalSettingsBottomInset = compositionLocalOf { 0.dp }
+
+@Composable
+private fun settingsListPadding() = PaddingValues(
+    start = MirrorDimens.ScreenHorizontal,
+    end = MirrorDimens.ScreenHorizontal,
+    top = 12.dp,
+    bottom = 32.dp + LocalSettingsBottomInset.current,
+)
 private const val GITHUB_REPO_URL = "https://github.com/devxsaurav/mirror"
 
 private enum class ActivePicker {
@@ -201,7 +243,11 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val animationsEnabled = rememberAnimationsEnabled()
+    val reduceMotion = LocalReduceMotion.current
+    val appearance = remember(context) { AppearanceStore.get(context) }
+    // Route content leaves composition during transitions; these keep the hub where it was.
+    val routeStateHolder = rememberSaveableStateHolder()
+    val hubListState = rememberLazyListState()
 
     var currentRoute by rememberSaveable { mutableStateOf(initialRoute) }
     var activePicker by remember { mutableStateOf<ActivePicker?>(null) }
@@ -256,9 +302,7 @@ fun SettingsScreen(
     BackHandler(enabled = showRootBackButton || currentRoute != SettingsRoute.HUB, onBack = ::navigateBack)
 
     Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(bottom = contentBottomPadding),
+        modifier = Modifier.fillMaxSize(),
         containerColor = MirrorColors.Canvas,
         topBar = {
             SettingsTopBar(
@@ -276,7 +320,13 @@ fun SettingsScreen(
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
-                    .then(if (contentBottomPadding == 0.dp) Modifier.navigationBarsPadding() else Modifier)
+                    .then(
+                        if (contentBottomPadding == 0.dp) {
+                            Modifier.navigationBarsPadding()
+                        } else {
+                            Modifier.padding(bottom = contentBottomPadding)
+                        },
+                    )
                     .imePadding()
                     .padding(horizontal = MirrorDimens.ScreenHorizontal, vertical = 12.dp),
             ) { data ->
@@ -298,154 +348,184 @@ fun SettingsScreen(
             }
         },
     ) { innerPadding ->
+        val bottomInset = if (contentBottomPadding > 0.dp) {
+            contentBottomPadding
+        } else {
+            innerPadding.calculateBottomPadding()
+        }
         AnimatedContent(
             targetState = currentRoute,
             transitionSpec = {
-                val dur = if (animationsEnabled) 180 else 0
-                val exitDur = if (animationsEnabled) 130 else 0
-                fadeIn(tween(dur, easing = SettingsEaseOut)) togetherWith
-                    fadeOut(tween(exitDur, easing = SettingsEaseOut))
+                if (reduceMotion) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    // Subpages enter from the right; going back reverses the direction.
+                    val direction = if (targetState == SettingsRoute.HUB) -1 else 1
+                    (
+                        slideInHorizontally(tween(260, easing = SettingsEaseOut)) { direction * it / 5 } +
+                            fadeIn(tween(220, easing = SettingsEaseOut))
+                        ) togetherWith (
+                        slideOutHorizontally(tween(220, easing = SettingsEaseOut)) { -direction * it / 8 } +
+                            fadeOut(tween(120, easing = SettingsEaseOut))
+                        )
+                }
             },
             label = "settings_route_transition",
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(top = innerPadding.calculateTopPadding()),
         ) { route ->
-            when (route) {
-                SettingsRoute.HUB -> SettingsHubContent(
-                    trackPrefs = trackPrefs,
-                    downloadPrefs = downloadPrefs,
-                    storageStats = storageStats,
-                    apiConfig = apiConfig,
-                    autoUpdate = autoUpdate,
-                    updateState = updateState,
-                    hasToken = hasToken,
-                    activeTv = activeTv,
-                    isTvReachable = isTvReachable,
-                    imageCacheBytes = imageCacheBytes,
-                    watchHistoryCount = watchHistoryCount,
-                    recentSearchesCount = recentSearchesCount,
-                    onOpenRoute = { currentRoute = it },
-                    onOpenOtp = onOpenOtp,
-                    onRequestSignOut = { confirmAction = ConfirmAction.SIGN_OUT_TOKEN },
-                    onOpenCast = onOpenCast,
-                    onDownloadUpdate = onDownloadUpdate,
-                    onInstallUpdate = onInstallUpdate,
-                    onOpenReleaseUrl = onOpenReleaseUrl,
-                    discordInviteAvailable = discordInviteAvailable,
-                    onOpenDiscord = onOpenDiscord,
-                    onOpenTelegram = onOpenTelegram,
-                )
-
-                SettingsRoute.PLAYBACK -> PlaybackSettingsContent(
-                    trackPrefs = trackPrefs,
-                    onUpdateTrackPrefs = onUpdateTrackPrefs,
-                    onResetDefaults = {
-                        onUpdateTrackPrefs {
-                            it.copy(
-                                maxHeight = 0,
-                                playbackSpeed = 1.0f,
-                                autoNext = true,
-                                introSkipMode = SkipMode.MANUAL,
-                                outroSkipMode = SkipMode.MANUAL,
-                            )
-                        }
-                        showToastMessage("Playback defaults restored")
-                    },
-                )
-
-                SettingsRoute.AUDIO_SUBTITLES -> AudioSubtitlesSettingsContent(
-                    trackPrefs = trackPrefs,
-                    onOpenAudioPicker = { activePicker = ActivePicker.AUDIO_LANGUAGE },
-                    onOpenSubtitlePicker = { activePicker = ActivePicker.SUBTITLE_LANGUAGE },
-                    onAppearanceChange = onUpdateTrackPrefs,
-                    onResetSubtitleAppearance = {
-                        onUpdateTrackPrefs { it.resetSubtitleAppearance() }
-                        showToastMessage("Subtitle appearance reset")
-                    },
-                )
-
-                SettingsRoute.DOWNLOADS -> DownloadsSettingsContent(
-                    downloadPrefs = downloadPrefs,
-                    storageStats = storageStats,
-                    onUpdateDownloadPrefs = onUpdateDownloadPrefs,
-                    onOpenQualityPicker = { activePicker = ActivePicker.DOWNLOAD_QUALITY },
-                )
-
-                SettingsRoute.NETWORK -> NetworkSettingsContent(
-                    baseUrl = baseUrlDraft,
-                    requestedWith = requestedWithDraft,
-                    referer = refererDraft,
-                    isDirty = endpointDirty,
-                    isCustomSaved = isCustomEndpoint,
-                    activeTv = activeTv,
-                    onBaseUrlChange = { baseUrlDraft = it },
-                    onRequestedWithChange = { requestedWithDraft = it },
-                    onRefererChange = { refererDraft = it },
-                    onSave = {
-                        onSaveApiConfig(
-                            apiConfig.copy(
-                                baseUrl = baseUrlDraft.trim(),
-                                requestedWith = requestedWithDraft.trim(),
-                                streamReferer = refererDraft.trim(),
-                            ),
+            routeStateHolder.SaveableStateProvider(route.name) {
+                CompositionLocalProvider(LocalSettingsBottomInset provides bottomInset) {
+                    when (route) {
+                        SettingsRoute.HUB -> SettingsHubContent(
+                            trackPrefs = trackPrefs,
+                            downloadPrefs = downloadPrefs,
+                            storageStats = storageStats,
+                            apiConfig = apiConfig,
+                            autoUpdate = autoUpdate,
+                            updateState = updateState,
+                            hasToken = hasToken,
+                            activeTv = activeTv,
+                            isTvReachable = isTvReachable,
+                            imageCacheBytes = imageCacheBytes,
+                            watchHistoryCount = watchHistoryCount,
+                            recentSearchesCount = recentSearchesCount,
+                            listState = hubListState,
+                            onOpenRoute = {
+                                // A subpage opens at its top; only the hub remembers its position.
+                                routeStateHolder.removeState(it.name)
+                                currentRoute = it
+                            },
+                            onOpenOtp = onOpenOtp,
+                            onRequestSignOut = { confirmAction = ConfirmAction.SIGN_OUT_TOKEN },
+                            onOpenCast = onOpenCast,
+                            onDownloadUpdate = onDownloadUpdate,
+                            onInstallUpdate = onInstallUpdate,
+                            onOpenReleaseUrl = onOpenReleaseUrl,
+                            discordInviteAvailable = discordInviteAvailable,
+                            onOpenDiscord = onOpenDiscord,
+                            onOpenTelegram = onOpenTelegram,
                         )
-                        showToastMessage("Endpoint saved")
-                    },
-                    onReset = {
-                        onResetApiConfig()
-                        baseUrlDraft = ApiConfig.DEFAULT_BASE_URL
-                        requestedWithDraft = ApiConfig.DEFAULT_REQUESTED_WITH
-                        refererDraft = ApiConfig.DEFAULT_STREAM_REFERER
-                        showToastMessage("Restored default endpoint")
-                    },
-                )
 
-                SettingsRoute.STORAGE -> StoragePrivacySettingsContent(
-                    storageStats = storageStats,
-                    imageCacheBytes = imageCacheBytes,
-                    clearingCache = clearingCache,
-                    recentSearchesCount = recentSearchesCount,
-                    watchHistoryCount = watchHistoryCount,
-                    onOpenDownloads = {
-                        onBack()
-                        onOpenDownloads()
-                    },
-                    onClearCache = {
-                        if (clearingCache) return@StoragePrivacySettingsContent
-                        clearingCache = true
-                        scope.launch {
-                            onClearCatalogCache()
-                            withContext(Dispatchers.IO) {
-                                runCatching {
-                                    context.imageLoader.memoryCache?.clear()
-                                    context.imageLoader.diskCache?.clear()
-                                }
-                                runCatching {
-                                    File(context.cacheDir, "image_cache").deleteRecursively()
-                                }
-                            }
-                            refreshCacheSize()
-                            clearingCache = false
-                            showToastMessage("Artwork & catalog cache cleared")
-                        }
-                    },
-                    onRequestClearSearches = { confirmAction = ConfirmAction.CLEAR_SEARCH_HISTORY },
-                    onRequestClearHistory = { confirmAction = ConfirmAction.CLEAR_WATCH_HISTORY },
-                )
+                        SettingsRoute.APPEARANCE -> AppearanceSettingsContent(
+                            selectedStyle = appearance.navigationStyle,
+                            reduceMotion = appearance.reduceMotion,
+                            onSelectStyle = { appearance.navigationStyle = it },
+                            onReduceMotionChange = { appearance.reduceMotion = it },
+                        )
 
-                SettingsRoute.UPDATES -> UpdatesAboutSettingsContent(
-                    autoUpdate = autoUpdate,
-                    updateState = updateState,
-                    onToggleAutoUpdate = onToggleAutoUpdate,
-                    onCheckForUpdate = onCheckForUpdate,
-                    onDownloadUpdate = onDownloadUpdate,
-                    onInstallUpdate = onInstallUpdate,
-                    onOpenReleaseUrl = onOpenReleaseUrl,
-                    discordInviteAvailable = discordInviteAvailable,
-                    onOpenDiscord = onOpenDiscord,
-                    onOpenTelegram = onOpenTelegram,
-                )
+                        SettingsRoute.PLAYBACK -> PlaybackSettingsContent(
+                            trackPrefs = trackPrefs,
+                            onUpdateTrackPrefs = onUpdateTrackPrefs,
+                            onResetDefaults = {
+                                onUpdateTrackPrefs {
+                                    it.copy(
+                                        maxHeight = 0,
+                                        playbackSpeed = 1.0f,
+                                        autoNext = true,
+                                        introSkipMode = SkipMode.MANUAL,
+                                        outroSkipMode = SkipMode.MANUAL,
+                                    )
+                                }
+                                showToastMessage("Playback defaults restored")
+                            },
+                        )
+
+                        SettingsRoute.AUDIO_SUBTITLES -> AudioSubtitlesSettingsContent(
+                            trackPrefs = trackPrefs,
+                            onOpenAudioPicker = { activePicker = ActivePicker.AUDIO_LANGUAGE },
+                            onOpenSubtitlePicker = { activePicker = ActivePicker.SUBTITLE_LANGUAGE },
+                            onAppearanceChange = onUpdateTrackPrefs,
+                            onResetSubtitleAppearance = {
+                                onUpdateTrackPrefs { it.resetSubtitleAppearance() }
+                                showToastMessage("Subtitle appearance reset")
+                            },
+                        )
+
+                        SettingsRoute.DOWNLOADS -> DownloadsSettingsContent(
+                            downloadPrefs = downloadPrefs,
+                            storageStats = storageStats,
+                            onUpdateDownloadPrefs = onUpdateDownloadPrefs,
+                            onOpenQualityPicker = { activePicker = ActivePicker.DOWNLOAD_QUALITY },
+                        )
+
+                        SettingsRoute.NETWORK -> NetworkSettingsContent(
+                            baseUrl = baseUrlDraft,
+                            requestedWith = requestedWithDraft,
+                            referer = refererDraft,
+                            isDirty = endpointDirty,
+                            isCustomSaved = isCustomEndpoint,
+                            activeTv = activeTv,
+                            onBaseUrlChange = { baseUrlDraft = it },
+                            onRequestedWithChange = { requestedWithDraft = it },
+                            onRefererChange = { refererDraft = it },
+                            onSave = {
+                                onSaveApiConfig(
+                                    apiConfig.copy(
+                                        baseUrl = baseUrlDraft.trim(),
+                                        requestedWith = requestedWithDraft.trim(),
+                                        streamReferer = refererDraft.trim(),
+                                    ),
+                                )
+                                showToastMessage("Endpoint saved")
+                            },
+                            onReset = {
+                                onResetApiConfig()
+                                baseUrlDraft = ApiConfig.DEFAULT_BASE_URL
+                                requestedWithDraft = ApiConfig.DEFAULT_REQUESTED_WITH
+                                refererDraft = ApiConfig.DEFAULT_STREAM_REFERER
+                                showToastMessage("Restored default endpoint")
+                            },
+                        )
+
+                        SettingsRoute.STORAGE -> StoragePrivacySettingsContent(
+                            storageStats = storageStats,
+                            imageCacheBytes = imageCacheBytes,
+                            clearingCache = clearingCache,
+                            recentSearchesCount = recentSearchesCount,
+                            watchHistoryCount = watchHistoryCount,
+                            onOpenDownloads = {
+                                onBack()
+                                onOpenDownloads()
+                            },
+                            onClearCache = {
+                                if (clearingCache) return@StoragePrivacySettingsContent
+                                clearingCache = true
+                                scope.launch {
+                                    onClearCatalogCache()
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            context.imageLoader.memoryCache?.clear()
+                                            context.imageLoader.diskCache?.clear()
+                                        }
+                                        runCatching {
+                                            File(context.cacheDir, "image_cache").deleteRecursively()
+                                        }
+                                    }
+                                    refreshCacheSize()
+                                    clearingCache = false
+                                    showToastMessage("Artwork & catalog cache cleared")
+                                }
+                            },
+                            onRequestClearSearches = { confirmAction = ConfirmAction.CLEAR_SEARCH_HISTORY },
+                            onRequestClearHistory = { confirmAction = ConfirmAction.CLEAR_WATCH_HISTORY },
+                        )
+
+                        SettingsRoute.UPDATES -> UpdatesAboutSettingsContent(
+                            autoUpdate = autoUpdate,
+                            updateState = updateState,
+                            onToggleAutoUpdate = onToggleAutoUpdate,
+                            onCheckForUpdate = onCheckForUpdate,
+                            onDownloadUpdate = onDownloadUpdate,
+                            onInstallUpdate = onInstallUpdate,
+                            onOpenReleaseUrl = onOpenReleaseUrl,
+                            discordInviteAvailable = discordInviteAvailable,
+                            onOpenDiscord = onOpenDiscord,
+                            onOpenTelegram = onOpenTelegram,
+                        )
+                    }
+                }
             }
         }
     }
@@ -517,8 +597,8 @@ fun SettingsScreen(
         )
 
         ConfirmAction.CLEAR_WATCH_HISTORY -> SettingsConfirmDialog(
-            title = "Clear watch history?",
-            body = "Permanently removes all $watchHistoryCount ${if (watchHistoryCount == 1) "title" else "titles"} from Watch History and Continue Watching. Watchlist and downloads won't be affected.",
+            title = "Clear watch history for ${com.personal.mirror.ui.profiles.LocalProfileUi.current?.active?.name ?: "this profile"}?",
+            body = "Permanently removes all $watchHistoryCount ${if (watchHistoryCount == 1) "title" else "titles"} from this profile's History and Continue Watching. Other profiles, Watchlist and downloads won't be affected.",
             confirmLabel = "Clear History",
             destructive = true,
             onConfirm = {
@@ -569,7 +649,7 @@ private fun SettingsTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(60.dp)
+                .defaultMinSize(minHeight = if (route == SettingsRoute.HUB) 80.dp else 68.dp)
                 .padding(horizontal = if (showBack) 6.dp else MirrorDimens.ScreenHorizontal),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -594,11 +674,12 @@ private fun SettingsTopBar(
                 }
                 Text(
                     text = route.title,
-                    style = if (route == SettingsRoute.HUB && !showBack) {
-                        MaterialTheme.typography.headlineMedium
-                    } else {
-                        MaterialTheme.typography.titleLarge
-                    },
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (route == SettingsRoute.HUB) 34.sp else 24.sp,
+                        lineHeight = if (route == SettingsRoute.HUB) 40.sp else 30.sp,
+                        letterSpacing = (-0.8).sp,
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() },
@@ -670,7 +751,6 @@ private fun SettingsTopBar(
                 }
             }
         }
-        HorizontalDivider(thickness = 0.75.dp, color = MirrorColors.Hairline)
     }
 }
 
@@ -692,6 +772,7 @@ private fun SettingsHubContent(
     imageCacheBytes: Long,
     watchHistoryCount: Int,
     recentSearchesCount: Int,
+    listState: LazyListState,
     onOpenRoute: (SettingsRoute) -> Unit,
     onOpenOtp: () -> Unit,
     onRequestSignOut: () -> Unit,
@@ -710,13 +791,9 @@ private fun SettingsHubContent(
         updateState is UpdateState.Downloaded
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = MirrorDimens.ScreenHorizontal,
-            end = MirrorDimens.ScreenHorizontal,
-            top = 16.dp,
-            bottom = 32.dp,
-        ),
+        contentPadding = settingsListPadding(),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Urgent Update Callout (only shown when actionable)
@@ -743,28 +820,71 @@ private fun SettingsHubContent(
             )
         }
 
+        item(key = "hub_group_profile") {
+            val profiles = com.personal.mirror.ui.profiles.LocalProfileUi.current
+            if (profiles != null) {
+                SettingsSectionGroup(label = "Profile") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button, onClick = profiles.openSwitcher)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        com.personal.mirror.ui.profiles.ProfileAvatar(profiles.active.avatarId, profiles.active.name, 44.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text(profiles.active.name, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Switch or manage profiles",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MirrorColors.TextSecondary,
+                            )
+                        }
+                        Icon(Icons.Rounded.SwapHoriz, null, tint = MirrorColors.TextSecondary)
+                    }
+                }
+            }
+        }
+
         // Group 1: Playback, audio & subtitles, downloads
         item(key = "hub_group_media") {
             SettingsSectionGroup(label = "Playback & downloads") {
                 SettingsNavRow(
                     icon = Icons.Rounded.PlayCircleOutline,
+                    iconTint = TintPlayback,
                     title = "Playback & quality",
                     summary = SettingsCatalog.playbackSummary(trackPrefs),
                     onClick = { onOpenRoute(SettingsRoute.PLAYBACK) },
                 )
-                SettingsInsetDivider()
+                SettingsInsetDivider(start = IconRowDividerInset)
                 SettingsNavRow(
                     icon = Icons.Rounded.Subtitles,
+                    iconTint = TintSubtitles,
                     title = "Audio & subtitles",
                     summary = SettingsCatalog.audioSubtitlesSummary(trackPrefs),
                     onClick = { onOpenRoute(SettingsRoute.AUDIO_SUBTITLES) },
                 )
-                SettingsInsetDivider()
+                SettingsInsetDivider(start = IconRowDividerInset)
                 SettingsNavRow(
                     icon = Icons.Rounded.Download,
+                    iconTint = TintDownloads,
                     title = "Offline downloads",
                     summary = SettingsCatalog.downloadsSummary(downloadPrefs, storageStats),
                     onClick = { onOpenRoute(SettingsRoute.DOWNLOADS) },
+                )
+            }
+        }
+
+        item(key = "hub_group_appearance") {
+            SettingsSectionGroup(label = "Look & feel") {
+                SettingsNavRow(
+                    icon = Icons.Rounded.Palette,
+                    iconTint = TintAppearance,
+                    title = "Appearance",
+                    summary = "${LocalNavigationStyle.current.label} navigation" +
+                        if (LocalReduceMotion.current) " · Reduced motion" else "",
+                    onClick = { onOpenRoute(SettingsRoute.APPEARANCE) },
                 )
             }
         }
@@ -785,6 +905,7 @@ private fun SettingsHubContent(
             SettingsSectionGroup(label = "App & community") {
                 SettingsNavRow(
                     icon = Icons.Rounded.Storage,
+                    iconTint = TintStorage,
                     title = "Storage & privacy",
                     summary = SettingsCatalog.storageSummary(
                         cacheBytes = imageCacheBytes,
@@ -793,10 +914,10 @@ private fun SettingsHubContent(
                     ),
                     onClick = { onOpenRoute(SettingsRoute.STORAGE) },
                 )
-                SettingsInsetDivider()
+                SettingsInsetDivider(start = IconRowDividerInset)
                 SettingsNavRow(
                     icon = Icons.Rounded.SystemUpdate,
-                    iconTint = if (updateHighlight) MirrorColors.Accent else MirrorColors.TextPrimary,
+                    iconTint = if (updateHighlight) MirrorColors.Accent else TintUpdates,
                     title = "Updates & about",
                     summary = SettingsCatalog.updatesSummary(
                         updateState = updateState,
@@ -815,10 +936,10 @@ private fun SettingsHubContent(
                     },
                     onClick = { onOpenRoute(SettingsRoute.UPDATES) },
                 )
-                SettingsInsetDivider()
+                SettingsInsetDivider(start = IconRowDividerInset)
                 SettingsNavRow(
                     icon = DiscordMarkIcon,
-                    iconTint = if (discordInviteAvailable) Color(0xFFA5AEFF) else MirrorColors.TextTertiary,
+                    iconTint = if (discordInviteAvailable) TintDiscord else MirrorColors.TextTertiary,
                     title = "Discord community",
                     summary = if (discordInviteAvailable) {
                         "Chat, recommendations & bug reports"
@@ -827,10 +948,10 @@ private fun SettingsHubContent(
                     },
                     onClick = onOpenDiscord,
                 )
-                SettingsInsetDivider()
+                SettingsInsetDivider(start = IconRowDividerInset)
                 SettingsNavRow(
                     icon = Icons.AutoMirrored.Rounded.Send,
-                    iconTint = Color(0xFF65C7FA),
+                    iconTint = TintTelegram,
                     title = "Telegram channel",
                     summary = "Release notes and direct downloads",
                     onClick = onOpenTelegram,
@@ -845,7 +966,6 @@ private fun SettingsHubContent(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(CardRadius))
                     .background(MirrorColors.Surface1)
-                    .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(CardRadius)),
             ) {
                 Row(
                     modifier = Modifier
@@ -867,11 +987,16 @@ private fun SettingsHubContent(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                AnimatedVisibility(visible = advancedExpanded) {
+                AnimatedVisibility(
+                    visible = advancedExpanded,
+                    enter = if (LocalReduceMotion.current) EnterTransition.None else fadeIn() + expandVertically(),
+                    exit = if (LocalReduceMotion.current) ExitTransition.None else fadeOut() + shrinkVertically(),
+                ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         SettingsInsetDivider()
                         SettingsNavRow(
                             icon = Icons.Rounded.Tune,
+                            iconTint = TintServer,
                             title = "Custom server",
                             summary = SettingsCatalog.endpointHostSummary(apiConfig),
                             summaryColor = if (isCustomEndpoint) MirrorColors.Accent else MirrorColors.TextSecondary,
@@ -912,7 +1037,7 @@ private fun MirrorTvCastCard(
             .background(MirrorColors.Surface1)
             .border(
                 width = 0.75.dp,
-                color = if (connected) MirrorColors.Accent.copy(alpha = 0.5f) else MirrorColors.Hairline,
+                color = if (connected) MirrorColors.Accent.copy(alpha = 0.5f) else Color.Transparent,
                 shape = RoundedCornerShape(CardRadius),
             )
             .clickable(role = Role.Button, onClick = onOpenCast)
@@ -920,25 +1045,10 @@ private fun MirrorTvCastCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (connected) MirrorColors.AccentMuted else MirrorColors.Surface2)
-                .border(
-                    0.75.dp,
-                    if (connected) MirrorColors.Accent.copy(alpha = 0.45f) else MirrorColors.Hairline,
-                    RoundedCornerShape(10.dp),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (connected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-                contentDescription = null,
-                tint = if (connected) MirrorColors.Accent else MirrorColors.TextPrimary,
-                modifier = Modifier.size(19.dp),
-            )
-        }
+        SettingsIconTile(
+            icon = if (connected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+            tint = if (connected) MirrorColors.Accent else TintSubtitles,
+        )
 
         Column(
             modifier = Modifier.weight(1f),
@@ -1333,12 +1443,7 @@ private fun PlaybackSettingsContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = MirrorDimens.ScreenHorizontal,
-            end = MirrorDimens.ScreenHorizontal,
-            top = 16.dp,
-            bottom = 32.dp,
-        ),
+        contentPadding = settingsListPadding(),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item(key = "playback_streaming") {
@@ -1496,12 +1601,7 @@ private fun AudioSubtitlesSettingsContent(
     }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = MirrorDimens.ScreenHorizontal,
-            end = MirrorDimens.ScreenHorizontal,
-            top = 16.dp,
-            bottom = 32.dp,
-        ),
+        contentPadding = settingsListPadding(),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Signature Element: Live Cinema Subtitle Preview
@@ -1601,12 +1701,7 @@ private fun DownloadsSettingsContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = MirrorDimens.ScreenHorizontal,
-            end = MirrorDimens.ScreenHorizontal,
-            top = 16.dp,
-            bottom = 32.dp,
-        ),
+        contentPadding = settingsListPadding(),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Compact Storage Snapshot Strip
@@ -1775,12 +1870,7 @@ private fun NetworkSettingsContent(
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
-        contentPadding = PaddingValues(
-            start = MirrorDimens.ScreenHorizontal,
-            end = MirrorDimens.ScreenHorizontal,
-            top = 16.dp,
-            bottom = 32.dp,
-        ),
+        contentPadding = settingsListPadding(),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item(key = "net_note") {
@@ -1915,12 +2005,7 @@ private fun StoragePrivacySettingsContent(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = MirrorDimens.ScreenHorizontal,
-            end = MirrorDimens.ScreenHorizontal,
-            top = 16.dp,
-            bottom = 32.dp,
-        ),
+        contentPadding = settingsListPadding(),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Safe Cache & Downloads section
@@ -2008,12 +2093,7 @@ private fun UpdatesAboutSettingsContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = MirrorDimens.ScreenHorizontal,
-            end = MirrorDimens.ScreenHorizontal,
-            top = 16.dp,
-            bottom = 32.dp,
-        ),
+        contentPadding = settingsListPadding(),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item(key = "upd_main") {
@@ -2237,7 +2317,11 @@ private fun UpdatesAboutSettingsContent(
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
-                            AnimatedVisibility(visible = notesExpanded) {
+                            AnimatedVisibility(
+                                visible = notesExpanded,
+                                enter = if (LocalReduceMotion.current) EnterTransition.None else fadeIn() + expandVertically(),
+                                exit = if (LocalReduceMotion.current) ExitTransition.None else fadeOut() + shrinkVertically(),
+                            ) {
                                 Text(
                                     text = notes,
                                     style = MaterialTheme.typography.bodySmall,
@@ -2336,7 +2420,7 @@ private fun UpdatesAboutSettingsContent(
                 SettingsInsetDivider()
                 SettingsNavRow(
                     icon = Icons.AutoMirrored.Rounded.Send,
-                    iconTint = Color(0xFF65C7FA),
+                    iconTint = TintTelegram,
                     title = "Mirror Telegram",
                     summary = "Release notes and direct downloads",
                     onClick = onOpenTelegram,
@@ -2349,6 +2433,114 @@ private fun UpdatesAboutSettingsContent(
                 )
             }
         }
+    }
+}
+
+// ============================================================================
+// APPEARANCE
+// ============================================================================
+
+private val NavigationStyle.label: String
+    get() = when (this) {
+        NavigationStyle.ADAPTIVE -> "Adaptive"
+        NavigationStyle.EXPANDED -> "Expanded"
+        NavigationStyle.COMPACT -> "Compact"
+        NavigationStyle.CLASSIC -> "Classic"
+    }
+
+private val NavigationStyle.description: String
+    get() = when (this) {
+        NavigationStyle.ADAPTIVE -> "Floating bar that shrinks to icons while you scroll"
+        NavigationStyle.EXPANDED -> "Floating bar that always shows labels"
+        NavigationStyle.COMPACT -> "Small floating bar with icons only"
+        NavigationStyle.CLASSIC -> "Full-width bar docked to the bottom"
+    }
+
+@Composable
+private fun AppearanceSettingsContent(
+    selectedStyle: NavigationStyle,
+    reduceMotion: Boolean,
+    onSelectStyle: (NavigationStyle) -> Unit,
+    onReduceMotionChange: (Boolean) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = settingsListPadding(),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        item(key = "appearance_preview") { NavigationPreviewCard(selectedStyle) }
+
+        item(key = "appearance_styles") {
+            SettingsSectionGroup(label = "Navigation style") {
+                Column(Modifier.selectableGroup()) {
+                    NavigationStyle.entries.forEachIndexed { index, style ->
+                        if (index > 0) SettingsInsetDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 64.dp)
+                                .selectable(
+                                    selected = style == selectedStyle,
+                                    role = Role.RadioButton,
+                                    onClick = { onSelectStyle(style) },
+                                )
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(text = style.label, style = MaterialTheme.typography.titleMedium)
+                                Text(text = style.description, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = if (style == selectedStyle) MirrorColors.Accent else Color.Transparent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "appearance_motion") {
+            SettingsSectionGroup(label = "Motion") {
+                SettingsToggleRow(
+                    title = "Reduce motion",
+                    subtitle = "Turn off sliding and animated transitions",
+                    checked = reduceMotion,
+                    onCheckedChange = onReduceMotionChange,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavigationPreviewCard(style: NavigationStyle) {
+    var previewTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+    val scroll = remember { NavigationScroll(Float.MAX_VALUE) }
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(CardRadius))
+            .background(MirrorColors.Surface1),
+    ) {
+        Text(
+            text = "Try ${style.label.lowercase()} navigation",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp),
+        )
+        MirrorBottomBar(
+            current = previewTab,
+            activeDownloadCount = 0,
+            scroll = scroll,
+            animationsEnabled = !LocalReduceMotion.current,
+            onSelect = { previewTab = it },
+            preview = true,
+        )
     }
 }
 
@@ -2376,20 +2568,37 @@ private fun SettingsSectionGroup(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(CardRadius))
-                .background(MirrorColors.Surface1)
-                .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(CardRadius)),
+                .background(MirrorColors.Surface1),
             content = content,
         )
     }
 }
 
 @Composable
-private fun SettingsInsetDivider() {
+private fun SettingsInsetDivider(start: Dp = 16.dp) {
     HorizontalDivider(
         thickness = 0.75.dp,
-        color = MirrorColors.Hairline,
-        modifier = Modifier.padding(horizontal = 16.dp),
+        color = GroupDividerColor,
+        modifier = Modifier.padding(start = start, end = 16.dp),
     )
+}
+
+@Composable
+private fun SettingsIconTile(icon: ImageVector, tint: Color) {
+    Box(
+        modifier = Modifier
+            .size(IconTileSize)
+            .clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+    }
 }
 
 @Composable
@@ -2411,12 +2620,7 @@ private fun SettingsNavRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = iconTint,
-            modifier = Modifier.size(20.dp),
-        )
+        SettingsIconTile(icon = icon, tint = iconTint)
 
         Column(
             modifier = Modifier.weight(1f),
@@ -2585,29 +2789,14 @@ private fun SettingsActionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (destructive && actionEnabled) MirrorColors.DangerMuted else MirrorColors.Surface2)
-                .border(
-                    0.75.dp,
-                    if (destructive && actionEnabled) MirrorColors.Danger.copy(alpha = 0.35f) else MirrorColors.Hairline,
-                    RoundedCornerShape(10.dp),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = when {
-                    !actionEnabled -> MirrorColors.TextTertiary
-                    destructive -> MirrorColors.Danger
-                    else -> MirrorColors.TextPrimary
-                },
-                modifier = Modifier.size(18.dp),
-            )
-        }
+        SettingsIconTile(
+            icon = icon,
+            tint = when {
+                !actionEnabled -> MirrorColors.TextTertiary
+                destructive -> MirrorColors.Danger
+                else -> TintStorage
+            },
+        )
 
         Column(
             modifier = Modifier.weight(1f),

@@ -1,10 +1,18 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLibraryStore, type Ott } from "@mirror/client";
 
-/** Deleting a title clears every episode. Defer that write until the Undo period expires. */
+/** Defer hiding a title until Undo expires or the viewer leaves. */
 export function useContinueWatching() {
   const items = useLibraryStore((state) => state.continueWatching);
   const [pending, setPending] = useState<Set<string>>(new Set());
+  const commits = useRef(new Set<() => Promise<void>>());
+  const flush = useCallback(async () => {
+    await Promise.all([...commits.current].map((commit) => commit()));
+  }, []);
+  useEffect(() => () => {
+    // Unmounted timers must never inspect a later viewer's library.
+    commits.current.clear();
+  }, []);
   const remove = useCallback((ott: Ott, titleId: string, onError: () => void) => {
     const key = `${ott}:${titleId}`;
     const current = () => useLibraryStore.getState().continueWatching.find(
@@ -18,7 +26,10 @@ export function useContinueWatching() {
       next.delete(key);
       return next;
     });
-    const timer = setTimeout(async () => {
+    const queue = commits.current;
+    const commit = async () => {
+      if (!queue.delete(commit)) return;
+      clearTimeout(timer);
       const latest = current();
       try {
         if (latest?.contentId === original.contentId && latest.updatedAt === original.updatedAt) {
@@ -29,12 +40,15 @@ export function useContinueWatching() {
       } finally {
         reveal();
       }
-    }, 5000);
+    };
+    const timer = setTimeout(commit, 5000);
+    queue.add(commit);
     return () => {
+      queue.delete(commit);
       clearTimeout(timer);
       reveal();
     };
   }, []);
   const visible = pending.size ? items.filter((item) => !pending.has(`${item.ott}:${item.titleId}`)) : items;
-  return { visible, remove };
+  return { visible, remove, flush };
 }

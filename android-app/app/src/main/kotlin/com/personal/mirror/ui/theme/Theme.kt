@@ -46,12 +46,14 @@ object MirrorColors {
     val OttPrime = Color(0xFF3A9BD5)
     val OttHotstar = Color(0xFF4F82E2)
     val OttAnime = Color(0xFFD86BA0)
+    val OttVega = Color(0xFF4FAE86)
 
     fun ottDot(ott: Ott): Color = when (ott) {
         Ott.NF -> OttNetflix
         Ott.PV -> OttPrime
         Ott.HS -> OttHotstar
         Ott.ANIME -> OttAnime
+        Ott.VEGA -> OttVega
     }
 }
 
@@ -127,7 +129,6 @@ val MirrorTypography = Typography(
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 18.sp,
-        color = MirrorColors.TextPrimary,
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -156,6 +157,10 @@ fun MirrorTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = MirrorDarkScheme,
         typography = MirrorTypography,
-        content = content,
+        content = {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.material3.LocalContentColor provides MirrorColors.TextPrimary,
+            ) { MirrorAppearance(content) }
+        },
     )
 }

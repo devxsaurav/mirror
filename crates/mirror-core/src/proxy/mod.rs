@@ -21,6 +21,7 @@ use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use url::Url;
 use uuid::Uuid;
 
+use crate::anime::media_cache::{Hit, MediaCache, MAX_SEGMENT};
 use crate::anime::{SkipRanges, StreamVariant};
 use crate::cache::ImageCache;
 use crate::db::AppDb;
@@ -501,8 +502,9 @@ async fn handle_master(
         return (StatusCode::NOT_FOUND, "unknown stream session").into_response();
     };
 
-    let mut fetched = fetch_text_with_headers(
+    let mut fetched = fetch_playlist(
         &state.client,
+        sess.ott.is_anime(),
         &sess.master_url,
         &sess.referer,
         &sess.headers,
@@ -709,8 +711,14 @@ async fn handle_direct_media(
         builder = builder.header(header::CONTENT_RANGE, cr);
     }
 
+    let activity = sess.ott.is_anime().then(|| state.client.anime_cache.clone());
+    let stream = state.speed.measure(resp.bytes_stream()).inspect(move |chunk| {
+        if let (Some(cache), Ok(_)) = (&activity, chunk) {
+            cache.playing();
+        }
+    });
     builder
-        .body(Body::from_stream(state.speed.measure(resp.bytes_stream())))
+        .body(Body::from_stream(stream))
         .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "media body error").into_response())
 }
 
@@ -726,7 +734,15 @@ async fn handle_manifest(
         return (StatusCode::NOT_FOUND, "unknown stream session").into_response();
     };
 
-    match fetch_text_with_headers(&state.client, &target, &sess.referer, &sess.headers).await {
+    match fetch_playlist(
+        &state.client,
+        sess.ott.is_anime(),
+        &target,
+        &sess.referer,
+        &sess.headers,
+    )
+    .await
+    {
         Ok((text, final_url)) => {
             let rewritten = rewrite_m3u8(&text, &final_url, &state.base_url(), &session_id, false);
             (
@@ -834,6 +850,22 @@ async fn handle_segment(
         target.clone()
     };
 
+    let cache = state.client.anime_cache.clone();
+    let master = sess_entry.as_ref().map(|(s, _)| s.master_url.clone());
+    if is_anime {
+        cache.playing();
+        if let Some(hit) = cache.get(&active_url, &referer, &extra_headers, false) {
+            return (
+                [
+                    (header::CONTENT_TYPE, hit.content_type),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                hit.body,
+            )
+                .into_response();
+        }
+    }
+    let started = Instant::now();
     let req = apply_session_headers(
         state.client.stream_client().get(&active_url),
         &referer,
@@ -914,11 +946,60 @@ async fn handle_segment(
         "video/mp2t"
     };
 
-    let stream = state.speed.measure(resp.bytes_stream());
+    // Tee without delaying the first byte. Only commit a complete, successful response.
+    let expires = is_anime
+        .then(|| MediaCache::expiry(&resp, &active_url, false))
+        .flatten();
+    let expected = resp.content_length();
+    let final_url = resp.url().to_string();
+    let mut saved = expires
+        .filter(|_| expected.unwrap_or(0) <= MAX_SEGMENT as u64)
+        .map(|_| bytes::BytesMut::new());
+    let stream = state
+        .speed
+        .measure(resp.bytes_stream())
+        .map(Some)
+        .chain(futures_util::stream::iter([None]))
+        .filter_map(move |part| {
+            match &part {
+                Some(Ok(chunk)) => {
+                    if let Some(buf) = &mut saved {
+                        if buf.len() + chunk.len() > MAX_SEGMENT {
+                            saved = None;
+                        } else {
+                            buf.extend_from_slice(chunk);
+                        }
+                    }
+                }
+                Some(Err(_)) => saved = None,
+                None => {
+                    if let (Some(buf), Some(expiry)) = (saved.take(), expires) {
+                        if expected.is_none_or(|n| n == buf.len() as u64) {
+                            if let Some(master) = &master {
+                                cache.observe(master, buf.len() as u64, started.elapsed());
+                            }
+                            cache.put(
+                                &active_url,
+                                &referer,
+                                &extra_headers,
+                                expiry,
+                                Hit {
+                                    body: buf.freeze(),
+                                    final_url: final_url.clone(),
+                                    content_type: ct,
+                                },
+                                false,
+                            );
+                        }
+                    }
+                }
+            }
+            futures_util::future::ready(part)
+        });
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, ct)
-        .header(header::CACHE_CONTROL, "public, max-age=300")
+        .header(header::CACHE_CONTROL, if is_anime { "no-store" } else { "public, max-age=300" })
         .body(Body::from_stream(stream))
         .unwrap_or_else(|_| {
             (StatusCode::INTERNAL_SERVER_ERROR, "stream body error").into_response()
@@ -1372,6 +1453,24 @@ async fn fetch_text_with_headers(
     referer: &str,
     extra_headers: &HashMap<String, String>,
 ) -> Result<(String, String), (StatusCode, String)> {
+    fetch_playlist(client, false, url, referer, extra_headers).await
+}
+
+async fn fetch_playlist(
+    client: &NetMirrorClient,
+    anime: bool,
+    url: &str,
+    referer: &str,
+    extra_headers: &HashMap<String, String>,
+) -> Result<(String, String), (StatusCode, String)> {
+    if anime {
+        if let Some(hit) = client.anime_cache.get(url, referer, extra_headers, true) {
+            return Ok((
+                String::from_utf8_lossy(&hit.body).into_owned(),
+                hit.final_url,
+            ));
+        }
+    }
     let req = apply_session_headers(client.http_client().get(url), referer, extra_headers);
     let resp = req
         .send()
@@ -1383,10 +1482,27 @@ async fn fetch_text_with_headers(
     if !status.is_success() {
         return Err((status, format!("upstream HTTP {status}")));
     }
+    let expires = anime
+        .then(|| MediaCache::expiry(&resp, url, true))
+        .flatten();
     let text = resp
         .text()
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, format!("read error: {e}")))?;
+    if let Some(expiry) = expires {
+        client.anime_cache.put(
+            url,
+            referer,
+            extra_headers,
+            expiry,
+            Hit {
+                body: Bytes::copy_from_slice(text.as_bytes()),
+                final_url: final_url.clone(),
+                content_type: "application/vnd.apple.mpegurl",
+            },
+            true,
+        );
+    }
     Ok((text, final_url))
 }
 
@@ -2013,6 +2129,7 @@ mod tests {
             .unwrap();
         assert_eq!(partial.status(), 206);
         assert_eq!(partial.text().await.unwrap(), "ftyp");
+        assert!(client.anime_cache.playback_active());
 
         // Fixed-quality sources expose every file; an unknown height plays the starting one.
         let base = format!("http://127.0.0.1:{up_port}/anime");

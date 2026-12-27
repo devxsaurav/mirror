@@ -1,0 +1,8 @@
+provider=miruro cold_us=4264387 repeat_us=43 same_url=true
+manifest sample=0 us=1263376 bytes=781 unchanged=false master=true
+manifest sample=1 us=425441 bytes=781 unchanged=true master=true
+manifest sample=2 us=883449 bytes=781 unchanged=true master=true
+manifest sample=3 us=1198103 bytes=781 unchanged=true master=true
+manifest sample=4 us=428188 bytes=781 unchanged=true master=true
+manifest sample=5 us=399699 bytes=781 unchanged=true master=true
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 197 filtered out; finished in 11.28s

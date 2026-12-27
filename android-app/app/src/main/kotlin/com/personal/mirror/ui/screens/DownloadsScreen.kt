@@ -1,5 +1,22 @@
 package com.personal.mirror.ui.screens
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import kotlinx.coroutines.delay
+import com.personal.mirror.ui.components.rememberAnimationsEnabled
+import com.personal.mirror.ui.components.SmoothDownloadProgressBar
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,7 +44,6 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Key
@@ -172,6 +188,23 @@ fun DownloadsScreen(
     var pendingDeleteSeries by remember { mutableStateOf<CompletedSeriesGroup?>(null) }
     var pendingCancelEntry by remember { mutableStateOf<DownloadEntry?>(null) }
 
+    val animationsEnabled = rememberAnimationsEnabled()
+    // Placement springs would trail a group that is still resizing, so pause them while it does.
+    var groupToggles by remember { mutableIntStateOf(0) }
+    var groupResizing by remember { mutableStateOf(false) }
+    LaunchedEffect(groupToggles) {
+        if (groupToggles > 0) {
+            groupResizing = true
+            delay(400)
+            groupResizing = false
+        }
+    }
+    fun LazyItemScope.itemMotion(): Modifier = when {
+        !animationsEnabled -> Modifier
+        groupResizing -> Modifier.animateItem(placementSpec = null)
+        else -> Modifier.animateItem()
+    }
+
     fun requestCancelOrDelete(entry: DownloadEntry) {
         if (entry.status != DownloadStatus.COMPLETED && entry.progressFraction > 0.10f) {
             pendingCancelEntry = entry
@@ -276,18 +309,22 @@ fun DownloadsScreen(
             ) {
                 // Storage card
                 item(key = "storage_card") {
-                    StorageMeterCard(
-                        stats = storageStats,
-                        exportToGallery = downloadPrefs.exportToGallery,
-                    )
+                    Box(modifier = itemMotion(), propagateMinConstraints = true) {
+                        StorageMeterCard(
+                            stats = storageStats,
+                            exportToGallery = downloadPrefs.exportToGallery,
+                        )
+                    }
                 }
 
                 if (otpPausedCount > 0) {
                     item(key = "otp_expired_banner") {
-                        SessionExpiredDownloadBanner(
-                            pausedCount = otpPausedCount,
-                            onVerify = onVerifyOtp,
-                        )
+                        Box(modifier = itemMotion(), propagateMinConstraints = true) {
+                            SessionExpiredDownloadBanner(
+                                pausedCount = otpPausedCount,
+                                onVerify = onVerifyOtp,
+                            )
+                        }
                     }
                 }
 
@@ -300,22 +337,24 @@ fun DownloadsScreen(
                                 color = MirrorColors.Accent,
                                 fontWeight = FontWeight.SemiBold,
                             ),
-                            modifier = Modifier.padding(top = 6.dp),
+                            modifier = itemMotion().padding(top = 6.dp),
                         )
                     }
                     items(
                         items = needsAttentionItems,
                         key = { "attn_${it.key}" },
                     ) { entry ->
-                        ActiveDownloadCard(
-                            entry = entry,
-                            metrics = liveMetrics[entry.key],
-                            onPause = { onPause(entry) },
-                            onResume = { onResume(entry) },
-                            onCancel = { requestCancelOrDelete(entry) },
-                            onVerifyOtp = onVerifyOtp,
-                            onManage = { onManageDownload(entry) },
-                        )
+                        Box(modifier = itemMotion(), propagateMinConstraints = true) {
+                            ActiveDownloadCard(
+                                entry = entry,
+                                metrics = liveMetrics[entry.key],
+                                onPause = { onPause(entry) },
+                                onResume = { onResume(entry) },
+                                onCancel = { requestCancelOrDelete(entry) },
+                                onVerifyOtp = onVerifyOtp,
+                                onManage = { onManageDownload(entry) },
+                            )
+                        }
                     }
                 }
 
@@ -328,22 +367,24 @@ fun DownloadsScreen(
                                 color = MirrorColors.TextSecondary,
                                 fontWeight = FontWeight.SemiBold,
                             ),
-                            modifier = Modifier.padding(top = 6.dp),
+                            modifier = itemMotion().padding(top = 6.dp),
                         )
                     }
                     items(
                         items = queueItems,
                         key = { "q_${it.key}" },
                     ) { entry ->
-                        ActiveDownloadCard(
-                            entry = entry,
-                            metrics = liveMetrics[entry.key],
-                            onPause = { onPause(entry) },
-                            onResume = { onResume(entry) },
-                            onCancel = { requestCancelOrDelete(entry) },
-                            onVerifyOtp = onVerifyOtp,
-                            onManage = { onManageDownload(entry) },
-                        )
+                        Box(modifier = itemMotion(), propagateMinConstraints = true) {
+                            ActiveDownloadCard(
+                                entry = entry,
+                                metrics = liveMetrics[entry.key],
+                                onPause = { onPause(entry) },
+                                onResume = { onResume(entry) },
+                                onCancel = { requestCancelOrDelete(entry) },
+                                onVerifyOtp = onVerifyOtp,
+                                onManage = { onManageDownload(entry) },
+                            )
+                        }
                     }
                 }
 
@@ -356,7 +397,7 @@ fun DownloadsScreen(
                                 color = MirrorColors.TextSecondary,
                                 fontWeight = FontWeight.SemiBold,
                             ),
-                            modifier = Modifier.padding(top = if (queueItems.isNotEmpty() || needsAttentionItems.isNotEmpty()) 10.dp else 4.dp),
+                            modifier = itemMotion().padding(top = if (queueItems.isNotEmpty() || needsAttentionItems.isNotEmpty()) 10.dp else 4.dp),
                         )
                     }
 
@@ -367,29 +408,35 @@ fun DownloadsScreen(
                     ) { group ->
                         val groupKey = "${group.ott.code}:${group.titleId}"
                         val isExpanded = expandedSeries[groupKey] ?: (completedSeries.size == 1)
-                        CompletedSeriesCard(
-                            group = group,
-                            expanded = isExpanded,
-                            onToggleExpand = { expandedSeries[groupKey] = !isExpanded },
-                            onPlayEpisode = { ep ->
-                                val epQueue = group.episodes
-                                    .filter { ep.ott != Ott.ANIME || it.seasonId == ep.seasonId }
-                                    .map { d ->
-                                    EpisodeItem(
-                                        id = d.contentId,
-                                        num = d.episodeNum,
-                                        title = d.episodeTitle,
-                                        desc = "",
-                                        runtime = d.runtime,
-                                        still = d.localPosterPath.ifBlank { d.stillUrl },
-                                    )
-                                }
-                                onPlayDownload(ep, epQueue)
-                            },
-                            onOpenExternal = onOpenExternal,
-                            onManageEpisode = onManageDownload,
-                            onDeleteSeries = { pendingDeleteSeries = group },
-                        )
+                        Box(modifier = itemMotion(), propagateMinConstraints = true) {
+                            CompletedSeriesCard(
+                                group = group,
+                                expanded = isExpanded,
+                                onToggleExpand = {
+                                    groupToggles++
+                                    groupResizing = true
+                                    expandedSeries[groupKey] = !isExpanded
+                                },
+                                onPlayEpisode = { ep ->
+                                    val epQueue = group.episodes
+                                        .filter { ep.ott != Ott.ANIME || it.seasonId == ep.seasonId }
+                                        .map { d ->
+                                        EpisodeItem(
+                                            id = d.contentId,
+                                            num = d.episodeNum,
+                                            title = d.episodeTitle,
+                                            desc = "",
+                                            runtime = d.runtime,
+                                            still = d.localPosterPath.ifBlank { d.stillUrl },
+                                        )
+                                    }
+                                    onPlayDownload(ep, epQueue)
+                                },
+                                onOpenExternal = onOpenExternal,
+                                onManageEpisode = onManageDownload,
+                                onDeleteSeries = { pendingDeleteSeries = group },
+                            )
+                        }
                     }
 
                     // Completed Movies
@@ -398,13 +445,15 @@ fun DownloadsScreen(
                         key = { "movie_${it.key}" },
                     ) { movie ->
                         val hist = watchHistory.firstOrNull { it.ott == movie.ott && it.titleId == movie.titleId }
-                        CompletedMovieCard(
-                            entry = movie,
-                            history = hist,
-                            onPlay = { onPlayDownload(movie, emptyList()) },
-                            onOpenExternal = { onOpenExternal(movie) },
-                            onManage = { onManageDownload(movie) },
-                        )
+                        Box(modifier = itemMotion(), propagateMinConstraints = true) {
+                            CompletedMovieCard(
+                                entry = movie,
+                                history = hist,
+                                onPlay = { onPlayDownload(movie, emptyList()) },
+                                onOpenExternal = { onOpenExternal(movie) },
+                                onManage = { onManageDownload(movie) },
+                            )
+                        }
                     }
                 }
             }
@@ -426,7 +475,11 @@ fun DownloadsScreen(
             },
             text = {
                 Text(
-                    text = "This frees $sizeText from ${group.title}.",
+                    text = if ((com.personal.mirror.ui.profiles.LocalProfileUi.current?.profileCount ?: 1) > 1) {
+                        "Delete this download for all profiles on this device? This frees $sizeText from ${group.title}."
+                    } else {
+                        "This frees $sizeText from ${group.title}."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -719,8 +772,8 @@ private fun ActiveDownloadCard(
                     .clip(CircleShape),
             )
         } else {
-            ScaleProgressBar(
-                progress = progress.coerceIn(0f, 1f),
+            SmoothDownloadProgressBar(
+                progress = progress,
                 color = if (entry.status == DownloadStatus.FAILED && !needsOtp) MirrorColors.Danger else MirrorColors.Accent,
                 trackColor = MirrorColors.Surface3,
                 modifier = Modifier
@@ -964,115 +1017,130 @@ private fun CompletedSeriesCard(
                     )
                 }
             }
+            val animationsEnabled = rememberAnimationsEnabled()
+            val chevronRotation = animateFloatAsState(
+                targetValue = if (expanded) 180f else 0f,
+                animationSpec = if (animationsEnabled) tween(220) else snap(),
+                label = "seriesChevron",
+            )
             Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                imageVector = Icons.Rounded.ExpandMore,
                 contentDescription = if (expanded) "Collapse" else "Expand",
                 tint = MirrorColors.TextSecondary,
                 modifier = Modifier
                     .padding(end = 4.dp)
-                    .size(22.dp),
+                    .size(22.dp)
+                    .graphicsLayer { rotationZ = chevronRotation.value },
             )
         }
 
-        AnimatedVisibility(visible = expanded) {
+        val expandMotion = rememberAnimationsEnabled()
+        AnimatedVisibility(
+            visible = expanded,
+            enter = if (expandMotion) expandVertically(tween(250)) + fadeIn(tween(200)) else EnterTransition.None,
+            exit = if (expandMotion) shrinkVertically(tween(220)) + fadeOut(tween(150)) else ExitTransition.None,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MirrorColors.Canvas.copy(alpha = 0.4f))
+                    .then(if (expandMotion) Modifier.animateContentSize() else Modifier)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 group.episodes.forEach { ep ->
-                    val epThumb: Any = remember(ep.localPosterPath, ep.stillUrl, ep.backdrop) {
-                        ep.localPosterPath.takeIf { it.isNotBlank() && File(it).exists() }?.let { File(it) }
-                            ?: ep.stillUrl.ifBlank { ep.backdrop }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MirrorColors.Surface2.copy(alpha = 0.65f))
-                            .clickable { onPlayEpisode(ep) }
-                            .padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
+                    key(ep.key) {
+                        val epThumb: Any = remember(ep.localPosterPath, ep.stillUrl, ep.backdrop) {
+                            ep.localPosterPath.takeIf { it.isNotBlank() && File(it).exists() }?.let { File(it) }
+                                ?: ep.stillUrl.ifBlank { ep.backdrop }
+                        }
+                        Row(
                             modifier = Modifier
-                                .width(78.dp)
-                                .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(MirrorColors.Surface3),
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MirrorColors.Surface2.copy(alpha = 0.65f))
+                                .clickable { onPlayEpisode(ep) }
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AsyncImage(
-                                model = epThumb,
-                                contentDescription = ep.episodeTitle,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = MirrorColors.TextPrimary,
+                            Box(
                                 modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .size(18.dp),
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            val epHeading = if (ep.episodeTitle.isNotBlank()) {
-                                "${ep.displayEpisodeTag} · ${ep.episodeTitle}"
-                            } else {
-                                ep.displayEpisodeTag.ifBlank { "Episode" }
+                                    .width(78.dp)
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(MirrorColors.Surface3),
+                            ) {
+                                AsyncImage(
+                                    model = epThumb,
+                                    contentDescription = ep.episodeTitle,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = MirrorColors.TextPrimary,
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .size(18.dp),
+                                )
                             }
-                            Text(
-                                text = epHeading,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = MirrorColors.TextPrimary,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val epMeta = buildString {
-                                append(ep.qualityLabel)
-                                if (ep.ott == Ott.ANIME && ep.audioLang.isNotBlank()) append(" · ${ep.audioLang}")
-                                if (ep.downloadedBytes > 0L) append(" · ${DownloadFormatters.formatBytes(ep.downloadedBytes)}")
-                                if (ep.isMp4) append(" · MP4")
-                            }
-                            Text(
-                                text = epMeta,
-                                style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
-                            )
-                        }
 
-                        if (ep.isMp4) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                val epHeading = if (ep.episodeTitle.isNotBlank()) {
+                                    "${ep.displayEpisodeTag} · ${ep.episodeTitle}"
+                                } else {
+                                    ep.displayEpisodeTag.ifBlank { "Episode" }
+                                }
+                                Text(
+                                    text = epHeading,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = MirrorColors.TextPrimary,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val epMeta = buildString {
+                                    append(ep.qualityLabel)
+                                    if (ep.ott == Ott.ANIME && ep.audioLang.isNotBlank()) append(" · ${ep.audioLang}")
+                                    if (ep.downloadedBytes > 0L) append(" · ${DownloadFormatters.formatBytes(ep.downloadedBytes)}")
+                                    if (ep.isMp4) append(" · MP4")
+                                }
+                                Text(
+                                    text = epMeta,
+                                    style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
+                                )
+                            }
+
+                            if (ep.isMp4) {
+                                IconButton(
+                                    onClick = { onOpenExternal(ep) },
+                                    modifier = Modifier.size(44.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = "Open externally",
+                                        tint = MirrorColors.TextSecondary,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
                             IconButton(
-                                onClick = { onOpenExternal(ep) },
+                                onClick = { onManageEpisode(ep) },
                                 modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = "Open externally",
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Options",
                                     tint = MirrorColors.TextSecondary,
-                                    modifier = Modifier.size(17.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
-                        }
-                        IconButton(
-                            onClick = { onManageEpisode(ep) },
-                            modifier = Modifier.size(44.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "Options",
-                                tint = MirrorColors.TextSecondary,
-                                modifier = Modifier.size(18.dp),
-                            )
                         }
                     }
                 }

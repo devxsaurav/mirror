@@ -18,6 +18,7 @@ import {
   getAnimeAudioLabel,
   hasUpNextEpisode,
   isWatchProgressCompleted,
+  usesPosterArt,
 } from "@mirror/client";
 import { HeroSpotlight, MediaImage, MediaRow } from "@mirror/ui";
 import { api, formatBytes } from "../api";
@@ -68,6 +69,7 @@ const OTT_TABS: { id: Ott; label: string }[] = [
   { id: "pv", label: "Prime Video" },
   { id: "hs", label: "Hotstar" },
   { id: "anime", label: "Anime" },
+  { id: "vega", label: "VegaPlay" },
 ];
 
 export function DiscoverView({
@@ -573,7 +575,7 @@ export function DiscoverView({
                     <div
                       key={j}
                       className={`${
-                        ott === "anime"
+                        usesPosterArt(ott)
                           ? "w-[164px] aspect-[2/3]"
                           : "w-[244px] aspect-video"
                       } shrink-0 rounded-xl skeleton-shimmer border border-white/[0.05]`}

@@ -114,7 +114,10 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.personal.mirror.data.api.Ott
+import com.personal.mirror.data.local.EpisodeProgressEntry
 import com.personal.mirror.data.local.WatchHistoryEntry
+import com.personal.mirror.data.local.isContinueWatchingVisible
+import com.personal.mirror.tv.ui.screens.lastWatchedLabel
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.tv.TvMirrorApp
 import com.personal.mirror.tv.TvMotion
@@ -1417,10 +1420,19 @@ fun TvHistoryActionDialog(
     onResume: () -> Unit,
     onViewDetails: () -> Unit,
     onRemove: () -> Unit,
+    onHideFromContinueWatching: () -> Unit,
+    loadEpisodeProgress: suspend () -> Map<String, EpisodeProgressEntry>,
     onDismiss: () -> Unit,
     visible: Boolean = true,
     onAfterExit: (() -> Unit)? = null,
 ) {
+    var episodes by remember(entry) { mutableStateOf<List<EpisodeProgressEntry>?>(null) }
+    var showEpisodes by remember(entry) { mutableStateOf(false) }
+    LaunchedEffect(entry, showEpisodes) {
+        if (showEpisodes) {
+            episodes = loadEpisodeProgress().values.sortedByDescending { it.updatedAt }
+        }
+    }
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(visible) {
         if (visible) runCatching { firstFocus.requestFocus() }
@@ -1448,7 +1460,7 @@ fun TvHistoryActionDialog(
                 modifier = Modifier.semantics { heading() },
             )
             Text(
-                text = entry.ott.displayName,
+                text = "${entry.ott.displayName} · ${lastWatchedLabel(entry.updatedAt)}",
                 style = MaterialTheme.typography.labelMedium,
                 color = TvColors.TextSecondary,
             )
@@ -1475,6 +1487,42 @@ fun TvHistoryActionDialog(
                     onViewDetails()
                 },
                 modifier = Modifier.fillMaxWidth(),
+            )
+            if (entry.isSeries) {
+                TvActionButton(
+                    label = if (showEpisodes) "Hide episode progress" else "Show episode progress",
+                    onClick = { showEpisodes = !showEpisodes },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (showEpisodes) {
+                // Shows the latest few; the full list lives on the title's detail page.
+                episodes?.take(4)?.forEach { episode ->
+                    val percent = if (episode.durationMs > 0L) {
+                        (episode.positionMs * 100 / episode.durationMs).coerceIn(0L, 100L)
+                    } else {
+                        0L
+                    }
+                    Text(
+                        text = "S${episode.seasonNum} E${episode.episodeNum} · $percent% watched",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            if (isContinueWatchingVisible(entry)) {
+                TvActionButton(
+                    label = "Remove from Continue Watching",
+                    onClick = {
+                        if (!visible) return@TvActionButton
+                        onDismiss()
+                        onHideFromContinueWatching()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Text(
+                text = "Removing from history also resets resume and watched markers. Watchlist stays.",
+                style = MaterialTheme.typography.bodySmall,
             )
             TvActionButton(
                 label = "Remove from history",

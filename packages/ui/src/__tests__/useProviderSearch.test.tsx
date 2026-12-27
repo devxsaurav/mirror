@@ -18,12 +18,13 @@ it("shows fast matches and retires each placeholder independently, including fai
   const slow = new Promise<SearchItem[]>(resolve => { finish = resolve; });
   const search = async (ott: Ott) => {
     if (ott === "anime") return slow;
+    if (ott === "vega") return [];
     if (ott === "pv") throw new Error("offline");
     if (ott === "hs") return [];
     return [item(ott, "1"), item(ott, "2")];
   };
   const { result } = renderHook(() => useProviderSearch(search, "all", "test", 200));
-  expect(result.current.pending).toEqual(["nf", "pv", "hs", "anime"]);
+  expect(result.current.pending).toEqual(["nf", "pv", "hs", "anime", "vega"]);
   await act(() => vi.advanceTimersByTimeAsync(200));
   expect(result.current.pending).toEqual(["anime"]);
   expect(result.current.failed).toEqual(["pv"]);
@@ -69,9 +70,9 @@ it("retries a transient native failure once without hiding other matches", async
   const { result } = renderHook(() => useProviderSearch(search, "all", "film", 100));
   await act(() => vi.advanceTimersByTimeAsync(100));
   expect(result.current.pending).toEqual(["hs"]);
-  expect(result.current.results).toHaveLength(3);
-  await act(() => vi.advanceTimersByTimeAsync(200));
-  expect(search).toHaveBeenCalledTimes(5);
   expect(result.current.results).toHaveLength(4);
+  await act(() => vi.advanceTimersByTimeAsync(200));
+  expect(search).toHaveBeenCalledTimes(6);
+  expect(result.current.results).toHaveLength(5);
   expect(result.current.failed).toEqual([]);
 });

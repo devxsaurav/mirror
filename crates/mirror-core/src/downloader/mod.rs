@@ -104,6 +104,9 @@ impl DownloadManager {
         remuxer: Arc<dyn Remuxer>,
         events: Arc<dyn EventSink>,
     ) -> Self {
+        let connections = ConnectionLimits::new();
+        let cache = Arc::clone(&client.anime_cache);
+        connections.set_playback_probe(move || cache.playback_active());
         let _ = db.mark_interrupted_downloads_paused();
         let max = db
             .get_settings()
@@ -117,7 +120,7 @@ impl DownloadManager {
             remuxer,
             events,
             slots: SlotQueue::new(max),
-            connections: ConnectionLimits::new(),
+            connections,
             packaging: Semaphore::new(1),
             probes: Default::default(),
             next_generation: AtomicU64::new(1),
@@ -192,6 +195,13 @@ impl DownloadManager {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
+        // VegaPlay only plays in its own page, so there is no file to fetch.
+        if requests
+            .iter()
+            .any(|r| Ott::from_str_opt(&r.ott) == Some(Ott::Vega))
+        {
+            return Err("VegaPlay titles can’t be downloaded".to_string());
+        }
         if !self.remuxer.is_available() {
             return Err(self.remuxer.unavailable_error());
         }
@@ -199,7 +209,7 @@ impl DownloadManager {
         let needs_token = self.anime.is_none()
             || requests
                 .iter()
-                .any(|r| Ott::from_str_opt(&r.ott).is_some_and(|o| !o.is_anime()));
+                .any(|r| Ott::from_str_opt(&r.ott).is_some_and(|o| o.is_netmirror()));
         if needs_token {
             let _token = self
                 .db

@@ -1,19 +1,21 @@
 package com.personal.mirror.ui.components
 
 import android.content.Context
-import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -59,19 +62,31 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -83,15 +98,21 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.update.UpdateInfo
 import com.personal.mirror.data.update.UpdateState
 import com.personal.mirror.player.TrackLogic
-import java.io.File
+import com.personal.mirror.ui.theme.LocalReduceMotion
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 @Composable
 fun OttDotBadge(
@@ -129,11 +150,11 @@ fun PosterCard(
     titleBelow: String? = null,
 ) {
     val shape = RoundedCornerShape(MirrorDimens.PosterRadius)
+    val source = remember(imageUrl) { PosterSource() }
     Column(
         modifier = modifier
             .width(if (isPortrait) MirrorDimens.PortraitPosterWidth else MirrorDimens.LandscapePosterWidth)
-            .clip(shape)
-            .clickable(onClick = onClick),
+            .posterClick(source, onClick),
     ) {
         Box(
             modifier = Modifier
@@ -142,12 +163,7 @@ fun PosterCard(
                 .clip(shape)
                 .background(MirrorColors.Surface2),
         ) {
-            AsyncImage(
-                model = imageUrl,
-                contentDescription = contentDescriptionText,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            MirrorImage(imageUrl, contentDescriptionText, Modifier.fillMaxSize(), source = source)
         }
         if (!titleBelow.isNullOrBlank()) {
             Spacer(Modifier.height(6.dp))
@@ -184,10 +200,18 @@ fun ContinueWatchingCard(
         entry.backdrop.ifEmpty { entry.poster }
     }
     val cardShape = RoundedCornerShape(12.dp)
+    val interaction = remember { MutableInteractionSource() }
+    val animate = rememberAnimationsEnabled()
+    val shownProgress = animateFloatAsState(
+        targetValue = progress,
+        animationSpec = if (animate) tween(420) else snap(),
+        label = "resumeProgress",
+    )
 
     Column(
         modifier = modifier
             .width(240.dp)
+            .pressScale(interaction, 0.975f)
             .clip(cardShape)
             .background(MirrorColors.Surface1)
             .border(0.75.dp, MirrorColors.Hairline, cardShape),
@@ -198,6 +222,8 @@ fun ContinueWatchingCard(
                 .aspectRatio(16f / 9f)
                 .background(MirrorColors.Surface2)
                 .combinedClickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
                     onClick = onResume,
                     onLongClick = onLongPress,
                     onClickLabel = if (isUpNext) "Play next episode of ${entry.title}" else "Resume ${entry.title}",
@@ -207,10 +233,9 @@ fun ContinueWatchingCard(
                 val wide = imageUrl.takeUnless { it == entry.poster || it.contains("/cover/") }.orEmpty()
                 AnimeArtwork(wide, catalogPoster ?: entry.poster.ifBlank { imageUrl }, entry.title, Modifier.fillMaxSize())
             } else {
-                AsyncImage(
+                MirrorImage(
                     model = imageUrl,
                     contentDescription = if (isUpNext) "Play next episode of ${entry.title}" else "Resume ${entry.title}",
-                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -308,14 +333,18 @@ fun ContinueWatchingCard(
                 }
             }
             if (!isUpNext && progress > 0f) {
-                ScaleProgressBar(
-                    progress = progress.coerceAtLeast(0.03f),
-                    color = MirrorColors.Accent,
-                    trackColor = Color(0x33FFFFFF),
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                         .fillMaxWidth()
-                        .height(3.dp),
+                        .height(3.dp)
+                        .drawBehind {
+                            val radius = CornerRadius(size.height / 2f)
+                            val filled = size.width * shownProgress.value.coerceIn(0.03f, 1f)
+                            drawRoundRect(Color(0x4DFFFFFF), cornerRadius = radius)
+                            drawRoundRect(MirrorColors.Accent, size = Size(filled, size.height), cornerRadius = radius)
+                        },
                 )
             }
         }
@@ -324,6 +353,8 @@ fun ContinueWatchingCard(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
                 .combinedClickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
                     onClick = onOpenDetails,
                     onLongClick = onLongPress,
                     onClickLabel = "Open details for ${entry.title}",
@@ -373,26 +404,136 @@ fun ContinueWatchingCard(
     }
 }
 
+private const val ShimmerPeriodMs = 1400L
+
+// One frame callback per window. A fully loaded screen does no shimmer work.
+internal class ShimmerClock(private val scope: CoroutineScope) {
+    val phase = mutableFloatStateOf(0f)
+    private var readers = 0
+    private var animation: Job? = null
+
+    fun attach() {
+        if (++readers != 1) return
+        animation = scope.launch {
+            while (isActive) {
+                withInfiniteAnimationFrameMillis {
+                    phase.floatValue = (it % ShimmerPeriodMs) / ShimmerPeriodMs.toFloat()
+                }
+            }
+        }
+    }
+
+    fun detach() {
+        if (--readers == 0) {
+            animation?.cancel()
+            animation = null
+        }
+    }
+}
+
+internal val LocalShimmerClock = staticCompositionLocalOf<ShimmerClock?> { null }
+
 @Composable
 fun ShimmerBox(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = MirrorDimens.PosterRadius,
 ) {
-    val transition = rememberInfiniteTransition(label = "shimmer")
-    val alpha by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.85f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "shimmerAlpha",
-    )
+    val animate = rememberAnimationsEnabled()
+    val screenWidth = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
+    val clock = if (animate) LocalShimmerClock.current else null
+    val originX = remember { mutableFloatStateOf(0f) }
+    DisposableEffect(clock) {
+        clock?.attach()
+        onDispose { clock?.detach() }
+    }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(cornerRadius))
-            .background(MirrorColors.Surface2.copy(alpha = alpha)),
+            .onGloballyPositioned { originX.floatValue = it.positionInRoot().x }
+            .drawWithCache {
+                val band = screenWidth * 0.6f
+                val highlight = Brush.horizontalGradient(
+                    colors = listOf(Color.Transparent, MirrorColors.Surface3, Color.Transparent),
+                    startX = 0f,
+                    endX = band,
+                )
+                onDrawBehind {
+                    drawRect(MirrorColors.Surface2)
+                    if (clock != null) {
+                        // Positioned in root space: one band travels left to right across the screen.
+                        val x = clock.phase.floatValue * (screenWidth + band) - band - originX.floatValue
+                        translate(left = x) { drawRect(highlight, size = Size(band, size.height)) }
+                    }
+                }
+            },
     )
+}
+
+/** Network image with a shimmer while loading, a short fade in and a quiet failure glyph. */
+@Composable
+internal fun MirrorImage(
+    model: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    source: PosterSource? = null,
+    onError: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val animate = rememberAnimationsEnabled()
+    // A shelf composes several posters per frame. Its card already paints a placeholder.
+    // Keep shimmer and a fade for the hero, without a separate animation per thumbnail.
+    val thumbnail = source != null
+    var loading by remember(model, thumbnail) { mutableStateOf(!thumbnail) }
+    var failed by remember(model) { mutableStateOf(false) }
+    val request = remember(context, model, animate, thumbnail) {
+        ImageRequest.Builder(context).data(model).crossfade(if (animate && !thumbnail) 160 else 0).build()
+    }
+    val imageModifier = if (source == null) modifier else modifier.onPlaced { source.coordinates = it }
+    Box(imageModifier, contentAlignment = Alignment.Center) {
+        if (loading) ShimmerBox(Modifier.fillMaxSize(), 0.dp)
+        AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            onSuccess = {
+                source?.painter = it.painter
+                loading = false
+                failed = false
+            },
+            onError = {
+                loading = false
+                failed = true
+                onError()
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (failed) {
+            Icon(
+                imageVector = Icons.Rounded.BrokenImage,
+                contentDescription = null,
+                tint = MirrorColors.TextTertiary.copy(alpha = 0.6f),
+                modifier = Modifier.size(24.dp),
+            )
+        }
+    }
+}
+
+/** Subtle shrink while [source] is pressed; a no-op when motion is reduced. */
+@Composable
+internal fun Modifier.pressScale(source: InteractionSource, pressedScale: Float = 0.96f): Modifier {
+    val animate = rememberAnimationsEnabled()
+    if (!animate) return this
+    val pressed by source.collectIsPressedAsState()
+    val scale = animateFloatAsState(
+        targetValue = if (pressed && animate) pressedScale else 1f,
+        animationSpec = tween(120),
+        label = "pressScale",
+    )
+    return graphicsLayer {
+        scaleX = scale.value
+        scaleY = scale.value
+    }
 }
 
 @Composable
@@ -497,15 +638,7 @@ fun friendlyErrorMessage(raw: String?, fallback: String = "This source isn't res
 }
 
 @Composable
-fun rememberAnimationsEnabled(): Boolean {
-    val context = LocalContext.current
-    return remember(context) {
-        val scale = runCatching {
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-        }.getOrDefault(1f)
-        scale > 0f
-    }
-}
+fun rememberAnimationsEnabled(): Boolean = !LocalReduceMotion.current
 
 @Composable
 fun rememberTalkBackEnabled(): Boolean {
@@ -689,9 +822,11 @@ fun UpdateBanner(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 14.dp)
+            .clip(RoundedCornerShape(18.dp))
             .background(MirrorColors.Surface2)
-            .border(0.75.dp, MirrorColors.Hairline)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(18.dp))
+            .padding(start = 14.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
@@ -825,7 +960,7 @@ internal fun AnimeArtwork(wide: String, poster: String, title: String, modifier:
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        AsyncImage(
+        MirrorImage(
             model = image,
             contentDescription = title,
             contentScale = if (portrait) ContentScale.Fit else ContentScale.Crop,

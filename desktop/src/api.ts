@@ -10,14 +10,20 @@ import {
   setMirrorTransport,
   type MirrorTransport,
 } from "@mirror/client";
+import { captureProgressWriter, guardInvoke } from "./profiles/session";
 
 const tauriTransport: MirrorTransport = {
-  invoke: <T>(command: string, args?: Record<string, unknown>) => invoke<T>(command, args),
+  invoke: guardInvoke(<T>(command: string, args?: Record<string, unknown>) => invoke<T>(command, args)),
   listen: <T>(event: string, handler: (payload: T) => void) =>
     listen<T>(event, (ev) => handler(ev.payload)),
 };
 
 export const api = setMirrorTransport(tauriTransport);
+
+export const createProgressWriter = () =>
+  captureProgressWriter<Parameters<typeof api.saveProgress>[0]>((progress, playbackId) =>
+    invoke<void>("save_progress", { progress, playbackId }),
+  );
 
 export {
   buildCastPlayRequest,

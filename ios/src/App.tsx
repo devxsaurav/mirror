@@ -1,4 +1,3 @@
-import { useContinueWatching } from "@mirror/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   computeDownloadsSummary,
@@ -10,6 +9,7 @@ import {
   getAnimeAudioFromIds,
   getAnimeAudioLabel,
   isAnimeOtt,
+  isVegaOtt,
   MIRROR_EVENTS,
   patchAnimePreferencesInSettings,
   pickInitialSeasonId,
@@ -61,6 +61,9 @@ import { UpNextBanner } from "./components/UpNextBanner";
 import { WatchlistView } from "./components/WatchlistView";
 import { buildOfflineByContentKey } from "./downloadState";
 import { formatUserError } from "./errors";
+import { useProfiles } from "./profiles/context";
+import { HistoryView } from "./profiles/HistoryView";
+import { useContinueWatching } from "./profiles/useContinueWatching";
 import {
   buildAnimeAudioSwitchTarget,
   buildPlayNativeRequest,
@@ -164,6 +167,8 @@ export function App() {
   );
   const [exploreRefreshNonce, setExploreRefreshNonce] = useState(0);
   const exploreStateRef = useRef<ExploreViewState | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const historyRequest = useProfiles()?.historyRequest ?? 0;
 
   const discordInviteUrl = useMemo(() => getValidDiscordInviteUrl(), []);
 
@@ -316,6 +321,13 @@ export function App() {
     dismissCommunityCard();
     setShowCommunityCard(false);
   }, []);
+
+  useEffect(() => {
+    if (!historyRequest) return;
+    clearDetails();
+    setWatchlistOpen(false);
+    setHistoryOpen(true);
+  }, [historyRequest, clearDetails]);
 
   // Bootstrap stores and capabilities
   useEffect(() => {
@@ -530,6 +542,17 @@ export function App() {
       pendingUpNextSourceRef.current = null;
       handlingNoTokenRef.current = false;
 
+      if (isVegaOtt(rawTarget.ott)) {
+        try {
+          await api.openVegaPlay(rawTarget.contentId, rawTarget.title);
+        } catch (err) {
+          if (launchSeqRef.current === seq) {
+            showToast(formatUserError(err, "Couldn't open the player. Try again.").summary);
+          }
+        }
+        return;
+      }
+
       const isAnime = isAnimeOtt(rawTarget.ott);
 
       if (!rawTarget.offlineDownloadId && !downloadsLoadedRef.current) {
@@ -591,7 +614,7 @@ export function App() {
         );
       }
     },
-    [ensureDownloadsLoaded, openPlaybackRecovery],
+    [ensureDownloadsLoaded, openPlaybackRecovery, showToast],
   );
 
   const handlePlayHeroNow = useCallback(
@@ -770,6 +793,7 @@ export function App() {
       setPlaybackRecovery(null);
       clearDetails();
       setWatchlistOpen(false);
+      setHistoryOpen(false);
       setSearchSeed({ query, nonce: Date.now() });
       selectTab("search");
     },
@@ -1109,7 +1133,7 @@ export function App() {
   ) : null;
 
   const overlayDetail = !isSplitDetail ? detailNode : null;
-  const tabHidden = Boolean(overlayDetail || watchlistOpen);
+  const tabHidden = Boolean(overlayDetail || watchlistOpen || historyOpen);
   const recovery = playbackRecovery ?? lastRecoveryRef.current;
   const activeUpNext = upNextTarget ?? lastUpNextRef.current;
 
@@ -1121,6 +1145,7 @@ export function App() {
           onSelectTab={(tab) => {
             selectTab(tab);
             setWatchlistOpen(false);
+            setHistoryOpen(false);
             clearDetails();
             if (tab === "downloads") {
               void useDownloadsStore
@@ -1353,6 +1378,20 @@ export function App() {
                     setWatchlistOpen(false);
                     selectTab("home");
                   }}
+                />
+              </EdgeSwipeBack>
+            )}
+
+            {historyOpen && (
+              <EdgeSwipeBack
+                hidden={Boolean(overlayDetail)}
+                onBack={() => setHistoryOpen(false)}
+                className="absolute inset-0 z-10 bg-[#08080a] overflow-hidden"
+              >
+                <HistoryView
+                  proxyBaseUrl={boot.proxyBaseUrl}
+                  onBack={() => setHistoryOpen(false)}
+                  onOpenTitle={openDetail}
                 />
               </EdgeSwipeBack>
             )}

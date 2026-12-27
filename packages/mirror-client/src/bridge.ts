@@ -396,6 +396,9 @@ export function createMirrorApi(transport: MirrorTransport) {
     restartAppForUpdate: () => invoke<void>("restart_app_for_update"),
     openDownloadedUpdate: (filePath: string, openFolder = false) =>
       invoke<void>("open_downloaded_update", { filePath, openFolder }),
+    /** Opens VegaPlay's embedded player for a movie or episode id. */
+    openVegaPlay: (contentId: string, title: string) =>
+      invoke<void>("vegaplay_open", { contentId, title }),
     openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 
     // Mirror TV LAN Remote / Cast

@@ -106,6 +106,11 @@ export const useDiscord = create<DiscordStore>((set, get) => ({
   setPrivateSession: (privateSession) => set({ privateSession }),
 }));
 
+/** Sharing is opt-in per viewer, so a switch re-reads the incoming viewer's choice. */
+export function reloadDiscordSettings() {
+  useDiscord.setState({ settings: readSettings(), privateSession: false, preview: null });
+}
+
 // Never send local proxy paths, signed requests, or arbitrary provider URLs.
 function publicPoster(value: string) {
   try {

@@ -156,6 +156,16 @@ export function isAnimeOtt(ott: Ott | string | null | undefined): boolean {
   return (ott ?? "").trim().toLowerCase() === "anime";
 }
 
+/** VegaPlay titles browse like any other catalog but play in the site's own embedded page. */
+export function isVegaOtt(ott: Ott | string | null | undefined): boolean {
+  return ott === "vega";
+}
+
+/** Catalogs whose artwork is titled 2:3 posters rather than 16:9 cards. */
+export function usesPosterArt(ott: Ott | string | null | undefined): boolean {
+  return isAnimeOtt(ott) || isVegaOtt(ott);
+}
+
 export interface ParsedAnimeSeasonId {
   releaseId: string;
   audio: AnimeAudioEdition;

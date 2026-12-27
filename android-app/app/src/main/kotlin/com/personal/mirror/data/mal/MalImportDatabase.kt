@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.personal.mirror.MirrorApp
 import com.personal.mirror.data.local.BookmarkEntry
 import com.personal.mirror.data.local.LocalRepository
+import com.personal.mirror.data.local.ProfileSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -34,8 +35,8 @@ interface MalImportStore {
  * Watching / Completed reference entries. Isolated from `mirror_local.db` so imported MAL
  * status & episode counts never touch Mirror's Watch History or episode resume timestamps.
  */
-class MalImportDatabase(context: Context) :
-    SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION),
+class MalImportDatabase(context: Context, name: String = DB_NAME) :
+    SQLiteOpenHelper(context, name, null, DB_VERSION),
     MalImportStore {
 
     init {
@@ -134,7 +135,8 @@ class MalImportDatabase(context: Context) :
     }
 
     companion object {
-        private const val DB_NAME = "mirror_mal_import.db"
+        internal const val DB_NAME = "mirror_mal_import.db"
+        internal const val PROFILE_DB_PREFIX = "mirror_mal_import_"
         private const val DB_VERSION = 1
     }
 }
@@ -144,8 +146,8 @@ class MalImportRepository internal constructor(
     private val dbDispatcher: CoroutineDispatcher,
 ) {
     @OptIn(ExperimentalCoroutinesApi::class)
-    constructor(context: Context) : this(
-        store = MalImportDatabase(context.applicationContext),
+    constructor(context: Context, databaseName: String = MalImportDatabase.DB_NAME) : this(
+        store = MalImportDatabase(context.applicationContext, databaseName),
         dbDispatcher = Dispatchers.IO.limitedParallelism(1),
     )
 
@@ -195,10 +197,11 @@ interface MalBookmarkGateway {
 
 class LocalRepositoryBookmarkGateway(
     private val localRepository: LocalRepository,
+    private val owner: ProfileSession = localRepository.captureOwner(),
 ) : MalBookmarkGateway {
     override fun currentBookmarks(): List<BookmarkEntry> = localRepository.bookmarks.value
     override suspend fun addBookmarksIfMissing(entries: List<BookmarkEntry>): Int =
-        localRepository.addBookmarksIfMissing(entries)
+        localRepository.addBookmarksIfMissing(entries, owner)
 }
 
 /**
@@ -466,20 +469,38 @@ class MalImportController(
 }
 
 /**
- * Process-scoped holder keeping MAL import storage and controller wiring isolated from `MirrorApp`.
+ * One import controller per profile session, each on that profile's own database, so a preview or a
+ * late save can never surface in someone else's library.
  */
 object MalImportRuntime {
-    @Volatile
-    private var controllerInstance: MalImportController? = null
+    private var current: Pair<ProfileSession, MalImportController>? = null
 
-    fun controller(app: MirrorApp): MalImportController {
-        controllerInstance?.let { return it }
-        return synchronized(this) {
-            controllerInstance ?: MalImportController(
-                mapper = MalAniListMapper(baseHttpClient = app.httpClient),
-                bookmarkGateway = LocalRepositoryBookmarkGateway(app.local),
-                importRepository = MalImportRepository(app.applicationContext),
-            ).also { controllerInstance = it }
+    @Synchronized
+    fun controller(app: MirrorApp, viewer: ProfileSession): MalImportController {
+        current?.let { (session, controller) ->
+            if (session === viewer) return controller
+            controller.reset()
         }
+        return MalImportController(
+            mapper = MalAniListMapper(baseHttpClient = app.httpClient),
+            bookmarkGateway = LocalRepositoryBookmarkGateway(app.local, viewer),
+            importRepository = MalImportRepository(app.applicationContext, databaseName(app, viewer.profileId)),
+        ).also { current = viewer to it }
+    }
+
+    private fun databaseName(app: MirrorApp, profileId: String): String =
+        if (app.prefs.ownsLegacyProfileData(profileId)) {
+            MalImportDatabase.DB_NAME
+        } else {
+            "${MalImportDatabase.PROFILE_DB_PREFIX}$profileId.db"
+        }
+
+    /** Removes the imports of profiles that no longer exist. */
+    fun pruneDeleted(app: MirrorApp, profileIds: Set<String>) {
+        app.databaseList()
+            .filter { it.startsWith(MalImportDatabase.PROFILE_DB_PREFIX) && it.endsWith(".db") }
+            .filter { it.removePrefix(MalImportDatabase.PROFILE_DB_PREFIX).removeSuffix(".db") !in profileIds }
+            .forEach(app::deleteDatabase)
+        if (profileIds.none(app.prefs::ownsLegacyProfileData)) app.deleteDatabase(MalImportDatabase.DB_NAME)
     }
 }

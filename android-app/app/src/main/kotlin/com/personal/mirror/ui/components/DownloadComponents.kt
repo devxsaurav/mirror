@@ -1,5 +1,14 @@
 package com.personal.mirror.ui.components
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.State
+import androidx.compose.runtime.key
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import com.personal.mirror.player.TrackLogic
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -79,6 +88,36 @@ import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
 
+/** Eases between reported progress values. Read `.value` only in draw/layer lambdas. */
+@Composable
+private fun rememberSmoothProgress(progress: Float): State<Float> = animateFloatAsState(
+    targetValue = progress,
+    animationSpec = if (rememberAnimationsEnabled()) tween(450, easing = LinearOutSlowInEasing) else snap(),
+    label = "downloadProgress",
+)
+
+/** Like ScaleProgressBar, but glides between updates without recomposing on each frame. */
+@Composable
+fun SmoothDownloadProgressBar(
+    progress: Float,
+    color: Color,
+    trackColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val shown = rememberSmoothProgress(progress.coerceIn(0f, 1f))
+    Box(modifier = modifier.background(trackColor)) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    scaleX = shown.value
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
+                .background(color),
+        )
+    }
+}
+
 /**
  * Compact 44dp circular download status/action control used on episode rows and movie headers.
  */
@@ -103,172 +142,184 @@ fun DownloadStatusButton(
         }
     }
 
-    Box(
-        modifier = modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .clickable(onClick = clickAction),
-        contentAlignment = Alignment.Center,
-    ) {
-        when {
-            entry?.needsOtpVerification == true -> {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(MirrorColors.AccentMuted)
-                        .border(0.75.dp, MirrorColors.Accent.copy(alpha = 0.7f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Key,
-                        contentDescription = "Verify playback to resume",
-                        tint = MirrorColors.Accent,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
-            }
+    key(entry?.key) {
+        Box(
+            modifier = modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .clickable(onClick = clickAction),
+            contentAlignment = Alignment.Center,
+        ) {
+            // Keyed on the status kind, so progress ticks never restart the fade.
+            Crossfade(
+                targetState = status to (entry?.needsOtpVerification == true),
+                animationSpec = if (rememberAnimationsEnabled()) tween(180) else snap(),
+                label = "downloadStatus",
+            ) { (status, needsOtp) ->
+                Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                    when {
+                        needsOtp -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MirrorColors.AccentMuted)
+                                    .border(0.75.dp, MirrorColors.Accent.copy(alpha = 0.7f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = "Verify playback to resume",
+                                    tint = MirrorColors.Accent,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
 
-            status == null -> {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(MirrorColors.Surface2)
-                        .border(0.75.dp, MirrorColors.Hairline, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = "Download",
-                        tint = MirrorColors.TextPrimary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
+                        status == null -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MirrorColors.Surface2)
+                                    .border(0.75.dp, MirrorColors.Hairline, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = "Download",
+                                    tint = MirrorColors.TextPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
 
-            status == DownloadStatus.QUEUED -> {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(MirrorColors.Surface2)
-                        .border(0.75.dp, MirrorColors.Hairline, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Schedule,
-                        contentDescription = "Queued",
-                        tint = MirrorColors.TextSecondary,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
-            }
+                        status == DownloadStatus.QUEUED -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MirrorColors.Surface2)
+                                    .border(0.75.dp, MirrorColors.Hairline, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = "Queued",
+                                    tint = MirrorColors.TextSecondary,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
 
-            status == DownloadStatus.RESOLVING -> {
-                CircularProgressIndicator(
-                    color = MirrorColors.Accent,
-                    trackColor = MirrorColors.Surface3,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(32.dp),
-                )
-                Icon(
-                    imageVector = Icons.Rounded.Pause,
-                    contentDescription = "Pause",
-                    tint = MirrorColors.TextPrimary,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
+                        status == DownloadStatus.RESOLVING -> {
+                            CircularProgressIndicator(
+                                color = MirrorColors.Accent,
+                                trackColor = MirrorColors.Surface3,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(32.dp),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Pause,
+                                contentDescription = "Pause",
+                                tint = MirrorColors.TextPrimary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
 
-            status == DownloadStatus.DOWNLOADING || status == DownloadStatus.MUXING -> {
-                val frac = if (status == DownloadStatus.MUXING && metrics != null && metrics.muxProgressPercent > 0) {
-                    0.95f + (metrics.muxProgressPercent / 100f) * 0.05f
-                } else {
-                    entry.progressFraction.coerceIn(0.03f, 0.99f)
-                }
-                CircularProgressIndicator(
-                    progress = { frac },
-                    color = MirrorColors.Accent,
-                    trackColor = MirrorColors.Surface3,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(34.dp),
-                )
-                Icon(
-                    imageVector = Icons.Rounded.Pause,
-                    contentDescription = "Pause download",
-                    tint = MirrorColors.TextPrimary,
-                    modifier = Modifier.size(15.dp),
-                )
-            }
+                        status == DownloadStatus.DOWNLOADING || status == DownloadStatus.MUXING -> {
+                            val frac = if (status == DownloadStatus.MUXING && metrics != null && metrics.muxProgressPercent > 0) {
+                                0.95f + (metrics.muxProgressPercent / 100f) * 0.05f
+                            } else {
+                                (entry?.progressFraction ?: 0f).coerceIn(0.03f, 0.99f)
+                            }
+                            val shown = rememberSmoothProgress(frac)
+                            CircularProgressIndicator(
+                                progress = { shown.value },
+                                color = MirrorColors.Accent,
+                                trackColor = MirrorColors.Surface3,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Pause,
+                                contentDescription = "Pause download",
+                                tint = MirrorColors.TextPrimary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
 
-            status == DownloadStatus.PAUSED -> {
-                val frac = entry.progressFraction.coerceIn(0f, 0.99f)
-                CircularProgressIndicator(
-                    progress = { frac },
-                    color = MirrorColors.TextSecondary,
-                    trackColor = MirrorColors.Surface3,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(34.dp),
-                )
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Resume download",
-                    tint = MirrorColors.Accent,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
+                        status == DownloadStatus.PAUSED -> {
+                            val frac = (entry?.progressFraction ?: 0f).coerceIn(0f, 0.99f)
+                            CircularProgressIndicator(
+                                progress = { frac },
+                                color = MirrorColors.TextSecondary,
+                                trackColor = MirrorColors.Surface3,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Resume download",
+                                tint = MirrorColors.Accent,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
 
-            status == DownloadStatus.WAITING_WIFI || status == DownloadStatus.WAITING_NETWORK -> {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(MirrorColors.Surface2)
-                        .border(0.75.dp, MirrorColors.Accent.copy(alpha = 0.5f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Wifi,
-                        contentDescription = "Waiting for network",
-                        tint = MirrorColors.Accent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
+                        status == DownloadStatus.WAITING_WIFI || status == DownloadStatus.WAITING_NETWORK -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MirrorColors.Surface2)
+                                    .border(0.75.dp, MirrorColors.Accent.copy(alpha = 0.5f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Wifi,
+                                    contentDescription = "Waiting for network",
+                                    tint = MirrorColors.Accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
 
-            status == DownloadStatus.FAILED -> {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(MirrorColors.Danger.copy(alpha = 0.16f))
-                        .border(0.75.dp, MirrorColors.Danger.copy(alpha = 0.6f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Retry download",
-                        tint = MirrorColors.Danger,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
-            }
+                        status == DownloadStatus.FAILED -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MirrorColors.Danger.copy(alpha = 0.16f))
+                                    .border(0.75.dp, MirrorColors.Danger.copy(alpha = 0.6f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Retry download",
+                                    tint = MirrorColors.Danger,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
 
-            status == DownloadStatus.COMPLETED -> {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(MirrorColors.AccentMuted)
-                        .border(0.75.dp, MirrorColors.Accent.copy(alpha = 0.6f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DownloadDone,
-                        contentDescription = "Downloaded",
-                        tint = MirrorColors.Accent,
-                        modifier = Modifier.size(18.dp),
-                    )
+                        status == DownloadStatus.COMPLETED -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MirrorColors.AccentMuted)
+                                    .border(0.75.dp, MirrorColors.Accent.copy(alpha = 0.6f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DownloadDone,
+                                    contentDescription = "Downloaded",
+                                    tint = MirrorColors.Accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

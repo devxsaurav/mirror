@@ -4,6 +4,7 @@ pub mod sources;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use chrono::Utc;
@@ -92,7 +93,17 @@ struct MirrorMatchCache {
 }
 
 type GenrePoolCache = HashMap<String, (i64, Vec<CandidateMeta>)>;
-type ShelvesCache = Option<(i64, Vec<DiscoverShelf>)>;
+/// Expiry, viewing session and the shelves built for it.
+type ShelvesCache = Option<(i64, u64, Vec<DiscoverShelf>)>;
+
+/// What a shelf request started with, so its result cannot cross a profile switch.
+struct ShelfView {
+    db: AppDb,
+    generation: u64,
+    epoch: u64,
+}
+
+const SESSION_CHANGED: &str = "profile session changed";
 
 pub struct Recommender {
     client: Arc<NetMirrorClient>,
@@ -101,6 +112,7 @@ pub struct Recommender {
     mirror_cache: Arc<RwLock<HashMap<String, MirrorMatchCache>>>,
     genre_pool_cache: Arc<RwLock<GenrePoolCache>>,
     shelves_cache: Arc<RwLock<ShelvesCache>>,
+    shelves_epoch: AtomicU64,
 }
 
 impl Recommender {
@@ -112,10 +124,50 @@ impl Recommender {
             mirror_cache: Arc::new(RwLock::new(HashMap::new())),
             genre_pool_cache: Arc::new(RwLock::new(HashMap::new())),
             shelves_cache: Arc::new(RwLock::new(None)),
+            shelves_epoch: AtomicU64::new(0),
         }
     }
 
+    fn view(&self) -> Result<ShelfView, String> {
+        let generation = self.db.session_generation();
+        let epoch = self.shelves_epoch.load(Ordering::SeqCst);
+        let db = self.db.pin().map_err(|e| e.to_string())?;
+        Ok(ShelfView {
+            db,
+            generation,
+            epoch,
+        })
+    }
+
+    fn ensure_current(&self, view: &ShelfView) -> Result<(), String> {
+        if self.db.session_generation() == view.generation {
+            Ok(())
+        } else {
+            Err(SESSION_CHANGED.into())
+        }
+    }
+
+    fn cached_shelves(&self, view: &ShelfView) -> Option<Vec<DiscoverShelf>> {
+        let guard = self.shelves_cache.read().ok()?;
+        let (expires, generation, shelves) = guard.as_ref()?;
+        (*expires > Utc::now().timestamp() && *generation == view.generation)
+            .then(|| shelves.clone())
+    }
+
+    /// Errors after a switch; skips caching if the library changed while computing.
+    fn store_shelves(&self, view: &ShelfView, shelves: &[DiscoverShelf]) -> Result<(), String> {
+        if let Ok(mut guard) = self.shelves_cache.write() {
+            self.ensure_current(view)?;
+            if self.shelves_epoch.load(Ordering::SeqCst) == view.epoch {
+                let expires = Utc::now().timestamp() + SHELVES_TTL_SEC;
+                *guard = Some((expires, view.generation, shelves.to_vec()));
+            }
+        }
+        Ok(())
+    }
+
     pub fn invalidate_shelves_cache(&self) {
+        self.shelves_epoch.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut g) = self.shelves_cache.write() {
             *g = None;
         }
@@ -272,6 +324,9 @@ impl Recommender {
             });
         }
 
+        // Everything below reads and writes the viewer who asked.
+        let view = self.view()?;
+
         // Lazily kick off background download of potion-base-8M (~29 MB) on first enabled use.
         self.embedder
             .ensure_background_download(self.client.stream_client().clone());
@@ -338,7 +393,7 @@ impl Recommender {
         // 2. Load or save per-title chip ratings
         let ratings = match req.ratings {
             Some(map) => {
-                let _ = self.db.save_title_aspect_ratings(
+                let _ = view.db.save_title_aspect_ratings(
                     &req.ott,
                     &req.title_id,
                     &req.title,
@@ -348,7 +403,7 @@ impl Recommender {
                 self.invalidate_shelves_cache();
                 map
             }
-            None => self
+            None => view
                 .db
                 .get_title_aspect_ratings(&req.ott, &req.title_id)
                 .unwrap_or_default(),
@@ -409,7 +464,7 @@ impl Recommender {
         let mut candidates: Vec<CandidateMeta> = pool_map.into_values().collect();
 
         // 4. Build smart-stateful user context from local SQLite
-        let taste = self.build_taste_context(personalize);
+        let taste = self.build_taste_context(&view.db, personalize);
 
         // First-pass ranking (fast, <5ms) with hard genre gate & filters
         let mut ranked = rank_candidates(
@@ -475,6 +530,7 @@ impl Recommender {
             .resolve_playable_batch(&ranked, &req.ott, &req.title_id, 12)
             .await;
 
+        self.ensure_current(&view)?;
         Ok(TitleRecommendationsResponse {
             anchor_imdb_id: anchor.imdb_id,
             aspects,
@@ -493,18 +549,14 @@ impl Recommender {
             return Ok(Vec::new());
         }
 
-        let now = Utc::now().timestamp();
-        if let Ok(guard) = self.shelves_cache.read() {
-            if let Some((exp, cached)) = guard.as_ref() {
-                if *exp > now {
-                    return Ok(cached.clone());
-                }
-            }
+        let view = self.view()?;
+        if let Some(cached) = self.cached_shelves(&view) {
+            return Ok(cached);
         }
 
         // Gather ONLY real tuned titles or real watch history (never trigger on empty/watchlist-only state!)
-        let rated_titles = self.db.get_positively_rated_titles(6).unwrap_or_default();
-        let watch_history: Vec<_> = self
+        let rated_titles = view.db.get_positively_rated_titles(6).unwrap_or_default();
+        let watch_history: Vec<_> = view
             .db
             .all_watch_progress(40)
             .unwrap_or_default()
@@ -520,7 +572,7 @@ impl Recommender {
             .ensure_background_download(self.client.stream_client().clone());
 
         let http = self.client.http_client();
-        let taste = self.build_taste_context(true);
+        let taste = self.build_taste_context(&view.db, true);
 
         let mut raw_anchors: Vec<(String, String, String, String, String)> = Vec::new();
         let mut seen_norm = HashSet::new();
@@ -618,7 +670,7 @@ impl Recommender {
                 }
             }
             let candidates: Vec<CandidateMeta> = pool_map.into_values().collect();
-            let saved_ratings = self
+            let saved_ratings = view
                 .db
                 .get_title_aspect_ratings(&ott, &tid)
                 .unwrap_or_default();
@@ -680,16 +732,13 @@ impl Recommender {
             }
         }
 
-        if let Ok(mut guard) = self.shelves_cache.write() {
-            *guard = Some((Utc::now().timestamp() + SHELVES_TTL_SEC, shelves.clone()));
-        }
-
+        self.store_shelves(&view, &shelves)?;
         Ok(shelves)
     }
 
-    fn build_taste_context(&self, personalize: bool) -> UserTasteContext {
+    fn build_taste_context(&self, db: &AppDb, personalize: bool) -> UserTasteContext {
         let now = Utc::now().timestamp();
-        let all_prog = self.db.all_watch_progress(200).unwrap_or_default();
+        let all_prog = db.all_watch_progress(200).unwrap_or_default();
         let mut completed_norm_titles = HashSet::new();
         let mut abandoned_texts = Vec::new();
 
@@ -724,26 +773,24 @@ impl Recommender {
             }
         }
 
-        let watchlist_norm_titles: HashSet<String> = self
-            .db
-            .list_watchlist()
+        let watchlist_norm_titles: HashSet<String> = db.list_watchlist()
             .unwrap_or_default()
             .into_iter()
             .map(|w| normalize_title(&w.title))
             .filter(|s| !s.is_empty())
             .collect();
 
-        let dismissed_keys = self.db.list_dismissed_keys().unwrap_or_default();
+        let dismissed_keys = db.list_dismissed_keys().unwrap_or_default();
 
         let (learned_aspect_priors, feedback_boosts, preferred_countries) = if personalize {
-            let priors = self.db.get_decayed_aspect_priors(45.0).unwrap_or_default();
-            let fb = self.db.get_feedback_aspect_boosts().unwrap_or_default();
+            let priors = db.get_decayed_aspect_priors(45.0).unwrap_or_default();
+            let fb = db.get_feedback_aspect_boosts().unwrap_or_default();
             let mut countries = HashSet::new();
-            let settings = self.db.get_settings().unwrap_or_default();
+            let settings = db.get_settings().unwrap_or_default();
             for c in countries_for_lang(&settings.default_audio_lang) {
                 countries.insert((*c).to_string());
             }
-            for tp in self.db.all_track_prefs().unwrap_or_default() {
+            for tp in db.all_track_prefs().unwrap_or_default() {
                 if let Some(lang) = tp.audio_lang {
                     for c in countries_for_lang(&lang) {
                         countries.insert((*c).to_string());
@@ -864,7 +911,7 @@ async fn resolve_on_mirror(
     }
 
     // 3. Preferred-OTT-first search (1 HTTP call when present on current OTT instead of 3!)
-    let items = if let Some(pref) = Ott::from_str_opt(preferred_ott).filter(|o| !o.is_anime()) {
+    let items = if let Some(pref) = Ott::from_str_opt(preferred_ott).filter(|o| o.is_netmirror()) {
         let pref_items = client.search(pref, &cand.title).await.unwrap_or_default();
         let has_exact_pref = pref_items
             .iter()
@@ -875,7 +922,7 @@ async fn resolve_on_mirror(
             let others: [Ott; 2] = match pref {
                 Ott::Nf => [Ott::Pv, Ott::Hs],
                 Ott::Pv => [Ott::Nf, Ott::Hs],
-                Ott::Hs | Ott::Anime => [Ott::Nf, Ott::Pv],
+                Ott::Hs | Ott::Anime | Ott::Vega => [Ott::Nf, Ott::Pv],
             };
             let (a, b) = tokio::join!(
                 client.search(others[0], &cand.title),
@@ -1000,4 +1047,45 @@ fn pick_best_mirror_match(
         }
     }
     best.map(|(_, item)| item)
+}
+
+#[cfg(test)]
+mod profile_cache_tests {
+    use super::*;
+    use crate::db::NewProfile;
+
+    #[test]
+    fn a_switch_discards_cached_and_outgoing_shelves() {
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let main = db.profile_id().unwrap();
+        let guest = db
+            .create_profile(&NewProfile { name: "Guest".into(), ..Default::default() })
+            .unwrap()
+            .profile
+            .id;
+        let client = Arc::new(NetMirrorClient::new());
+        let recommender = Recommender::new(client, Arc::clone(&db), &std::env::temp_dir());
+        let shelf = vec![DiscoverShelf {
+            id: "s".into(),
+            title: "Because you liked Dark".into(),
+            subtitle: String::new(),
+            items: Vec::new(),
+        }];
+
+        let view = recommender.view().unwrap();
+        recommender.store_shelves(&view, &shelf).unwrap();
+        assert!(recommender.cached_shelves(&recommender.view().unwrap()).is_some());
+
+        db.unlock_profile(&guest, None).unwrap();
+        assert!(recommender.cached_shelves(&recommender.view().unwrap()).is_none());
+        assert!(recommender.store_shelves(&view, &shelf).is_err());
+        assert!(recommender.cached_shelves(&recommender.view().unwrap()).is_none());
+
+        // An invalidation while computing must not be overwritten by the older result.
+        db.unlock_profile(&main, None).unwrap();
+        let view = recommender.view().unwrap();
+        recommender.invalidate_shelves_cache();
+        recommender.store_shelves(&view, &shelf).unwrap();
+        assert!(recommender.cached_shelves(&recommender.view().unwrap()).is_none());
+    }
 }

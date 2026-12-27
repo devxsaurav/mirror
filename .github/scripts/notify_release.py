@@ -18,6 +18,26 @@ PLATFORMS = {
     "ios": ("iOS / iPadOS", ["ios", "packages", "crates"]),
 }
 
+# What each platform's release files end with.
+FILES = {
+    "Windows": (".exe", ".msi"), "macOS": (".dmg",), "Linux": (".appimage", ".deb", ".rpm"),
+    "android": ("-android.apk",), "tv": ("-tv.apk",), "ios": (".ipa",),
+}
+DESKTOP = ("Windows", "macOS", "Linux")
+WORKFLOWS = {"desktop.yml": DESKTOP, "android.yml": ("android", "tv"), "ios.yml": ("ios",)}
+
+
+def released(assets):
+    """The platforms with files in a release, which may be missing ones that failed to build."""
+    names = [asset["name"].lower() for asset in assets]
+    return {key for key, ends in FILES.items() if any(name.endswith(ends) for name in names)}
+
+
+def relevant(runs, platforms):
+    """Main builds that must pass: those whose platforms are all in the release."""
+    return [run for run in runs
+            if set(WORKFLOWS.get(Path(run.get("path", "")).name, ())) <= platforms]
+
 
 def changes(tag, client):
     sections = re.split(r"^## ", Path("CHANGELOG.md").read_text(), flags=re.M)
@@ -76,20 +96,29 @@ def entries_for(tags, repo, test=False, assets=None):
         scope, version = ("all", tag) if tag.startswith("v") else tag.split("-", 1)
         sha = output("git", "rev-parse", tag + "^{commit}")
         endpoint = f"repos/{repo}/actions/runs?branch=main&event=push&head_sha={sha}&per_page=100"
-        while not test:
-            pages = json.loads(output("gh", "api", "--paginate", "--slurp", endpoint))
-            if ready([run for page in pages for run in page["workflow_runs"]]):
-                break
-            time.sleep(30)
         release = json.loads(output("gh", "api", f"repos/{repo}/releases/tags/{tag}"))
         if release["draft"] or release["tag_name"] != tag:
             raise SystemExit("Expected a published release for this tag.")
+        platforms = released(release["assets"]) if "assets" in release else set(FILES)
+        while not test:
+            pages = json.loads(output("gh", "api", "--paginate", "--slurp", endpoint))
+            if ready(relevant([run for page in pages for run in page["workflow_runs"]], platforms)):
+                break
+            time.sleep(30)
         for client in (PLATFORMS if scope == "all" else [scope]):
+            systems = [name for name in DESKTOP if name in platforms]
+            if not (systems if client == "desktop" else client in platforms):
+                continue
             if client in entries:
                 raise SystemExit("Supply one version per platform.")
             if assets is not None:
                 assets[client] = release["assets"]
-            entries[client] = version, release["html_url"], changes(tag, client)
+            label = version
+            if client == "desktop" and len(systems) < len(DESKTOP):
+                label += f" ({' and '.join(systems)} only)"
+            entries[client] = label, release["html_url"], changes(tag, client)
+    if not entries:
+        raise SystemExit("The release has no files to announce.")
     return entries
 
 

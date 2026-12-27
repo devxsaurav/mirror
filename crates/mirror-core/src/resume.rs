@@ -657,6 +657,10 @@ pub async fn resolve_and_persist_next_episode(
     source: &dyn EpisodeCatalogSource,
     progress: &WatchProgress,
 ) -> NextEpisodeResolution {
+    // Bind to the current viewer before the first await.
+    let Ok(db) = db.pin() else {
+        return NextEpisodeResolution::Unknown;
+    };
     let Some(ott) = Ott::from_str_opt(&progress.ott) else {
         return NextEpisodeResolution::Unknown;
     };
@@ -703,6 +707,7 @@ pub async fn save_progress_and_resolve_next(
     source: &dyn EpisodeCatalogSource,
     progress: &WatchProgress,
 ) -> Result<Option<NextEpisodeResolution>, DbError> {
+    let db = &db.pin()?;
     db.upsert_progress(progress)?;
     let saved = db
         .get_progress(&progress.ott, &progress.content_id)?
@@ -725,6 +730,7 @@ pub fn save_progress_and_spawn_up_next<S: EpisodeCatalogSource + 'static>(
     events: Option<Arc<dyn EventSink>>,
     progress: &WatchProgress,
 ) -> Result<bool, DbError> {
+    let db = Arc::new(db.pin()?);
     db.upsert_progress(progress)?;
     let saved = db
         .get_progress(&progress.ott, &progress.content_id)?
@@ -733,7 +739,8 @@ pub fn save_progress_and_spawn_up_next<S: EpisodeCatalogSource + 'static>(
         return Ok(false);
     }
 
-    let key = format!("{}:{}", saved.ott, saved.content_id);
+    let profile_id = db.profile_id().unwrap_or_default();
+    let key = format!("{profile_id}:{}:{}", saved.ott, saved.content_id);
     if let Ok(mut guard) = inflight.lock() {
         if !guard.insert(key.clone()) {
             return Ok(false);
@@ -754,6 +761,7 @@ pub fn save_progress_and_spawn_up_next<S: EpisodeCatalogSource + 'static>(
                         "ott": saved.ott,
                         "titleId": saved.title_id,
                         "contentId": saved.content_id,
+                        "profileId": profile_id,
                     }),
                 );
             }
@@ -2006,6 +2014,94 @@ mod tests {
         assert_eq!(persisted.next_season_num, 1);
         assert_eq!(persisted.next_episode_num, 2);
         assert_eq!(sink.names(), vec![EVENT_PROGRESS_UPDATED.to_string()]);
+    }
+
+    /// Switches the viewer while Up Next is still being looked up.
+    struct SwitchingSource {
+        inner: MockEpisodeSource,
+        db: Arc<AppDb>,
+        switch_to: String,
+    }
+
+    impl EpisodeCatalogSource for SwitchingSource {
+        fn fetch_title<'a>(
+            &'a self,
+            ott: Ott,
+            title_id: &'a str,
+        ) -> BoxFuture<'a, Result<TitleDetail, NetMirrorError>> {
+            self.db.unlock_profile(&self.switch_to, None).unwrap();
+            self.inner.fetch_title(ott, title_id)
+        }
+
+        fn fetch_season<'a>(
+            &'a self,
+            ott: Ott,
+            season_id: &'a str,
+            page: i32,
+        ) -> BoxFuture<'a, Result<EpisodePage, NetMirrorError>> {
+            self.inner.fetch_season(ott, season_id, page)
+        }
+    }
+
+    fn finished_first_episode() -> WatchProgress {
+        WatchProgress {
+            ott: "nf".into(),
+            content_id: "s1_e1".into(),
+            title_id: "show1".into(),
+            season_id: "s1".into(),
+            title: "Dark".into(),
+            ep_label: "S1 E1".into(),
+            position_ms: 2_900_000,
+            duration_ms: 3_000_000,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn up_next_stays_with_the_viewer_who_played_the_episode() {
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let owner = db.pin().unwrap();
+        let other = db
+            .create_profile(&crate::db::NewProfile { name: "Guest".into(), ..Default::default() })
+            .unwrap()
+            .profile
+            .id;
+        let source = SwitchingSource {
+            inner: MockEpisodeSource::sample_show(),
+            db: Arc::clone(&db),
+            switch_to: other,
+        };
+        save_progress_and_resolve_next(&db, &source, &finished_first_episode())
+            .await
+            .unwrap();
+        assert!(db.get_progress("nf", "s1_e1").unwrap().is_none());
+        let saved = owner.get_progress("nf", "s1_e1").unwrap().unwrap();
+        assert_eq!(saved.next_content_id, "s1_e2");
+    }
+
+    #[tokio::test]
+    async fn two_viewers_finishing_the_same_episode_each_get_up_next() {
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let other = db
+            .create_profile(&crate::db::NewProfile { name: "Guest".into(), ..Default::default() })
+            .unwrap()
+            .profile
+            .id;
+        let source = Arc::new(MockEpisodeSource::sample_show());
+        let inflight = Arc::new(Mutex::new(HashSet::new()));
+        let spawn = || {
+            save_progress_and_spawn_up_next(
+                Arc::clone(&db),
+                Arc::clone(&source),
+                Arc::clone(&inflight),
+                None,
+                &finished_first_episode(),
+            )
+            .unwrap()
+        };
+        assert!(spawn());
+        db.unlock_profile(&other, None).unwrap();
+        assert!(spawn(), "the first viewer's job must not suppress this one");
     }
 
     #[test]

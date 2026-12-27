@@ -9,7 +9,11 @@ enum class Ott(
     NF("nf", "Netflix", "NF", true),
     PV("pv", "Prime Video", "PV", true),
     HS("hs", "Hotstar", "HS", true),
-    ANIME("anime", "Anime", "AN", false);
+    ANIME("anime", "Anime", "AN", false),
+    VEGA("vega", "VegaPlay", "VP", false);
+
+    /** Plays only in the site's own embedded page, so no downloads, casting or native player. */
+    val embeddedOnly: Boolean get() = this == VEGA
 
     companion object {
         fun fromCode(code: String?): Ott =

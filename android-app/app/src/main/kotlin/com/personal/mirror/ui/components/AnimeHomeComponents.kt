@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -199,6 +200,7 @@ fun AnimePosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val source = remember(item.poster) { PosterSource() }
     val shape = RoundedCornerShape(MirrorDimens.PosterRadius)
     val formatLabel = AnimeEpisodeUxLogic.formatAnimeFormatLabel(item.format)
     val shortScore = item.rating.substringBefore(" /").trim()
@@ -214,9 +216,8 @@ fun AnimePosterCard(
     Column(
         modifier = modifier
             .width(120.dp)
-            .clip(shape)
             .semantics(mergeDescendants = true) { contentDescription = a11yLabel }
-            .clickable(role = Role.Button, onClick = onClick),
+            .posterClick(source, onClick),
     ) {
         Box(
             modifier = Modifier
@@ -226,7 +227,8 @@ fun AnimePosterCard(
                 .background(MirrorColors.Surface2)
                 .border(0.5.dp, MirrorColors.Hairline, shape),
         ) {
-            AsyncImage(
+            MirrorImage(
+                source = source,
                 model = item.poster,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,

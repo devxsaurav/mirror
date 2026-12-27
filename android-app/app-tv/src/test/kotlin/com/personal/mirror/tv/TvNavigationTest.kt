@@ -1,5 +1,7 @@
 package com.personal.mirror.tv
 
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import org.junit.Before
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -38,6 +40,15 @@ class TvNavigationTest {
 
     @get:Rule
     val rule = createAndroidComposeRule<TvMainActivity>()
+
+    /** The shell is only drawn once profiles have loaded off the main thread. */
+    @Before
+    fun awaitShell() {
+        rule.waitUntil(10_000L) {
+            rule.onAllNodesWithContentDescription("Settings").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+    }
 
     private fun focusedSummary(): List<String> =
         rule.onAllNodes(isFocused()).fetchSemanticsNodes().map { node ->
@@ -83,9 +94,11 @@ class TvNavigationTest {
         press(Key.DirectionDown)
         rule.onNodeWithContentDescription("Settings").assertIsFocused()
 
-        // Pressing Down at bottom of rail stays clamped on Settings
+        // Switch profile sits below the destinations and is the bottom of the rail
         press(Key.DirectionDown)
-        rule.onNodeWithContentDescription("Settings").assertIsFocused()
+        rule.onNodeWithContentDescription("Switch profile", substring = true).assertIsFocused()
+        press(Key.DirectionDown)
+        rule.onNodeWithContentDescription("Switch profile", substring = true).assertIsFocused()
     }
 
     @Test

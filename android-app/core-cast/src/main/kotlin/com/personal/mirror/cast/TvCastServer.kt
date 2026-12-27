@@ -26,7 +26,6 @@ import java.util.concurrent.atomic.AtomicInteger
 interface TvCastCommandHandler {
     fun currentDeviceInfo(isAuthorized: Boolean): CastDeviceInfo
     fun currentStatus(): CastPlaybackStatus
-    fun currentHistory(): List<CastHistoryItem> = emptyList()
     fun isTokenValid(token: String): Boolean
     fun registerPairedClient(clientName: String, token: String)
     fun canAcceptPlay(): String? = null
@@ -221,9 +220,10 @@ class TvCastServer(
 
             req.method == "GET" && cleanPath == "/v1/history" -> {
                 if (!authorized) return unauthorized()
-                val arr = JSONArray()
-                handler.currentHistory().take(30).forEach { arr.put(it.toJson()) }
-                ok(JSONObject().put("items", arr).toString())
+                // The legacy endpoint carries no viewer identity, so it could hand one viewer's
+                // (possibly locked) history to another. It stays empty until devices can
+                // explicitly link profiles.
+                ok(JSONObject().put("items", JSONArray()).put("unavailable", HISTORY_UNAVAILABLE).toString())
             }
 
             req.method == "POST" && cleanPath == "/v1/play" -> {
@@ -519,6 +519,8 @@ class TvCastServer(
     private fun unauthorized() = HttpResponse(401, "Unauthorized", """{"error":"Pairing required"}""")
 
     companion object {
+        const val HISTORY_UNAVAILABLE =
+            "TV watch history stays on the TV. Profiles aren't linked between devices yet."
         private const val SOCKET_TIMEOUT_MS = 5_000
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 64 * 1024

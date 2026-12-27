@@ -23,6 +23,7 @@ import {
   getAnimeAudioLabel,
   hasUpNextEpisode,
   isAnimeOtt,
+  usesPosterArt,
   proxyImg,
   resolveWatchProgressMs,
   type ActivePlaybackTarget,
@@ -34,6 +35,8 @@ import {
   type WatchProgress,
 } from "@mirror/client";
 import { MediaImage, MediaRow, MirrorLogo, PosterCard } from "@mirror/ui";
+import { Avatar } from "../profiles/Avatar";
+import { useProfiles } from "../profiles/context";
 import { formatUserError } from "../errors";
 import {
   formatRemainingLabel,
@@ -75,6 +78,7 @@ const OTT_TABS: { id: Ott; label: string }[] = [
   { id: "pv", label: "Prime" },
   { id: "hs", label: "Hotstar" },
   { id: "anime", label: "Anime" },
+  { id: "vega", label: "VegaPlay" },
 ];
 
 const FOCUS_RING =
@@ -107,6 +111,7 @@ export function HomeView({
   onToggleHeroBookmark,
   onRemoveContinueWatching,
 }: HomeViewProps) {
+  const profiles = useProfiles();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const touchStartYRef = useRef<number | null>(null);
@@ -366,6 +371,16 @@ export function HomeView({
               aria-hidden="true"
             />
           </button>
+          {profiles && (
+            <button
+              type="button"
+              onClick={profiles.openSwitcher}
+              aria-label={`Switch profile, ${profiles.current.name} is watching`}
+              className={`btn-press shrink-0 h-11 w-11 flex items-center justify-center rounded-xl cursor-pointer ${FOCUS_RING}`}
+            >
+              <Avatar avatarId={profiles.current.avatarId} name={profiles.current.name} className="h-8 w-8 rounded-[10px] text-[12px]" />
+            </button>
+          )}
         </div>
       </header>
 
@@ -894,7 +909,7 @@ export function HomeView({
                     key={`${item.ott}-${item.id}`}
                     item={{ id: item.id, ott: item.ott, poster: item.poster }}
                     proxyBaseUrl={proxyBaseUrl}
-                    vertical={item.ott === "anime" || isPortraitPosterUrl(item.poster)}
+                    vertical={usesPosterArt(item.ott) || isPortraitPosterUrl(item.poster)}
                     onSelect={onOpenTitle}
                     onPrefetch={onPrefetchTitle}
                   />
@@ -913,7 +928,7 @@ export function HomeView({
                       <div
                         key={j}
                         className={`${
-                          ott === "anime"
+                          usesPosterArt(ott)
                             ? "w-[144px] sm:w-[164px] aspect-[2/3]"
                             : "w-[216px] sm:w-[244px] aspect-video"
                         } rounded-xl skeleton-shimmer shrink-0`}

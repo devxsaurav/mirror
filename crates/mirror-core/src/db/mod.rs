@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -11,12 +11,46 @@ use crate::netmirror::ApiConfig;
 use crate::resume::NextEpisodeRef;
 use crate::tracks::is_completed_ms;
 
+mod profiles;
+use profiles::{copy_personal_settings, SessionState};
+pub use profiles::{
+    CreatedProfile, NewProfile, ProfileSession, ProfileState, ProfileSummary, DEFAULT_AVATAR_ID,
+};
+
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("lock poisoned")]
     Lock,
+    #[error("no profile is unlocked")]
+    NoProfile,
+    #[error("profile not found")]
+    ProfileNotFound,
+    #[error("{0}")]
+    InvalidProfile(String),
+    #[error("PIN required")]
+    PinRequired,
+    #[error("incorrect PIN{}", retry_suffix(*.retry_after_sec))]
+    WrongPin { retry_after_sec: u64 },
+    #[error("too many attempts; try again in {retry_after_sec}s")]
+    PinDelayed { retry_after_sec: u64 },
+    #[error("cannot delete the last profile")]
+    LastProfile,
+    #[error("profile session changed")]
+    StaleSession,
+    #[error("could not protect the PIN")]
+    Hash,
+    #[error("profile upgrade could not copy {0}")]
+    Migration(&'static str),
+}
+
+fn retry_suffix(seconds: u64) -> String {
+    if seconds == 0 {
+        String::new()
+    } else {
+        format!("; try again in {seconds}s")
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -342,9 +376,14 @@ pub struct SavedTvRecord {
     pub last_used_at: i64,
 }
 
+/// Handle to the shared database. Personal queries are filtered by the active profile, or by
+/// `owner` for handles created with `pin`, `for_session` or `for_playback`.
 pub struct AppDb {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
     default_download_dir: String,
+    session: Arc<Mutex<SessionState>>,
+    pin_gate: Arc<Mutex<()>>,
+    owner: Option<String>,
 }
 
 impl AppDb {
@@ -352,12 +391,19 @@ impl AppDb {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = Connection::open(path)?;
+        Self::from_connection(Connection::open(path)?)
+    }
+
+    fn from_connection(conn: Connection) -> Result<Self, DbError> {
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
             default_download_dir: String::new(),
+            session: Arc::default(),
+            pin_gate: Arc::default(),
+            owner: None,
         };
         db.init_schema()?;
+        db.auto_select()?;
         Ok(db)
     }
 
@@ -372,17 +418,11 @@ impl AppDb {
 
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self, DbError> {
-        let conn = Connection::open_in_memory()?;
-        let db = Self {
-            conn: Mutex::new(conn),
-            default_download_dir: String::new(),
-        };
-        db.init_schema()?;
-        Ok(db)
+        Self::from_connection(Connection::open_in_memory()?)
     }
 
     fn init_schema(&self) -> Result<(), DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let mut conn = self.conn.lock().map_err(|_| DbError::Lock)?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -421,8 +461,6 @@ impl AppDb {
                 series_finished INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (ott, content_id)
             );
-            CREATE INDEX IF NOT EXISTS idx_progress_updated ON watch_progress(updated_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_progress_title ON watch_progress(ott, title_id);
 
             CREATE TABLE IF NOT EXISTS watchlist (
                 ott TEXT NOT NULL,
@@ -492,7 +530,6 @@ impl AppDb {
                 updated_at INTEGER NOT NULL,
                 PRIMARY KEY (ott, title_id, aspect)
             );
-            CREATE INDEX IF NOT EXISTS idx_aspect_ratings_updated ON title_aspect_ratings(updated_at DESC);
 
             CREATE TABLE IF NOT EXISTS dismissed_recommendations (
                 dismiss_key TEXT PRIMARY KEY,
@@ -510,7 +547,6 @@ impl AppDb {
                 action TEXT NOT NULL,
                 created_at INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_rec_feedback_created ON rec_feedback(created_at DESC);
 
             CREATE TABLE IF NOT EXISTS paired_tvs (
                 device_id TEXT PRIMARY KEY,
@@ -524,6 +560,7 @@ impl AppDb {
         )?;
         Self::migrate_watch_progress(&conn)?;
         Self::migrate_downloads(&conn)?;
+        profiles::migrate(&mut conn)?;
         Ok(())
     }
 
@@ -658,12 +695,26 @@ impl AppDb {
         self.set_kv("usertoken", token.trim())
     }
 
+    /// Never requires a profile: viewer-specific fields read as defaults without one.
     pub fn get_settings(&self) -> Result<AppSettings, DbError> {
         let mut settings = if let Some(raw) = self.get_kv("settings")? {
             serde_json::from_str::<AppSettings>(&raw).unwrap_or_default()
         } else {
             AppSettings::default()
         };
+        let personal = match self.scope() {
+            Ok((conn, profile)) => conn
+                .query_row(
+                    "SELECT settings_json FROM profiles WHERE id = ?1",
+                    params![profile],
+                    |r| r.get::<_, Option<String>>(0),
+                )?
+                .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
+                .unwrap_or_default(),
+            Err(DbError::NoProfile | DbError::ProfileNotFound) => AppSettings::default(),
+            Err(e) => return Err(e),
+        };
+        copy_personal_settings(&personal, &mut settings);
         settings.api_config = settings.api_config.normalized();
         if settings.download_dir.trim().is_empty() && !self.default_download_dir.is_empty() {
             settings.download_dir = self.default_download_dir.clone();
@@ -671,26 +722,39 @@ impl AppDb {
         Ok(settings)
     }
 
+    /// Saves shared fields always, and viewer-specific fields only for the current profile.
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), DbError> {
         let mut normalized = settings.clone();
         normalized.api_config = normalized.api_config.normalized();
+        match self.scope() {
+            Ok((conn, profile)) => {
+                let json = serde_json::to_string(&normalized).unwrap_or_default();
+                conn.execute(
+                    "UPDATE profiles SET settings_json = ?2 WHERE id = ?1",
+                    params![profile, json],
+                )?;
+            }
+            Err(DbError::NoProfile | DbError::ProfileNotFound) => {}
+            Err(e) => return Err(e),
+        }
+        copy_personal_settings(&AppSettings::default(), &mut normalized);
         let json = serde_json::to_string(&normalized).unwrap_or_default();
         self.set_kv("settings", &json)
     }
 
     pub fn upsert_progress(&self, item: &WatchProgress) -> Result<(), DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let now = Utc::now().timestamp();
         let pos_ms = item.resolved_position_ms().max(0);
         let dur_ms = item.resolved_duration_ms().max(0);
         let pos_sec = (pos_ms as f64) / 1000.0;
         let dur_sec = (dur_ms as f64) / 1000.0;
-        let existing: Option<(i64, bool)> = conn
+        let existing: Option<(i64, bool, i64)> = conn
             .query_row(
-                "SELECT duration_ms, duration_sec, completed
+                "SELECT duration_ms, duration_sec, completed, position_ms
                  FROM watch_progress
-                 WHERE ott = ?1 AND content_id = ?2",
-                params![item.ott, item.content_id],
+                 WHERE ott = ?1 AND content_id = ?2 AND profile_id = ?3",
+                params![item.ott, item.content_id, profile],
                 |r| {
                     let raw_dur_ms: i64 = r.get(0)?;
                     let raw_dur_sec: f64 = r.get(1)?;
@@ -702,11 +766,19 @@ impl AppDb {
                         0
                     };
                     let was_completed = r.get::<_, i32>(2)? != 0;
-                    Ok((eff_dur, was_completed))
+                    Ok((eff_dur, was_completed, r.get(3)?))
                 },
             )
             .optional()?;
-        let (retained_dur_ms, was_completed) = existing.unwrap_or((0, false));
+        // Repeated reports of the same position are not new playback and keep a title hidden.
+        if existing.is_none_or(|(_, _, previous)| (pos_ms - previous).abs() >= 1000) {
+            conn.execute(
+                "DELETE FROM hidden_continue_watching
+                 WHERE profile_id = ?1 AND ott = ?2 AND title_id = ?3",
+                params![profile, item.ott, item.title_id],
+            )?;
+        }
+        let (retained_dur_ms, was_completed, _) = existing.unwrap_or((0, false, 0));
         let effective_dur_ms = if dur_ms > 0 { dur_ms } else { retained_dur_ms };
         let completed = if dur_ms == 0 && !item.completed {
             was_completed || is_completed_ms(pos_ms, effective_dur_ms)
@@ -719,9 +791,9 @@ impl AppDb {
                 poster, backdrop, position_sec, duration_sec, position_ms, duration_ms,
                 completed, updated_at,
                 next_content_id, next_season_id, next_season_num, next_episode_num,
-                next_episode_title, next_still_url, series_finished
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
-             ON CONFLICT(ott, content_id) DO UPDATE SET
+                next_episode_title, next_still_url, series_finished, profile_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+             ON CONFLICT(profile_id, ott, content_id) DO UPDATE SET
                 title_id = excluded.title_id,
                 season_id = excluded.season_id,
                 title = excluded.title,
@@ -793,6 +865,7 @@ impl AppDb {
                 item.next_episode_title,
                 item.next_still_url,
                 i32::from(item.series_finished),
+                profile,
             ],
         )?;
         Ok(())
@@ -805,7 +878,7 @@ impl AppDb {
         content_id: &str,
         next: &NextEpisodeRef,
     ) -> Result<(), DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         conn.execute(
             "UPDATE watch_progress
              SET next_content_id = ?3,
@@ -815,7 +888,7 @@ impl AppDb {
                  next_episode_title = ?7,
                  next_still_url = ?8,
                  series_finished = 0
-             WHERE ott = ?1 AND content_id = ?2",
+             WHERE ott = ?1 AND content_id = ?2 AND profile_id = ?9",
             params![
                 ott,
                 content_id,
@@ -825,6 +898,7 @@ impl AppDb {
                 next.episode_num,
                 next.episode_title,
                 next.still_url,
+                profile,
             ],
         )?;
         Ok(())
@@ -832,7 +906,7 @@ impl AppDb {
 
     /// Marks the given episode/title row as having finished the series (no further episodes).
     pub fn mark_series_finished(&self, ott: &str, content_id: &str) -> Result<(), DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         conn.execute(
             "UPDATE watch_progress
              SET next_content_id = '',
@@ -843,8 +917,8 @@ impl AppDb {
                  next_still_url = '',
                  series_finished = 1,
                  completed = 1
-             WHERE ott = ?1 AND content_id = ?2",
-            params![ott, content_id],
+             WHERE ott = ?1 AND content_id = ?2 AND profile_id = ?3",
+            params![ott, content_id, profile],
         )?;
         Ok(())
     }
@@ -855,7 +929,7 @@ impl AppDb {
         ott: &str,
         content_id: &str,
     ) -> Result<Option<WatchProgress>, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let row = conn
             .query_row(
                 "SELECT ott, content_id, title_id, season_id, title, ep_label, ep_title,
@@ -864,8 +938,8 @@ impl AppDb {
                         next_content_id, next_season_id, next_season_num, next_episode_num,
                         next_episode_title, next_still_url, series_finished
                  FROM watch_progress
-                 WHERE ott = ?1 AND content_id = ?2",
-                params![ott, content_id],
+                 WHERE ott = ?1 AND content_id = ?2 AND profile_id = ?3",
+                params![ott, content_id, profile],
                 row_to_progress,
             )
             .optional()?;
@@ -875,7 +949,7 @@ impl AppDb {
     /// Returns the most recent unfinished item (or completed episode with a persisted Up Next
     /// target) per `(ott, title_id)` using the shared resume visibility rules.
     pub fn continue_watching(&self, limit: usize) -> Result<Vec<WatchProgress>, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let mut stmt = conn.prepare(
             "SELECT ott, content_id, title_id, season_id, title, ep_label, ep_title,
                     poster, backdrop, position_sec, duration_sec, position_ms, duration_ms,
@@ -883,11 +957,15 @@ impl AppDb {
                     next_content_id, next_season_id, next_season_num, next_episode_num,
                     next_episode_title, next_still_url, series_finished
              FROM watch_progress
+             WHERE profile_id = ?1 AND NOT EXISTS (
+                 SELECT 1 FROM hidden_continue_watching h
+                 WHERE h.profile_id = ?1 AND h.ott = watch_progress.ott
+                   AND h.title_id = watch_progress.title_id)
              ORDER BY updated_at DESC
              LIMIT 120",
         )?;
         let rows: Vec<WatchProgress> = stmt
-            .query_map([], row_to_progress)?
+            .query_map(params![profile], row_to_progress)?
             .flatten()
             .collect();
 
@@ -936,12 +1014,68 @@ impl AppDb {
         Ok(out)
     }
 
+    /// Hides a title until it is played again. Progress and History are preserved.
     pub fn remove_continue_watching(&self, ott: &str, title_id: &str) -> Result<(), DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         conn.execute(
-            "DELETE FROM watch_progress WHERE ott = ?1 AND title_id = ?2",
-            params![ott, title_id],
+            "INSERT OR REPLACE INTO hidden_continue_watching (profile_id, ott, title_id, hidden_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![profile, ott, title_id, Utc::now().timestamp()],
         )?;
+        Ok(())
+    }
+
+    /// The most recently watched row of every title, newest first.
+    pub fn history(&self, limit: usize, offset: usize) -> Result<Vec<WatchProgress>, DbError> {
+        let (conn, profile) = self.scope()?;
+        let mut stmt = conn.prepare(
+            "SELECT ott, content_id, title_id, season_id, title, ep_label, ep_title,
+                    poster, backdrop, position_sec, duration_sec, position_ms, duration_ms,
+                    completed, updated_at,
+                    next_content_id, next_season_id, next_season_num, next_episode_num,
+                    next_episode_title, next_still_url, series_finished
+             FROM (SELECT *, ROW_NUMBER() OVER (
+                       PARTITION BY ott, title_id ORDER BY updated_at DESC, rowid DESC) AS rank
+                   FROM watch_progress WHERE profile_id = ?1)
+             WHERE rank = 1
+             ORDER BY updated_at DESC, title_id
+             LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = stmt.query_map(params![profile, limit as i64, offset as i64], row_to_progress)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Forgets resume points and watched markers for a title. Bookmarks are preserved.
+    pub fn remove_from_history(&self, ott: &str, title_id: &str) -> Result<(), DbError> {
+        self.forget_history(Some((ott, title_id)))
+    }
+
+    pub fn clear_history(&self) -> Result<(), DbError> {
+        self.forget_history(None)
+    }
+
+    fn forget_history(&self, title: Option<(&str, &str)>) -> Result<(), DbError> {
+        let (mut conn, profile) = self.scope()?;
+        let (ott, title_id) = title.unzip();
+        let tx = conn.transaction()?;
+        // The removal time stops a periodic TV import from restoring what was just removed.
+        tx.execute(
+            "INSERT OR REPLACE INTO removed_history (profile_id, ott, title_id, removed_at)
+             SELECT profile_id, ott, title_id, MAX(MAX(updated_at), ?4) FROM watch_progress
+             WHERE profile_id = ?1 AND (?2 IS NULL OR (ott = ?2 AND title_id = ?3))
+             GROUP BY ott, title_id",
+            params![profile, ott, title_id, Utc::now().timestamp()],
+        )?;
+        for table in ["watch_progress", "hidden_continue_watching"] {
+            tx.execute(
+                &format!(
+                    "DELETE FROM {table}
+                     WHERE profile_id = ?1 AND (?2 IS NULL OR (ott = ?2 AND title_id = ?3))"
+                ),
+                params![profile, ott, title_id],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -950,7 +1084,7 @@ impl AppDb {
         ott: &str,
         title_id: &str,
     ) -> Result<HashMap<String, WatchProgress>, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let mut stmt = conn.prepare(
             "SELECT ott, content_id, title_id, season_id, title, ep_label, ep_title,
                     poster, backdrop, position_sec, duration_sec, position_ms, duration_ms,
@@ -958,10 +1092,10 @@ impl AppDb {
                     next_content_id, next_season_id, next_season_num, next_episode_num,
                     next_episode_title, next_still_url, series_finished
              FROM watch_progress
-             WHERE ott = ?1 AND title_id = ?2
+             WHERE ott = ?1 AND title_id = ?2 AND profile_id = ?3
              ORDER BY updated_at DESC",
         )?;
-        let rows = stmt.query_map(params![ott, title_id], row_to_progress)?;
+        let rows = stmt.query_map(params![ott, title_id, profile], row_to_progress)?;
         let mut map = HashMap::new();
         for row in rows.flatten() {
             map.insert(row.content_id.clone(), row);
@@ -970,12 +1104,12 @@ impl AppDb {
     }
 
     pub fn list_watchlist(&self) -> Result<Vec<WatchlistItem>, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let mut stmt = conn.prepare(
             "SELECT ott, title_id, kind, title, year, poster, backdrop, added_at
-             FROM watchlist ORDER BY added_at DESC",
+             FROM watchlist WHERE profile_id = ?1 ORDER BY added_at DESC",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![profile], |r| {
             Ok(WatchlistItem {
                 ott: r.get(0)?,
                 title_id: r.get(1)?,
@@ -992,38 +1126,38 @@ impl AppDb {
 
     /// Imports may finish after a user has bookmarked the same title in another view.
     pub fn add_watchlist(&self, item: &WatchlistItem) -> Result<bool, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         Ok(conn.execute(
-            "INSERT INTO watchlist (ott, title_id, kind, title, year, poster, backdrop, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(ott, title_id) DO NOTHING",
+            "INSERT INTO watchlist (ott, title_id, kind, title, year, poster, backdrop, added_at, profile_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(profile_id, ott, title_id) DO NOTHING",
             params![
                 item.ott, item.title_id, item.kind, item.title, item.year,
-                item.poster, item.backdrop, Utc::now().timestamp(),
+                item.poster, item.backdrop, Utc::now().timestamp(), profile,
             ],
         )? == 1)
     }
 
     pub fn toggle_watchlist(&self, item: &WatchlistItem) -> Result<bool, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let exists: Option<i64> = conn
             .query_row(
-                "SELECT 1 FROM watchlist WHERE ott = ?1 AND title_id = ?2",
-                params![item.ott, item.title_id],
+                "SELECT 1 FROM watchlist WHERE ott = ?1 AND title_id = ?2 AND profile_id = ?3",
+                params![item.ott, item.title_id, profile],
                 |r| r.get(0),
             )
             .optional()?;
         if exists.is_some() {
             conn.execute(
-                "DELETE FROM watchlist WHERE ott = ?1 AND title_id = ?2",
-                params![item.ott, item.title_id],
+                "DELETE FROM watchlist WHERE ott = ?1 AND title_id = ?2 AND profile_id = ?3",
+                params![item.ott, item.title_id, profile],
             )?;
             Ok(false)
         } else {
             let now = Utc::now().timestamp();
             conn.execute(
-                "INSERT INTO watchlist (ott, title_id, kind, title, year, poster, backdrop, added_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO watchlist (ott, title_id, kind, title, year, poster, backdrop, added_at, profile_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     item.ott,
                     item.title_id,
@@ -1033,6 +1167,7 @@ impl AppDb {
                     item.poster,
                     item.backdrop,
                     now,
+                    profile,
                 ],
             )?;
             Ok(true)
@@ -1040,11 +1175,11 @@ impl AppDb {
     }
 
     pub fn is_in_watchlist(&self, ott: &str, title_id: &str) -> Result<bool, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let exists: Option<i64> = conn
             .query_row(
-                "SELECT 1 FROM watchlist WHERE ott = ?1 AND title_id = ?2",
-                params![ott, title_id],
+                "SELECT 1 FROM watchlist WHERE ott = ?1 AND title_id = ?2 AND profile_id = ?3",
+                params![ott, title_id, profile],
                 |r| r.get(0),
             )
             .optional()?;
@@ -1052,12 +1187,12 @@ impl AppDb {
     }
 
     pub fn get_track_pref(&self, ott: &str, title_id: &str) -> Result<Option<TrackPref>, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let pref = conn
             .query_row(
                 "SELECT ott, title_id, audio_lang, sub_lang, sub_offset_ms
-                 FROM track_prefs WHERE ott = ?1 AND title_id = ?2",
-                params![ott, title_id],
+                 FROM track_prefs WHERE ott = ?1 AND title_id = ?2 AND profile_id = ?3",
+                params![ott, title_id, profile],
                 |r| {
                     Ok(TrackPref {
                         ott: r.get(0)?,
@@ -1073,12 +1208,12 @@ impl AppDb {
     }
 
     pub fn save_track_pref(&self, pref: &TrackPref) -> Result<(), DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let now = Utc::now().timestamp();
         conn.execute(
-            "INSERT INTO track_prefs (ott, title_id, audio_lang, sub_lang, sub_offset_ms, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(ott, title_id) DO UPDATE SET
+            "INSERT INTO track_prefs (ott, title_id, audio_lang, sub_lang, sub_offset_ms, updated_at, profile_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(profile_id, ott, title_id) DO UPDATE SET
                 audio_lang = COALESCE(excluded.audio_lang, track_prefs.audio_lang),
                 sub_lang = COALESCE(excluded.sub_lang, track_prefs.sub_lang),
                 sub_offset_ms = excluded.sub_offset_ms,
@@ -1090,6 +1225,7 @@ impl AppDb {
                 pref.sub_lang,
                 pref.sub_offset_ms,
                 now,
+                profile,
             ],
         )?;
         Ok(())
@@ -1328,7 +1464,7 @@ impl AppDb {
     }
 
     pub fn all_watch_progress(&self, limit: usize) -> Result<Vec<WatchProgress>, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let mut stmt = conn.prepare(
             "SELECT ott, content_id, title_id, season_id, title, ep_label, ep_title,
                     poster, backdrop, position_sec, duration_sec, position_ms, duration_ms,
@@ -1336,22 +1472,24 @@ impl AppDb {
                     next_content_id, next_season_id, next_season_num, next_episode_num,
                     next_episode_title, next_still_url, series_finished
              FROM watch_progress
+             WHERE profile_id = ?2
              ORDER BY updated_at DESC
              LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit as i64], row_to_progress)?;
+        let rows = stmt.query_map(params![limit as i64, profile], row_to_progress)?;
         Ok(rows.flatten().collect())
     }
 
     pub fn all_track_prefs(&self) -> Result<Vec<TrackPref>, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let mut stmt = conn.prepare(
             "SELECT ott, title_id, audio_lang, sub_lang, sub_offset_ms
              FROM track_prefs
+             WHERE profile_id = ?1
              ORDER BY updated_at DESC
              LIMIT 100",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![profile], |r| {
             Ok(TrackPref {
                 ott: r.get(0)?,
                 title_id: r.get(1)?,
@@ -1368,11 +1506,11 @@ impl AppDb {
         ott: &str,
         title_id: &str,
     ) -> Result<HashMap<String, i32>, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let mut stmt = conn.prepare(
-            "SELECT aspect, rating FROM title_aspect_ratings WHERE ott = ?1 AND title_id = ?2",
+            "SELECT aspect, rating FROM title_aspect_ratings WHERE ott = ?1 AND title_id = ?2 AND profile_id = ?3",
         )?;
-        let rows = stmt.query_map(params![ott, title_id], |r| {
+        let rows = stmt.query_map(params![ott, title_id, profile], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?))
         })?;
         let mut map = HashMap::new();
@@ -1390,11 +1528,11 @@ impl AppDb {
         imdb_id: &str,
         ratings: &HashMap<String, i32>,
     ) -> Result<(), DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let now = Utc::now().timestamp();
         conn.execute(
-            "DELETE FROM title_aspect_ratings WHERE ott = ?1 AND title_id = ?2",
-            params![ott, title_id],
+            "DELETE FROM title_aspect_ratings WHERE ott = ?1 AND title_id = ?2 AND profile_id = ?3",
+            params![ott, title_id, profile],
         )?;
         for (aspect, &rating) in ratings {
             let clamped = rating.clamp(-1, 2);
@@ -1402,19 +1540,19 @@ impl AppDb {
                 continue;
             }
             conn.execute(
-                "INSERT INTO title_aspect_ratings (ott, title_id, title, imdb_id, aspect, rating, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![ott, title_id, title, imdb_id, aspect, clamped, now],
+                "INSERT INTO title_aspect_ratings (ott, title_id, title, imdb_id, aspect, rating, updated_at, profile_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![ott, title_id, title, imdb_id, aspect, clamped, now, profile],
             )?;
         }
         Ok(())
     }
 
     pub fn clear_title_aspect_ratings(&self, ott: &str, title_id: &str) -> Result<(), DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         conn.execute(
-            "DELETE FROM title_aspect_ratings WHERE ott = ?1 AND title_id = ?2",
-            params![ott, title_id],
+            "DELETE FROM title_aspect_ratings WHERE ott = ?1 AND title_id = ?2 AND profile_id = ?3",
+            params![ott, title_id, profile],
         )?;
         Ok(())
     }
@@ -1424,13 +1562,13 @@ impl AppDb {
         &self,
         half_life_days: f64,
     ) -> Result<HashMap<String, f64>, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let now = Utc::now().timestamp();
         let half_life_sec = (half_life_days.max(1.0)) * 86_400.0;
         let mut stmt = conn.prepare(
-            "SELECT aspect, rating, updated_at FROM title_aspect_ratings ORDER BY updated_at DESC LIMIT 500",
+            "SELECT aspect, rating, updated_at FROM title_aspect_ratings WHERE profile_id = ?1 ORDER BY updated_at DESC LIMIT 500",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![profile], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i32>(1)?,
@@ -1471,18 +1609,19 @@ impl AppDb {
         &self,
         limit: usize,
     ) -> Result<Vec<RatedTitleSummary>, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let mut stmt = conn.prepare(
             "SELECT ott, title_id, title, imdb_id,
                     SUM(CASE WHEN rating = 2 THEN 1.0 WHEN rating = 1 THEN 0.55 WHEN rating = -1 THEN -0.6 ELSE 0.0 END) AS net_score,
                     MAX(updated_at) AS last_ts
              FROM title_aspect_ratings
+             WHERE profile_id = ?2
              GROUP BY ott, title_id
              HAVING net_score > 0.2
              ORDER BY last_ts DESC
              LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit as i64], |r| {
+        let rows = stmt.query_map(params![limit as i64, profile], |r| {
             Ok(RatedTitleSummary {
                 ott: r.get(0)?,
                 title_id: r.get(1)?,
@@ -1501,22 +1640,22 @@ impl AppDb {
         title: &str,
         imdb_id: &str,
     ) -> Result<(), DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let now = Utc::now().timestamp();
         conn.execute(
-            "INSERT INTO dismissed_recommendations (dismiss_key, title, imdb_id, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(dismiss_key) DO UPDATE SET updated_at = excluded.updated_at",
-            params![dismiss_key, title, imdb_id, now],
+            "INSERT INTO dismissed_recommendations (dismiss_key, title, imdb_id, updated_at, profile_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(profile_id, dismiss_key) DO UPDATE SET updated_at = excluded.updated_at",
+            params![dismiss_key, title, imdb_id, now, profile],
         )?;
         Ok(())
     }
 
     pub fn list_dismissed_keys(&self) -> Result<std::collections::HashSet<String>, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let mut stmt =
-            conn.prepare("SELECT dismiss_key, imdb_id FROM dismissed_recommendations")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            conn.prepare("SELECT dismiss_key, imdb_id FROM dismissed_recommendations WHERE profile_id = ?1")?;
+        let rows = stmt.query_map(params![profile], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut set = std::collections::HashSet::new();
         for (k, imdb) in rows.flatten() {
             if !k.is_empty() {
@@ -1537,23 +1676,23 @@ impl AppDb {
         top_aspect: &str,
         action: &str,
     ) -> Result<(), DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let now = Utc::now().timestamp();
         conn.execute(
-            "INSERT INTO rec_feedback (imdb_id, ott, title_id, top_aspect, action, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![imdb_id, ott, title_id, top_aspect, action, now],
+            "INSERT INTO rec_feedback (imdb_id, ott, title_id, top_aspect, action, created_at, profile_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![imdb_id, ott, title_id, top_aspect, action, now, profile],
         )?;
         Ok(())
     }
 
     /// Tiny online aspect calibration from local clicks vs dismissals (bounded to [-0.25, +0.25]).
     pub fn get_feedback_aspect_boosts(&self) -> Result<HashMap<String, f64>, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let mut stmt = conn.prepare(
-            "SELECT top_aspect, action FROM rec_feedback ORDER BY created_at DESC LIMIT 200",
+            "SELECT top_aspect, action FROM rec_feedback WHERE profile_id = ?1 ORDER BY created_at DESC LIMIT 200",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let rows = stmt.query_map(params![profile], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut counts: HashMap<String, (f64, f64)> = HashMap::new();
         for (aspect, action) in rows.flatten() {
             if aspect.is_empty() {
@@ -1584,23 +1723,23 @@ impl AppDb {
 
     pub fn taste_stats(&self) -> Result<TasteStats, DbError> {
         let learned_aspects = self.get_decayed_aspect_priors(45.0).unwrap_or_default();
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let rated_titles: i64 = conn
             .query_row(
-                "SELECT COUNT(DISTINCT ott || ':' || title_id) FROM title_aspect_ratings",
-                [],
+                "SELECT COUNT(DISTINCT ott || ':' || title_id) FROM title_aspect_ratings WHERE profile_id = ?1",
+                params![profile],
                 |r| r.get(0),
             )
             .unwrap_or(0);
         let dismissed_titles: i64 = conn
-            .query_row("SELECT COUNT(*) FROM dismissed_recommendations", [], |r| {
+            .query_row("SELECT COUNT(*) FROM dismissed_recommendations WHERE profile_id = ?1", params![profile], |r| {
                 r.get(0)
             })
             .unwrap_or(0);
         let completed_watches: i64 = conn
             .query_row(
-                "SELECT COUNT(DISTINCT ott || ':' || title_id) FROM watch_progress WHERE completed = 1",
-                [],
+                "SELECT COUNT(DISTINCT ott || ':' || title_id) FROM watch_progress WHERE completed = 1 AND profile_id = ?1",
+                params![profile],
                 |r| r.get(0),
             )
             .unwrap_or(0);
@@ -1615,18 +1754,29 @@ impl AppDb {
     /// Merges watch progress synced from a paired TV without overwriting newer local progress.
     /// Returns `Ok(true)` if the row was inserted or updated.
     pub fn merge_remote_progress(&self, item: &WatchProgress) -> Result<bool, DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
+        let (conn, profile) = self.scope()?;
         let incoming_ts = if item.updated_at > 0 {
             item.updated_at
         } else {
             Utc::now().timestamp()
         };
+        let removed_at: Option<i64> = conn
+            .query_row(
+                "SELECT removed_at FROM removed_history
+                 WHERE profile_id = ?1 AND ott = ?2 AND title_id = ?3",
+                params![profile, item.ott, item.title_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if removed_at.is_some_and(|removed| incoming_ts <= removed) {
+            return Ok(false);
+        }
         let existing: Option<(i64, i64, bool)> = conn
             .query_row(
                 "SELECT updated_at, duration_ms, duration_sec, completed
                  FROM watch_progress
-                 WHERE ott = ?1 AND content_id = ?2",
-                params![item.ott, item.content_id],
+                 WHERE ott = ?1 AND content_id = ?2 AND profile_id = ?3",
+                params![item.ott, item.content_id, profile],
                 |r| {
                     let ts: i64 = r.get(0)?;
                     let raw_dur_ms: i64 = r.get(1)?;
@@ -1652,6 +1802,11 @@ impl AppDb {
             }
             None => (0, false),
         };
+        conn.execute(
+            "DELETE FROM hidden_continue_watching
+             WHERE profile_id = ?1 AND ott = ?2 AND title_id = ?3 AND hidden_at < ?4",
+            params![profile, item.ott, item.title_id, incoming_ts],
+        )?;
         let pos_ms = item.resolved_position_ms().max(0);
         let dur_ms = item.resolved_duration_ms().max(0);
         let pos_sec = (pos_ms as f64) / 1000.0;
@@ -1668,9 +1823,9 @@ impl AppDb {
                 poster, backdrop, position_sec, duration_sec, position_ms, duration_ms,
                 completed, updated_at,
                 next_content_id, next_season_id, next_season_num, next_episode_num,
-                next_episode_title, next_still_url, series_finished
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
-             ON CONFLICT(ott, content_id) DO UPDATE SET
+                next_episode_title, next_still_url, series_finished, profile_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+             ON CONFLICT(profile_id, ott, content_id) DO UPDATE SET
                 title_id = excluded.title_id,
                 season_id = CASE WHEN excluded.season_id != '' THEN excluded.season_id ELSE watch_progress.season_id END,
                 title = CASE WHEN excluded.title != '' THEN excluded.title ELSE watch_progress.title END,
@@ -1742,6 +1897,7 @@ impl AppDb {
                 item.next_episode_title,
                 item.next_still_url,
                 i32::from(item.series_finished),
+                profile,
             ],
         )?;
         Ok(true)
@@ -1863,14 +2019,15 @@ impl AppDb {
     }
 
     pub fn clear_taste_history(&self) -> Result<(), DbError> {
-        let conn = self.conn.lock().map_err(|_| DbError::Lock)?;
-        conn.execute_batch(
-            "
-            DELETE FROM title_aspect_ratings;
-            DELETE FROM dismissed_recommendations;
-            DELETE FROM rec_feedback;
-            ",
-        )?;
+        let (mut conn, profile) = self.scope()?;
+        let tx = conn.transaction()?;
+        for table in ["title_aspect_ratings", "dismissed_recommendations", "rec_feedback"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE profile_id = ?1"),
+                params![profile],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 }
@@ -2607,3 +2764,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+#[cfg(test)]
+mod profile_tests;

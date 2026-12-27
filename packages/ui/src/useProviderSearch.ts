@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Ott, SearchItem } from "@mirror/client";
 
-const providers: Ott[] = ["nf", "pv", "hs", "anime"];
+const providers: Ott[] = ["nf", "pv", "hs", "anime", "vega"];
 type Search = (provider: Ott, query: string) => Promise<SearchItem[]>;
 type Responses = Partial<Record<Ott, SearchItem[] | null>>;
 

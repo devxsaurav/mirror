@@ -8,6 +8,7 @@ pub mod http;
 pub mod mal;
 pub mod matching;
 pub mod metadata;
+pub(crate) mod media_cache;
 pub mod offers;
 pub mod providers;
 pub mod race;

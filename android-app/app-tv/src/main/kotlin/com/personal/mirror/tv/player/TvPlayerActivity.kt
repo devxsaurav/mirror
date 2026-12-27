@@ -142,11 +142,14 @@ import com.personal.mirror.data.local.NextEpisodeRef
 import com.personal.mirror.data.local.NextEpisodeResolution
 import com.personal.mirror.data.local.PlaybackLaunchTarget
 import com.personal.mirror.data.local.PlaybackResumeResolver
+import com.personal.mirror.data.local.ProfileSession
 import com.personal.mirror.data.local.SavedPlaybackState
 import com.personal.mirror.data.local.findNextEpisodeInList
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
 import com.personal.mirror.player.ExternalSubtitleTrack
+import com.personal.mirror.player.NextEpisodePreloader
 import com.personal.mirror.player.PlayRequest
+import com.personal.mirror.player.PlaybackPressure
 import com.personal.mirror.player.SegmentSkipper
 import com.personal.mirror.player.SkipSegmentKind
 import com.personal.mirror.player.StreamRequestGuard
@@ -181,6 +184,8 @@ import com.personal.mirror.tv.ui.theme.TvColors
 import com.personal.mirror.tv.ui.theme.TvDimens
 import com.personal.mirror.tv.ui.theme.TvMirrorTheme
 import com.personal.mirror.tv.ui.theme.TvTabularStyle
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -203,6 +208,11 @@ private data class TvTrackOption(
 class TvPlayerActivity : ComponentActivity() {
 
     private lateinit var app: TvMirrorApp
+    private lateinit var owner: ProfileSession
+    private var castSessionId = ""
+
+    /** Set for a cast nobody on the TV chose a viewer for. Nothing about it is saved. */
+    private var historyOff = false
     private var exoPlayer: ExoPlayer? = null
     private lateinit var subtitleFetcher: SubtitleFetcher
 
@@ -248,7 +258,7 @@ class TvPlayerActivity : ComponentActivity() {
     private var activeSubCues by mutableStateOf<List<VttCue>>(emptyList())
     private var activeSubLines by mutableStateOf<List<String>>(emptyList())
 
-    private var prefetchedAnimeId: String? = null
+    private val nextPreloader by lazy { NextEpisodePreloader(lifecycleScope) }
 
     private var nextEpisode by mutableStateOf<NextEpisodeRef?>(null)
     private var nextQueue by mutableStateOf<List<EpisodeItem>>(emptyList())
@@ -296,6 +306,12 @@ class TvPlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app = TvMirrorApp.instance
+        owner = app.local.captureOwner()
+        castSessionId = savedInstanceState?.getString(STATE_CAST_SESSION)
+            ?: intent.getStringExtra(EXTRA_CAST_SESSION).orEmpty()
+        historyOff = savedInstanceState?.getBoolean(STATE_HISTORY_OFF) == true
+        app.castController.privatePlayback.value = historyOff
+        watchViewer(restored = savedInstanceState != null)
         app.clearImageMemoryForPlayback()
 
         // Isolate subtitle requests on the API OkHttpClient so VTT segment downloads NEVER
@@ -318,6 +334,7 @@ class TvPlayerActivity : ComponentActivity() {
         player.playbackParameters = PlaybackParameters(playbackSpeed)
         exoPlayer = player
         attachPlayerListener(player)
+        player.addListener(PlaybackPressure.listener(player))
 
         val initialReq = parseIntent(intent)
         val savedSnapshot = restoreSavedState(savedInstanceState)
@@ -426,25 +443,28 @@ class TvPlayerActivity : ComponentActivity() {
                     },
                     onSelectAudio = { selectAudioTrack(it) },
                     onSelectSubtitle = { selectSubtitleTrack(it, persist = true) },
-                    onSelectSubSize = { sz -> app.prefs.updateTrackPrefs { it.copy(subtitleSize = sz) } },
-                    onSelectSubStyle = { st -> app.prefs.updateTrackPrefs { it.copy(subtitleStyle = st) } },
-                    onSelectSubFont = { f -> app.prefs.updateTrackPrefs { it.copy(subtitleFont = f) } },
-                    onSelectSubColor = { c -> app.prefs.updateTrackPrefs { it.copy(subtitleColor = c) } },
-                    onSelectSubWeight = { w -> app.prefs.updateTrackPrefs { it.copy(subtitleWeight = w) } },
-                    onSelectSubPosition = { p -> app.prefs.updateTrackPrefs { it.copy(subtitlePosition = p, customSubtitleHeightPercent = null) } },
+                    onSelectSubSize = { sz -> app.prefs.updateTrackPrefs(owner.profileId) { it.copy(subtitleSize = sz) } },
+                    onSelectSubStyle = { st -> app.prefs.updateTrackPrefs(owner.profileId) { it.copy(subtitleStyle = st) } },
+                    onSelectSubFont = { f -> app.prefs.updateTrackPrefs(owner.profileId) { it.copy(subtitleFont = f) } },
+                    onSelectSubColor = { c -> app.prefs.updateTrackPrefs(owner.profileId) { it.copy(subtitleColor = c) } },
+                    onSelectSubWeight = { w -> app.prefs.updateTrackPrefs(owner.profileId) { it.copy(subtitleWeight = w) } },
+                    onSelectSubPosition = { p -> app.prefs.updateTrackPrefs(owner.profileId) { it.copy(subtitlePosition = p, customSubtitleHeightPercent = null) } },
                     onNudgeSubHeight = { delta ->
-                        app.prefs.updateTrackPrefs {
+                        app.prefs.updateTrackPrefs(owner.profileId) {
                             it.copy(customSubtitleHeightPercent = (it.subtitleHeightPercent + delta).coerceIn(0, 100))
                         }
                     },
                     onChangeSubOffset = { changeSubtitleOffset(it) },
-                    onResetSubAppearance = { app.prefs.updateTrackPrefs { it.resetSubtitleAppearance() } },
+                    onResetSubAppearance = { app.prefs.updateTrackPrefs(owner.profileId) { it.resetSubtitleAppearance() } },
                     onSelectVideoQualityOption = { opt -> selectVideoQualityOption(opt) },
                     onSelectQuality = { applyMaxHeight(it) },
                     onSelectSpeed = { applyPlaybackSpeed(it) },
                     onSelectResizeMode = { resizeMode = it },
                     onPlayNextNow = { playNextEpisode() },
-                    onCancelUpNext = { cancelUpNext() },
+                    onCancelUpNext = {
+                        cancelUpNext()
+                        nextPreloader.cancel()
+                    },
                     onOpenOtp = { openInPlayerOtp() },
                     onRetry = { currentRequest?.let { startPlayback(it.copy(startPositionMs = bestKnownPositionMs())) } },
                     onExit = { finish() },
@@ -533,6 +553,8 @@ class TvPlayerActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString(STATE_CAST_SESSION, castSessionId)
+        outState.putBoolean(STATE_HISTORY_OFF, historyOff)
         val req = currentRequest ?: return
         val savedPos = bestKnownPositionMs()
         outState.putString(STATE_OTT, req.ott.code)
@@ -616,7 +638,7 @@ class TvPlayerActivity : ComponentActivity() {
                 isSeries = intentReq.isSeries,
             )
             val dbHistory = if (baseMeta.titleId.isNotEmpty()) {
-                app.local.getWatchHistoryEntry(baseMeta.ott, baseMeta.titleId)
+                app.local.getWatchHistoryEntry(baseMeta.ott, baseMeta.titleId, owner)
             } else {
                 null
             }
@@ -635,7 +657,7 @@ class TvPlayerActivity : ComponentActivity() {
                 } else {
                     candidateContentId
                 }
-                if (switchedEpisodeId.isNotEmpty()) app.local.getEpisodeProgress(baseMeta.ott, switchedEpisodeId) else null
+                if (switchedEpisodeId.isNotEmpty()) app.local.getEpisodeProgress(baseMeta.ott, switchedEpisodeId, owner) else null
             } else {
                 null
             }
@@ -693,6 +715,28 @@ class TvPlayerActivity : ComponentActivity() {
         return if (dur > 0L) candidate.coerceIn(0L, dur) else candidate.coerceAtLeast(0L)
     }
 
+    /** Playback belongs to whoever started it, and ends when they are no longer signed in. */
+    private fun watchViewer(restored: Boolean) {
+        lifecycleScope.launch {
+            app.local.isReady.first { it }
+            val startedAs = app.local.session.value
+            // A restored process has nobody unlocked: go back to the picker.
+            if (restored && startedAs == null) finish()
+            app.local.session.collect { if (it !== startedAs) finish() }
+        }
+        lifecycleScope.launch {
+            combine(app.local.session, app.local.profiles) { session, profiles ->
+                profiles.any { it.id == session?.profileId && it.isLocked }
+            }.collect { locked ->
+                if (locked) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         app.castController.isPlayerForeground = true
@@ -702,6 +746,7 @@ class TvPlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         app.castController.isPlayerForeground = false
+        nextPreloader.cancel()
         saveProgressNow()
         app.castController.clearPlaybackStatus()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -715,6 +760,9 @@ class TvPlayerActivity : ComponentActivity() {
         setIntent(intent)
         val req = parseIntent(intent) ?: return
         saveProgressNow()
+        castSessionId = intent.getStringExtra(EXTRA_CAST_SESSION).orEmpty()
+        historyOff = false
+        app.castController.privatePlayback.value = false
         streamRequestGuard.invalidate()
         loadJob?.cancel()
         resolveAndStartInitialPlayback(
@@ -805,6 +853,8 @@ class TvPlayerActivity : ComponentActivity() {
         seekCommitJob?.cancel()
         bannerJob?.cancel()
         playerViewRef = null
+        nextPreloader.cancel()
+        exoPlayer?.let(PlaybackPressure::release)
         exoPlayer?.release()
         exoPlayer = null
         super.onDestroy()
@@ -962,7 +1012,18 @@ class TvPlayerActivity : ComponentActivity() {
                 launch {
                     app.castController.incomingPlay.collect { cmd ->
                         saveProgressNow()
-                        showPlayerBanner("Playing from Remote: ${cmd.title}")
+                        val sameSender = cmd.sessionId.isNotBlank() && cmd.sessionId == castSessionId
+                        val oneOpenProfile = app.local.profiles.value.singleOrNull()?.isLocked == false
+                        if (!sameSender) historyOff = !oneOpenProfile
+                        castSessionId = cmd.sessionId
+                        app.castController.privatePlayback.value = historyOff
+                        showPlayerBanner(
+                            if (historyOff) {
+                                "Playing from Remote without saving history"
+                            } else {
+                                "Playing from Remote: ${cmd.title}"
+                            },
+                        )
                         startPlayback(cmd.toPlayRequest())
                     }
                 }
@@ -1001,17 +1062,7 @@ class TvPlayerActivity : ComponentActivity() {
 
                             if (state != Player.STATE_IDLE) {
                                 val rawPos = player.currentPosition.coerceAtLeast(0L)
-                                if (player.isPlaying && dur > 60000 && dur - rawPos in 5000L..60000L &&
-                                    currentRequest?.ott == Ott.ANIME
-                                ) {
-                                    val nextId = nextEpisode?.contentId
-                                    if (nextId != null && prefetchedAnimeId != nextId) {
-                                        prefetchedAnimeId = nextId
-                                        lifecycleScope.launch {
-                                            runCatching { app.api.resolve(Ott.ANIME, nextId) }
-                                        }
-                                    }
-                                }
+                                if (ticks % 4 == 0) updateNextPreload(player)
                                 if (awaitingInitialSeek && pendingSeekMs > 5_000L) {
                                     val shortVideo = dur in 1L..5_000L
                                     val seekSettled = rawPos >= 2_000L || shortVideo
@@ -1216,6 +1267,12 @@ class TvPlayerActivity : ComponentActivity() {
         }
         publishCastStatus()
 
+        val prepared = if (isRecovery) {
+            nextPreloader.cancel()
+            null
+        } else {
+            nextPreloader.take(preloadKey(req.ott, req.contentId))
+        }
         val requestToken = streamRequestGuard.begin(req.contentId, isAnimeRecovery = false)
         loadJob = lifecycleScope.launch {
             if (req.isSeries) {
@@ -1225,7 +1282,7 @@ class TvPlayerActivity : ComponentActivity() {
             streamRequestGuard.execute(
                 token = requestToken,
                 currentContentId = { currentRequest?.contentId },
-                block = { app.api.resolve(req.ott, req.contentId) },
+                block = { prepared ?: app.api.resolve(req.ott, req.contentId) },
                 onSuccess = { stream ->
                     applyResolvedStream(req, stream)
                 },
@@ -1247,6 +1304,22 @@ class TvPlayerActivity : ComponentActivity() {
                 },
             )
         }
+    }
+
+    private fun preloadKey(ott: Ott, contentId: String) = "${owner.profileId}|$ott|$contentId"
+
+    /** Only resolves ahead: TV keeps no media cache, so no episode data is fetched or written. */
+    private fun updateNextPreload(player: ExoPlayer) {
+        val ott = currentRequest?.ott ?: return
+        if (ott != Ott.ANIME) return nextPreloader.cancel()
+        val nextId = nextEpisode?.contentId?.takeIf { app.prefs.currentTrackPrefs().autoNext }
+        val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+        nextPreloader.update(
+            key = nextId?.let { preloadKey(ott, it) },
+            healthy = player.playWhenReady && player.playbackState == Player.STATE_READY &&
+                NextEpisodePreloader.isHealthyNearEnd(player.currentPosition, dur, player.bufferedPosition),
+            resolve = { app.api.resolve(ott, requireNotNull(nextId)) },
+        )
     }
 
     private val stallTracker = StallTracker()
@@ -1326,7 +1399,9 @@ class TvPlayerActivity : ComponentActivity() {
             streamUrl = stream.url,
             referer = referer,
             userAgent = userAgent,
-            streamHttpClient = app.streamHttpClient,
+            streamHttpClient = if (req.ott == Ott.ANIME) {
+                app.api.animePlaybackClient(app.streamHttpClient, stream)
+            } else app.streamHttpClient,
             mediaCache = null, // Disabled on TV to avoid eMMC wear
             retryCount = app.streamingProfile.minLoadableRetryCount,
             headers = stream.headers,
@@ -1761,7 +1836,7 @@ class TvPlayerActivity : ComponentActivity() {
         val files = currentStream?.takeIf(FixedQuality::hasChoices)
         if (files != null) {
             autoFileQuality = option == null
-            if (persist) app.prefs.updateTrackPrefs { it.copy(maxHeight = option?.height ?: 0) }
+            if (persist) app.prefs.updateTrackPrefs(owner.profileId) { it.copy(maxHeight = option?.height ?: 0) }
             if (option != null) switchQualityFile(files.withVariantFor(option.height))
             showFileQualities()
             publishCastStatus()
@@ -1776,7 +1851,7 @@ class TvPlayerActivity : ComponentActivity() {
             autoVideoQuality = true
             videoQualityOptions = videoQualityOptions.map { it.copy(selected = false) }
             if (persist) {
-                app.prefs.updateTrackPrefs { it.copy(maxHeight = 0) }
+                app.prefs.updateTrackPrefs(owner.profileId) { it.copy(maxHeight = 0) }
             }
         } else {
             val group = player.currentTracks.groups.getOrNull(option.groupIndex)
@@ -1789,7 +1864,7 @@ class TvPlayerActivity : ComponentActivity() {
                 }
                 if (option.height > 0) liveVideoHeight = option.height
                 if (persist && option.height > 0) {
-                    app.prefs.updateTrackPrefs { it.copy(maxHeight = option.height) }
+                    app.prefs.updateTrackPrefs(owner.profileId) { it.copy(maxHeight = option.height) }
                 }
             }
         }
@@ -1800,7 +1875,7 @@ class TvPlayerActivity : ComponentActivity() {
         val clamped = speed.coerceIn(0.5f, 2.0f)
         playbackSpeed = clamped
         exoPlayer?.playbackParameters = PlaybackParameters(clamped)
-        app.prefs.updateTrackPrefs { it.copy(playbackSpeed = clamped) }
+        app.prefs.updateTrackPrefs(owner.profileId) { it.copy(playbackSpeed = clamped) }
     }
 
     private fun selectAudioTrack(option: TvTrackOption, persist: Boolean = true) {
@@ -1811,7 +1886,7 @@ class TvPlayerActivity : ComponentActivity() {
             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
             .build()
         if (persist && option.lang.isNotBlank()) {
-            app.prefs.updateTrackPrefs { it.copy(audioLang = TrackLogic.normalizeLangCode(option.lang)) }
+            app.prefs.updateTrackPrefs(owner.profileId) { it.copy(audioLang = TrackLogic.normalizeLangCode(option.lang)) }
         }
     }
 
@@ -1831,7 +1906,7 @@ class TvPlayerActivity : ComponentActivity() {
     private fun changeSubtitleOffset(offsetMs: Long) {
         val req = currentRequest ?: return
         subtitleOffsetMs = offsetMs.coerceIn(-WebVttParser.MAX_OFFSET_MS, WebVttParser.MAX_OFFSET_MS)
-        app.prefs.setSubtitleOffsetMs(req.ott, req.titleId, subtitleOffsetMs)
+        app.prefs.setSubtitleOffsetMs(req.ott, req.titleId, subtitleOffsetMs, owner.profileId)
         refreshSubtitleLines()
     }
 
@@ -1842,13 +1917,13 @@ class TvPlayerActivity : ComponentActivity() {
             activeSubCues = emptyList()
             activeSubLines = emptyList()
             if (persist) {
-                app.prefs.updateTrackPrefs { it.copy(subtitleLang = "off") }
+                app.prefs.updateTrackPrefs(owner.profileId) { it.copy(subtitleLang = "off") }
             }
             return
         }
         activeSubTrackId = track.id
         if (persist && track.lang.isNotBlank()) {
-            app.prefs.updateTrackPrefs { it.copy(subtitleLang = TrackLogic.normalizeLangCode(track.lang)) }
+            app.prefs.updateTrackPrefs(owner.profileId) { it.copy(subtitleLang = TrackLogic.normalizeLangCode(track.lang)) }
         }
         val cfg = app.prefs.currentApiConfig()
         val referer = currentStreamReferer.ifBlank { if (currentRequest?.ott == Ott.ANIME) "" else cfg.streamReferer }
@@ -1887,7 +1962,7 @@ class TvPlayerActivity : ComponentActivity() {
                 val target = TrackLogic.pickVideoTrackForPreference(videoQualityOptions, height)
                 if (target != null) {
                     selectVideoQualityOption(target, persist = false)
-                    if (persist) app.prefs.updateTrackPrefs { it.copy(maxHeight = height) }
+                    if (persist) app.prefs.updateTrackPrefs(owner.profileId) { it.copy(maxHeight = height) }
                     return
                 }
             }
@@ -1903,7 +1978,7 @@ class TvPlayerActivity : ComponentActivity() {
         player.trackSelectionParameters = builder.build()
         autoVideoQuality = height <= 0
         if (persist) {
-            app.prefs.updateTrackPrefs { it.copy(maxHeight = height) }
+            app.prefs.updateTrackPrefs(owner.profileId) { it.copy(maxHeight = height) }
         }
     }
 
@@ -2131,13 +2206,14 @@ class TvPlayerActivity : ComponentActivity() {
                     )
                 },
                 activeSubtitleId = activeSubTrackId.orEmpty(),
+                sessionId = castSessionId,
             ),
         )
     }
 
     private fun saveProgressNow() {
         val req = currentRequest ?: return
-        if (!hasPreparedCurrentStream || awaitingInitialSeek) return
+        if (historyOff || !hasPreparedCurrentStream || awaitingInitialSeek) return
         val pos = bestKnownPositionMs()
         val dur = exoPlayer?.duration?.takeIf { it > 0L && it != C.TIME_UNSET } ?: durationMs
         if (pos <= 2_000L && dur <= 0L) return
@@ -2157,10 +2233,14 @@ class TvPlayerActivity : ComponentActivity() {
             positionMs = pos,
             durationMs = dur,
             nextEpisode = nextEpisode,
+            owner = owner,
         )
     }
 
     companion object {
+        private const val EXTRA_CAST_SESSION = "cast_session"
+        private const val STATE_CAST_SESSION = "state_cast_session"
+        private const val STATE_HISTORY_OFF = "state_history_off"
         private const val EXTRA_OTT = "ott"
         private const val EXTRA_TITLE_ID = "title_id"
         private const val EXTRA_TITLE = "title"
@@ -2235,8 +2315,9 @@ class TvPlayerActivity : ComponentActivity() {
             }.getOrDefault(emptyList())
         }
 
-        fun createIntent(context: Context, req: PlayRequest): Intent =
+        fun createIntent(context: Context, req: PlayRequest, castSessionId: String = ""): Intent =
             Intent(context, TvPlayerActivity::class.java).apply {
+                if (castSessionId.isNotBlank()) putExtra(EXTRA_CAST_SESSION, castSessionId)
                 putExtra(EXTRA_OTT, req.ott.code)
                 putExtra(EXTRA_TITLE_ID, req.titleId)
                 putExtra(EXTRA_TITLE, req.title)
