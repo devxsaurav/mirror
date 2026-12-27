@@ -48,5 +48,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mirror-modded-apk
-          path: android-app/app/build/outputs/apk/release/app-release.apk
+          path: android-app/app/build/outputs/apk/release/*.apk
           retention-days: 7
