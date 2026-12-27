@@ -40,6 +40,9 @@ android {
             manifestPlaceholders["appLabel"] = "Mirror Dev"
         }
         release {
+            // No upload keystore configured, so reuse the auto-generated debug key.
+            // Fine for personal sideloading; set a real signingConfig before any public release.
+            signingConfig = signingConfigs.getByName("debug")
             manifestPlaceholders["appLabel"] = "Mirror"
             isMinifyEnabled = false
             proguardFiles(
