@@ -1,8 +1,8 @@
 package com.personal.mirror.player
 
-import android.os.SystemClock
-import android.util.Log
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import com.personal.mirror.ui.profiles.hideFromRecents
+import com.personal.mirror.data.local.ProfileSession
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
@@ -10,6 +10,8 @@ import android.content.res.Configuration
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import android.util.Rational
 import android.view.View
 import android.view.WindowManager
@@ -62,10 +64,11 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -112,6 +115,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -121,8 +125,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -174,6 +176,7 @@ import com.personal.mirror.data.local.SavedPlaybackState
 import com.personal.mirror.data.local.loadSeasonQueueContaining
 import com.personal.mirror.ui.components.CastControlBottomSheet
 import com.personal.mirror.ui.components.OtpBottomSheet
+import com.personal.mirror.ui.components.PlayPauseGlyph
 import com.personal.mirror.ui.components.friendlyErrorMessage
 import com.personal.mirror.ui.components.rememberAnimationsEnabled
 import com.personal.mirror.ui.components.rememberTalkBackEnabled
@@ -181,6 +184,9 @@ import com.personal.mirror.ui.screens.PlayRequest
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorTheme
 import com.personal.mirror.ui.theme.TabularNumberStyle
+import java.io.File
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -189,8 +195,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import kotlin.math.roundToInt
 
 data class TrackOption(
     val groupIndex: Int,
@@ -221,6 +225,11 @@ private enum class SidePanel { NONE, TRACKS, SPEED, EPISODES }
 @OptIn(UnstableApi::class)
 class PlayerActivity : ComponentActivity() {
     private val app get() = MirrorApp.instance
+
+    /** The viewer who started this playback. Every save goes to them, whoever is on screen later. */
+    private lateinit var owner: ProfileSession
+    private var ownerVerified by mutableStateOf(false)
+    private var requestedProfileId: String? = null
     private lateinit var player: ExoPlayer
     private lateinit var audioManager: AudioManager
 
@@ -313,6 +322,8 @@ class PlayerActivity : ComponentActivity() {
         hideSystemBars()
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        owner = app.local.captureOwner()
+        requestedProfileId = savedInstanceState?.getString(STATE_PROFILE_ID) ?: intent.getStringExtra(EXTRA_PROFILE_ID)
         val intentTarget = parseIntent(intent)
         val savedState = restoreSavedState(savedInstanceState)
         applyInitialPreviewState(intentTarget, savedState)
@@ -323,21 +334,49 @@ class PlayerActivity : ComponentActivity() {
         player.addListener(playerListener)
 
         startProgressLoop()
-        resolveAndStartInitialPlayback(
-            isRestoringInstance = savedInstanceState != null,
-            intentTarget = intentTarget,
-            savedState = savedState,
-        )
-
         setContent {
             MirrorTheme {
-                PlayerScreenContent()
+                // A restored player shows nothing until its viewer is verified again.
+                if (ownerVerified) PlayerScreenContent() else Box(Modifier.fillMaxSize().background(Color.Black))
+            }
+        }
+        lifecycleScope.launch {
+            app.local.isReady.first { it }
+            if (!adoptViewer()) return@launch
+            resolveAndStartInitialPlayback(
+                isRestoringInstance = savedInstanceState != null,
+                intentTarget = intentTarget,
+                savedState = savedState,
+            )
+            // Switch or lock while playing (or in PiP): flush to the original viewer and leave.
+            app.local.session.collect {
+                if (!app.local.isCurrent(owner)) {
+                    player.pause()
+                    persistProgressNow(force = true)
+                    finish()
+                }
             }
         }
     }
 
+    /** Binds to the unlocked viewer, or closes if this playback belongs to anyone else. */
+    private fun adoptViewer(): Boolean {
+        val session = app.local.session.value
+        if (session == null || (requestedProfileId != null && requestedProfileId != session.profileId)) {
+            ownerVerified = false
+            finish()
+            return false
+        }
+        owner = session
+        requestedProfileId = session.profileId
+        ownerVerified = true
+        hideFromRecents(app.local.profiles.value.any { it.id == session.profileId && it.isLocked })
+        return true
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString(STATE_PROFILE_ID, requestedProfileId)
         val savedPos = bestKnownPositionMs()
         outState.putString(STATE_OTT, ott.code)
         outState.putString(STATE_TITLE_ID, titleId)
@@ -366,6 +405,8 @@ class PlayerActivity : ComponentActivity() {
         skipEnrichmentJob?.cancel()
         persistProgressNow(force = true)
         setIntent(intent)
+        requestedProfileId = intent.getStringExtra(EXTRA_PROFILE_ID)
+        if (!adoptViewer()) return
         durationMs = 0L
         bufferedMs = 0L
         val intentTarget = parseIntent(intent)
@@ -528,7 +569,7 @@ class PlayerActivity : ComponentActivity() {
         initialLoadJob?.cancel()
         initialLoadJob = lifecycleScope.launch {
             val dbHistory = if (titleId.isNotEmpty()) {
-                app.local.getWatchHistoryEntry(ott, titleId)
+                app.local.getWatchHistoryEntry(ott, titleId, owner)
             } else {
                 null
             }
@@ -547,7 +588,7 @@ class PlayerActivity : ComponentActivity() {
                 } else {
                     candidateContentId
                 }
-                if (switchedEpisodeId.isNotEmpty()) app.local.getEpisodeProgress(ott, switchedEpisodeId) else null
+                if (switchedEpisodeId.isNotEmpty()) app.local.getEpisodeProgress(ott, switchedEpisodeId, owner) else null
             } else {
                 null
             }
@@ -659,6 +700,7 @@ class PlayerActivity : ComponentActivity() {
                 val nextEp = nextEpisode()
                 if (nextEp != null && currentContentId == capturedContentId && titleId == capturedTitleId) {
                     app.local.updateNextEpisodeAsync(
+                        owner = owner,
                         ott = capturedOtt,
                         titleId = capturedTitleId,
                         expectedLastContentId = capturedContentId,
@@ -1064,7 +1106,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun changeSubtitleOffset(offsetMs: Long) {
         subtitleOffsetMs = offsetMs.coerceIn(-WebVttParser.MAX_OFFSET_MS, WebVttParser.MAX_OFFSET_MS)
-        app.prefs.setSubtitleOffsetMs(ott, titleId, subtitleOffsetMs)
+        app.prefs.setSubtitleOffsetMs(ott, titleId, subtitleOffsetMs, owner.profileId)
     }
 
     private fun loadExternalSubtitleTrack(track: ExternalSubtitleTrack?, savePreference: Boolean) {
@@ -1072,12 +1114,12 @@ class PlayerActivity : ComponentActivity() {
         activeCues = emptyList()
         loadedSubCues = emptyList()
         if (track == null) {
-            if (savePreference) app.prefs.updateTrackPrefs { it.copy(subtitleLang = "off") }
+            if (savePreference) app.prefs.updateTrackPrefs(owner.profileId) { it.copy(subtitleLang = "off") }
             return
         }
         if (savePreference) {
             val norm = TrackLogic.normalizeLangCode(track.lang).ifEmpty { track.label }
-            app.prefs.updateTrackPrefs { it.copy(subtitleLang = norm) }
+            app.prefs.updateTrackPrefs(owner.profileId) { it.copy(subtitleLang = norm) }
         }
         val capturedTrackId = track.id
         val capturedContentId = currentContentId
@@ -1335,6 +1377,7 @@ class PlayerActivity : ComponentActivity() {
         }
 
         app.local.recordProgressAsync(
+            owner = owner,
             ott = ott,
             titleId = titleId,
             title = titleName,
@@ -1519,7 +1562,7 @@ class PlayerActivity : ComponentActivity() {
             .build()
         player.trackSelectionParameters = params
         val norm = TrackLogic.normalizeLangCode(option.lang).ifEmpty { option.label }
-        app.prefs.updateTrackPrefs { it.copy(audioLang = norm) }
+        app.prefs.updateTrackPrefs(owner.profileId) { it.copy(audioLang = norm) }
         refreshTracksState()
     }
 
@@ -1528,7 +1571,7 @@ class PlayerActivity : ComponentActivity() {
         val files = currentStream?.takeIf { FixedQuality.hasChoices(it) && !isPlayingOffline }
         if (files != null) {
             autoFileQuality = option == null
-            app.prefs.updateTrackPrefs { it.copy(maxHeight = option?.height ?: 0) }
+            app.prefs.updateTrackPrefs(owner.profileId) { it.copy(maxHeight = option?.height ?: 0) }
             hudBanner = "Quality · ${option?.label ?: "Auto"}"
             if (option != null) switchQualityFile(files.withVariantFor(option.height))
             refreshTracksState()
@@ -1539,7 +1582,7 @@ class PlayerActivity : ComponentActivity() {
             .clearVideoSizeConstraints()
             .setMinVideoSize(0, 0)
         if (option == null) {
-            app.prefs.updateTrackPrefs { it.copy(maxHeight = 0) }
+            app.prefs.updateTrackPrefs(owner.profileId) { it.copy(maxHeight = 0) }
             hudBanner = "Quality · Auto"
         } else {
             val group = player.currentTracks.groups.getOrNull(option.groupIndex)
@@ -1548,7 +1591,7 @@ class PlayerActivity : ComponentActivity() {
             }
             builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
             if (option.height > 0) {
-                app.prefs.updateTrackPrefs { it.copy(maxHeight = option.height) }
+                app.prefs.updateTrackPrefs(owner.profileId) { it.copy(maxHeight = option.height) }
             }
             hudBanner = "Quality · ${option.label}"
         }
@@ -1561,7 +1604,7 @@ class PlayerActivity : ComponentActivity() {
         if (!boost2xActive) {
             player.playbackParameters = PlaybackParameters(speed)
         }
-        app.prefs.updateTrackPrefs { it.copy(playbackSpeed = speed) }
+        app.prefs.updateTrackPrefs(owner.profileId) { it.copy(playbackSpeed = speed) }
     }
 
     private fun setHold2x(enabled: Boolean) {
@@ -1847,7 +1890,7 @@ class PlayerActivity : ComponentActivity() {
                 val edge = if (trackPrefs.customSubtitleHeightPercent != null) 4.dp else 26.dp
                 val subBottomPadding by animateDpAsState(
                     targetValue = if (controlsVisible && !locked && openPanel == SidePanel.NONE) 118.dp else edge,
-                    animationSpec = tween(220),
+                    animationSpec = tween(if (animationsEnabled) 220 else 0),
                     label = "subtitleLift",
                 )
                 CinemaSubtitleOverlay(
@@ -1980,8 +2023,8 @@ class PlayerActivity : ComponentActivity() {
             // Hold-for-2x subtle amber pill at top center
             AnimatedVisibility(
                 visible = boost2xActive && !isInPip,
-                enter = fadeIn(tween(120)),
-                exit = fadeOut(tween(120)),
+                enter = fadeIn(tween(if (animationsEnabled) 120 else 0)),
+                exit = fadeOut(tween(if (animationsEnabled) 120 else 0)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 24.dp),
@@ -2014,8 +2057,8 @@ class PlayerActivity : ComponentActivity() {
             // Accumulative double-tap seek feedback
             AnimatedVisibility(
                 visible = seekAccumSec > 0 && !isInPip,
-                enter = fadeIn(tween(100)),
-                exit = fadeOut(tween(180)),
+                enter = fadeIn(tween(if (animationsEnabled) 100 else 0)),
+                exit = fadeOut(tween(if (animationsEnabled) 180 else 0)),
                 modifier = Modifier
                     .align(if (seekAccumLeft) Alignment.CenterStart else Alignment.CenterEnd)
                     .padding(horizontal = 56.dp),
@@ -2047,8 +2090,8 @@ class PlayerActivity : ComponentActivity() {
             val hudOnRight = gestureHudKind == "brightness"
             AnimatedVisibility(
                 visible = gestureHudVisible && !isInPip,
-                enter = fadeIn(tween(100)),
-                exit = fadeOut(tween(180)),
+                enter = fadeIn(tween(if (animationsEnabled) 100 else 0)),
+                exit = fadeOut(tween(if (animationsEnabled) 180 else 0)),
                 modifier = Modifier
                     .align(if (hudOnRight) Alignment.CenterEnd else Alignment.CenterStart)
                     .windowInsetsPadding(
@@ -2101,8 +2144,8 @@ class PlayerActivity : ComponentActivity() {
             // Subtle top status banner (Aspect / Refreshing)
             AnimatedVisibility(
                 visible = hudBanner != null && !isInPip && !boost2xActive,
-                enter = fadeIn(tween(120)),
-                exit = fadeOut(tween(180)),
+                enter = fadeIn(tween(if (animationsEnabled) 120 else 0)),
+                exit = fadeOut(tween(if (animationsEnabled) 180 else 0)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 24.dp),
@@ -2340,11 +2383,10 @@ class PlayerActivity : ComponentActivity() {
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (isPlaying) "Pause" else "Play",
-                                    tint = MirrorColors.TextPrimary,
-                                    modifier = Modifier.size(38.dp),
+                                PlayPauseGlyph(
+                                    playing = isPlaying,
+                                    size = 38.dp,
+                                    description = if (isPlaying) "Pause" else "Play",
                                 )
                             }
 
@@ -2528,14 +2570,14 @@ class PlayerActivity : ComponentActivity() {
             // Floating Skip Intro / Skip Outro pill (lifts smoothly above controls when visible)
             val skipBottomPadding by animateDpAsState(
                 targetValue = if (controlsVisible && !locked && openPanel == SidePanel.NONE) 118.dp else 28.dp,
-                animationSpec = tween(220),
+                animationSpec = tween(if (animationsEnabled) 220 else 0),
                 label = "skipPillLift",
             )
             val skipKind = activeSkipSegment
             AnimatedVisibility(
                 visible = skipKind != null && !isInPip && !locked && errorMessage == null && openPanel == SidePanel.NONE && countdownSeconds <= 0,
-                enter = fadeIn(tween(160)),
-                exit = fadeOut(tween(160)),
+                enter = fadeIn(tween(if (animationsEnabled) 160 else 0)),
+                exit = fadeOut(tween(if (animationsEnabled) 160 else 0)),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
@@ -2584,8 +2626,8 @@ class PlayerActivity : ComponentActivity() {
             val nextEp = nextEpisode()
             AnimatedVisibility(
                 visible = countdownSeconds > 0 && nextEp != null && !isInPip && errorMessage == null && openPanel == SidePanel.NONE,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(if (animationsEnabled) 180 else 0)),
+                exit = fadeOut(tween(if (animationsEnabled) 140 else 0)),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
@@ -2715,7 +2757,7 @@ class PlayerActivity : ComponentActivity() {
                             onAdjustSubtitleOffset = { delta -> changeSubtitleOffset(subtitleOffsetMs + delta) },
                             onResetSubtitleOffset = { changeSubtitleOffset(0L) },
                             onSelectQuality = { selectVideoQuality(it) },
-                            onAppearanceChange = app.prefs::updateTrackPrefs,
+                            onAppearanceChange = { change -> app.prefs.updateTrackPrefs(owner.profileId, change) },
                             onClose = { openPanel = SidePanel.NONE },
                         )
 
@@ -3526,6 +3568,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val EXTRA_PROFILE_ID = "profile_id"
+        private const val STATE_PROFILE_ID = "state_profile_id"
         private const val EXTRA_OTT = "ott"
         private const val EXTRA_TITLE_ID = "title_id"
         private const val EXTRA_TITLE = "title"
@@ -3559,6 +3603,7 @@ class PlayerActivity : ComponentActivity() {
 
         fun createIntent(context: Context, req: PlayRequest): Intent =
             Intent(context, PlayerActivity::class.java).apply {
+                putExtra(EXTRA_PROFILE_ID, MirrorApp.instance.local.session.value?.profileId)
                 putExtra(EXTRA_OTT, req.ott.code)
                 putExtra(EXTRA_TITLE_ID, req.titleId)
                 putExtra(EXTRA_TITLE, req.title)

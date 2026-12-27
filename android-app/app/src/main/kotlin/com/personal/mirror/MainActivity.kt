@@ -13,7 +13,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,48 +22,33 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CollectionsBookmark
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
@@ -74,34 +59,35 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color as ComposeColor
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -121,14 +107,18 @@ import com.personal.mirror.data.api.TitleDetail
 import com.personal.mirror.data.discovery.DiscoveryMovie
 import com.personal.mirror.data.discovery.ExploreDiscoveryLogic
 import com.personal.mirror.data.discovery.MovieDiscovery
-import com.personal.mirror.data.download.DownloadAudioOption
 import com.personal.mirror.data.download.DownloadEntry
 import com.personal.mirror.data.download.DownloadForegroundService
 import com.personal.mirror.data.download.DownloadStatus
 import com.personal.mirror.data.download.EnqueueDownloadSpec
 import com.personal.mirror.data.download.PublicMediaStorage
+import com.personal.mirror.data.download.StorageStats
 import com.personal.mirror.data.local.NextEpisodeResolution
 import com.personal.mirror.data.local.WatchHistoryEntry
+import com.personal.mirror.data.local.ProfileSession
+import com.personal.mirror.ui.profiles.PrivateWindowEffect
+import com.personal.mirror.ui.profiles.ProfileGate
+import kotlinx.coroutines.NonCancellable
 import com.personal.mirror.data.local.isContinueWatchingVisible
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
 import com.personal.mirror.data.mal.MalImportRuntime
@@ -141,8 +131,12 @@ import com.personal.mirror.ui.components.CastMiniBar
 import com.personal.mirror.ui.components.DiscordInviteBottomSheet
 import com.personal.mirror.ui.components.DownloadItemActionSheet
 import com.personal.mirror.ui.components.DownloadOptionsBottomSheet
+import com.personal.mirror.ui.components.LocalPosterClick
 import com.personal.mirror.ui.components.MalImportBottomSheet
 import com.personal.mirror.ui.components.OtpBottomSheet
+import com.personal.mirror.ui.components.PosterClick
+import com.personal.mirror.ui.components.PosterSource
+import com.personal.mirror.ui.components.PosterTransition
 import com.personal.mirror.ui.components.UpdateBanner
 import com.personal.mirror.ui.components.friendlyErrorMessage
 import com.personal.mirror.ui.components.rememberAnimationsEnabled
@@ -169,15 +163,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class MainTab(val label: String, val icon: ImageVector) {
-    HOME("Home", Icons.Rounded.Home),
-    EXPLORE("Movies", Icons.Rounded.Explore),
-    DOWNLOADS("Downloads", Icons.Rounded.Download),
-    LIBRARY("Library", Icons.Rounded.CollectionsBookmark),
-    SETTINGS("Settings", Icons.Rounded.Settings),
-}
-
-private data class DetailRoute(val ott: Ott, val id: String)
+private data class DetailRoute(val ott: Ott, val id: String, val poster: PosterSource? = null)
 
 private data class HomeScrollPosition(val index: Int = 0, val offset: Int = 0)
 
@@ -198,6 +184,8 @@ private sealed class PendingDownloadRequest {
 
 class MainActivity : ComponentActivity() {
     private var openDownloadsNonce by mutableIntStateOf(0)
+    private var consumedDownloadsNonce = 0
+    private var pendingWidgetProfileId: String? = null
     private var pendingDeepLinkPair by mutableStateOf<CastPairingPayload?>(null)
     private var deepLinkPairNonce by mutableIntStateOf(0)
     private var pendingWidgetAction by mutableStateOf<WidgetAction?>(null)
@@ -212,15 +200,25 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             MirrorTheme {
-                MirrorRoot(
-                    openDownloadsNonce = openDownloadsNonce,
-                    pendingDeepLinkPair = pendingDeepLinkPair,
-                    deepLinkPairNonce = deepLinkPairNonce,
-                    onConsumeDeepLinkPair = { pendingDeepLinkPair = null },
-                    pendingWidgetAction = pendingWidgetAction,
-                    widgetActionNonce = widgetActionNonce,
-                    onConsumeWidgetAction = { pendingWidgetAction = null },
-                )
+                // Saved links wait here until someone has picked (and unlocked) a profile.
+                ProfileGate(MirrorApp.instance.local) { viewer ->
+                    PrivateWindowEffect(this@MainActivity)
+                    MirrorRoot(
+                        viewer = viewer,
+                        openDownloadsNonce = if (openDownloadsNonce > consumedDownloadsNonce) openDownloadsNonce else 0,
+                        onConsumeOpenDownloads = { consumedDownloadsNonce = openDownloadsNonce },
+                        pendingDeepLinkPair = pendingDeepLinkPair,
+                        deepLinkPairNonce = deepLinkPairNonce,
+                        onConsumeDeepLinkPair = { pendingDeepLinkPair = null },
+                        // A widget built for another viewer never replays inside this library.
+                        pendingWidgetAction = pendingWidgetAction?.takeIf {
+                            pendingWidgetProfileId == null || pendingWidgetProfileId == viewer.profileId ||
+                                it is WidgetAction.OpenTab
+                        },
+                        widgetActionNonce = widgetActionNonce,
+                        onConsumeWidgetAction = { pendingWidgetAction = null },
+                    )
+                }
             }
         }
     }
@@ -238,6 +236,8 @@ class MainActivity : ComponentActivity() {
         }
         val parsed = CastPairingUri.parse(intent.dataString)
         if (parsed != null) {
+            // A pairing link is single-use. Do not replay it on activity recreation.
+            intent.data = null
             pendingDeepLinkPair = parsed
             deepLinkPairNonce++
         }
@@ -251,6 +251,7 @@ class MainActivity : ComponentActivity() {
         )
         if (widgetAction != null) {
             pendingWidgetAction = widgetAction
+            pendingWidgetProfileId = intent.getStringExtra(EXTRA_PROFILE_ID)
             widgetActionNonce++
             clearWidgetExtras(intent)
         }
@@ -263,9 +264,11 @@ class MainActivity : ComponentActivity() {
         intent.removeExtra(EXTRA_RESUME_OTT)
         intent.removeExtra(EXTRA_RESUME_TITLE_ID)
         intent.removeExtra(EXTRA_RESUME_LATEST)
+        intent.removeExtra(EXTRA_PROFILE_ID)
     }
 
     companion object {
+        const val EXTRA_PROFILE_ID = "com.personal.mirror.extra.PROFILE_ID"
         const val EXTRA_OPEN_TAB = "com.personal.mirror.extra.OPEN_TAB"
         const val EXTRA_OPEN_DETAIL_OTT = "com.personal.mirror.extra.OPEN_DETAIL_OTT"
         const val EXTRA_OPEN_DETAIL_TITLE_ID = "com.personal.mirror.extra.OPEN_DETAIL_TITLE_ID"
@@ -277,7 +280,9 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun MirrorRoot(
+    viewer: ProfileSession,
     openDownloadsNonce: Int,
+    onConsumeOpenDownloads: () -> Unit,
     pendingDeepLinkPair: CastPairingPayload?,
     deepLinkPairNonce: Int,
     onConsumeDeepLinkPair: () -> Unit,
@@ -294,10 +299,11 @@ private fun MirrorRoot(
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val detailStack = remember { mutableStateListOf<DetailRoute>() }
+    val posterClick = remember { PosterClick() }
 
     // Preserve Home feeds, Explore shelves, and scroll offsets across Detail, Search, and tab navigation.
     val homeFeeds = remember { mutableStateMapOf<Ott, HomeFeed>() }
-    val homeScrollPositions = remember { mutableStateMapOf<Ott, HomeScrollPosition>() }
+    val homeLists = remember { Ott.entries.associateWith { LazyListState() } }
     var exploreGenre by rememberSaveable { mutableStateOf<String?>(null) }
     val exploreCache = remember { mutableStateMapOf<DiscoveryQueryKey, List<DiscoveryMovie>>() }
     val exploreCacheOrder = remember { mutableListOf<DiscoveryQueryKey>() }
@@ -310,6 +316,7 @@ private fun MirrorRoot(
     var showDiscordInvite by rememberSaveable { mutableStateOf(false) }
     var heroLoadingKey by remember { mutableStateOf<String?>(null) }
     var pendingCancelDownload by remember { mutableStateOf<DownloadEntry?>(null) }
+    var pendingSharedDelete by remember { mutableStateOf<DownloadEntry?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val animationsEnabled = rememberAnimationsEnabled()
 
@@ -325,7 +332,7 @@ private fun MirrorRoot(
         watchHistory.filterNot { "${it.ott.code}:${it.titleId}" in pendingRemovedHistoryJobs }
     }
     val recentSearches by app.local.recentSearches.collectAsState()
-    val malImportController = remember { MalImportRuntime.controller(app) }
+    val malImportController = remember { MalImportRuntime.controller(app, viewer) }
     val malImported by malImportController.importRepository.entries.collectAsState()
     val malImportUiState by malImportController.uiState.collectAsState()
     var showMalImportSheet by rememberSaveable { mutableStateOf(false) }
@@ -391,26 +398,31 @@ private fun MirrorRoot(
     }
 
     val downloads by app.downloads.downloads.collectAsState()
-    val liveMetrics by app.downloads.liveMetrics.collectAsState()
     val isOnline by app.downloads.isOnline.collectAsState()
 
-    val downloadsByKey = remember(downloads) { downloads.associateBy { it.key } }
-    val completedKeys = remember(downloads) {
-        downloads.asSequence()
-            .filter { it.status == DownloadStatus.COMPLETED }
-            .map { it.key }
-            .toSet()
+    // Read progress only in the visible destination. Home and navigation need membership changes.
+    val completedKeys by remember {
+        derivedStateOf {
+            downloads.asSequence().filter { it.status == DownloadStatus.COMPLETED }.map { it.key }.toSet()
+        }
     }
-    val activeDownloadCount = remember(downloads) {
-        downloads.count { it.status.isPendingOrActive }
+    val activeDownloadCount by remember {
+        derivedStateOf { downloads.count { it.status.isPendingOrActive } }
     }
-    val storageStats = remember(downloads) { app.downloads.storageStats() }
+    // The scan walks incomplete downloads. StateFlow conflates ticks during each scan and delay.
+    val storageStats by produceState(StorageStats(0L, 0L, 0L), app.downloads) {
+        app.downloads.downloads.collect {
+            value = withContext(Dispatchers.IO) { app.downloads.storageStats() }
+            delay(1_000)
+        }
+    }
 
     LaunchedEffect(openDownloadsNonce) {
         if (openDownloadsNonce > 0) {
             detailStack.clear()
             showSearch = false
             currentTab = MainTab.DOWNLOADS
+            onConsumeOpenDownloads()
         }
     }
 
@@ -506,6 +518,15 @@ private fun MirrorRoot(
         }
     }
 
+    val pendingCommits = remember { mutableMapOf<String, suspend () -> Unit>() }
+    DisposableEffect(Unit) {
+        onDispose {
+            val outstanding = pendingCommits.values.toList()
+            pendingCommits.clear()
+            outstanding.forEach { commit -> app.appScope.launch { commit() } }
+        }
+    }
+
     fun scheduleRemoval(
         pending: MutableMap<String, Job>,
         key: String,
@@ -513,6 +534,7 @@ private fun MirrorRoot(
         commit: suspend () -> Unit,
     ) {
         pending.remove(key)?.cancel()
+        pendingCommits[key] = commit
         pending[key] = scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
             val result = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
@@ -522,25 +544,28 @@ private fun MirrorRoot(
                     duration = SnackbarDuration.Indefinite,
                 )
             }
-            try {
-                if (result != SnackbarResult.ActionPerformed) commit()
-            } finally {
-                pending.remove(key)
+            if (result != SnackbarResult.ActionPerformed) {
+                pendingCommits.remove(key)
+                withContext(NonCancellable) { commit() }
+            } else {
+                pendingCommits.remove(key)
             }
+            pending.remove(key)
         }
     }
 
-    fun removeHistoryWithUndo(entry: WatchHistoryEntry) {
-        scheduleRemoval(pendingRemovedHistoryJobs, "${entry.ott.code}:${entry.titleId}", "Removed from Continue Watching") {
-            if (app.local.getWatchHistoryEntry(entry.ott, entry.titleId)?.updatedAt == entry.updatedAt) {
-                app.local.removeHistory(entry.ott, entry.titleId)
+    fun hideFromContinueWatchingWithUndo(entry: WatchHistoryEntry) {
+        val key = "${entry.ott.code}:${entry.titleId}"
+        scheduleRemoval(pendingRemovedHistoryJobs, key, "Removed from Continue Watching") {
+            if (app.local.getWatchHistoryEntry(entry.ott, entry.titleId, viewer)?.updatedAt == entry.updatedAt) {
+                app.local.hideFromContinueWatching(entry.ott, entry.titleId, viewer)
             }
         }
     }
 
     fun removeBookmarkWithUndo(ott: Ott, titleId: String, title: String) {
         scheduleRemoval(pendingRemovedBookmarkJobs, "${ott.code}:$titleId", "Removed \"$title\" from Watchlist") {
-            app.local.removeBookmark(ott, titleId)
+            app.local.removeBookmark(ott, titleId, viewer)
         }
     }
 
@@ -700,6 +725,7 @@ private fun MirrorRoot(
                 )
             ) {
                 is NextEpisodeResolution.Next -> app.local.updateNextEpisodeAsync(
+                    owner = viewer,
                     ott = entry.ott,
                     titleId = entry.titleId,
                     expectedLastContentId = entry.lastContentId,
@@ -707,6 +733,7 @@ private fun MirrorRoot(
                     seriesFinished = false,
                 )
                 NextEpisodeResolution.SeriesFinished -> app.local.updateNextEpisodeAsync(
+                    owner = viewer,
                     ott = entry.ott,
                     titleId = entry.titleId,
                     expectedLastContentId = entry.lastContentId,
@@ -802,6 +829,7 @@ private fun MirrorRoot(
             ) {
                 is NextEpisodeResolution.Next -> {
                     app.local.updateNextEpisodeAsync(
+                    owner = viewer,
                         ott = entry.ott,
                         titleId = entry.titleId,
                         expectedLastContentId = entry.lastContentId,
@@ -829,6 +857,7 @@ private fun MirrorRoot(
                 }
                 NextEpisodeResolution.SeriesFinished -> {
                     app.local.updateNextEpisodeAsync(
+                    owner = viewer,
                         ott = entry.ott,
                         titleId = entry.titleId,
                         expectedLastContentId = entry.lastContentId,
@@ -864,7 +893,7 @@ private fun MirrorRoot(
             }
             is WidgetAction.OpenDetail -> {
                 val target = DetailRoute(action.ott, action.titleId)
-                if (detailStack.lastOrNull() != target) {
+                if (detailStack.lastOrNull()?.copy(poster = null) != target) {
                     detailStack.add(target)
                 }
             }
@@ -876,7 +905,7 @@ private fun MirrorRoot(
                     resumeHistory(entry)
                 } else {
                     val target = DetailRoute(action.ott, action.titleId)
-                    if (detailStack.lastOrNull() != target) {
+                    if (detailStack.lastOrNull()?.copy(poster = null) != target) {
                         detailStack.add(target)
                     }
                 }
@@ -912,6 +941,7 @@ private fun MirrorRoot(
         scope.launch {
             try {
                 val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
+                if (!app.local.isCurrent(viewer)) return@launch
                 if (detail == null) {
                     detailStack.add(DetailRoute(slide.ott, slide.id))
                     return@launch
@@ -968,7 +998,16 @@ private fun MirrorRoot(
         }
     }
 
-    BackHandler(enabled = detailStack.isNotEmpty() || showSearch || currentTab != MainTab.HOME) {
+    val backProgress = remember { Animatable(0f) }
+    PredictiveBackHandler(enabled = detailStack.isNotEmpty() || showSearch || currentTab != MainTab.HOME) { events ->
+        val interactive = animationsEnabled && (detailStack.size == 1 || (detailStack.isEmpty() && showSearch))
+        try {
+            events.collect { if (interactive) backProgress.snapTo(it.progress) }
+        } catch (cancelled: CancellationException) {
+            scope.launch { backProgress.animateTo(0f, tween(150)) }
+            throw cancelled
+        }
+        if (backProgress.value != 0f) scope.launch { backProgress.animateTo(0f, tween(165)) }
         when {
             detailStack.isNotEmpty() -> detailStack.removeAt(detailStack.lastIndex)
             showSearch -> showSearch = false
@@ -989,6 +1028,14 @@ private fun MirrorRoot(
         }
     }
 
+    val backLayer = Modifier.graphicsLayer {
+        scaleX = 1f - 0.08f * backProgress.value
+        scaleY = scaleX
+        alpha = 1f - 0.25f * backProgress.value
+    }
+    val threshold = with(LocalDensity.current) { 32.dp.toPx() }
+    val navScroll = remember(currentTab, threshold) { NavigationScroll(threshold) }
+    val tabStates = rememberSaveableStateHolder()
     val navEnterDur = if (animationsEnabled) 180 else 0
     val navExitDur = if (animationsEnabled) 130 else 0
 
@@ -997,6 +1044,7 @@ private fun MirrorRoot(
             .fillMaxSize()
             .background(MirrorColors.Canvas),
     ) {
+        CompositionLocalProvider(LocalPosterClick provides posterClick) {
         Scaffold(
             modifier = if (overlayOpen) {
                 Modifier.semantics { hideFromAccessibility() }
@@ -1073,7 +1121,7 @@ private fun MirrorRoot(
                     MirrorBottomBar(
                         current = currentTab,
                         activeDownloadCount = activeDownloadCount,
-                        hasUpdateBadge = false,
+                        scroll = navScroll,
                         animationsEnabled = animationsEnabled,
                         onSelect = { currentTab = it },
                     )
@@ -1082,6 +1130,7 @@ private fun MirrorRoot(
         ) { innerPadding ->
             AnimatedContent(
                 targetState = currentTab,
+                modifier = Modifier.nestedScroll(navScroll),
                 transitionSpec = {
                     if (navEnterDur == 0 && navExitDur == 0) {
                         EnterTransition.None togetherWith ExitTransition.None
@@ -1091,68 +1140,39 @@ private fun MirrorRoot(
                 },
                 label = "main_tab_fade",
             ) { tab ->
+            tabStates.SaveableStateProvider(tab.name) {
             when (tab) {
                 MainTab.HOME -> {
-                    val initialHomePos = homeScrollPositions[selectedOtt] ?: HomeScrollPosition()
-                    val homeListState = remember {
-                        LazyListState(
-                            firstVisibleItemIndex = initialHomePos.index,
-                            firstVisibleItemScrollOffset = initialHomePos.offset,
-                        )
-                    }
-                    var lastSavedOtt by remember { mutableStateOf(selectedOtt) }
-                    LaunchedEffect(selectedOtt) {
-                        if (lastSavedOtt != selectedOtt) {
-                            homeScrollPositions[lastSavedOtt] = HomeScrollPosition(
-                                index = homeListState.firstVisibleItemIndex,
-                                offset = homeListState.firstVisibleItemScrollOffset,
-                            )
-                            lastSavedOtt = selectedOtt
-                            val target = homeScrollPositions[selectedOtt] ?: HomeScrollPosition()
-                            if (
-                                homeListState.firstVisibleItemIndex != target.index ||
-                                homeListState.firstVisibleItemScrollOffset != target.offset
-                            ) {
-                                homeListState.scrollToItem(target.index, target.offset)
-                            }
-                        }
-                    }
-                    DisposableEffect(homeListState) {
-                        onDispose {
-                            homeScrollPositions[lastSavedOtt] = HomeScrollPosition(
-                                index = homeListState.firstVisibleItemIndex,
-                                offset = homeListState.firstVisibleItemScrollOffset,
-                            )
-                        }
-                    }
                     HomeScreen(
                         api = app.api,
                         selectedOtt = selectedOtt,
                         onSelectOtt = { selectedOtt = it },
                         cachedFeed = homeFeeds[selectedOtt],
                         onFeedLoaded = { ott, loaded -> homeFeeds[ott] = loaded },
-                        listState = homeListState,
+                        listState = homeLists.getValue(selectedOtt),
                         continueWatching = visibleWatchHistory,
                         bookmarks = visibleBookmarks,
                         downloadedContentKeys = completedKeys,
                         isOnline = isOnline,
                         onOpenDownloads = { currentTab = MainTab.DOWNLOADS },
-                        onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                        onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id, posterClick.source)) },
                         onPlayHero = ::playHeroSlide,
                         heroLoadingKey = heroLoadingKey,
                         onResumeHistory = ::resumeHistory,
-                        onRemoveHistory = { entry -> removeHistoryWithUndo(entry) },
+                        onRemoveHistory = { entry -> hideFromContinueWatchingWithUndo(entry) },
                         onResolveNextEpisode = ::resolveNextInBackground,
                         onToggleHeroBookmark = { slide ->
                             val existing = visibleBookmarks.firstOrNull { it.ott == slide.ott && it.titleId == slide.id }
                             val pending = pendingRemovedBookmarkJobs.remove("${slide.ott.code}:${slide.id}")
                             if (pending != null) {
+                                pendingCommits.remove("${slide.ott.code}:${slide.id}")
                                 pending.cancel()
                             } else if (existing != null) {
                                 removeBookmarkWithUndo(existing.ott, existing.titleId, existing.title)
                             } else {
                                 scope.launch {
                                     val detail = runCatching { app.api.title(slide.ott, slide.id) }.getOrNull()
+                if (!app.local.isCurrent(viewer)) return@launch
                                     if (detail != null) {
                                         app.local.toggleBookmark(detail)
                                     } else {
@@ -1221,7 +1241,7 @@ private fun MirrorRoot(
                         onSaveShelfScrollPosition = { key, idx, offset ->
                             exploreShelfScrollPositions[key] = idx to offset
                         },
-                        onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                        onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id, posterClick.source)) },
                         onOpenSearch = { showSearch = true },
                         onOpenSearchWithQuery = { q ->
                             searchQuery = q
@@ -1233,7 +1253,7 @@ private fun MirrorRoot(
 
                 MainTab.DOWNLOADS -> DownloadsScreen(
                     downloads = downloads,
-                    liveMetrics = liveMetrics,
+                    liveMetrics = app.downloads.liveMetrics.collectAsState().value,
                     watchHistory = watchHistory,
                     downloadPrefs = downloadPrefs,
                     storageStats = storageStats,
@@ -1248,7 +1268,13 @@ private fun MirrorRoot(
                             app.downloads.resume(entry.ott, entry.contentId)
                         }
                     },
-                    onCancelOrDelete = { app.downloads.delete(it.ott, it.contentId) },
+                    onCancelOrDelete = { entry ->
+                        if (entry.status == DownloadStatus.COMPLETED && app.local.profiles.value.size > 1) {
+                            pendingSharedDelete = entry
+                        } else {
+                            app.downloads.delete(entry.ott, entry.contentId)
+                        }
+                    },
                     onDeleteSeries = { ott, titleId -> app.downloads.deleteSeriesDownloads(ott, titleId) },
                     onPauseAll = { app.downloads.pauseAll() },
                     onResumeAll = {
@@ -1269,14 +1295,15 @@ private fun MirrorRoot(
 
                 MainTab.LIBRARY -> LibraryScreen(
                     bookmarks = visibleBookmarks,
-                    history = visibleWatchHistory,
-                    onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                    history = watchHistory,
+                    episodeProgress = { entry -> app.local.getEpisodeProgressMap(entry.ott, entry.titleId, viewer) },
+                    onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id, posterClick.source)) },
                     onRemoveBookmark = { entry ->
                         removeBookmarkWithUndo(entry.ott, entry.titleId, entry.title)
                     },
                     onResumeHistory = ::resumeHistory,
                     onRemoveHistory = { entry ->
-                        removeHistoryWithUndo(entry)
+                        scope.launch { app.local.removeHistory(entry.ott, entry.titleId, viewer) }
                     },
                     onClearHistory = { scope.launch { app.local.clearHistory() } },
                     onOpenSearch = { showSearch = true },
@@ -1373,10 +1400,12 @@ private fun MirrorRoot(
                 )
             }
             }
+            }
         }
 
         AnimatedVisibility(
             visible = showSearch,
+            modifier = if (topDetail == null) backLayer else Modifier,
             enter = if (animationsEnabled) {
                 fadeIn(tween(navEnterDur)) + slideInVertically(tween(navEnterDur)) { it / 24 }
             } else {
@@ -1416,7 +1445,7 @@ private fun MirrorRoot(
                         onRecordSearch = { q -> scope.launch { app.local.recordSearch(q) } },
                         onDeleteSearch = { q -> scope.launch { app.local.deleteSearch(q) } },
                         onClearSearches = { scope.launch { app.local.clearSearchHistory() } },
-                        onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id)) },
+                        onOpenTitle = { ott, id -> detailStack.add(DetailRoute(ott, id, posterClick.source)) },
                         onBack = { showSearch = false },
                         initialQuery = searchQuery,
                         onQueryChanged = { searchQuery = it },
@@ -1452,20 +1481,26 @@ private fun MirrorRoot(
             }
         }
 
+        }
+
         AnimatedVisibility(
             visible = topDetail != null,
+            modifier = backLayer,
             enter = if (animationsEnabled) {
-                fadeIn(tween(navEnterDur)) + slideInVertically(tween(navEnterDur)) { it / 24 }
+                fadeIn(tween(190)) + scaleIn(tween(245), initialScale = 0.96f)
             } else {
                 EnterTransition.None
             },
             exit = if (animationsEnabled) {
-                fadeOut(tween(navExitDur)) + slideOutVertically(tween(navExitDur)) { it / 24 }
+                fadeOut(tween(150)) + scaleOut(tween(170), targetScale = 0.97f)
             } else {
                 ExitTransition.None
             },
         ) {
             val displayedDetail = topDetail ?: lastDetail ?: return@AnimatedVisibility
+            DisposableEffect(Unit) {
+                onDispose { if (detailStack.isEmpty()) lastDetail = null }
+            }
             val detailInteractive = topDetail != null
             Column(
                 modifier = Modifier
@@ -1508,8 +1543,8 @@ private fun MirrorRoot(
                             prefs = app.prefs,
                             isBookmarked = isBookmarked,
                             historyEntry = hist,
-                            downloadsByKey = downloadsByKey,
-                            liveMetrics = liveMetrics,
+                            downloadsByKey = remember(downloads) { downloads.associateBy { it.key } },
+                            liveMetrics = app.downloads.liveMetrics.collectAsState().value,
                             onBack = {
                                 if (detailStack.isNotEmpty()) {
                                     detailStack.removeAt(detailStack.lastIndex)
@@ -1518,7 +1553,10 @@ private fun MirrorRoot(
                             onToggleBookmark = { detail ->
                                 val pending = pendingRemovedBookmarkJobs.remove("${route.ott.code}:${route.id}")
                                 when {
-                                    pending != null -> pending.cancel()
+                                    pending != null -> {
+                                        pendingCommits.remove("${route.ott.code}:${route.id}")
+                                        pending.cancel()
+                                    }
                                     isBookmarked -> removeBookmarkWithUndo(route.ott, route.id, detail.title)
                                     else -> scope.launch { app.local.toggleBookmark(detail) }
                                 }
@@ -1576,6 +1614,14 @@ private fun MirrorRoot(
                     )
                 }
             }
+        }
+        val poster = (topDetail ?: lastDetail)?.poster
+        if (poster != null && animationsEnabled) {
+            AnimatedVisibility(
+                visible = topDetail != null,
+                enter = EnterTransition.None,
+                exit = ExitTransition.None,
+            ) { PosterTransition(poster) }
         }
         if (overlayOpen) {
             SnackbarHost(
@@ -1640,7 +1686,7 @@ private fun MirrorRoot(
             defaultQualityHeight = downloadPrefs.defaultQualityHeight,
             freeStorageBytes = storageStats.freeDeviceBytes,
             exportToGallery = downloadPrefs.exportToGallery,
-            initialLanguages = app.prefs.showAudioLangs(showKey) ?: generalLanguages,
+            initialLanguages = app.prefs.showAudioLangs(viewer.profileId, showKey) ?: generalLanguages,
             otherEdition = when {
                 !isAnime -> null
                 initialAnimeAudio == AnimeCanonicalId.AUDIO_DUB -> "subtitled"
@@ -1659,7 +1705,7 @@ private fun MirrorRoot(
                 if (choice.rememberQuality && chosenHeight > 0) {
                     app.prefs.updateDownloadPrefs { it.copy(defaultQualityHeight = chosenHeight) }
                 }
-                if (choice.languagesKnown) app.prefs.rememberShowAudioLangs(showKey, choice.audioLangs)
+                if (choice.languagesKnown) app.prefs.rememberShowAudioLangs(viewer.profileId, showKey, choice.audioLangs)
                 val otherAudio = if (initialAnimeAudio == AnimeCanonicalId.AUDIO_DUB) {
                     AnimeCanonicalId.AUDIO_SUB
                 } else {
@@ -1760,7 +1806,7 @@ private fun MirrorRoot(
                             chosenAudio
                         }
                         Toast.makeText(context, "Queueing ${targetSeason.label}…", Toast.LENGTH_SHORT).show()
-                        scope.launch {
+                        app.appScope.launch {
                             try {
                                 val result = app.downloads.enqueueSeason(
                                     detail = req.detail,
@@ -1804,7 +1850,7 @@ private fun MirrorRoot(
 
     // Download Item Management Action Sheet
     manageDownloadTarget?.let { target ->
-        val latestTarget = downloadsByKey[target.key] ?: target
+        val latestTarget = downloads.firstOrNull { it.key == target.key } ?: target
         DownloadItemActionSheet(
             entry = latestTarget,
             onDownloadNext = { app.downloads.downloadNext(latestTarget.ott, latestTarget.contentId) },
@@ -1846,13 +1892,34 @@ private fun MirrorRoot(
             },
             onVerifyOtp = { requestOtp() },
             onDelete = {
-                if (latestTarget.status != DownloadStatus.COMPLETED && latestTarget.progressFraction > 0.10f) {
+                if (app.local.profiles.value.size > 1) {
+                    pendingSharedDelete = latestTarget
+                } else if (latestTarget.status != DownloadStatus.COMPLETED && latestTarget.progressFraction > 0.10f) {
                     pendingCancelDownload = latestTarget
                 } else {
                     app.downloads.delete(latestTarget.ott, latestTarget.contentId)
                 }
             },
             onDismiss = { manageDownloadTarget = null },
+        )
+    }
+
+    pendingSharedDelete?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { pendingSharedDelete = null },
+            containerColor = MirrorColors.Surface1,
+            shape = RoundedCornerShape(MirrorDimens.SheetRadius),
+            title = { Text(entry.title, style = MaterialTheme.typography.titleLarge) },
+            text = { Text("Delete this download for all profiles on this device?") },
+            dismissButton = {
+                TextButton(onClick = { pendingSharedDelete = null }) { Text("Keep", color = MirrorColors.TextSecondary) }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingSharedDelete = null
+                    app.downloads.delete(entry.ott, entry.contentId)
+                }) { Text("Delete", color = MirrorColors.Danger) }
+            },
         )
     }
 
@@ -2035,123 +2102,3 @@ private data class Quintuple<A, B, C, D, E>(
     val fourth: D,
     val fifth: E,
 )
-
-@Composable
-private fun MirrorBottomBar(
-    current: MainTab,
-    activeDownloadCount: Int,
-    hasUpdateBadge: Boolean,
-    animationsEnabled: Boolean = true,
-    onSelect: (MainTab) -> Unit,
-) {
-    val colorDur = if (animationsEnabled) 160 else 0
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MirrorColors.Canvas.copy(alpha = 0.96f))
-            .navigationBarsPadding(),
-    ) {
-        HorizontalDivider(thickness = 0.75.dp, color = MirrorColors.Hairline)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .selectableGroup()
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MainTab.entries.forEach { tab ->
-                val selected = tab == current
-                val labelColor by animateColorAsState(
-                    targetValue = if (selected) MirrorColors.TextPrimary else MirrorColors.TextTertiary,
-                    animationSpec = tween(colorDur),
-                    label = "navLabelColor",
-                )
-                val iconColor by animateColorAsState(
-                    targetValue = if (selected) MirrorColors.Accent else MirrorColors.TextTertiary,
-                    animationSpec = tween(colorDur),
-                    label = "navIconColor",
-                )
-                val pillColor by animateColorAsState(
-                    targetValue = if (selected) MirrorColors.AccentMuted else ComposeColor.Transparent,
-                    animationSpec = tween(colorDur),
-                    label = "navPillColor",
-                )
-                val tabDescription = when {
-                    tab == MainTab.SETTINGS && hasUpdateBadge -> "Settings, update available"
-                    tab == MainTab.DOWNLOADS && activeDownloadCount > 0 -> "Downloads, $activeDownloadCount active"
-                    else -> tab.label
-                }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp)
-                        .semantics { contentDescription = tabDescription }
-                        .selectable(
-                            selected = selected,
-                            role = Role.Tab,
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { onSelect(tab) },
-                        )
-                        .padding(vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(pillColor)
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(contentAlignment = Alignment.TopEnd) {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = null,
-                                tint = iconColor,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            if (tab == MainTab.DOWNLOADS && activeDownloadCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .offset(x = 7.dp, y = (-3).dp)
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .background(MirrorColors.Accent),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = if (activeDownloadCount > 9) "9+" else "$activeDownloadCount",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            color = MirrorColors.Canvas,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 9.sp,
-                                        ),
-                                    )
-                                }
-                            } else if (tab == MainTab.SETTINGS && hasUpdateBadge) {
-                                Box(
-                                    modifier = Modifier
-                                        .offset(x = 4.dp, y = (-2).dp)
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(MirrorColors.Accent),
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = labelColor,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-        }
-    }
-}

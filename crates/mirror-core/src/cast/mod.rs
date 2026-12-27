@@ -367,6 +367,94 @@ mod tests {
         assert_eq!(st.max_height, 720);
     }
 
+    fn tv_playing(session_id: &str, title_id: &str, position_ms: i64) -> CastPlaybackStatus {
+        CastPlaybackStatus {
+            state: STATE_PLAYING.into(),
+            ott: "nf".into(),
+            title_id: title_id.into(),
+            content_id: title_id.into(),
+            title: title_id.into(),
+            position_ms,
+            duration_ms: 3_600_000,
+            playback_session_id: session_id.into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn cast_progress_belongs_only_to_the_viewer_who_started_it() {
+        let mock = Arc::new(Mutex::new(MockTvState {
+            pin: "4829".into(),
+            status: tv_playing("", "tv-remote-title", 60_000),
+            history_items: vec![json!({
+                "ott": "nf", "titleId": "99999", "title": "Dune", "lastContentId": "99999",
+                "positionMs": 60000, "durationMs": 180000, "updatedAt": 1700000500000i64
+            })],
+            ..Default::default()
+        }));
+        let port = spawn_mock_tv(Arc::clone(&mock)).await;
+        let db = Arc::new(AppDb::open_in_memory().unwrap());
+        let main = db.profile_id().unwrap();
+        let mgr = DesktopCastManager::new_headless(Arc::clone(&db));
+        mgr.pair_tv("127.0.0.1", port, "4829").await.unwrap();
+        mgr.refresh_status().await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // Neither bulk history nor playback this device did not start is imported.
+        assert!(db.history(10, 0).unwrap().is_empty());
+
+        mgr.cast_play(CastPlayRequest {
+            ott: "nf".into(),
+            title_id: "mine".into(),
+            title: "mine".into(),
+            is_series: false,
+            poster: "p.jpg".into(),
+            backdrop: "b.jpg".into(),
+            content_id: "mine".into(),
+            season_id: String::new(),
+            season_num: 0,
+            episode_num: 0,
+            episode_title: String::new(),
+            still_url: String::new(),
+            position_ms: 0,
+            audio_lang: String::new(),
+            subtitle_lang: String::new(),
+        })
+        .await
+        .unwrap();
+        let play = mock.lock().unwrap().last_play.clone().unwrap();
+        let session = play["sessionId"].as_str().unwrap().to_string();
+        assert!(!session.is_empty());
+        for private in [main.as_str(), "profileId", "profileName", "Main"] {
+            assert!(!play.to_string().contains(private));
+        }
+
+        let guest = db
+            .create_profile(&crate::db::NewProfile { name: "Guest".into(), ..Default::default() })
+            .unwrap()
+            .profile
+            .id;
+        db.unlock_profile(&guest, None).unwrap();
+        mock.lock().unwrap().status = tv_playing(&session, "mine", 600_000);
+        mgr.refresh_status().await;
+        assert!(db.history(10, 0).unwrap().is_empty());
+        let shown = mgr.snapshot().status;
+        assert_eq!(shown.state, STATE_PLAYING);
+        assert!(shown.title.is_empty() && shown.title_id.is_empty() && shown.poster.is_empty());
+
+        // A legacy TV echoes nothing and another sender's id is unknown: both are ignored.
+        for foreign in ["", "someone-else"] {
+            mock.lock().unwrap().status = tv_playing(foreign, "mine", 1_200_000);
+            mgr.refresh_status().await;
+            let shown = mgr.snapshot().status;
+            assert!(shown.title.is_empty() && shown.title_id.is_empty() && shown.poster.is_empty());
+        }
+        assert!(db.history(10, 0).unwrap().is_empty());
+
+        db.unlock_profile(&main, None).unwrap();
+        assert_eq!(db.get_progress("nf", "mine").unwrap().unwrap().position_ms, 600_000);
+        assert_eq!(db.history(10, 0).unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn full_desktop_to_tv_lifecycle_and_edge_cases() {
         let mock = Arc::new(Mutex::new(MockTvState {
@@ -456,13 +544,10 @@ mod tests {
             assert!(synced.get("apiConfig").is_some());
         }
 
-        let cw = db.continue_watching(10).unwrap();
-        assert!(cw
-            .iter()
-            .any(|p| p.title_id == "99999" && p.title == "Dune"));
-        assert!(cw
-            .iter()
-            .any(|p| p.title_id == "series-1" && p.content_id == "ep-2" && p.ep_label == "S1 E2"));
+        assert!(
+            db.history(10, 0).unwrap().is_empty(),
+            "bulk TV history needs linked profiles"
+        );
 
         // 3. Cast play sends userToken, apiConfig, and track defaults
         mgr.cast_play(CastPlayRequest {

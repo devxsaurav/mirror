@@ -9,7 +9,6 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import com.personal.mirror.cast.CastControlCommand
 import com.personal.mirror.cast.CastDeviceInfo
-import com.personal.mirror.cast.CastHistoryItem
 import com.personal.mirror.cast.CastPlayCommand
 import com.personal.mirror.cast.CastPlaybackStatus
 import com.personal.mirror.cast.CastProtocol
@@ -40,7 +39,6 @@ class TvCastController(
     context: Context,
     private val prefs: AppPrefs,
     private val appVersion: String,
-    private val historyProvider: () -> List<CastHistoryItem> = { emptyList() },
     private val onApiConfigChanged: () -> Unit = {},
 ) {
     private val appContext = context.applicationContext
@@ -59,6 +57,9 @@ class TvCastController(
 
     @Volatile
     var isPlayerForeground: Boolean = false
+
+    /** True while the player is showing something that isn't recorded for any viewer. */
+    val privatePlayback = MutableStateFlow(false)
 
     fun onActivityStarted() {
         foregroundActivities.incrementAndGet()
@@ -119,8 +120,6 @@ class TvCastController(
         )
 
         override fun currentStatus(): CastPlaybackStatus = _playbackStatus.value
-
-        override fun currentHistory(): List<CastHistoryItem> = historyProvider()
 
         override fun isTokenValid(token: String): Boolean = store.isTokenValid(token)
 

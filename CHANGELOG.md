@@ -2,6 +2,12 @@
 
 All notable changes to **Mirror** (Desktop, Android Mobile, Android TV, and iOS / iPadOS) are documented in this file.
 
+## Unreleased
+
+- Added offline profiles on desktop, Android, Android TV and iOS. Existing libraries move into Main. Each viewer can choose an avatar and protect their library with a PIN.
+- Separated History from Continue Watching. Hiding a title preserves resume progress. Downloads stay shared across viewers on the same device.
+- Restricted TV progress updates to the viewer who started the cast. Update both devices to keep cast progress working.
+
 ## [v0.5.4] - 2026-12-25
 
 ### shared

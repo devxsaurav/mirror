@@ -34,24 +34,6 @@ class TvCastProtocolTest {
     private var pinObservedInRegisterCallback: String? = null
     private var playBlockedReason: String? = null
     private var controlBlockedReason: String? = null
-    private var historyItems: List<CastHistoryItem> = listOf(
-        CastHistoryItem(
-            ott = Ott.NF,
-            titleId = "81234",
-            title = "Inception",
-            isSeries = false,
-            poster = "https://img/p.jpg",
-            backdrop = "https://img/b.jpg",
-            lastContentId = "81234",
-            lastSeasonId = "",
-            lastSeasonNum = 0,
-            lastEpisodeNum = 0,
-            lastEpisodeTitle = "",
-            positionMs = 45_000L,
-            durationMs = 120_000L,
-            updatedAt = 1_700_000_500_000L,
-        ),
-    )
     private var status = CastPlaybackStatus(
         state = CastPlaybackStatus.STATE_PLAYING,
         ott = "nf",
@@ -92,8 +74,6 @@ class TvCastProtocolTest {
             )
 
             override fun currentStatus(): CastPlaybackStatus = status
-
-            override fun currentHistory(): List<CastHistoryItem> = historyItems
 
             override fun isTokenValid(token: String): Boolean = validTokens.contains(token)
 
@@ -296,17 +276,31 @@ class TvCastProtocolTest {
     }
 
     @Test
-    fun historyEndpointReturnsTvWatchHistoryWhenAuthorized() = runTest {
+    fun legacyHistoryEndpointNeverReturnsViewerHistory() = runTest {
         val unauth = client.fetchHistory("127.0.0.1", port, "bogus")
         assertTrue(unauth.exceptionOrNull() is CastAuthException)
 
         val paired = client.pair("127.0.0.1", port, server.currentPin, "Pixel 9").getOrThrow()
-        val fetched = client.fetchHistory("127.0.0.1", port, paired.token).getOrThrow()
-        assertEquals(1, fetched.size)
-        assertEquals("81234", fetched.first().titleId)
-        assertEquals("Inception", fetched.first().title)
-        assertEquals(45_000L, fetched.first().positionMs)
-        assertEquals(1_700_000_500_000L, fetched.first().updatedAt)
+        assertTrue(client.fetchHistory("127.0.0.1", port, paired.token).getOrThrow().isEmpty())
+    }
+
+    @Test
+    fun castSessionIdRoundTripsAndLegacyStatusNeverMatches() {
+        val sent = CastPlayCommand(
+            ott = Ott.NF,
+            titleId = "1",
+            title = "T",
+            isSeries = false,
+            contentId = "1",
+            sessionId = newCastSessionId(),
+        )
+        val received = CastPlayCommand.fromJson(sent.toJson())
+        assertEquals(sent.sessionId, received.sessionId)
+
+        val echoed = CastPlaybackStatus.fromJson(CastPlaybackStatus(sessionId = sent.sessionId).toJson())
+        assertTrue(echoed.reportsSession(sent.sessionId))
+        assertFalse(CastPlaybackStatus().reportsSession(sent.sessionId))
+        assertFalse(CastPlaybackStatus().reportsSession(""))
     }
 
     @Test

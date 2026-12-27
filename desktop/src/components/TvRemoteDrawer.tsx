@@ -700,12 +700,17 @@ function RemoteControllerView({
 
       {/* ACTIVE PLAYBACK CONTROLLER */}
       {active && reachable ? (
-        <ActivePlaybackDeck
-          status={status}
-          proxyBaseUrl={proxyBaseUrl}
-          onOpenTrackTab={onOpenTrackTab}
-          onControl={onControl}
-        />
+        <>
+          <ActivePlaybackDeck
+            status={status}
+            proxyBaseUrl={proxyBaseUrl}
+            onOpenTrackTab={onOpenTrackTab}
+            onControl={onControl}
+          />
+          <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+            Progress syncs only for casts started here since Mirror opened. Older TVs may not support sync.
+          </p>
+        </>
       ) : reachable && !needsOtpUnlock && status.state !== "error" ? (
         /* Connected & Idle */
         <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--hairline)] p-4 space-y-3">

@@ -8,6 +8,7 @@ android {
 
     defaultConfig {
         minSdk = 24
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     compileOptions {
@@ -21,6 +22,8 @@ android {
 }
 
 dependencies {
+    androidTestImplementation("androidx.test:runner:1.5.0")
+    androidTestImplementation("junit:junit:4.13.2")
     api(project(":core-data"))
     implementation("androidx.core:core-ktx:1.16.0")
 

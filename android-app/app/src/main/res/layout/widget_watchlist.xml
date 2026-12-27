@@ -101,6 +101,7 @@
                 android:src="@drawable/ic_widget_aperture" />
 
             <TextView
+            android:id="@+id/widget_wl_empty_title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
@@ -111,6 +112,7 @@
                 android:textStyle="bold" />
 
             <TextView
+            android:id="@+id/widget_wl_empty_subtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"

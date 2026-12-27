@@ -74,6 +74,10 @@ private struct OpenExternalUrlArgs: Decodable {
   let url: String
 }
 
+private struct PrivacyCoverArgs: Decodable {
+  let enabled: Bool
+}
+
 private struct ForegroundPayload: Encodable {
   let event: String
 }
@@ -268,6 +272,7 @@ private struct ProgressPayload: Encodable {
   let positionMs: Int64
   let durationMs: Int64
   let playing: Bool
+  let pictureInPicture: Bool
   let reason: String
 }
 
@@ -743,11 +748,21 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
   private var isRestoringFromPiP = false
   private var pendingOpenGeneration: UInt64 = 0
   private var foregroundObserver: NSObjectProtocol?
+  private var resignObserver: NSObjectProtocol?
+  private var enterBackgroundObserver: NSObjectProtocol?
+  private var privacyCoverEnabled = false
+  private var privacyCover: UIView?
 
   deinit {
     if let foregroundObserver = foregroundObserver {
       NotificationCenter.default.removeObserver(foregroundObserver)
       self.foregroundObserver = nil
+    }
+    if let resignObserver = resignObserver {
+      NotificationCenter.default.removeObserver(resignObserver)
+    }
+    if let enterBackgroundObserver = enterBackgroundObserver {
+      NotificationCenter.default.removeObserver(enterBackgroundObserver)
     }
     removeObserversAndTasks()
     removeRemoteCommands()
@@ -762,8 +777,84 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
       object: nil,
       queue: .main
     ) { [weak self] _ in
+      // Rust lifts the cover after its relock check. This is only the fallback.
+      self?.schedulePrivacyCoverRemoval()
       try? self?.trigger("didBecomeActive", data: ForegroundPayload(event: "didBecomeActive"))
     }
+    resignObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.willResignActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self, !self.isVideoPlayingOnScreen else { return }
+      self.showPrivacyCover()
+    }
+    enterBackgroundObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      // The app switcher snapshot is taken after this returns. PiP has its own window.
+      self?.showPrivacyCover()
+      try? self?.trigger("didEnterBackground", data: ForegroundPayload(event: "didEnterBackground"))
+    }
+  }
+
+  /// Keeps a locked viewer's screen out of the app switcher snapshot.
+  @objc public func setPrivacyCover(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(PrivacyCoverArgs.self)
+    DispatchQueue.main.async { [weak self] in
+      self?.installForegroundObserver()
+      // A cover already up stays until the app is active and the relock check has run.
+      self?.privacyCoverEnabled = args.enabled
+      invoke.resolve()
+    }
+  }
+
+  @objc public func revealPrivacyCover(_ invoke: Invoke) throws {
+    DispatchQueue.main.async { [weak self] in
+      if UIApplication.shared.applicationState == .active {
+        self?.removePrivacyCover()
+      }
+      invoke.resolve()
+    }
+  }
+
+  /// Playing video is left alone so Control Center and Notification Center don't black it out.
+  /// A paused player, or the app behind a PiP window, is still personal.
+  private var isVideoPlayingOnScreen: Bool {
+    guard hasActiveSession, let player = player else { return false }
+    return player.timeControlStatus != .paused && playerVC?.isPictureInPictureActive != true
+  }
+
+  private func schedulePrivacyCoverRemoval() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+      guard UIApplication.shared.applicationState == .active else { return }
+      self?.removePrivacyCover()
+    }
+  }
+
+  private func showPrivacyCover() {
+    guard privacyCoverEnabled else { return }
+    if let cover = privacyCover {
+      cover.superview?.bringSubviewToFront(cover)
+      return
+    }
+    let window = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .flatMap { $0.windows }
+      .first { $0.isKeyWindow }
+    guard let window = window else { return }
+    let cover = UIView(frame: window.bounds)
+    cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    cover.backgroundColor = UIColor(red: 8 / 255, green: 8 / 255, blue: 10 / 255, alpha: 1)
+    window.addSubview(cover)
+    privacyCover = cover
+  }
+
+  private func removePrivacyCover() {
+    privacyCover?.removeFromSuperview()
+    privacyCover = nil
   }
 
   @objc public func openExternalUrl(_ invoke: Invoke) throws {
@@ -2554,6 +2645,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
         positionMs: max(0, posMs),
         durationMs: max(0, durMs),
         playing: isPlaying,
+        pictureInPicture: playerVC?.isPictureInPictureActive == true,
         reason: reason
       )
     )
@@ -2862,6 +2954,13 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
     updateSubtitlePosition(animated: false)
     renderExternalSubtitleText(nil)
     hideAudioStatusBanner()
+    emitPictureInPictureChange()
+  }
+
+  private func emitPictureInPictureChange() {
+    // Before the initial seek the position is not yet meaningful enough to save.
+    guard hasActiveSession, didFinishInitialSeek, !didPlayToEnd else { return }
+    emitProgress(reason: "pip")
   }
 
   func playerViewController(
@@ -2869,6 +2968,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
     failedToStartPictureInPictureWithError error: Error
   ) {
     playerVC?.isPictureInPictureActive = false
+    emitPictureInPictureChange()
     revealOverlayControls(scheduleFade: true, animated: false)
     updateAnimeAudioControl()
     updateExternalSubtitleControl()
@@ -2884,6 +2984,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
       emitFinalCloseIfNeeded()
       teardownPlayerResources()
     } else {
+      emitPictureInPictureChange()
       revealOverlayControls(scheduleFade: true, animated: false)
       updateAnimeAudioControl()
       updateExternalSubtitleControl()

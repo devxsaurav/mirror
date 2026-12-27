@@ -75,12 +75,26 @@ class MobileAppPrefs(context: Context) : AppPrefs(context) {
         preferredAudioOnly = prefs.getBoolean(KEY_DL_PREFERRED_AUDIO_ONLY, false),
     )
 
-    /** A show's remembered download languages, or null when it has no choice yet. Empty means all. */
-    fun showAudioLangs(showKey: String): List<String>? =
-        prefs.getString(KEY_DL_SHOW_LANGS_PREFIX + showKey, null)?.split(',')?.filter(String::isNotBlank)
+    /**
+     * The profile that existed at upgrade time owns the data saved before profiles. Recorded from
+     * the first session, when it is the only profile there can be.
+     */
+    fun claimLegacyProfileData(profileId: String) {
+        if (!prefs.contains(KEY_LEGACY_PROFILE)) prefs.edit().putString(KEY_LEGACY_PROFILE, profileId).apply()
+    }
 
-    fun rememberShowAudioLangs(showKey: String, langs: List<String>) {
-        prefs.edit().putString(KEY_DL_SHOW_LANGS_PREFIX + showKey, langs.joinToString(",")).apply()
+    fun ownsLegacyProfileData(profileId: String): Boolean =
+        prefs.getString(KEY_LEGACY_PROFILE, profileId) == profileId
+
+    /** A viewer's remembered download languages, or null when there is no choice yet. Empty means all. */
+    fun showAudioLangs(profileId: String, showKey: String): List<String>? {
+        val saved = prefs.getString("$KEY_DL_SHOW_LANGS_PREFIX$profileId:$showKey", null)
+            ?: prefs.getString(KEY_DL_SHOW_LANGS_PREFIX + showKey, null).takeIf { ownsLegacyProfileData(profileId) }
+        return saved?.split(',')?.filter(String::isNotBlank)
+    }
+
+    fun rememberShowAudioLangs(profileId: String, showKey: String, langs: List<String>) {
+        prefs.edit().putString("$KEY_DL_SHOW_LANGS_PREFIX$profileId:$showKey", langs.joinToString(",")).apply()
     }
 
     companion object {
@@ -91,6 +105,7 @@ class MobileAppPrefs(context: Context) : AppPrefs(context) {
         private const val KEY_DL_EXPORT_GALLERY = "pref_dl_export_gallery"
         private const val KEY_DL_AUTO_DELETE = "pref_dl_auto_delete"
         private const val KEY_DL_PREFERRED_AUDIO_ONLY = "pref_dl_preferred_audio_only"
+        private const val KEY_LEGACY_PROFILE = "pref_legacy_profile_id"
         private const val KEY_DL_SHOW_LANGS_PREFIX = "pref_dl_show_langs_"
         private const val KEY_DISCORD_INVITE_SEEN_VERSION = "pref_discord_invite_seen_version"
         private const val KEY_COMPLETED_PLAYBACK_COUNT = "pref_completed_playback_count"

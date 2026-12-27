@@ -153,6 +153,7 @@ mod tests {
             ep_title: "Secrets".into(),
             poster: "https://cdn.example/p.jpg".into(),
             backdrop: "https://cdn.example/b.jpg".into(),
+            playback_id: String::new(),
         }
     }
 
@@ -434,6 +435,7 @@ mod tests {
                     position_ms: 15_000,
                     duration_ms: 60_000,
                     playing: false,
+                    picture_in_picture: false,
                     reason: "background".into(),
                 },
             }

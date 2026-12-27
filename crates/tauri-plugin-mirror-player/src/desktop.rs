@@ -36,6 +36,8 @@ impl<R: Runtime> MirrorPlayer<R> {
         }
     }
 
+    pub fn set_background_handler(&self, _handler: ForegroundHandler) {}
+
     pub fn set_foreground_handler(&self, _handler: ForegroundHandler) {}
 
     pub fn open_external_url(&self, req: OpenExternalUrlRequest) -> Result<()> {
@@ -45,6 +47,14 @@ impl<R: Runtime> MirrorPlayer<R> {
 
     pub async fn open_external_url_async(&self, req: OpenExternalUrlRequest) -> Result<()> {
         self.open_external_url(req)
+    }
+
+    pub async fn set_privacy_cover_async(&self, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
+
+    pub async fn reveal_privacy_cover_async(&self) -> Result<()> {
+        Ok(())
     }
 
     pub fn active_context(&self) -> Option<PlaybackProgressContext> {

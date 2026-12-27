@@ -214,3 +214,56 @@ input[type="search"]::-webkit-search-cancel-button {
     transition: none;
   }
 }
+
+/* Profiles */
+.profile-screen {
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--canvas);
+  color: var(--ink-primary);
+  padding: calc(env(safe-area-inset-top, 0px) + 8px) calc(env(safe-area-inset-right, 0px) + 20px)
+    calc(env(safe-area-inset-bottom, 0px) + 12px) calc(env(safe-area-inset-left, 0px) + 20px);
+}
+
+.profile-key {
+  transition: transform 120ms var(--ease-out), background-color 140ms ease;
+}
+.profile-key:active:not(:disabled) {
+  transform: scale(0.95);
+  background-color: rgba(255, 255, 255, 0.2);
+}
+
+@keyframes profileIn {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
+.animate-profile-in {
+  animation: profileIn 220ms var(--ease-out) backwards;
+}
+
+.profile-tile {
+  animation: profileIn 260ms var(--ease-out) backwards;
+}
+
+@keyframes profileSheetIn {
+  from {
+    transform: translate3d(0, 100%, 0);
+  }
+}
+.animate-profile-sheet {
+  animation: profileSheetIn 280ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-profile-in,
+  .profile-tile,
+  .animate-profile-sheet {
+    animation: iosTabIn 100ms ease-out backwards;
+  }
+}

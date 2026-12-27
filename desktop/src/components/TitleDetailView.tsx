@@ -1,3 +1,4 @@
+import { createProgressWriter } from "../api";
 import { useLibraryStore } from "@mirror/client";
 import { viewerError as mapFriendlyError } from "../viewerError";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
@@ -241,6 +242,7 @@ export function TitleDetailView({
   const [selectedSeasonId, setSelectedSeasonId] = useState<string>("");
   const [titleAudioOverride, setTitleAudioOverride] = useState<AnimeAudioEdition | null>(null);
   const [nextPage, setNextPage] = useState<number | null>(null);
+  const [saveProgress] = useState(createProgressWriter);
   const [loadingSeason, setLoadingSeason] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1083,7 +1085,7 @@ export function TitleDetailView({
       updatedAt: Math.floor(Date.now() / 1000),
     };
     setProgressMap((prev) => ({ ...prev, [ep.id]: updated }));
-    await api.saveProgress(updated).catch(() => {});
+    await saveProgress(updated).catch(() => {});
     onProgressChanged();
   };
 

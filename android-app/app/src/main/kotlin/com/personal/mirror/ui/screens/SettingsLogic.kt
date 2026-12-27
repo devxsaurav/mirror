@@ -12,6 +12,7 @@ import java.util.Locale
 
 enum class SettingsRoute(val title: String) {
     HUB("Settings"),
+    APPEARANCE("Appearance"),
     PLAYBACK("Playback & quality"),
     AUDIO_SUBTITLES("Audio & subtitles"),
     DOWNLOADS("Offline downloads"),

@@ -1,6 +1,9 @@
 package com.personal.mirror.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -377,14 +380,7 @@ fun CastMiniBar(
                                 modifier = Modifier.size(18.dp),
                             )
                         } else {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = MirrorColors.TextPrimary,
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .offset(x = if (isPlaying) 0.dp else 1.dp),
-                            )
+                            PlayPauseGlyph(playing = isPlaying, size = 22.dp, tint = MirrorColors.TextPrimary)
                         }
                     }
                 }
@@ -566,6 +562,8 @@ fun CastControlBottomSheet(
         }
     }
 
+    val sheetScroll = rememberScrollState()
+    LaunchedEffect(route) { sheetScroll.scrollTo(0) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -578,7 +576,7 @@ fun CastControlBottomSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(sheetScroll)
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -620,8 +618,18 @@ fun CastControlBottomSheet(
             AnimatedContent(
                 targetState = route,
                 transitionSpec = {
-                    fadeIn(tween(180, easing = MirrorEaseOut)) togetherWith
-                        fadeOut(tween(130, easing = MirrorEaseOut))
+                    val returning = targetState == CastSheetRoute.DevicePicker ||
+                        targetState == CastSheetRoute.Remote
+                    val direction = if (returning) -1 else 1
+                    val enter = fadeIn(tween(180)) + slideInHorizontally(
+                        tween(240, easing = MirrorEaseOut),
+                    ) { direction * it / 12 }
+                    val exit = fadeOut(tween(120)) + slideOutHorizontally(
+                        tween(160, easing = MirrorEaseOut),
+                    ) { -direction * it / 16 }
+                    (enter togetherWith exit).using(
+                        SizeTransform { _, _ -> tween(240, easing = MirrorEaseOut) },
+                    )
                 },
                 label = "castSheetRoute",
             ) { currentRoute ->
@@ -1225,14 +1233,7 @@ private fun TvRemoteControllerView(
                             modifier = Modifier.size(26.dp),
                         )
                     } else {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = MirrorColors.ActionPrimaryFg,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .offset(x = if (isPlaying) 0.dp else 1.5.dp),
-                        )
+                        PlayPauseGlyph(playing = isPlaying, size = 34.dp, tint = MirrorColors.ActionPrimaryFg)
                     }
                 }
 
@@ -1923,9 +1924,9 @@ private fun TvDevicePickerView(
                     }
                 }
 
-                if (lastSubnetScanFound == 0 && unpairedNearby.isEmpty() && savedTvs.isEmpty()) {
+                if (lastSubnetScanFound == 0) {
                     Text(
-                        text = "No TV responded on this Wi-Fi network. Try Scan TV QR Code or Enter IP.",
+                        text = "Wi-Fi scan found no TVs. Try scanning the TV’s QR code or entering its IP address.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MirrorColors.TextTertiary,
                     )
@@ -2174,7 +2175,7 @@ private fun TvQrConfirmView(
                             .background(MirrorColors.Success),
                     )
                     Text(
-                        text = "PIN verified from QR",
+                        text = "PIN included in QR code",
                         style = MaterialTheme.typography.labelSmall,
                         color = MirrorColors.TextPrimary,
                     )

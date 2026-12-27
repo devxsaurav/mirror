@@ -36,6 +36,8 @@ import {
 } from "@mirror/client";
 import { MalImportSection, Select } from "@mirror/ui";
 import { api } from "../api";
+import { Avatar } from "../profiles/Avatar";
+import { useProfiles } from "../profiles/context";
 import {
   ALTSTORE_SOURCE_URL,
   buildAltStoreSourceUrl,
@@ -119,6 +121,7 @@ export function SettingsView({
   onOpenDiscord,
   onToast,
 }: SettingsViewProps) {
+  const profiles = useProfiles();
   const apiCfg = normalizeApiConfig(settings.apiConfig);
   const [baseUrl, setBaseUrl] = useState(apiCfg.baseUrl);
   const [streamReferer, setStreamReferer] = useState(apiCfg.streamReferer);
@@ -261,6 +264,19 @@ export function SettingsView({
       <div className="flex-1 overflow-y-auto scroll-touch pl-[calc(16px+env(safe-area-inset-left,0px))] pr-[calc(16px+env(safe-area-inset-right,0px))] py-5 pb-12">
         <div className="mx-auto w-full max-w-[680px] lg:max-w-[1040px] grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           <div className="space-y-6">
+            {profiles && (
+              <section className="space-y-2">
+                <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">Profile</h2>
+                <div className="rounded-xl bg-[#111115] border border-white/[0.075] p-3 flex items-center gap-3">
+                  <Avatar avatarId={profiles.current.avatarId} name={profiles.current.name} className="h-11 w-11 rounded-xl" />
+                  <span className="flex-1 min-w-0 truncate text-[14px] font-medium">{profiles.current.name}</span>
+                  <button type="button" onClick={profiles.openSwitcher} className={`btn-press min-h-[44px] px-3.5 rounded-xl bg-white/[0.08] text-[13px] font-medium cursor-pointer ${FOCUS_RING}`}>
+                    Switch profile
+                  </button>
+                </div>
+              </section>
+            )}
+
             {/* Playback verification */}
             <section className="space-y-2">
               <h2 className="text-[12.5px] font-medium text-[#9b9ba8] px-1">Playback verification</h2>
@@ -431,6 +447,11 @@ export function SettingsView({
               />
             </div>
 
+            {profiles && profiles.profiles.length > 1 && (
+              <p className="text-[12px] text-[#9b9ba8] px-1">
+                Imports go to {profiles.current.name}’s library only.
+              </p>
+            )}
             <MalImportSection
               api={api}
               variant="ios"

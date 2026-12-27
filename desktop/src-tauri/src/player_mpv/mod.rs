@@ -129,6 +129,9 @@ impl MpvManager {
 
         self.stop().await;
 
+        // Every save from this mpv run belongs to the viewer who started it.
+        let db = Arc::new(db.pin().map_err(|e| e.to_string())?);
+
         let id = Uuid::new_v4().to_string();
         #[cfg(windows)]
         let ipc_path = format!(r"\\.\pipe\netmirror-mpv-{id}");

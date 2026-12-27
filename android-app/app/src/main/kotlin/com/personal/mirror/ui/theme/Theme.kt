@@ -156,6 +156,6 @@ fun MirrorTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = MirrorDarkScheme,
         typography = MirrorTypography,
-        content = content,
+        content = { MirrorAppearance(content) },
     )
 }

@@ -31,6 +31,11 @@ private class WatchlistRemoteViewsFactory(
         val identityToken = Binder.clearCallingIdentity()
         try {
             val app = context.applicationContext as? MirrorApp ?: MirrorApp.instance
+            if (runBlocking { WidgetViewer.resolve(app) } == null) {
+                rows = emptyList()
+                thumbCache.clear()
+                return
+            }
             val db = app.database
             val history = runCatching { db.getAllWatchHistory() }.getOrDefault(emptyList())
             val bookmarks = runCatching { db.getAllBookmarks() }.getOrDefault(emptyList())

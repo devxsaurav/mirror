@@ -18,6 +18,7 @@ import com.personal.mirror.data.download.DownloadManager
 import com.personal.mirror.data.download.MobileAppPrefs
 import com.personal.mirror.data.download.MobileMirrorDatabase
 import com.personal.mirror.data.local.LocalRepository
+import com.personal.mirror.data.mal.MalImportRuntime
 import com.personal.mirror.data.telemetry.Telemetry
 import com.personal.mirror.data.update.AppUpdater
 import com.personal.mirror.data.update.UpdateTarget
@@ -63,6 +64,8 @@ class MirrorApp : Application(), ImageLoaderFactory {
         runCatching { StreamingConfig.createMediaCache(this) }.getOrNull()
     }
     private val widgetSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** For work that must finish even if the screen that asked for it has gone. */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
         super.onCreate()
@@ -100,7 +103,51 @@ class MirrorApp : Application(), ImageLoaderFactory {
         )
 
         observeWidgetStateChanges()
+        observeProfiles()
+        relockAfterBackground()
         if (!BuildConfig.DEBUG) startTelemetry()
+    }
+
+    private fun observeProfiles() {
+        // No debounce: a lock or switch must redact the home screen at once.
+        widgetSyncScope.launch {
+            combine(local.session, local.profiles) { session, profiles -> session?.profileId to profiles }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { MirrorWidgetUpdater.requestRefresh(this@MirrorApp) }
+        }
+        widgetSyncScope.launch {
+            combine(local.isReady, local.session, local.profiles) { ready, session, profiles ->
+                Triple(ready, session?.profileId, profiles.map { it.id }.toSet())
+            }.collect { (ready, viewerId, ids) ->
+                if (!ready) return@collect
+                viewerId?.let(prefs::claimLegacyProfileData)
+                if (ids.isNotEmpty()) MalImportRuntime.pruneDeleted(this@MirrorApp, ids)
+            }
+        }
+    }
+
+    /** Locked profiles lock again after five minutes with no visible activity (PiP stays visible). */
+    private fun relockAfterBackground() {
+        registerActivityLifecycleCallbacks(
+            object : ActivityLifecycleCallbacks {
+                private var started = 0
+                private var changingConfiguration = false
+                override fun onActivityStarted(activity: Activity) {
+                    if (started++ == 0 && !changingConfiguration) local.onForegrounded()
+                    changingConfiguration = false
+                }
+                override fun onActivityStopped(activity: Activity) {
+                    changingConfiguration = activity.isChangingConfigurations
+                    if (--started == 0 && !changingConfiguration) local.onBackgrounded()
+                }
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+                override fun onActivityResumed(activity: Activity) = Unit
+                override fun onActivityPaused(activity: Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            },
+        )
     }
 
     private fun startTelemetry() {

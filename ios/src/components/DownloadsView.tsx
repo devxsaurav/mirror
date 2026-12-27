@@ -28,6 +28,7 @@ import {
   type WatchProgress,
 } from "@mirror/client";
 import { MediaImage } from "@mirror/ui";
+import { useProfiles } from "../profiles/context";
 import {
   formatDownloadAccessibleName,
   formatDownloadMetaLabel,
@@ -74,6 +75,7 @@ export function DownloadsView({
   const running = activeQueue.filter((d) => d.status !== "paused");
   const resumable = activeQueue.filter((d) => d.status === "paused" && !downloadNeedsOtp(d));
   const savedGroups = groupDownloadsByTitle(playableDownloads, parseEpisodeSortKey);
+  const sharedByProfiles = (useProfiles()?.profiles.length ?? 0) > 1;
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
 
@@ -91,7 +93,7 @@ export function DownloadsView({
       setConfirmDeleteId(null);
       return;
     }
-    const timer = setTimeout(() => setConfirmDeleteId(null), 4000);
+    const timer = setTimeout(() => setConfirmDeleteId(null), 6000);
     return () => clearTimeout(timer);
   }, [confirmDeleteId, downloads]);
 
@@ -127,7 +129,12 @@ export function DownloadsView({
     const accessibleName = formatDownloadAccessibleName(d);
     const removeLabel = d.fileExists ? "Delete" : "Remove";
     return (
-      <div className="flex items-center gap-1.5 w-full sm:w-auto justify-end shrink-0">
+      <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto justify-end shrink-0">
+        {sharedByProfiles && (
+          <p className="w-full text-[12px] leading-snug text-rose-200 sm:text-right">
+            {removeLabel} this download for all profiles on this device?
+          </p>
+        )}
         <button
           type="button"
           onClick={() => {

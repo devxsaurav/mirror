@@ -1,14 +1,19 @@
 package com.personal.mirror.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +35,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,6 +61,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,15 +69,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.personal.mirror.data.anime.AnimeEpisodeUxLogic
 import com.personal.mirror.data.api.CatalogRow
 import com.personal.mirror.data.api.HeroSlide
@@ -80,17 +102,20 @@ import com.personal.mirror.data.local.BookmarkEntry
 import com.personal.mirror.data.local.WatchHistoryEntry
 import com.personal.mirror.data.local.isContinueWatchingVisible
 import com.personal.mirror.player.TrackLogic
+import com.personal.mirror.ui.components.AnimeArtwork
 import com.personal.mirror.ui.components.AnimeCompactRankRow
 import com.personal.mirror.ui.components.AnimeFilteredHeader
 import com.personal.mirror.ui.components.AnimeHomeFilterStrip
-import com.personal.mirror.ui.components.AnimeArtwork
 import com.personal.mirror.ui.components.AnimePosterCard
 import com.personal.mirror.ui.components.CommunityHomeCard
 import com.personal.mirror.ui.components.ContinueWatchingCard
+import com.personal.mirror.ui.components.MirrorImage
 import com.personal.mirror.ui.components.PosterCard
 import com.personal.mirror.ui.components.ShimmerBox
 import com.personal.mirror.ui.components.StateMessageBlock
 import com.personal.mirror.ui.components.friendlyErrorMessage
+import com.personal.mirror.ui.components.pressScale
+import com.personal.mirror.ui.components.rememberAnimationsEnabled
 import com.personal.mirror.ui.theme.MirrorColors
 import com.personal.mirror.ui.theme.MirrorDimens
 import com.personal.mirror.ui.theme.TabularNumberStyle
@@ -216,6 +241,7 @@ fun HomeScreen(
                         feed != null && feed!!.slider.isNotEmpty() -> {
                             HeroCarousel(
                                 slides = feed!!.slider,
+                                listState = listState,
                                 bookmarks = bookmarks,
                                 heroLoadingKey = heroLoadingKey,
                                 onOpenTitle = { slide -> onOpenTitle(slide.ott, slide.id) },
@@ -323,7 +349,7 @@ fun HomeScreen(
                 // Loading rows skeleton
                 if (loading && feed == null) {
                     items(4) { idx ->
-                        RowShimmer(isPortrait = idx == 1)
+                        RowShimmer(isPortrait = idx == 1, isAnime = selectedOtt == Ott.ANIME)
                     }
                 }
 
@@ -580,6 +606,18 @@ private fun TopOttHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        val animate = rememberAnimationsEnabled()
+        val tabBounds = remember { mutableStateMapOf<Ott, Rect>() }
+        val pill = remember { Animatable(Rect.Zero, Rect.VectorConverter) }
+        val target = tabBounds[selectedOtt]
+        LaunchedEffect(target, animate) {
+            if (target == null) return@LaunchedEffect
+            if (pill.value == Rect.Zero || !animate) {
+                pill.snapTo(target)
+            } else {
+                pill.animateTo(target, spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow))
+            }
+        }
         Box(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart,
@@ -591,15 +629,29 @@ private fun TopOttHeader(
                     .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(12.dp))
                     .horizontalScroll(rememberScrollState())
                     .selectableGroup()
-                    .padding(3.dp),
+                    .padding(3.dp)
+                    .drawBehind {
+                        val bounds = pill.value
+                        drawRoundRect(
+                            color = MirrorColors.ActionPrimaryBg,
+                            topLeft = bounds.topLeft,
+                            size = bounds.size,
+                            cornerRadius = CornerRadius(9.dp.toPx()),
+                        )
+                    },
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Ott.entries.forEach { ott ->
                     val active = ott == selectedOtt
+                    val labelColor by animateColorAsState(
+                        targetValue = if (active) MirrorColors.ActionPrimaryFg else MirrorColors.TextSecondary,
+                        animationSpec = if (animate) tween(180) else snap(),
+                        label = "providerLabel",
+                    )
                     Box(
                         modifier = Modifier
+                            .onPlaced { tabBounds[ott] = Rect(it.positionInParent(), it.size.toSize()) }
                             .clip(RoundedCornerShape(9.dp))
-                            .background(if (active) MirrorColors.ActionPrimaryBg else Color.Transparent)
                             .selectable(
                                 selected = active,
                                 role = Role.Tab,
@@ -611,7 +663,7 @@ private fun TopOttHeader(
                         Text(
                             text = ott.displayName.substringBefore(" "),
                             style = MaterialTheme.typography.labelMedium.copy(
-                                color = if (active) MirrorColors.ActionPrimaryFg else MirrorColors.TextSecondary,
+                                color = labelColor,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             ),
                             maxLines = 1,
@@ -637,12 +689,14 @@ private fun TopOttHeader(
                 modifier = Modifier.size(21.dp),
             )
         }
+        com.personal.mirror.ui.profiles.ProfileChip()
     }
 }
 
 @Composable
 private fun HeroCarousel(
     slides: List<HeroSlide>,
+    listState: LazyListState,
     bookmarks: List<BookmarkEntry>,
     heroLoadingKey: String? = null,
     onOpenTitle: (HeroSlide) -> Unit,
@@ -651,12 +705,14 @@ private fun HeroCarousel(
 ) {
     val visibleSlides = remember(slides) { slides.take(6) }
     val pagerState = rememberPagerState(pageCount = { visibleSlides.size })
-    val heroHeight = (LocalConfiguration.current.screenHeightDp * 0.56f).dp.coerceIn(360.dp, 460.dp)
+    val heroHeight = rememberHeroHeight()
+    val animate = rememberAnimationsEnabled()
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(heroHeight),
+            .height(heroHeight)
+            .clipToBounds(),
     ) {
         HorizontalPager(
             state = pagerState,
@@ -668,17 +724,25 @@ private fun HeroCarousel(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .clipToBounds()
                     .clickable { onOpenTitle(slide) },
             ) {
+                // Scroll and pager positions are read in the layer block only.
+                val parallax = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (animate) {
+                            val pageOffset = pagerState.currentPage - page + pagerState.currentPageOffsetFraction
+                            translationX = pageOffset * size.width * 0.12f
+                            if (listState.firstVisibleItemIndex == 0) {
+                                translationY = listState.firstVisibleItemScrollOffset * 0.3f
+                            }
+                        }
+                    }
                 if (slide.ott == Ott.ANIME) {
-                    AnimeArtwork(slide.img, "", "Featured anime", Modifier.fillMaxSize())
+                    AnimeArtwork(slide.img, "", "Featured anime", parallax)
                 } else {
-                    AsyncImage(
-                        model = slide.img,
-                        contentDescription = "Featured title",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    MirrorImage(slide.img, "Featured title", parallax)
                 }
                 // Multi-stop bottom & top scrim so artwork bleeds naturally into Canvas.
                 Box(
@@ -751,15 +815,7 @@ private fun HeroCarousel(
                         }
                     }
                     if (slide.logo.isNotEmpty()) {
-                        AsyncImage(
-                            model = slide.logo,
-                            contentDescription = slide.title.ifBlank { null },
-                            contentScale = ContentScale.Fit,
-                            alignment = Alignment.CenterStart,
-                            modifier = Modifier
-                                .height(54.dp)
-                                .fillMaxWidth(0.72f),
-                        )
+                        HeroLogo(logo = slide.logo, title = slide.title)
                     } else if (slide.title.isNotEmpty()) {
                         Text(
                             text = slide.title,
@@ -849,19 +905,30 @@ private fun HeroCarousel(
                             )
                         }
 
+                        val bookmarkInteraction = remember { MutableInteractionSource() }
+                        val bookmarkTint by animateColorAsState(
+                            targetValue = if (bookmarked) MirrorColors.Accent else MirrorColors.TextPrimary,
+                            animationSpec = if (animate) tween(180) else snap(),
+                            label = "watchlistTint",
+                        )
                         Box(
                             modifier = Modifier
                                 .size(44.dp)
+                                .pressScale(bookmarkInteraction, 0.9f)
                                 .clip(RoundedCornerShape(MirrorDimens.ControlRadius))
                                 .background(Color(0xCC1C1C22))
                                 .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(MirrorDimens.ControlRadius))
-                                .clickable { onToggleBookmark(slide) },
+                                .clickable(
+                                    interactionSource = bookmarkInteraction,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                ) { onToggleBookmark(slide) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                                 contentDescription = if (bookmarked) "Remove from watchlist" else "Add to watchlist",
-                                tint = if (bookmarked) MirrorColors.Accent else MirrorColors.TextPrimary,
+                                tint = bookmarkTint,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -882,7 +949,7 @@ private fun HeroCarousel(
                     val selected = i == pagerState.currentPage
                     val dotWidth by animateDpAsState(
                         targetValue = if (selected) 18.dp else 6.dp,
-                        animationSpec = tween(180),
+                        animationSpec = if (animate) tween(180) else snap(),
                         label = "heroIndicatorWidth",
                     )
                     Box(
@@ -938,24 +1005,106 @@ private fun CatalogRowSection(
 }
 
 @Composable
-private fun HeroShimmer() {
-    val heroHeight = (LocalConfiguration.current.screenHeightDp * 0.56f).dp.coerceIn(360.dp, 460.dp)
+private fun rememberHeroHeight(): Dp =
+    (LocalConfiguration.current.screenHeightDp * 0.56f).dp.coerceIn(360.dp, 460.dp)
+
+/** Title art with a placeholder while loading and the plain title if the art fails. */
+@Composable
+private fun HeroLogo(logo: String, title: String) {
+    var loading by remember(logo) { mutableStateOf(true) }
+    var failed by remember(logo) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val animate = rememberAnimationsEnabled()
+    val request = remember(context, logo, animate) {
+        ImageRequest.Builder(context).data(logo).crossfade(if (animate) 220 else 0).build()
+    }
     Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(heroHeight)
-            .background(MirrorColors.Surface1),
+            .height(54.dp)
+            .fillMaxWidth(0.72f),
+        contentAlignment = Alignment.CenterStart,
     ) {
-        ShimmerBox(
-            modifier = Modifier
-                .fillMaxSize(),
-            cornerRadius = 0.dp,
+        if (loading) ShimmerBox(Modifier.width(180.dp).height(32.dp), 6.dp)
+        AsyncImage(
+            model = request,
+            contentDescription = title.ifBlank { null },
+            contentScale = ContentScale.Fit,
+            alignment = Alignment.CenterStart,
+            onSuccess = { loading = false },
+            onError = {
+                loading = false
+                failed = true
+            },
+            modifier = Modifier.fillMaxSize(),
         )
+        if (failed && title.isNotBlank()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
 @Composable
-private fun RowShimmer(isPortrait: Boolean) {
+private fun HeroShimmer() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(rememberHeroHeight())
+            .background(Brush.verticalGradient(0f to MirrorColors.Surface1, 1f to MirrorColors.Canvas))
+            .semantics { contentDescription = "Loading catalog" },
+    ) {
+        // Mirrors the loaded hero: logo, rating, two description lines, actions and pager dots.
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = MirrorDimens.ScreenHorizontal)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ShimmerBox(Modifier.width(200.dp).height(44.dp), 6.dp)
+            ShimmerBox(Modifier.width(48.dp).height(18.dp), 4.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ShimmerBox(Modifier.fillMaxWidth().height(14.dp), 4.dp)
+                ShimmerBox(Modifier.fillMaxWidth(0.68f).height(14.dp), 4.dp)
+            }
+            Row(
+                modifier = Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ShimmerBox(Modifier.width(112.dp).height(44.dp), MirrorDimens.ControlRadius)
+                ShimmerBox(Modifier.size(44.dp), MirrorDimens.ControlRadius)
+            }
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            repeat(4) { i ->
+                ShimmerBox(Modifier.width(if (i == 0) 18.dp else 6.dp).height(3.dp), 2.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowShimmer(isPortrait: Boolean, isAnime: Boolean) {
+    val width = when {
+        isAnime -> 120.dp
+        isPortrait -> MirrorDimens.PortraitPosterWidth
+        else -> MirrorDimens.LandscapePosterWidth
+    }
+    val height = when {
+        isAnime -> 176.dp
+        isPortrait -> MirrorDimens.PortraitPosterHeight
+        else -> MirrorDimens.LandscapePosterHeight
+    }
     Column(
         modifier = Modifier.padding(top = MirrorDimens.SectionGap),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -964,19 +1113,20 @@ private fun RowShimmer(isPortrait: Boolean) {
             modifier = Modifier
                 .padding(horizontal = MirrorDimens.ScreenHorizontal)
                 .width(140.dp)
-                .height(16.dp),
+                .height(20.dp),
             cornerRadius = 4.dp,
         )
-        Row(
-            modifier = Modifier.padding(horizontal = MirrorDimens.ScreenHorizontal),
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = MirrorDimens.ScreenHorizontal),
             horizontalArrangement = Arrangement.spacedBy(MirrorDimens.CardGap),
+            userScrollEnabled = false,
         ) {
-            repeat(3) {
-                ShimmerBox(
-                    modifier = Modifier
-                        .width(if (isPortrait) MirrorDimens.PortraitPosterWidth else MirrorDimens.LandscapePosterWidth)
-                        .height(if (isPortrait) MirrorDimens.PortraitPosterHeight else MirrorDimens.LandscapePosterHeight),
-                )
+            items(4) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ShimmerBox(Modifier.width(width).height(height))
+                    ShimmerBox(Modifier.width(width * 0.72f).height(14.dp), 4.dp)
+                    if (isAnime) ShimmerBox(Modifier.width(width * 0.45f).height(12.dp), 4.dp)
+                }
             }
         }
     }

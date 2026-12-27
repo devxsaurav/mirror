@@ -14,6 +14,7 @@ pub mod hls;
 pub mod metadata;
 pub mod netmirror;
 pub mod proxy;
+pub mod profile_images;
 pub mod recommend;
 pub mod resume;
 pub mod telemetry;

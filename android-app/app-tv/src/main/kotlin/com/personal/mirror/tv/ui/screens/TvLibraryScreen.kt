@@ -54,6 +54,11 @@ import com.personal.mirror.tv.ui.theme.TvTabularStyle
 
 enum class LibraryTab { WATCHLIST, HISTORY }
 
+internal fun lastWatchedLabel(updatedAt: Long): String =
+    "Last watched " + java.text.DateFormat
+        .getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+        .format(java.util.Date(updatedAt))
+
 @Composable
 fun TvLibraryScreen(
     bookmarks: List<BookmarkEntry>,
@@ -66,6 +71,7 @@ fun TvLibraryScreen(
     onOpenTitle: (Ott, String) -> Unit,
     onResumeHistory: (WatchHistoryEntry) -> Unit,
     onOpenHistoryActions: (WatchHistoryEntry) -> Unit = {},
+    profileName: String,
     onClearHistory: () -> Unit,
     onBrowseHome: () -> Unit = {},
 ) {
@@ -266,11 +272,17 @@ fun TvLibraryScreen(
                             items = visibleHistory,
                             key = { "hist_${it.ott.code}_${it.titleId}" },
                         ) { entry ->
-                            TvContinueWatchingCard(
-                                entry = entry,
-                                onClick = { onResumeHistory(entry) },
-                                onLongClick = { onOpenHistoryActions(entry) },
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TvContinueWatchingCard(
+                                    entry = entry,
+                                    onClick = { onResumeHistory(entry) },
+                                    onLongClick = { onOpenHistoryActions(entry) },
+                                )
+                                Text(
+                                    text = lastWatchedLabel(entry.updatedAt),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
                         }
                     }
                 }
@@ -280,8 +292,9 @@ fun TvLibraryScreen(
 
     TvConfirmDialog(
         visible = confirmClearHistory,
-        title = "Clear Watch History?",
-        message = "This removes all Continue Watching progress and episode history on this TV.",
+        title = "Clear $profileName’s history?",
+        message = "This removes Continue Watching, resume positions and watched markers for " +
+            "$profileName only. Watchlists and other profiles stay as they are.",
         confirmLabel = "Clear History",
         onConfirm = {
             onClearHistory()

@@ -175,6 +175,9 @@ pub struct CastPlayCommand {
     pub position_ms: i64,
     pub audio_lang: String,
     pub subtitle_lang: String,
+    /// Opaque id of this playback. It never identifies a viewer profile.
+    #[serde(rename = "sessionId", default, skip_serializing_if = "String::is_empty")]
+    pub playback_session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -283,6 +286,9 @@ pub struct CastPlaybackStatus {
     pub subtitle_tracks: Vec<CastTrackItem>,
     #[serde(default)]
     pub active_subtitle_id: String,
+    /// Opaque id of this playback. It never identifies a viewer profile.
+    #[serde(rename = "sessionId", default, skip_serializing_if = "String::is_empty")]
+    pub playback_session_id: String,
 }
 
 fn default_idle_state() -> String {
@@ -313,6 +319,7 @@ impl Default for CastPlaybackStatus {
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
             active_subtitle_id: String::new(),
+            playback_session_id: String::new(),
         }
     }
 }

@@ -32,6 +32,8 @@ object MirrorWidgetUpdater {
         val history: List<WatchHistoryEntry>,
         val bookmarks: List<BookmarkEntry>,
         val downloads: List<DownloadEntry>,
+        /** Nobody may be shown: the widgets only offer to open Mirror. */
+        val redacted: Boolean = false,
     )
 
     fun hasAnyWidgets(context: Context): Boolean {
@@ -59,7 +61,7 @@ object MirrorWidgetUpdater {
                     updateQuickBarWidgets(appContext, manager, qbIds, snapshot)
                 }
                 if (wlIds.isNotEmpty()) {
-                    updateWatchlistWidgets(appContext, manager, wlIds, notifyCollection = true)
+                    updateWatchlistWidgets(appContext, manager, wlIds, notifyCollection = true, redacted = snapshot.redacted)
                 }
             }.onFailure { err ->
                 Log.w(TAG, "Widget refresh failed", err)
@@ -69,6 +71,9 @@ object MirrorWidgetUpdater {
 
     internal suspend fun readSnapshot(context: Context): WidgetSnapshot = withContext(Dispatchers.IO) {
         val app = context.applicationContext as? MirrorApp ?: MirrorApp.instance
+        if (WidgetViewer.resolve(app) == null) {
+            return@withContext WidgetSnapshot(emptyList(), emptyList(), emptyList(), redacted = true)
+        }
         val db = app.database
         WidgetSnapshot(
             history = runCatching { db.getAllWatchHistory() }.getOrDefault(emptyList()),
@@ -104,6 +109,11 @@ object MirrorWidgetUpdater {
 
         for (appWidgetId in appWidgetIds) {
             val views = RemoteViews(context.packageName, R.layout.widget_continue_watching)
+            views.setTextViewText(
+                R.id.widget_cw_empty_title,
+                context.getString(if (snapshot.redacted) R.string.widget_open_mirror else R.string.widget_cw_empty_title),
+            )
+            views.setViewVisibility(R.id.widget_cw_empty_subtitle, if (snapshot.redacted) View.GONE else View.VISIBLE)
             if (model == null) {
                 views.setViewVisibility(R.id.widget_cw_content, View.GONE)
                 views.setViewVisibility(R.id.widget_cw_empty, View.VISIBLE)
@@ -270,11 +280,17 @@ object MirrorWidgetUpdater {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
         notifyCollection: Boolean = true,
+        redacted: Boolean = false,
     ) {
         if (appWidgetIds.isEmpty()) return
 
         for (appWidgetId in appWidgetIds) {
             val views = RemoteViews(context.packageName, R.layout.widget_watchlist)
+            views.setTextViewText(
+                R.id.widget_wl_empty_title,
+                context.getString(if (redacted) R.string.widget_open_mirror else R.string.widget_wl_empty_title),
+            )
+            views.setViewVisibility(R.id.widget_wl_empty_subtitle, if (redacted) View.GONE else View.VISIBLE)
 
             val serviceIntent = Intent(context, WatchlistWidgetService::class.java).apply {
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)

@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import com.personal.mirror.cast.PairedMobileClient
 import com.personal.mirror.data.api.ApiConfig
 import com.personal.mirror.data.local.AppPrefs
+import com.personal.mirror.data.local.Profile
 import com.personal.mirror.data.update.UpdateInfo
 import com.personal.mirror.data.update.UpdateState
 import com.personal.mirror.player.SkipMode
@@ -121,6 +122,9 @@ fun TvSettingsScreen(
     listState: LazyListState = rememberLazyListState(),
     entryFocusRequester: FocusRequester,
     railFocusRequester: FocusRequester,
+    profile: Profile,
+    onSwitchProfile: () -> Unit,
+    onManageProfiles: () -> Unit,
     onOpenOtp: () -> Unit,
     onOpenRemote: () -> Unit = {},
     onClearCaches: () -> Unit,
@@ -213,6 +217,23 @@ fun TvSettingsScreen(
                             onClick = { confirmClearToken = true },
                         )
                     }
+                }
+            }
+        }
+
+        item(key = "sec_profile") {
+            Spacer(Modifier.height(20.dp))
+            SettingsSectionLabel("Profiles")
+        }
+        item(key = "row_profile") {
+            SettingsCardRow(
+                position = SettingsCardPosition.SINGLE,
+                title = "Watching as ${profile.name}",
+                detail = "Each profile keeps its own watchlist, history and playback choices",
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvActionButton(label = "Switch profile", onClick = onSwitchProfile, modifier = leftToRail)
+                    TvActionButton(label = "Manage profiles", onClick = onManageProfiles)
                 }
             }
         }

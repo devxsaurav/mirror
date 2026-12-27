@@ -1,3 +1,4 @@
+import { createProgressWriter } from "../api";
 import { useExitPresence } from "@mirror/ui";
 import { Fragment, ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -506,34 +507,34 @@ export function VideoPlayer({
     );
   }, [settings.subtitleStyle]);
 
+  const [saveProgress] = useState(createProgressWriter);
   const persistProgress = useCallback(
     (pos: number, dur: number, forceComplete = false) => {
       if (pos < 2 && !forceComplete) return;
       const posMs = Math.max(0, Math.round(pos * 1000));
       const durMs = Math.max(0, Math.round(dur * 1000));
       const completed = forceComplete || isCompletedMs(posMs, durMs);
-      api
-        .saveProgress({
-          ott: target.ott,
-          contentId: target.contentId,
-          titleId: target.titleId,
-          seasonId: target.seasonId,
-          title: target.title,
-          epLabel: target.epLabel,
-          epTitle: target.epTitle,
-          poster: target.poster,
-          backdrop: target.backdrop,
-          positionSec: pos,
-          durationSec: dur,
-          positionMs: posMs,
-          durationMs: durMs,
-          completed,
-          updatedAt: 0,
-        })
+      saveProgress({
+        ott: target.ott,
+        contentId: target.contentId,
+        titleId: target.titleId,
+        seasonId: target.seasonId,
+        title: target.title,
+        epLabel: target.epLabel,
+        epTitle: target.epTitle,
+        poster: target.poster,
+        backdrop: target.backdrop,
+        positionSec: pos,
+        durationSec: dur,
+        positionMs: posMs,
+        durationMs: durMs,
+        completed,
+        updatedAt: 0,
+      })
         .then(onProgressSaved)
         .catch(() => {});
     },
-    [target, onProgressSaved],
+    [target, onProgressSaved, saveProgress],
   );
 
   // Cleanup timers on unmount

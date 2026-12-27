@@ -1,5 +1,9 @@
 package com.personal.mirror.ui.screens
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +42,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +72,7 @@ import com.personal.mirror.ui.components.DiscoveryMovieCard
 import com.personal.mirror.ui.components.DiscoveryMoviePreviewSheet
 import com.personal.mirror.ui.components.DiscoveryRailShimmer
 import com.personal.mirror.ui.components.friendlyErrorMessage
+import com.personal.mirror.ui.components.rememberAnimationsEnabled
 import com.personal.mirror.ui.discovery.DiscoveryQueryKey
 import com.personal.mirror.ui.discovery.DiscoveryRequestGate
 import com.personal.mirror.ui.discovery.MovieDiscoveryLogic
@@ -75,6 +81,8 @@ import com.personal.mirror.ui.theme.MirrorDimens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+
+private enum class ShelfContent { LOADING, ERROR, EMPTY, MOVIES }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,16 +111,19 @@ fun ExploreScreen(
     }
     val loadSemaphore = remember { Semaphore(ExploreDiscoveryLogic.MAX_CONCURRENT_SHELF_LOADS) }
 
+    val animationsEnabled = rememberAnimationsEnabled()
     var refreshNonce by remember { mutableIntStateOf(0) }
     var refreshingShelves by remember { mutableIntStateOf(0) }
     var previewMovie by remember { mutableStateOf<DiscoveryMovie?>(null) }
 
     // Deduplicate stacked genre shelves against Trending, Highly rated, and earlier genre shelves.
-    val rawMoviesByShelfId = remember(shelves, cachedMovies.toMap()) {
-        buildMap<String, List<DiscoveryMovie>> {
-            for (shelf in shelves) {
-                val key = DiscoveryQueryKey(shelf.mode, shelf.genre)
-                cachedMovies[key]?.let { put(shelf.id, it) }
+    val rawMoviesByShelfId by remember(shelves, cachedMovies) {
+        derivedStateOf {
+            buildMap<String, List<DiscoveryMovie>> {
+                for (shelf in shelves) {
+                    val key = DiscoveryQueryKey(shelf.mode, shelf.genre)
+                    cachedMovies[key]?.let { put(shelf.id, it) }
+                }
             }
         }
     }
@@ -247,7 +258,13 @@ fun ExploreScreen(
                     Box(
                         modifier = Modifier
                             .clip(chipShape)
-                            .background(if (active) MirrorColors.ActionPrimaryBg else MirrorColors.Surface1)
+                            .background(
+                                animateColorAsState(
+                                    targetValue = if (active) MirrorColors.ActionPrimaryBg else MirrorColors.Surface1,
+                                    animationSpec = if (animationsEnabled) tween(180) else snap(),
+                                    label = "genreChip",
+                                ).value,
+                            )
                             .border(
                                 width = 0.75.dp,
                                 color = if (active) MirrorColors.ActionPrimaryBg else MirrorColors.Hairline,
@@ -299,24 +316,26 @@ fun ExploreScreen(
                     key = { it.id },
                 ) { shelf ->
                     val queryKey = DiscoveryQueryKey(shelf.mode, shelf.genre)
-                    ExploreShelfSection(
-                        shelf = shelf,
-                        queryKey = queryKey,
-                        rawCachedMovies = cachedMovies[queryKey],
-                        displayedMovies = displayedMoviesByShelfId[shelf.id],
-                        selectedGenre = normalizedGenre,
-                        isOnline = isOnline,
-                        refreshNonce = refreshNonce,
-                        onRefreshDelta = { refreshingShelves += it },
-                        loadSemaphore = loadSemaphore,
-                        initialScrollPosition = shelfScrollPositions[queryKey] ?: (0 to 0),
-                        onSaveScrollPosition = { idx, offset ->
-                            onSaveShelfScrollPosition(queryKey, idx, offset)
-                        },
-                        onMoviesLoaded = onMoviesLoaded,
-                        onSelectMovie = { previewMovie = it },
-                        onResetGenre = { onGenreChange(null) },
-                    )
+                    Box(modifier = if (animationsEnabled) Modifier.animateItem() else Modifier) {
+                        ExploreShelfSection(
+                            shelf = shelf,
+                            queryKey = queryKey,
+                            rawCachedMovies = cachedMovies[queryKey],
+                            displayedMovies = displayedMoviesByShelfId[shelf.id],
+                            selectedGenre = normalizedGenre,
+                            isOnline = isOnline,
+                            refreshNonce = refreshNonce,
+                            onRefreshDelta = { refreshingShelves += it },
+                            loadSemaphore = loadSemaphore,
+                            initialScrollPosition = shelfScrollPositions[queryKey] ?: (0 to 0),
+                            onSaveScrollPosition = { idx, offset ->
+                                onSaveShelfScrollPosition(queryKey, idx, offset)
+                            },
+                            onMoviesLoaded = onMoviesLoaded,
+                            onSelectMovie = { previewMovie = it },
+                            onResetGenre = { onGenreChange(null) },
+                        )
+                    }
                 }
 
                 if (normalizedGenre != null) {
@@ -517,80 +536,90 @@ private fun ExploreShelfSection(
         }
 
         val movies = displayedMovies ?: rawCachedMovies
-        when {
-            loading && movies == null -> {
-                DiscoveryRailShimmer()
-            }
+        val content = when {
+            loading && movies == null -> ShelfContent.LOADING
+            errorMessage != null && movies == null -> ShelfContent.ERROR
+            movies != null && movies.isEmpty() -> ShelfContent.EMPTY
+            movies != null -> ShelfContent.MOVIES
+            else -> ShelfContent.LOADING
+        }
+        Crossfade(
+            targetState = content,
+            animationSpec = if (rememberAnimationsEnabled()) tween(200) else snap(),
+            label = "shelfContent",
+        ) { content ->
+            when (content) {
+                ShelfContent.LOADING -> {
+                    DiscoveryRailShimmer()
+                }
 
-            errorMessage != null && movies == null -> {
-                DiscoveryInlineMessageCard(
-                    title = if (!isOnline) "You're offline" else "Couldn't load ${shelf.title}",
-                    subtitle = errorMessage.orEmpty(),
-                    primaryActionLabel = "Retry",
-                    onPrimaryAction = { retryNonce++ },
-                )
-            }
+                ShelfContent.ERROR -> {
+                    DiscoveryInlineMessageCard(
+                        title = if (!isOnline) "You're offline" else "Couldn't load ${shelf.title}",
+                        subtitle = errorMessage.orEmpty(),
+                        primaryActionLabel = "Retry",
+                        onPrimaryAction = { retryNonce++ },
+                    )
+                }
 
-            movies != null && movies.isEmpty() -> {
-                val emptyTitle = when (shelf.kind) {
-                    ExploreShelfKind.TOP_RATED -> if (selectedGenre != null) {
-                        "No 7.0+ picks in $selectedGenre"
+                ShelfContent.EMPTY -> {
+                    val emptyTitle = when (shelf.kind) {
+                        ExploreShelfKind.TOP_RATED -> if (selectedGenre != null) {
+                            "No 7.0+ picks in $selectedGenre"
+                        } else {
+                            "No 7.0+ picks right now"
+                        }
+                        ExploreShelfKind.TRENDING -> if (selectedGenre != null) {
+                            "No movies in $selectedGenre"
+                        } else {
+                            "No trending picks right now"
+                        }
+                        ExploreShelfKind.GENRE -> "No ${shelf.title} picks right now"
+                    }
+                    val emptySubtitle = if (shelf.mode == DiscoveryMode.TOP_RATED) {
+                        "None of the popular movies in this sample scored 7.0 or higher."
                     } else {
-                        "No 7.0+ picks right now"
+                        "Try another genre or refresh."
                     }
-                    ExploreShelfKind.TRENDING -> if (selectedGenre != null) {
-                        "No movies in $selectedGenre"
+                    val actionLabel = if (selectedGenre != null) {
+                        ExploreDiscoveryLogic.CLEAR_GENRE_FILTER_LABEL
                     } else {
-                        "No trending picks right now"
+                        "Retry"
                     }
-                    ExploreShelfKind.GENRE -> "No ${shelf.title} picks right now"
+                    val actionContentDescription = selectedGenre?.let {
+                        ExploreDiscoveryLogic.clearGenreFilterDescription(it)
+                    }
+                    DiscoveryInlineMessageCard(
+                        title = emptyTitle,
+                        subtitle = emptySubtitle,
+                        primaryActionLabel = actionLabel,
+                        onPrimaryAction = {
+                            if (selectedGenre != null) onResetGenre() else retryNonce++
+                        },
+                        primaryActionContentDescription = actionContentDescription,
+                    )
                 }
-                val emptySubtitle = if (shelf.mode == DiscoveryMode.TOP_RATED) {
-                    "None of the popular movies in this sample scored 7.0 or higher."
-                } else {
-                    "Try another genre or refresh."
-                }
-                val actionLabel = if (selectedGenre != null) {
-                    ExploreDiscoveryLogic.CLEAR_GENRE_FILTER_LABEL
-                } else {
-                    "Retry"
-                }
-                val actionContentDescription = selectedGenre?.let {
-                    ExploreDiscoveryLogic.clearGenreFilterDescription(it)
-                }
-                DiscoveryInlineMessageCard(
-                    title = emptyTitle,
-                    subtitle = emptySubtitle,
-                    primaryActionLabel = actionLabel,
-                    onPrimaryAction = {
-                        if (selectedGenre != null) onResetGenre() else retryNonce++
-                    },
-                    primaryActionContentDescription = actionContentDescription,
-                )
-            }
 
-            movies != null -> {
-                LazyRow(
-                    state = rowListState,
-                    contentPadding = PaddingValues(horizontal = MirrorDimens.ScreenHorizontal),
-                    horizontalArrangement = Arrangement.spacedBy(MirrorDimens.CardGap),
-                ) {
-                    itemsIndexed(
-                        items = movies,
-                        key = { idx, movie -> "${shelf.id}_${movie.imdbId}_$idx" },
-                    ) { idx, movie ->
-                        DiscoveryMovieCard(
-                            movie = movie,
-                            index = idx,
-                            total = movies.size,
-                            onClick = { onSelectMovie(movie) },
-                        )
+                ShelfContent.MOVIES -> {
+                    val items = movies.orEmpty()
+                    LazyRow(
+                        state = rowListState,
+                        contentPadding = PaddingValues(horizontal = MirrorDimens.ScreenHorizontal),
+                        horizontalArrangement = Arrangement.spacedBy(MirrorDimens.CardGap),
+                    ) {
+                        itemsIndexed(
+                            items = items,
+                            key = { idx, movie -> "${shelf.id}_${movie.imdbId}_$idx" },
+                        ) { idx, movie ->
+                            DiscoveryMovieCard(
+                                movie = movie,
+                                index = idx,
+                                total = items.size,
+                                onClick = { onSelectMovie(movie) },
+                            )
+                        }
                     }
                 }
-            }
-
-            else -> {
-                DiscoveryRailShimmer()
             }
         }
     }

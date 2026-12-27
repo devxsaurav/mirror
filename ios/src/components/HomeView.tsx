@@ -34,6 +34,8 @@ import {
   type WatchProgress,
 } from "@mirror/client";
 import { MediaImage, MediaRow, MirrorLogo, PosterCard } from "@mirror/ui";
+import { Avatar } from "../profiles/Avatar";
+import { useProfiles } from "../profiles/context";
 import { formatUserError } from "../errors";
 import {
   formatRemainingLabel,
@@ -107,6 +109,7 @@ export function HomeView({
   onToggleHeroBookmark,
   onRemoveContinueWatching,
 }: HomeViewProps) {
+  const profiles = useProfiles();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const touchStartYRef = useRef<number | null>(null);
@@ -366,6 +369,16 @@ export function HomeView({
               aria-hidden="true"
             />
           </button>
+          {profiles && (
+            <button
+              type="button"
+              onClick={profiles.openSwitcher}
+              aria-label={`Switch profile, ${profiles.current.name} is watching`}
+              className={`btn-press shrink-0 h-11 w-11 flex items-center justify-center rounded-xl cursor-pointer ${FOCUS_RING}`}
+            >
+              <Avatar avatarId={profiles.current.avatarId} name={profiles.current.name} className="h-8 w-8 rounded-[10px] text-[12px]" />
+            </button>
+          )}
         </div>
       </header>
 

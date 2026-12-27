@@ -3,6 +3,8 @@ mod host;
 pub mod device_name;
 pub mod events_tauri;
 pub mod playback_progress;
+mod presence;
+mod profiles;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -96,6 +98,7 @@ pub struct AppState {
     pub prefetch_inflight: Arc<Mutex<HashSet<String>>>,
     pub up_next_inflight: Arc<Mutex<HashSet<String>>>,
     pub native_skip_session: Arc<Mutex<Option<ActiveNativeSkipSession>>>,
+    presence: Arc<presence::PlaybackPresence>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -816,6 +819,13 @@ async fn play_native(
         req.title_id.clone()
     };
 
+    // Everything read or saved for this launch belongs to the viewer who started it.
+    let session = state
+        .db
+        .current_session()
+        .ok_or("no profile is unlocked")?;
+    let db = state.db.for_session(&session).map_err(|e| e.to_string())?;
+
     // Reconcile resume target from SQLite so stale launch intents never overwrite newer progress.
     let (season_num, episode_num) = parse_ep_label_numbers(&req.ep_label);
     let fallback_still = if !req.backdrop.trim().is_empty() {
@@ -850,7 +860,7 @@ async fn play_native(
             req.start_ms.max(0),
         )
     } else {
-        match resolve_resume_target_from_db(&state.db, &resume_req) {
+        match resolve_resume_target_from_db(&db, &resume_req) {
             Ok(resolved) => (
                 if resolved.content_id.trim().is_empty() {
                     req.content_id.clone()
@@ -950,9 +960,8 @@ async fn play_native(
             (proxy_master_url, None, None, Vec::new())
         };
 
-    let settings = state.db.get_settings().unwrap_or_default();
-    let track_pref = state
-        .db
+    let settings = db.get_settings().unwrap_or_default();
+    let track_pref = db
         .get_track_pref(parsed.as_str(), &title_id)
         .ok()
         .flatten();
@@ -977,6 +986,16 @@ async fn play_native(
     );
     open_req.subtitles = direct_subtitles;
     open_req.lower_quality_urls = lower_quality_urls;
+
+    // Resolving the stream takes a while: don't start it for a viewer who has since left.
+    if !state.db.is_session_current(&session) {
+        return Err("profile session changed".into());
+    }
+    let playback_id = db.begin_playback().map_err(|e| e.to_string())?;
+    if let Some(context) = open_req.context.as_mut() {
+        context.playback_id = playback_id.clone();
+    }
+    let prev_playback = state.presence.begin(&playback_id);
 
     let prev_skip_session = state
         .native_skip_session
@@ -1018,7 +1037,18 @@ async fn play_native(
                 };
             }
         }
+        db.end_playback(&playback_id);
+        if req.reuse_active_player {
+            state.presence.restore(prev_playback);
+        } else {
+            state.presence.clear();
+        }
         return Err(err.to_string());
+    }
+
+    if !state.db.is_session_current(&session) {
+        let _ = app.mirror_player().close_async().await;
+        return Err("profile session changed".into());
     }
 
     Ok(())
@@ -1621,16 +1651,34 @@ pub fn run() {
             let skip_session_hook = Arc::clone(&native_skip_session);
             let sink_hook = Arc::clone(&event_sink);
             let app_for_player = app.handle().clone();
+            let presence = Arc::new(presence::PlaybackPresence::default());
+            let presence_hook = Arc::clone(&presence);
             app.mirror_player().set_event_handler(Arc::new(move |ev| {
-                let _ = persist_native_player_event_with_anime(
-                    &db_hook,
-                    &client_hook,
-                    Some(&anime_hook),
-                    &rec_hook,
-                    &inflight_hook,
-                    &sink_hook,
-                    ev,
-                );
+                // Late events are saved for whoever started the playback, never the current viewer.
+                let owner = ev
+                    .playback_id()
+                    .and_then(|id| Some((id, db_hook.for_playback(id).ok()?)));
+                if let Some((playback_id, owner_db)) = owner {
+                    let owner_db = Arc::new(owner_db);
+                    let _ = persist_native_player_event_with_anime(
+                        &owner_db,
+                        &client_hook,
+                        Some(&anime_hook),
+                        &rec_hook,
+                        &inflight_hook,
+                        &sink_hook,
+                        ev,
+                    );
+                    if matches!(ev, PlayerEvent::Closed { .. }) {
+                        db_hook.end_playback(playback_id);
+                    }
+                }
+
+                // A replaced session must not touch the skip ranges or player of the current one.
+                if !presence_hook.is_current(ev) {
+                    return;
+                }
+                presence_hook.observe(&*db_hook, ev);
 
                 match ev {
                     PlayerEvent::Closed { context, .. } | PlayerEvent::Ended { context, .. } => {
@@ -1741,9 +1789,20 @@ pub fn run() {
 
             // Recover the local proxy listener when iOS returns the app to the foreground.
             let foreground_proxy = proxy.clone();
-            app.mirror_player().set_foreground_handler(Arc::new(move || {
-                recover_foreground_proxy(foreground_proxy.clone());
-            }));
+            let app_foreground = app.handle().clone();
+            app.mirror_player()
+                .set_foreground_handler(Arc::new(move || {
+                    recover_foreground_proxy(foreground_proxy.clone());
+                    tauri::async_runtime::spawn(profiles::resume_from_background(
+                        app_foreground.clone(),
+                    ));
+                }));
+            let presence_background = Arc::clone(&presence);
+            let db_background = Arc::clone(&db);
+            app.mirror_player()
+                .set_background_handler(Arc::new(move || {
+                    presence_background.background(&*db_background);
+                }));
 
             let images_warm = Arc::clone(&images);
             let db_prune = Arc::clone(&db);
@@ -1783,6 +1842,7 @@ pub fn run() {
                 prefetch_inflight: Arc::new(Mutex::new(HashSet::new())),
                 up_next_inflight,
                 native_skip_session,
+                presence,
             });
 
             Ok(())
@@ -1849,6 +1909,21 @@ pub fn run() {
             get_system_theme,
             check_for_updates,
             open_external_url,
+            profiles::profile_state,
+            profiles::create_profile,
+            profiles::update_profile,
+            profiles::set_profile_pin,
+            profiles::delete_profile,
+            profiles::unlock_profile,
+            profiles::recover_profile,
+            profiles::lock_profile,
+            profiles::profile_app_foregrounded,
+            profiles::set_privacy_cover,
+            profiles::preview_profile_image,
+            profiles::get_history,
+            profiles::get_title_progress,
+            profiles::remove_from_history,
+            profiles::clear_history,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Mirror iOS application");

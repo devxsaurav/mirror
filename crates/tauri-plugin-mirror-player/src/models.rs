@@ -43,6 +43,9 @@ pub struct PlaybackProgressContext {
     pub poster: String,
     #[serde(default)]
     pub backdrop: String,
+    /// Opaque core ID tying late player events to the profile that started playback.
+    #[serde(default, skip_serializing)]
+    pub playback_id: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,6 +285,8 @@ pub struct PlayerProgressEvent {
     #[serde(default)]
     pub playing: bool,
     #[serde(default)]
+    pub picture_in_picture: bool,
+    #[serde(default)]
     pub reason: String,
 }
 
@@ -352,6 +357,18 @@ pub enum PlayerEvent {
 }
 
 impl PlayerEvent {
+    pub fn playback_id(&self) -> Option<&str> {
+        let (Self::Progress { context, .. }
+        | Self::Ended { context, .. }
+        | Self::Error { context, .. }
+        | Self::Closed { context, .. }
+        | Self::AudioSwitch { context, .. }) = self;
+        context
+            .as_ref()
+            .map(|ctx| ctx.playback_id.as_str())
+            .filter(|id| !id.is_empty())
+    }
+
     /// Parses a raw JSON payload emitted by the native Swift plugin (`progress`, `ended`, `error`,
     /// `closed`, or `audioSwitch`) and attaches the active playback context.
     pub fn from_native_json(
