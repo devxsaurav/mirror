@@ -17,16 +17,26 @@
       "iconURL": "https://raw.githubusercontent.com/devxsaurav/mirror/main/ios/src-tauri/icons/128x128@2x.png",
       "tintColor": "#E5A93B",
       "category": "entertainment",
-      "version": "0.5.4",
-      "versionDate": "2026-12-25T15:07:41Z",
-      "versionDescription": "## What's Changed\n* Release v0.5.4: downloads, subtitle sync and Discord on TV by @devxsaurav in https://github.com/devxsaurav/mirror/pull/7\n\n## New Contributors\n* @devxsaurav made their first contribution in https://github.com/devxsaurav/mirror/pull/7\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.3...v0.5.4",
-      "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror-v0.5.4-ios-unsigned.ipa",
-      "size": 7317256,
+      "version": "0.5.5",
+      "versionDate": "2026-12-27T17:38:43Z",
+      "versionDescription": "**Not available in this release yet:** macOS. Keep using the previous version on those platforms.\n\n## What's Changed\n* Release v0.5.5: profiles, VegaPlay and faster playback by @devxsaurav in https://github.com/devxsaurav/mirror/pull/8\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.4...v0.5.5",
+      "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/v0.5.5/Mirror-v0.5.5-ios-unsigned.ipa",
+      "size": 7992162,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "0.5.5",
+          "buildVersion": "0.5.5",
+          "date": "2026-12-27T17:38:43Z",
+          "localizedDescription": "**Not available in this release yet:** macOS. Keep using the previous version on those platforms.\n\n## What's Changed\n* Release v0.5.5: profiles, VegaPlay and faster playback by @devxsaurav in https://github.com/devxsaurav/mirror/pull/8\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.4...v0.5.5",
+          "downloadURL": "https://github.com/devxsaurav/mirror/releases/download/v0.5.5/Mirror-v0.5.5-ios-unsigned.ipa",
+          "size": 7992162,
+          "minOSVersion": "15.0",
+          "sha256": "cf2358f82e4f95a6efb9faeefbe972ec39a6a09a3491fe487f8418878c2539e7"
+        },
         {
           "version": "0.5.4",
           "buildVersion": "0.5.4",
