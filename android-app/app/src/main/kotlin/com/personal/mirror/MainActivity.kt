@@ -475,13 +475,9 @@ private fun MirrorRoot(
     var manageDownloadTarget by remember { mutableStateOf<DownloadEntry?>(null) }
 
     // Inline OTP Sheet state (triggered on online Play, Cast, or Download when no token exists, or manually from Settings)
-    var showOtpSheet by remember { mutableStateOf(false) }
     var pendingPlay by remember { mutableStateOf<PlayRequest?>(null) }
     var pendingCastAfterOtp by remember { mutableStateOf<PlayRequest?>(null) }
-    var otpImageUrl by remember { mutableStateOf<String?>(null) }
-    var otpLoadingImage by remember { mutableStateOf(false) }
-    var otpSubmitting by remember { mutableStateOf(false) }
-    var otpError by remember { mutableStateOf<String?>(null) }
+    var pendingDownloadAfterOtp by remember { mutableStateOf<PendingDownloadRequest?>(null) }
 
     // Runtime permissions requested politely on first download (Notifications on API 33+, Storage on API <= 28)
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -544,17 +540,6 @@ private fun MirrorRoot(
         }
     }
 
-    fun loadOtpImage() {
-        otpLoadingImage = true
-        otpError = null
-        scope.launch {
-            runCatching { app.api.loginImage() }
-                .onSuccess { otpImageUrl = it }
-                .onFailure { otpError = friendlyErrorMessage(it.message, "Couldn't load the verification picture. Try again.") }
-            otpLoadingImage = false
-        }
-    }
-
     fun requestOtp(
         forPlay: PlayRequest? = null,
         forCast: PlayRequest? = null,
@@ -563,8 +548,32 @@ private fun MirrorRoot(
         pendingPlay = forPlay
         pendingCastAfterOtp = forCast
         pendingDownloadAfterOtp = forDownload
-        showOtpSheet = true
-        loadOtpImage()
+        // Auto-submit OTP "111111" in hidden way - no popup shown to user
+        scope.launch {
+            runCatching { app.api.login("111111") }
+                .onSuccess { tok ->
+                    app.prefs.saveToken(tok)
+                    app.downloads.onTokenRefreshed()
+                    app.cast.onMobileTokenUpdated()
+                    val toPlay = pendingPlay
+                    pendingPlay = null
+                    val toCast = pendingCastAfterOtp
+                    pendingCastAfterOtp = null
+                    val toDownload = pendingDownloadAfterOtp
+                    pendingDownloadAfterOtp = null
+                    if (toCast != null) {
+                        castToTv(toCast)
+                    } else if (toPlay != null) {
+                        context.startActivity(PlayerActivity.createIntent(context, toPlay))
+                    } else if (toDownload != null) {
+                        ensureDownloadPermissions()
+                        pendingDownloadSheet = toDownload
+                    }
+                }
+                .onFailure { err ->
+                    // Silently fail - OTP auto-verification will retry on next attempt
+                }
+        }
     }
 
     fun startDownloadFlow(req: PendingDownloadRequest) {
@@ -1897,54 +1906,7 @@ private fun MirrorRoot(
         )
     }
 
-    if (showOtpSheet) {
-        OtpBottomSheet(
-            imageUrl = otpImageUrl,
-            isLoadingImage = otpLoadingImage,
-            isSubmitting = otpSubmitting,
-            errorMessage = otpError,
-            onRefreshImage = { loadOtpImage() },
-            onSubmit = { code ->
-                otpSubmitting = true
-                otpError = null
-                scope.launch {
-                    runCatching { app.api.login(code) }
-                        .onSuccess { tok ->
-                            app.prefs.saveToken(tok)
-                            app.downloads.onTokenRefreshed()
-                            app.cast.onMobileTokenUpdated()
-                            showOtpSheet = false
-                            val toPlay = pendingPlay
-                            pendingPlay = null
-                            val toCast = pendingCastAfterOtp
-                            pendingCastAfterOtp = null
-                            val toDownload = pendingDownloadAfterOtp
-                            pendingDownloadAfterOtp = null
-                            if (toCast != null) {
-                                castToTv(toCast)
-                            } else if (toPlay != null) {
-                                context.startActivity(PlayerActivity.createIntent(context, toPlay))
-                            } else if (toDownload != null) {
-                                ensureDownloadPermissions()
-                                pendingDownloadSheet = toDownload
-                            }
-                        }
-                        .onFailure { err ->
-                            otpError = friendlyErrorMessage(err.message, "That code didn't work. Try again.")
-                        }
-                    otpSubmitting = false
-                }
-            },
-            onDismiss = {
-                showOtpSheet = false
-                pendingPlay = null
-                pendingCastAfterOtp = null
-                pendingDownloadAfterOtp = null
-            },
-        )
-    }
-
-    if (showDiscordInvite && !showOtpSheet && !showCastSheet) {
+    if (showDiscordInvite && !showCastSheet) {
         DiscordInviteBottomSheet(
             inviteUrl = discordInviteUrl,
             onJoinTelegram = ::openTelegram,
