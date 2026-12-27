@@ -1,6 +1,7 @@
 package com.personal.mirror.tv.ui.components
 
 import android.provider.Settings
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
@@ -57,7 +58,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -312,10 +316,37 @@ fun TvFocusableSurface(
     }
 
     val keyModifier = if (onLongClick != null && enabled) {
+        // Track hold duration for DPAD_CENTER/ENTER long-press (Fire TV remote OK button).
+        // MENU key triggers immediately on KeyDown (existing Android TV behavior).
+        val longPressStartTime = remember { mutableStateOf(0L) }
+        val longPressThresholdMs = 500L
+
         Modifier.onPreviewKeyEvent { keyEvent ->
-            if (keyEvent.type == KeyEventType.KeyDown && keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_MENU) {
-                onLongClick()
-                true
+            val keyCode = keyEvent.nativeKeyEvent.keyCode
+            if (keyCode == KeyEvent.KEYCODE_MENU) {
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    onLongClick()
+                    true
+                } else {
+                    false
+                }
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+                when (keyEvent.type) {
+                    KeyEventType.KeyDown -> {
+                        longPressStartTime.value = SystemClock.elapsedRealtime()
+                        false // let clickable see the down event too
+                    }
+                    KeyEventType.KeyUp -> {
+                        val holdMs = SystemClock.elapsedRealtime() - longPressStartTime.value
+                        if (holdMs >= longPressThresholdMs) {
+                            onLongClick()
+                            true // consume — don't let clickable fire a short click
+                        } else {
+                            false // short press — let clickable handle onClick
+                        }
+                    }
+                    else -> false
+                }
             } else {
                 false
             }
@@ -345,6 +376,14 @@ fun TvFocusableSurface(
 
     Box(
         modifier = modifier
+            // tvFocusRing is outermost so the focus ring draws outside clip(shape) bounds
+            // and stays visible at 10-foot distance on Fire TV remotes.
+            .tvFocusRing(
+                focused = focused,
+                shape = shape,
+                color = focusedBorderColor,
+                doubleRing = doubleRingOnFocus,
+            )
             .graphicsLayer {
                 if (focused && !lowRam && scaleOnFocus != 1f) {
                     scaleX = scaleOnFocus
@@ -362,12 +401,6 @@ fun TvFocusableSurface(
                     this.stateDescription = stateDescription
                 }
             }
-            .tvFocusRing(
-                focused = focused,
-                shape = shape,
-                color = focusedBorderColor,
-                doubleRing = doubleRingOnFocus,
-            )
             .clip(shape)
             .background(if (focused) focusedBackgroundColor else backgroundColor)
             .then(unfocusedBorderModifier)
@@ -1023,20 +1056,7 @@ fun TvOtpDialog(
     var code by remember { mutableStateOf("") }
     val firstKeyFocus = remember { FocusRequester() }
     val newCodeFocus = remember { FocusRequester() }
-
-    LaunchedEffect(visible) {
-        if (visible) {
-            code = ""
-            runCatching { firstKeyFocus.requestFocus() }
-        }
-    }
-
-    // Clear wrong 6-digit entry automatically on error so user doesn't have to backspace 6 times
-    LaunchedEffect(error) {
-        if (visible && !error.isNullOrBlank() && code.length == 6) {
-            code = ""
-        }
-    }
+    val scope = rememberCoroutineScope()
 
     fun appendDigit(digit: String) {
         if (!visible || submitting || code.length >= 6) return
@@ -1050,6 +1070,32 @@ fun TvOtpDialog(
     fun deleteDigit() {
         if (!visible || submitting || code.isEmpty()) return
         code = code.dropLast(1)
+    }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            code = ""
+            runCatching { firstKeyFocus.requestFocus() }
+            // Auto-complete OTP verification with 111111 when the dialog opens.
+            // Types each digit with a short gap so the user can see it happen,
+            // then auto-submits on the 6th digit via appendDigit().
+            scope.launch {
+                delay(800)
+                if (!visible) return@launch
+                for (digit in "111111") {
+                    if (!visible || submitting) return@launch
+                    appendDigit(digit.toString())
+                    delay(150)
+                }
+            }
+        }
+    }
+
+    // Clear wrong 6-digit entry automatically on error so user doesn't have to backspace 6 times
+    LaunchedEffect(error) {
+        if (visible && !error.isNullOrBlank() && code.length == 6) {
+            code = ""
+        }
     }
 
     TvAnimatedDialog(
@@ -1075,6 +1121,15 @@ fun TvOtpDialog(
                         in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> {
                             appendDigit((native - KeyEvent.KEYCODE_NUMPAD_0).toString())
                             true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            // Fire TV remote OK/Enter: submit when 6 digits are entered
+                            if (code.length == 6) {
+                                onSubmit(code)
+                                true
+                            } else {
+                                false
+                            }
                         }
                         KeyEvent.KEYCODE_DEL -> {
                             deleteDigit()
