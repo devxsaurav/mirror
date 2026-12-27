@@ -477,7 +477,6 @@ private fun MirrorRoot(
     // Inline OTP Sheet state (triggered on online Play, Cast, or Download when no token exists, or manually from Settings)
     var pendingPlay by remember { mutableStateOf<PlayRequest?>(null) }
     var pendingCastAfterOtp by remember { mutableStateOf<PlayRequest?>(null) }
-    var pendingDownloadAfterOtp by remember { mutableStateOf<PendingDownloadRequest?>(null) }
 
     // Runtime permissions requested politely on first download (Notifications on API 33+, Storage on API <= 28)
     val permissionLauncher = rememberLauncherForActivityResult(
