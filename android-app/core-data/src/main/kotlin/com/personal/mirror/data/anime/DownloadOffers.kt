@@ -23,18 +23,27 @@ internal data class DownloadOffer(
          * Best delivered quality first. The subtitled edition then prefers working subtitles, after
          * that more languages win, then whichever answered first.
          */
-        fun best(offers: List<DownloadOffer>, target: Int, audio: String): DownloadOffer? = offers.maxWithOrNull(
-            compareBy<DownloadOffer> { it.reachable }
+        fun best(
+            offers: List<DownloadOffer>, target: Int, audio: String,
+            rate: (String) -> Double? = { null },
+        ): DownloadOffer? {
+            val rank = compareBy<DownloadOffer> { it.reachable }
                 .thenBy { o -> o.heights.maxOfOrNull { qualityRank(it, target) } ?: Int.MIN_VALUE }
                 .thenBy { audio == AnimeCanonicalId.AUDIO_SUB && it.subtitles > 0 }
                 .thenBy { it.audioTracks }
                 .thenBy { it.subtitles > 0 }
-                .thenByDescending { offers.indexOf(it) },
-        )
+            val first = offers.maxWithOrNull(rank) ?: return null
+            val baseline = rate(first.stream.url) ?: return first
+            // Keep arrival order unless comparable deliveries show a substantial advantage.
+            return offers.asSequence().filter { rank.compare(it, first) == 0 }
+                .mapNotNull { offer -> rate(offer.stream.url)?.let { offer to it } }
+                .filter { it.second > baseline * 1.2 }
+                .maxByOrNull { it.second }?.first ?: first
+        }
 
-        suspend fun inspect(http: AnimeHttpClient?, stream: StreamInfo): DownloadOffer = coroutineScope {
+        suspend fun inspect(http: AnimeHttpClient?, manifests: ManifestCache, stream: StreamInfo): DownloadOffer = coroutineScope {
             val works = async { http == null || subtitlesWork(http, stream) }
-            val offer = inspectVideo(http, stream)
+            val offer = inspectVideo(http, manifests, stream)
             if (works.await()) offer else offer.copy(
                 stream = stream.copy(subtitles = emptyList()),
                 subtitles = offer.subtitles - stream.subtitles.size,
@@ -48,7 +57,7 @@ internal data class DownloadOffer(
             return !AnimeRace.manifest(http, sub.url, headers).isNullOrBlank()
         }
 
-        private suspend fun inspectVideo(http: AnimeHttpClient?, stream: StreamInfo): DownloadOffer {
+        private suspend fun inspectVideo(http: AnimeHttpClient?, manifests: ManifestCache, stream: StreamInfo): DownloadOffer {
             val isHls = stream.mimeType.equals(AnimeParsing.MIME_HLS, true) ||
                 stream.url.substringBefore('?').endsWith(".m3u8", true)
             if (!isHls || http == null) {
@@ -62,7 +71,7 @@ internal data class DownloadOffer(
             }
             val headers = stream.headers.toMutableMap()
             if (stream.referer.isNotBlank()) headers.putIfAbsent("Referer", stream.referer)
-            val text = AnimeRace.manifest(http, stream.url, headers).orEmpty()
+            val text = manifests.probe(http, stream.url, headers, AnimeRace.PROBE_TIMEOUT_MS).orEmpty()
             return DownloadOffer(
                 stream = stream,
                 heights = AnimeRace.manifestHeights(text).ifEmpty { listOf(AnimeRace.heightHint(stream)) },

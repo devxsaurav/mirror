@@ -330,6 +330,7 @@ class PlayerActivity : ComponentActivity() {
         playbackSpeed = app.prefs.currentTrackPrefs().playbackSpeed.takeIf { it in 0.25f..4f } ?: 1f
 
         player = StreamingConfig.createExoPlayer(this, app.bandwidthMeter)
+        player.addListener(PlaybackPressure.listener(player))
         player.playbackParameters = PlaybackParameters(playbackSpeed)
         player.addListener(playerListener)
 
@@ -447,6 +448,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onStop() {
         persistProgressNow(force = true)
         super.onStop()
+        nextPreloader.cancel()
         if (!isInPictureInPictureMode && player.isPlaying) {
             player.pause()
         }
@@ -459,6 +461,8 @@ class PlayerActivity : ComponentActivity() {
         streamLoadJob?.cancel()
         skipEnrichmentJob?.cancel()
         player.removeListener(playerListener)
+        nextPreloader.cancel()
+        PlaybackPressure.release(player)
         player.release()
         super.onDestroy()
     }
@@ -721,7 +725,8 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    private var prefetchedAnimeId: String? = null
+    private val nextPreloader by lazy { NextEpisodePreloader(lifecycleScope) }
+    private var bypassAnimeCache = false
 
     private fun nextEpisode(): EpisodeItem? {
         if (!isSeries || queue.isEmpty()) return null
@@ -780,6 +785,15 @@ class PlayerActivity : ComponentActivity() {
         positionMs = pendingSeekMs
         recordKnownPosition(pendingSeekMs)
 
+        // Also stops any preload still running, so it never competes with this stream.
+        bypassAnimeCache = isRecovery
+        val prepared = if (isRecovery) {
+            nextPreloader.cancel()
+            null
+        } else {
+            nextPreloader.take(preloadKey(currentContentId))
+        }
+
         // Offline-first: if a verified local download exists, start instantaneously with zero network traffic.
         val offlineDownload = app.downloads.findCompleted(ott, currentContentId)
         if (offlineDownload != null) {
@@ -837,7 +851,7 @@ class PlayerActivity : ComponentActivity() {
             streamRequestGuard.execute(
                 token = requestToken,
                 currentContentId = { currentContentId },
-                block = { app.api.resolve(ott, capturedContentId) },
+                block = { prepared ?: app.api.resolve(ott, capturedContentId) },
                 onSuccess = { stream ->
                     applyResolvedStream(capturedContentId, stream)
                 },
@@ -914,10 +928,56 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun prepareResolvedStream(capturedContentId: String, stream: StreamInfo) {
+    private fun preloadKey(contentId: String) = "${owner.profileId}|$ott|$contentId"
+
+    /** User agent and referer that playback of [stream] sends. */
+    private fun streamIdentity(streamOtt: Ott, stream: StreamInfo): Pair<String, String> {
         val cfg = app.prefs.currentApiConfig()
-        val userAgent = if (ott == Ott.ANIME) AnimeConfig.BROWSER_USER_AGENT else cfg.userAgent
-        val referer = stream.referer.ifBlank { if (ott == Ott.ANIME) "" else cfg.streamReferer }
+        val userAgent = if (streamOtt == Ott.ANIME) AnimeConfig.BROWSER_USER_AGENT else cfg.userAgent
+        return userAgent to stream.referer.ifBlank { if (streamOtt == Ott.ANIME) "" else cfg.streamReferer }
+    }
+
+    private fun updateNextPreload() {
+        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+        val healthy = player.playWhenReady && player.playbackState == Player.STATE_READY &&
+            NextEpisodePreloader.isHealthyNearEnd(player.currentPosition, dur, player.bufferedPosition)
+        if (ott != Ott.ANIME) return nextPreloader.cancel()
+        val next = nextEpisode()?.takeIf {
+            !countdownCancelled && app.prefs.currentTrackPrefs().autoNext && app.downloads.isOnline.value &&
+                !(healthy && app.downloads.findCompleted(ott, it.id) != null)
+        }
+        val nextOtt = ott
+        val nextId = next?.id
+        nextPreloader.update(
+            key = nextId?.let(::preloadKey),
+            healthy = healthy,
+            resolve = { app.api.resolve(nextOtt, requireNotNull(nextId)) },
+            warm = { warmNextEpisode(nextOtt, requireNotNull(nextId), it) },
+        )
+    }
+
+    private suspend fun warmNextEpisode(nextOtt: Ott, episode: String, resolved: StreamInfo) {
+        if (!MediaPreloader.allowedOnThisNetwork(this)) return
+        val cache = app.mediaCache ?: return
+        val prefs = app.prefs.currentTrackPrefs()
+        val bitrate = StreamingConfig.measuredBitrate(app.bandwidthMeter)
+        val stream = FixedQuality.start(resolved, prefs.fixedHeight, bitrate)
+        val (userAgent, referer) = streamIdentity(nextOtt, stream)
+        MediaPreloader.preload(
+            episode = episode,
+            stream = stream,
+            referer = referer,
+            userAgent = userAgent,
+            streamHttpClient = app.api.animePlaybackClient(app.streamHttpClient, stream),
+            mediaCache = cache,
+            preferredHeight = prefs.fixedHeight,
+            preferredAudio = prefs.preferredAudio,
+            bitsPerSecond = bitrate,
+        )
+    }
+
+    private fun prepareResolvedStream(capturedContentId: String, stream: StreamInfo) {
+        val (userAgent, referer) = streamIdentity(ott, stream)
         currentStream = stream
         currentStreamReferer = referer
         currentStreamHeaders = stream.headers
@@ -941,8 +1001,11 @@ class PlayerActivity : ComponentActivity() {
             streamUrl = stream.url,
             referer = referer,
             userAgent = userAgent,
-            streamHttpClient = app.streamHttpClient,
-            mediaCache = if (ott == Ott.ANIME) null else app.mediaCache,
+            streamHttpClient = if (ott == Ott.ANIME && !bypassAnimeCache) {
+                app.api.animePlaybackClient(app.streamHttpClient, stream)
+            } else app.streamHttpClient,
+            mediaCache = if (ott == Ott.ANIME && bypassAnimeCache) null else app.mediaCache,
+            animeEpisode = capturedContentId.takeIf { ott == Ott.ANIME },
             headers = stream.headers,
             mimeType = stream.mimeType,
         )
@@ -1281,22 +1344,11 @@ class PlayerActivity : ComponentActivity() {
                         handlePlaybackEnded()
                     }
 
+                    // About once a second: findCompleted touches storage.
+                    if (ticks % 7 == 0) updateNextPreload()
+
                     // Auto-next episode countdown in final 10 seconds
                     val hasNext = nextEpisode() != null
-                    if (player.isPlaying && dur > 60000 && dur - rawPos in 5000L..60000L &&
-                        ott == Ott.ANIME && app.downloads.isOnline.value
-                    ) {
-                        val nextId = nextEpisode()?.id
-                        if (nextId != null && prefetchedAnimeId != nextId) {
-                            prefetchedAnimeId = nextId
-                            val currentId = currentContentId
-                            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                if (app.downloads.findCompleted(Ott.ANIME, currentId) == null &&
-                                    app.downloads.findCompleted(Ott.ANIME, nextId) == null
-                                ) runCatching { app.api.resolve(Ott.ANIME, nextId) }
-                            }
-                        }
-                    }
                     if (hasNext && app.prefs.currentTrackPrefs().autoNext && dur > 30_000L && !countdownCancelled) {
                         val remSec = ((dur - rawPos) / 1000L).toInt()
                         if (remSec in 1..10 && player.isPlaying) {
@@ -1749,6 +1801,7 @@ class PlayerActivity : ComponentActivity() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            bypassAnimeCache = true
             if (ott == Ott.ANIME && !isPlayingOffline) {
                 if (tryRecoverAnimeStream()) return
                 animeAudioSwitchTracker.onPlaybackFailed(currentContentId)

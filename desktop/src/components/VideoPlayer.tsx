@@ -71,6 +71,7 @@ import { subtitleHeightPercent, subtitleTextShadow } from "../subtitleStyle";
 import { useEmbeddedPlaybackReporter } from "../hooks/useEmbeddedPlaybackReporter";
 import {
   EXTERNAL_SUBTITLE_TRACK_LABEL,
+  readAnimeHeight,
   usePlaybackEngine,
 } from "../hooks/usePlaybackEngine";
 import {
@@ -79,6 +80,11 @@ import {
   resolveAnimeProviderRequest,
   resolveNextAnimeProvider,
 } from "./videoPlayerAnime";
+import {
+  isBufferHealthy,
+  isDataSaverOn,
+  preloadFirstSegment,
+} from "./nextEpisodePreload";
 import type {
   ActivePlaybackTarget,
   AppSettings,
@@ -263,7 +269,11 @@ export function VideoPlayer({
   const enteredFullscreenByPlayerRef = useRef(false);
   const miniModeRef = useRef(false);
   const preResolvedRef = useRef<PlaybackSession | null>(null);
-  const preResolvingRef = useRef(false);
+  const preResolvingRef = useRef<Promise<PlaybackSession | null> | null>(null);
+  /** Bumped whenever the source changes, so late async work is ignored. */
+  const nextEpisodeGenRef = useRef(0);
+  const preloadRef = useRef<AbortController | null>(null);
+  const playingNextRef = useRef(false);
   const lastCueSigRef = useRef("");
   const subOffsetMsRef = useRef(target.trackPref?.subOffsetMs ?? 0);
 
@@ -875,8 +885,12 @@ export function VideoPlayer({
 
   const handleResetForSource = useCallback(() => {
     const video = videoRef.current;
+    nextEpisodeGenRef.current += 1;
     preResolvedRef.current = null;
-    preResolvingRef.current = false;
+    preResolvingRef.current = null;
+    playingNextRef.current = false;
+    preloadRef.current?.abort();
+    preloadRef.current = null;
     upNextDismissedRef.current = false;
     upNextActiveRef.current = false;
     seekTargetRef.current = null;
@@ -995,8 +1009,65 @@ export function VideoPlayer({
       skipRange,
     });
     if (!nextTarget) return;
-    onPlayNext(nextTarget, preResolvedRef.current ?? undefined);
+    const pending = preResolvingRef.current;
+    if (!pending) {
+      onPlayNext(nextTarget, preResolvedRef.current ?? undefined);
+      return;
+    }
+    // Reuse the in-flight resolution instead of starting a second one.
+    if (playingNextRef.current) return;
+    playingNextRef.current = true;
+    const gen = nextEpisodeGenRef.current;
+    void pending.then((next) => {
+      if (gen === nextEpisodeGenRef.current) onPlayNext(nextTarget, next ?? undefined);
+    });
   }, [target, isAnime, session?.provider, streamError, skipRange, onPlayNext]);
+
+  useEffect(
+    () => () => {
+      nextEpisodeGenRef.current += 1;
+      preloadRef.current?.abort();
+      preloadRef.current = null;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!settings.autoNext) {
+      preloadRef.current?.abort();
+      preloadRef.current = null;
+    }
+  }, [settings.autoNext]);
+
+  const maybePreloadNext = (video: HTMLVideoElement) => {
+    const next = preResolvedRef.current;
+    if (
+      !isAnime ||
+      !next ||
+      preloadRef.current ||
+      !settings.autoNext ||
+      upNextDismissedRef.current ||
+      engineKindRef.current !== "hls.js" ||
+      isDataSaverOn(navigator) ||
+      !isBufferHealthy(video)
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    preloadRef.current = controller;
+    void preloadFirstSegment({
+      masterUrl: next.proxyMasterUrl,
+      proxyBaseUrl,
+      height: readAnimeHeight(),
+      signal: controller.signal,
+    });
+  };
+
+  /** Current playback needs the bandwidth back; retried once the buffer recovers. */
+  const cancelNextPreload = () => {
+    preloadRef.current?.abort();
+    preloadRef.current = null;
+  };
 
   useEffect(() => {
     if (upNextCountdown === null) return;
@@ -1964,7 +2035,10 @@ export function VideoPlayer({
           if (v) persistProgress(v.currentTime, v.duration || 0);
           api.updateOsMedia(target.title, target.epLabel, false);
         }}
-        onWaiting={() => showBufferingDebounced(260)}
+        onWaiting={() => {
+          showBufferingDebounced(260);
+          cancelNextPreload();
+        }}
         onPlaying={() => {
           const pending = pendingAudioRef.current;
           if (pending?.contentId === target.contentId) {
@@ -2056,12 +2130,13 @@ export function VideoPlayer({
             if (
               !target.offlineDownloadId &&
               navigator.onLine &&
+              (!isAnime || (settings.autoNext && !upNextDismissedRef.current && !isDataSaverOn(navigator))) &&
               rem <= 60 &&
               rem > 5 &&
               !preResolvedRef.current &&
               !preResolvingRef.current
             ) {
-              preResolvingRef.current = true;
+              const gen = nextEpisodeGenRef.current;
               const nextAnimeProvider = resolveAnimeProviderRequest(
                 resolveNextAnimeProvider({
                   isAnime,
@@ -2079,15 +2154,18 @@ export function VideoPlayer({
                     provider: nextAnimeProvider,
                   })
                 : api.resolvePlayback(target.ott, target.nextEpisode.contentId);
-              nextPromise
+              const pending: Promise<PlaybackSession | null> = nextPromise
                 .then((res) => {
-                  preResolvedRef.current = res;
+                  if (gen === nextEpisodeGenRef.current) preResolvedRef.current = res;
+                  return res;
                 })
-                .catch(() => {})
+                .catch(() => null)
                 .finally(() => {
-                  preResolvingRef.current = false;
+                  if (preResolvingRef.current === pending) preResolvingRef.current = null;
                 });
+              preResolvingRef.current = pending;
             }
+            if (rem <= 60 && rem > 5) maybePreloadNext(v);
             if (
               settings.autoNext &&
               !upNextDismissedRef.current &&
@@ -2606,6 +2684,7 @@ export function VideoPlayer({
                 onClick={() => {
                   setUpNextCountdown(null);
                   upNextDismissedRef.current = true;
+                  cancelNextPreload();
                 }}
                 className="text-[12px] text-[#8a8a98] hover:text-white cursor-pointer"
               >

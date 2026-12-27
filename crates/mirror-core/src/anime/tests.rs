@@ -1355,3 +1355,74 @@ fn api_subtitles_tolerate_null_fields() {
     assert_eq!(out[0].label, "English");
     assert!(out[0].language.is_empty());
 }
+
+/// Opt-in network check. Only reads HLS playlists. Never logs signed URLs or headers.
+#[tokio::test]
+#[ignore = "contacts live anime catalog and HLS provider"]
+async fn live_anime_manifest_timings() {
+    use std::time::Instant;
+    let service = AnimeService::default();
+    let start = Instant::now();
+    let (_, stream) = service
+        .resolve("1:sub:1")
+        .await
+        .unwrap_or_else(|_| panic!("resolution failed"));
+    let cold = start.elapsed();
+    let start = Instant::now();
+    let (_, cached) = service
+        .resolve("1:sub:1")
+        .await
+        .unwrap_or_else(|_| panic!("resolution failed"));
+    let repeat = start.elapsed();
+    println!(
+        "provider={} cold_us={} repeat_us={} same_url={}",
+        stream.provider,
+        cold.as_micros(),
+        repeat.as_micros(),
+        stream.url == cached.url
+    );
+    assert!(
+        stream.mime_type == MIME_HLS || stream.url.contains(".m3u8"),
+        "need an HLS source"
+    );
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let mut previous = Vec::new();
+    for sample in 0..6 {
+        let mut request = http.get(&stream.url);
+        if !stream.referer.is_empty() {
+            request = request.header(header::REFERER, &stream.referer);
+        }
+        for (key, value) in &stream.headers {
+            request = request.header(key, value);
+        }
+        let start = Instant::now();
+        let mut response = request
+            .send()
+            .await
+            .unwrap_or_else(|_| panic!("manifest request failed"));
+        assert!(response.status().is_success(), "HTTP {}", response.status());
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .unwrap_or_else(|_| panic!("manifest body failed"))
+        {
+            assert!(body.len() + chunk.len() <= 1024 * 1024);
+            body.extend_from_slice(&chunk);
+        }
+        let elapsed = start.elapsed();
+        assert!(body.starts_with(b"#EXTM3U"));
+        println!(
+            "manifest sample={sample} us={} bytes={} unchanged={} master={}",
+            elapsed.as_micros(),
+            body.len(),
+            previous == body,
+            String::from_utf8_lossy(&body).contains("#EXT-X-STREAM-INF")
+        );
+        previous = body;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}

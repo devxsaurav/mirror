@@ -193,6 +193,15 @@ pub(super) async fn run_anime_download(
         return DownloadOutcome::Failed(format!("Invalid anime episode ID: {err}"));
     }
 
+    if rec_task.details.refetching {
+        // The user explicitly requested updated tracks, even if the source URL is unchanged.
+        mgr.client.anime_cache.invalidate_playlists();
+        anime
+            .offer_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(id, _, _)| id != &rec_task.content_id);
+    }
     let stage_dir = staging_dir_for(&rec_task.file_path, &rec_task.id);
     let subs_dir = sidecar_subs_dir_for(&rec_task.file_path, &rec_task.id);
     let mut meta = read_anime_meta(&stage_dir);
@@ -708,6 +717,16 @@ async fn resolve_anime_hls_plan(
     let provider = &stream.provider;
     let fetch = |what: &'static str, url: String| async move {
         let headers = media_headers(&stream.url, &url, &stream.headers);
+        if let Some(hit) = mgr
+            .client
+            .anime_cache
+            .get(&url, &stream.referer, &headers, true)
+        {
+            return Ok((
+                String::from_utf8_lossy(&hit.body).into_owned(),
+                hit.final_url,
+            ));
+        }
         fetch_playlist_text_with_headers(http, &url, &stream.referer, &headers)
             .await
             .map_err(|e| match e {
@@ -833,23 +852,41 @@ async fn download_anime_hls(
         strict: true,
     };
     let provider = &stream.provider;
-    match download_hls(mgr, plan, opts, rec_task, slot, ctrl_rx).await {
+    let episode = rec_task.content_id.clone();
+    let fetch = tokio::time::timeout(
+        SKIP_LOOKUP_TIMEOUT,
+        anime.skip_times(
+            &episode,
+            duration_ms,
+            Some(provider),
+            Some(&stream.skip_ranges),
+            stream.chapter_url.as_deref(),
+            Some(&stream.referer),
+            Some(&stream.headers),
+        ),
+    );
+    tokio::pin!(fetch);
+    let mut stop = ctrl_rx.clone();
+    let (result, ready) = {
+        let transfer = download_hls(mgr, plan, opts, rec_task, slot, ctrl_rx);
+        tokio::pin!(transfer);
+        // Dropping the lookup on pause/failure prevents background work outliving a transfer.
+        tokio::select! {
+            outcome = &mut transfer => (outcome, None),
+            ranges = &mut fetch => (transfer.await, Some(ranges)),
+        }
+    };
+    match result {
         EngineEnd::Done(outcome) => {
             if matches!(outcome, DownloadOutcome::Completed { .. }) {
-                rec_task.details.skip_ranges = tokio::time::timeout(
-                    SKIP_LOOKUP_TIMEOUT,
-                    anime.skip_times(
-                        &rec_task.content_id,
-                        duration_ms,
-                        Some(provider),
-                        Some(&stream.skip_ranges),
-                        stream.chapter_url.as_deref(),
-                        Some(&stream.referer),
-                        Some(&stream.headers),
-                    ),
-                )
-                .await
-                .unwrap_or_else(|_| stream.skip_ranges.clone());
+                let ranges = match ready {
+                    Some(value) => value.ok(),
+                    None => tokio::select! {
+                        value = fetch => value.ok(),
+                        _ = wait_for_stop(&mut stop) => None,
+                    },
+                };
+                rec_task.details.skip_ranges = ranges.unwrap_or_else(|| stream.skip_ranges.clone());
             }
             AnimeAttempt::Done(outcome)
         }

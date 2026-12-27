@@ -71,6 +71,32 @@ fn best_offer(offers: &[Offer], target: Option<u32>, audio: AudioEdition) -> Opt
     offers.iter().rev().max_by_key(|o| o.rank(target, audio))
 }
 
+// Only observed transfers break a tie. Keep the first candidate when evidence is missing.
+fn best_delivery<'a>(
+    offers: &'a [Offer],
+    target: Option<u32>,
+    audio: AudioEdition,
+    cache: &super::media_cache::MediaCache,
+) -> Option<&'a Offer> {
+    let mut winner = best_offer(offers, target, audio)?;
+    let Some(rate) = cache.rate(&winner.stream.url) else {
+        return Some(winner);
+    };
+    let mut best = rate * 1.2;
+    for candidate in offers {
+        if candidate.rank(target, audio) != winner.rank(target, audio) {
+            continue;
+        }
+        if let Some(speed) = cache.rate(&candidate.stream.url) {
+            if speed > best {
+                winner = candidate;
+                best = speed;
+            }
+        }
+    }
+    Some(winner)
+}
+
 /// Some sources list subtitles their server then refuses to hand out. One file is representative.
 async fn subtitles_work(http: &reqwest::Client, stream: &AnimeStream) -> bool {
     let Some(sub) = stream.subtitles.first() else {
@@ -85,9 +111,15 @@ async fn subtitles_work(http: &reqwest::Client, stream: &AnimeStream) -> bool {
         .is_ok_and(|b| !b.is_empty())
 }
 
-async fn inspect(http: &reqwest::Client, stream: AnimeStream) -> Offer {
-    let (mut offer, subtitles_ok) =
-        tokio::join!(inspect_video(http, stream.clone()), subtitles_work(http, &stream));
+async fn inspect(
+    http: &reqwest::Client,
+    stream: AnimeStream,
+    cache: &super::media_cache::MediaCache,
+) -> Offer {
+    let (mut offer, subtitles_ok) = tokio::join!(
+        inspect_video(http, stream.clone(), cache),
+        subtitles_work(http, &stream)
+    );
     if !subtitles_ok {
         offer.subtitles -= offer.stream.subtitles.len();
         offer.stream.subtitles.clear();
@@ -95,7 +127,11 @@ async fn inspect(http: &reqwest::Client, stream: AnimeStream) -> Offer {
     offer
 }
 
-async fn inspect_video(http: &reqwest::Client, stream: AnimeStream) -> Offer {
+async fn inspect_video(
+    http: &reqwest::Client,
+    stream: AnimeStream,
+    cache: &super::media_cache::MediaCache,
+) -> Offer {
     if stream.mime_type.eq_ignore_ascii_case(MIME_MP4) {
         let heights = if stream.variants.is_empty() {
             vec![height_hint(&stream)]
@@ -110,20 +146,9 @@ async fn inspect_video(http: &reqwest::Client, stream: AnimeStream) -> Offer {
             reachable: true,
         };
     }
-    let mut headers = stream.headers.clone();
-    if !stream.referer.is_empty() && !headers.keys().any(|k| k.eq_ignore_ascii_case("referer")) {
-        headers.insert("Referer".into(), stream.referer.clone());
-    }
-    let body = request_bytes_timeout(
-        http,
-        Method::GET,
-        &stream.url,
-        None,
-        Some(&headers),
-        PROBE_TIMEOUT,
-    )
-    .await
-    .unwrap_or_default();
+    let body = super::race::probe(http, &stream, cache, PROBE_TIMEOUT)
+        .await
+        .unwrap_or_default();
     let text = String::from_utf8_lossy(&body);
     let reachable = text.trim_start().starts_with("#EXTM3U");
     let mut heights = manifest_heights(&text);
@@ -153,10 +178,9 @@ impl AnimeService {
             .offers(raw_episode_id, target, pin, excluded)
             .await?;
         let (_, audio, ep) = parse_episode_id(raw_episode_id)?;
-        let mut stream = best_offer(&offers, target, audio)
-            .ok_or_else(|| no_source(ep, audio))?
-            .stream
-            .clone();
+        let winner = best_delivery(&offers, target, audio, &self.race.media)
+            .ok_or_else(|| no_source(ep, audio))?;
+        let mut stream = winner.stream.clone();
         stream.select_variant(target);
         promote_default_english_subtitle(&mut stream, audio);
         Ok((media, stream))
@@ -219,7 +243,7 @@ impl AnimeService {
                 race.record(&name, start.elapsed(), found.is_ok());
                 let streams = found?.into_iter().filter(is_playable_stream).map(|mut s| {
                     s.provider = name.clone();
-                    inspect(&http, s)
+                    inspect(&http, s, &race.media)
                 });
                 let offers: Vec<Offer> = futures_util::future::join_all(streams)
                     .await;
@@ -284,6 +308,31 @@ mod tests {
             subtitles: 0,
             reachable: true,
         }
+    }
+
+    #[test]
+    fn prefers_measured_speed_only_between_equivalent_offers() {
+        let rates = super::super::media_cache::MediaCache::default();
+        let mut choices = [offer("a", &[1080], 1), offer("b", &[1080], 1)];
+        choices[0].stream.url = "https://a.test/x".into();
+        choices[1].stream.url = "https://b.test/y".into();
+        let pick = |items: &[Offer]| {
+            best_delivery(items, Some(1080), AudioEdition::Sub, &rates)
+                .unwrap()
+                .stream
+                .provider
+                .clone()
+        };
+        for _ in 0..3 {
+            rates.observe(&choices[1].stream.url, 524288, Duration::from_millis(80));
+        }
+        assert_eq!(pick(&choices), "a");
+        for _ in 0..3 {
+            rates.observe(&choices[0].stream.url, 524288, Duration::from_millis(200));
+        }
+        assert_eq!(pick(&choices), "b");
+        choices[0].subtitles = 1;
+        assert_eq!(pick(&choices), "a");
     }
 
     #[test]

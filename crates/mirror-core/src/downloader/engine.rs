@@ -19,7 +19,7 @@ use crate::db::DownloadRecord;
 use crate::hls::{HlsMediaTrack, HlsSegmentKey, ParsedMediaPlaylist};
 use crate::proxy::apply_session_headers;
 
-use super::limits::{SlotGuard, CONNECTIONS_PER_DOWNLOAD};
+use super::limits::{RangePacer, SlotGuard, CONNECTIONS_PER_DOWNLOAD};
 use super::remux::{
     BoxFuture, ControlSignal, LocalMediaPlaylistMeta, RemuxAudioTrack, RemuxMediaMeta,
     RemuxOutcome, RemuxRequest, RemuxSubtitleTrack,
@@ -479,7 +479,21 @@ impl Shared {
             None => None,
         };
         let (referer, headers) = self.request_parts(&seg.url).await;
+        let cache = &self.mgr.client.anime_cache;
+        if self.opts.strict && key.is_none() {
+            if let Some(hit) = cache.get(&seg.url, &referer, &headers, false) {
+                let tmp = dest.with_extension("part");
+                tokio::fs::write(&tmp, &hit.body)
+                    .await
+                    .map_err(|e| disk_err("cache write error", e))?;
+                tokio::fs::rename(&tmp, dest)
+                    .await
+                    .map_err(|e| disk_err("rename error", e))?;
+                return Ok(hit.body.len() as u64);
+            }
+        }
         let _permit = self.mgr.connections.acquire(&host).await;
+        let start = Instant::now();
         let counted = InFlight {
             progress: &self.progress,
             bytes: 0,
@@ -491,7 +505,13 @@ impl Shared {
         }
         .await;
         match &res {
-            Ok(_) => self.mgr.connections.succeeded(&host),
+            Ok(n) => {
+                self.mgr.connections.succeeded(&host);
+                if self.opts.strict {
+                    let source = self.headers.read().await;
+                    cache.observe(&source.0, *n, start.elapsed());
+                }
+            }
             Err(SegErr::Throttled(after)) => self.mgr.connections.throttled(&host, *after),
             Err(_) => {}
         }
@@ -512,6 +532,10 @@ impl Shared {
             return false;
         }
         *counts = (total + 1, consecutive + 1);
+        if self.opts.strict {
+            // An unchanged master URL can return a new set of signed variant/segment URLs.
+            self.mgr.client.anime_cache.invalidate_playlists();
+        }
         let fresh = match (self.opts.refresh)().await {
             Ok(plan) => plan,
             Err(RefreshErr::Expired) => return false,
@@ -706,19 +730,50 @@ async fn write_body(
     let mut body = resp.bytes_stream();
     let read_err = |e: reqwest::Error| SegErr::Transient(format!("read error: {}", e.without_url()));
     let size = if let Some((key, iv)) = key {
-        let mut buf = Vec::new();
+        // Keep the last CBC block for padding validation. Only a validated file is renamed.
+        let mut cipher = cbc::Decryptor::<aes::Aes128>::new(&key.into(), &iv.into());
+        const BUFFER: usize = 64 * 1024;
+        let mut buf = Vec::with_capacity(BUFFER + 16);
+        let mut file = tokio::fs::File::create(&tmp)
+            .await
+            .map_err(|e| disk_err("disk write error", e))?;
+        let mut size = 0u64;
         while let Some(chunk) = body.next().await {
             let chunk = chunk.map_err(read_err)?;
             counted.add(chunk.len() as u64);
-            buf.extend_from_slice(&chunk);
+            let mut input = chunk.as_ref();
+            while !input.is_empty() {
+                let n = (BUFFER + 16 - buf.len()).min(input.len());
+                buf.extend_from_slice(&input[..n]);
+                input = &input[n..];
+                if buf.len() == BUFFER + 16 {
+                    for block in buf[..BUFFER].chunks_exact_mut(16) {
+                        cipher.decrypt_block_mut(block.into());
+                    }
+                    file.write_all(&buf[..BUFFER])
+                        .await
+                        .map_err(|e| disk_err("disk write error", e))?;
+                    size += BUFFER as u64;
+                    buf.copy_within(BUFFER.., 0);
+                    buf.truncate(16);
+                }
+            }
         }
-        let plain = cbc::Decryptor::<aes::Aes128>::new(&key.into(), &iv.into())
-            .decrypt_padded_mut::<Pkcs7>(&mut buf)
-            .map_err(|_| SegErr::Client("could not decrypt a segment".into()))?;
-        tokio::fs::write(&tmp, &plain)
+        let plain = match cipher.decrypt_padded_mut::<Pkcs7>(&mut buf) {
+            Ok(data) => data,
+            Err(_) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Err(SegErr::Client("could not decrypt a segment".into()));
+            }
+        };
+        file.write_all(plain)
             .await
             .map_err(|e| disk_err("disk write error", e))?;
-        plain.len() as u64
+        file.flush()
+            .await
+            .map_err(|e| disk_err("disk write error", e))?;
+        size + plain.len() as u64
     } else {
         let mut file = tokio::fs::File::create(&tmp)
             .await
@@ -1155,7 +1210,6 @@ pub(super) fn stopped(
 // ---------------------------------------------------------------------------
 
 const MP4_CHUNK: u64 = 8 * 1024 * 1024;
-const MP4_CONNECTIONS: usize = 4;
 pub(super) const MP4_CHUNKED_PART: &str = "video.chunks.part";
 pub(super) const MP4_CHUNK_STATE: &str = "video.chunks.json";
 
@@ -1259,14 +1313,19 @@ pub(super) async fn download_mp4_chunked(
 
     let chunk_len = |i: usize| MP4_CHUNK.min(total - i as u64 * MP4_CHUNK);
     let stored: u64 = (0..count).filter(|&i| state.done[i]).map(chunk_len).sum();
-    let pending: Vec<usize> = (0..count).filter(|&i| !state.done[i]).collect();
+    let mut pending = (0..count)
+        .filter(|&i| !state.done[i])
+        .collect::<Vec<_>>()
+        .into_iter();
     let written = AtomicU64::new(stored);
     let state = Mutex::new(state);
     let host = host_of(url);
+    // Throttled and failed requests, which make the pacer back off.
+    let setbacks = AtomicUsize::new(0);
 
     let fetch_chunk = |i: usize| {
-        let (written, state, part, state_path, host) =
-            (&written, &state, &part, &state_path, &host);
+        let (written, state, part, state_path, host, setbacks) =
+            (&written, &state, &part, &state_path, &host, &setbacks);
         async move {
             let start = i as u64 * MP4_CHUNK;
             let end = start + chunk_len(i);
@@ -1324,10 +1383,12 @@ pub(super) async fn download_mp4_chunked(
                     Ok(()) => mgr.connections.succeeded(host),
                     Err(SegErr::Throttled(after)) if throttled < MAX_THROTTLED_ATTEMPTS => {
                         throttled += 1;
+                        setbacks.fetch_add(1, Ordering::Relaxed);
                         mgr.connections.throttled(host, after);
                     }
                     Err(SegErr::Transient(_)) if failures < MAX_ATTEMPTS => {
                         failures += 1;
+                        setbacks.fetch_add(1, Ordering::Relaxed);
                         tokio::time::sleep(retry_delay(failures)).await;
                     }
                     Err(e) => return Err(e),
@@ -1342,15 +1403,20 @@ pub(super) async fn download_mp4_chunked(
         }
     };
 
-    let mut work = stream::iter(pending)
-        .map(fetch_chunk)
-        .buffer_unordered(MP4_CONNECTIONS);
+    let mut work = stream::FuturesUnordered::new();
+    let mut pacer = RangePacer::new(total);
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut reporter = Reporter::new();
     reporter.last_received = stored;
     rec.progress = 0.0;
     let result = loop {
+        // A lower limit takes effect as running chunks finish; nothing is aborted.
+        let limit = pacer.target();
+        while work.len() < limit {
+            let Some(i) = pending.next() else { break };
+            work.push(fetch_chunk(i));
+        }
         tokio::select! {
             biased;
             _ = wait_for_stop(ctrl_rx) => break Some(Mp4End::Stopped),
@@ -1366,6 +1432,12 @@ pub(super) async fn download_mp4_chunked(
             },
             _ = tick.tick() => {
                 let n = written.load(Ordering::Relaxed);
+                pacer.observe(
+                    tokio::time::Instant::now(),
+                    n,
+                    setbacks.load(Ordering::Relaxed) as u32,
+                    mgr.connections.playback_active(),
+                );
                 reporter.report(mgr, rec, n, n + extra_bytes, total + extra_bytes);
             }
         }

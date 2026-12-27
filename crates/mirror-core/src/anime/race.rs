@@ -1,6 +1,6 @@
-use super::http::request_bytes_timeout;
+use super::media_cache::{Hit, MediaCache};
 use super::types::{AnimeStream, MIME_HLS};
-use reqwest::{Client, Method};
+use reqwest::Client;
 use std::{
     collections::HashMap,
     sync::Mutex,
@@ -9,11 +9,19 @@ use std::{
 
 #[derive(Default)]
 pub struct RaceState {
+    pub(crate) media: std::sync::Arc<MediaCache>,
     costs: Mutex<HashMap<String, u64>>,
     cache: Mutex<HashMap<String, (Instant, AnimeStream)>>,
 }
 
 impl RaceState {
+    pub(crate) fn with_cache(media: std::sync::Arc<MediaCache>) -> Self {
+        Self {
+            media,
+            ..Self::default()
+        }
+    }
+
     pub fn cost(&self, name: &str) -> u64 {
         self.costs
             .lock()
@@ -106,33 +114,64 @@ pub fn height_hint(stream: &AnimeStream) -> u32 {
         .unwrap_or(0)
 }
 
-pub async fn height(http: &Client, stream: &AnimeStream) -> u32 {
+pub(crate) async fn probe(
+    http: &Client,
+    stream: &AnimeStream,
+    cache: &MediaCache,
+    timeout: Duration,
+) -> Option<bytes::Bytes> {
+    if let Some(hit) = cache.get(&stream.url, &stream.referer, &stream.headers, true) {
+        return Some(hit.body);
+    }
+    let mut resp = crate::proxy::apply_session_headers(
+        http.get(&stream.url).timeout(timeout),
+        &stream.referer,
+        &stream.headers,
+    )
+    .send()
+    .await
+    .ok()?
+    .error_for_status()
+    .ok()?;
+    let expires = MediaCache::expiry(&resp, &stream.url, true);
+    let body = bytes::Bytes::from(super::http::read_bounded_body(&mut resp).await.ok()?);
+    if let Some(expiry) = expires {
+        cache.put(
+            &stream.url,
+            &stream.referer,
+            &stream.headers,
+            expiry,
+            Hit {
+                body: body.clone(),
+                final_url: resp.url().to_string(),
+                content_type: "application/vnd.apple.mpegurl",
+            },
+            true,
+        );
+    }
+    Some(body)
+}
+
+pub(crate) async fn height_with_cache(
+    http: &Client,
+    stream: &AnimeStream,
+    cache: &MediaCache,
+) -> u32 {
     let hint = height_hint(stream);
     if stream.mime_type != MIME_HLS && !stream.url.contains(".m3u8") {
         return hint;
     }
-    let mut headers = stream.headers.clone();
-    if !stream.referer.is_empty() {
-        headers
-            .entry("Referer".into())
-            .or_insert_with(|| stream.referer.clone());
-    }
-    match request_bytes_timeout(
-        http,
-        Method::GET,
-        &stream.url,
-        None,
-        Some(&headers),
-        Duration::from_millis(450),
-    )
-    .await
-    {
-        Ok(bytes) => match manifest_height(&String::from_utf8_lossy(&bytes)) {
+    match probe(http, stream, cache, Duration::from_millis(450)).await {
+        Some(bytes) => match manifest_height(&String::from_utf8_lossy(&bytes)) {
             0 => hint,
             h => h,
         },
-        Err(_) => hint,
+        None => hint,
     }
+}
+
+pub async fn height(http: &Client, stream: &AnimeStream) -> u32 {
+    height_with_cache(http, stream, &MediaCache::default()).await
 }
 
 #[test]

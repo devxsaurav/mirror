@@ -20,7 +20,7 @@ import type {
 
 const animeHeightKey = "mirror.anime.height";
 
-function readAnimeHeight(): number {
+export function readAnimeHeight(): number {
   try {
     return Number(localStorage.getItem(animeHeightKey)) || 0;
   } catch {

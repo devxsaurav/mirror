@@ -2,10 +2,11 @@
 //! those titles share).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 pub(super) const MAX_CONCURRENT_DOWNLOADS: usize = 6;
@@ -14,6 +15,10 @@ pub(super) const CONNECTIONS_PER_DOWNLOAD: usize = 12;
 const TOTAL_CONNECTIONS: usize = 24;
 const HOST_CONNECTIONS: usize = 24;
 const MIN_HOST_CONNECTIONS: usize = 2;
+/// Requests all downloads may have in flight while something is playing.
+const PLAYBACK_CONNECTIONS: usize = 8;
+/// How often a request held back for playback checks whether playback has ended.
+const PLAYBACK_POLL: Duration = Duration::from_millis(250);
 /// Successful requests needed before a throttled host regains one connection.
 const RECOVERY_SUCCESSES: usize = 8;
 const MAX_COOLDOWN: Duration = Duration::from_secs(60);
@@ -145,11 +150,30 @@ impl HostState {
 pub(super) struct ConnectionLimits {
     total: Arc<Semaphore>,
     hosts: Mutex<HashMap<String, HostState>>,
+    gate: Arc<Gate>,
+    playback: OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
+}
+
+/// Counts requests in flight, so the budget can shrink during playback.
+#[derive(Default)]
+struct Gate {
+    active: AtomicUsize,
+    released: Notify,
+}
+
+struct ActivePermit(Arc<Gate>);
+
+impl Drop for ActivePermit {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::AcqRel);
+        self.0.released.notify_waiters();
+    }
 }
 
 pub(super) struct ConnectionPermit {
     _host: OwnedSemaphorePermit,
     _total: OwnedSemaphorePermit,
+    _active: ActivePermit,
 }
 
 impl ConnectionLimits {
@@ -157,6 +181,43 @@ impl ConnectionLimits {
         Self {
             total: Arc::new(Semaphore::new(TOTAL_CONNECTIONS)),
             hosts: Mutex::new(HashMap::new()),
+            gate: Arc::default(),
+            playback: OnceLock::new(),
+        }
+    }
+
+    /// Sets how to tell whether something is playing. Only the first call counts.
+    pub fn set_playback_probe(&self, probe: impl Fn() -> bool + Send + Sync + 'static) {
+        let _ = self.playback.set(Box::new(probe));
+    }
+
+    pub fn playback_active(&self) -> bool {
+        self.playback.get().is_some_and(|probe| probe())
+    }
+
+    /// Waits until the request fits the current budget. Requests already running are left alone.
+    async fn activate(&self) -> ActivePermit {
+        loop {
+            // Created before the check so a release in between isn't missed.
+            let released = self.gate.released.notified();
+            let cap = if self.playback_active() {
+                PLAYBACK_CONNECTIONS
+            } else {
+                TOTAL_CONNECTIONS
+            };
+            let active = self.gate.active.load(Ordering::Acquire);
+            if active < cap {
+                if self
+                    .gate
+                    .active
+                    .compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return ActivePermit(Arc::clone(&self.gate));
+                }
+                continue;
+            }
+            let _ = tokio::time::timeout(PLAYBACK_POLL, released).await;
         }
     }
 
@@ -172,11 +233,15 @@ impl ConnectionLimits {
                 continue;
             }
             // Host first, so a slow host never sits on part of the shared budget while waiting.
-            let host_permit = sem.acquire_owned().await.expect("host semaphore stays open");
+            let host_permit = sem
+                .acquire_owned()
+                .await
+                .expect("host semaphore stays open");
             let total = Arc::clone(&self.total)
                 .acquire_owned()
                 .await
                 .expect("connection semaphore stays open");
+            let active = self.activate().await;
             let paused = lock(&self.hosts)
                 .get(host)
                 .is_some_and(|st| st.resume_at > Instant::now());
@@ -184,6 +249,7 @@ impl ConnectionLimits {
                 return ConnectionPermit {
                     _host: host_permit,
                     _total: total,
+                    _active: active,
                 };
             }
         }
@@ -191,7 +257,9 @@ impl ConnectionLimits {
 
     pub fn succeeded(&self, host: &str) {
         let mut hosts = lock(&self.hosts);
-        let Some(st) = hosts.get_mut(host) else { return };
+        let Some(st) = hosts.get_mut(host) else {
+            return;
+        };
         st.strikes = 0;
         if st.limit >= HOST_CONNECTIONS {
             return;
@@ -233,6 +301,108 @@ impl ConnectionLimits {
                     p.forget();
                 }
             });
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MP4 range pacing
+// ---------------------------------------------------------------------------
+
+const MP4_RANGES_MIN: usize = 4;
+const MP4_RANGES_MAX: usize = 8;
+const MP4_RANGES_STEP: usize = 2;
+/// Bytes that must still be left for extra ranges to be worth trying.
+const MP4_LARGE_REMAINDER: u64 = 256 * 1024 * 1024;
+/// Length of one throughput measurement.
+const PACE_WINDOW: Duration = Duration::from_secs(3);
+/// Throughput gain that justifies keeping extra ranges.
+const PACE_MIN_GAIN: f64 = 1.1;
+
+/// Picks how many ranges one MP4 transfer requests at once. It starts low, tries more only on a
+/// large remainder, and keeps them only if measured throughput rose.
+pub(super) struct RangePacer {
+    total: u64,
+    target: usize,
+    /// Start time and byte count of the running measurement; `None` while ramping up.
+    mark: Option<(Instant, u64)>,
+    ramp_from: Option<Instant>,
+    /// Throughput at the previous target, once measured.
+    previous: Option<f64>,
+    setbacks: u32,
+    settled: bool,
+}
+
+impl RangePacer {
+    pub fn new(total: u64) -> Self {
+        Self {
+            total,
+            target: MP4_RANGES_MIN,
+            mark: None,
+            ramp_from: None,
+            previous: None,
+            setbacks: 0,
+            settled: false,
+        }
+    }
+
+    pub fn target(&self) -> usize {
+        self.target
+    }
+
+    fn restart(&mut self) {
+        self.mark = None;
+        self.ramp_from = None;
+    }
+
+    /// Takes the bytes written so far and the number of failed or throttled requests so far.
+    pub fn observe(&mut self, now: Instant, bytes: u64, setbacks: u32, playing: bool) {
+        if setbacks > self.setbacks {
+            // The server or the link is struggling: fall back and stay there.
+            self.setbacks = setbacks;
+            self.target = MP4_RANGES_MIN;
+            self.settled = true;
+        }
+        if playing {
+            // Measurements taken beside a player say nothing about the link.
+            if !self.settled {
+                self.target = MP4_RANGES_MIN;
+                self.previous = None;
+                self.restart();
+            }
+            return;
+        }
+        if self.settled {
+            return;
+        }
+        let Some((at, from)) = self.mark else {
+            // Let new connections get up to speed before measuring.
+            let since = *self.ramp_from.get_or_insert(now);
+            if now.duration_since(since) >= PACE_WINDOW {
+                self.mark = Some((now, bytes));
+            }
+            return;
+        };
+        let elapsed = now.duration_since(at);
+        if elapsed < PACE_WINDOW {
+            return;
+        }
+        let rate = bytes.saturating_sub(from) as f64 / elapsed.as_secs_f64();
+        if rate <= 0.0 {
+            self.restart();
+            return;
+        }
+        if self.previous.is_some_and(|p| rate < p * PACE_MIN_GAIN) {
+            self.target -= MP4_RANGES_STEP;
+            self.settled = true;
+        } else if self.target >= MP4_RANGES_MAX {
+            self.settled = true;
+        } else if self.total.saturating_sub(bytes) >= MP4_LARGE_REMAINDER {
+            self.previous = Some(rate);
+            self.target += MP4_RANGES_STEP;
+            self.restart();
+        } else {
+            self.settled = true;
         }
     }
 }
@@ -280,6 +450,86 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn playback_shrinks_the_budget_until_it_ends() {
+        let net = Arc::new(ConnectionLimits::new());
+        let playing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = Arc::clone(&playing);
+        net.set_playback_probe(move || flag.load(Ordering::Relaxed));
+        let mut held = Vec::new();
+        for _ in 0..PLAYBACK_CONNECTIONS {
+            held.push(net.acquire("cdn").await);
+        }
+        let wait = Duration::from_millis(50);
+        assert!(tokio::time::timeout(wait, net.acquire("cdn"))
+            .await
+            .is_err());
+        // The cancelled wait must not have taken any budget.
+        held.pop();
+        held.push(
+            tokio::time::timeout(wait, net.acquire("cdn"))
+                .await
+                .unwrap(),
+        );
+        let next = tokio::spawn({
+            let net = Arc::clone(&net);
+            async move { net.acquire("other").await }
+        });
+        tokio::time::sleep(wait).await;
+        assert!(!next.is_finished());
+        playing.store(false, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(2), next)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    const MIB: u64 = 1024 * 1024;
+
+    /// Runs one ramp-up and one measurement at `rate` bytes per second.
+    fn measure(p: &mut RangePacer, now: &mut Instant, bytes: &mut u64, rate: u64) {
+        p.observe(*now, *bytes, 0, false);
+        for _ in 0..2 {
+            *now += PACE_WINDOW;
+            *bytes += rate * PACE_WINDOW.as_secs();
+            p.observe(*now, *bytes, 0, false);
+        }
+    }
+
+    #[test]
+    fn ranges_grow_only_while_throughput_does() {
+        let (mut now, mut bytes) = (Instant::now(), 0);
+        let mut p = RangePacer::new(4096 * MIB);
+        assert_eq!(p.target(), 4);
+        measure(&mut p, &mut now, &mut bytes, 10 * MIB);
+        assert_eq!(p.target(), 6);
+        measure(&mut p, &mut now, &mut bytes, 15 * MIB);
+        assert_eq!(p.target(), 8);
+        measure(&mut p, &mut now, &mut bytes, 15 * MIB);
+        assert_eq!(p.target(), 6);
+        measure(&mut p, &mut now, &mut bytes, 40 * MIB);
+        assert_eq!(p.target(), 6);
+    }
+
+    #[test]
+    fn small_transfers_setbacks_and_playback_stay_at_the_floor() {
+        let (mut now, mut bytes) = (Instant::now(), 0);
+        let mut small = RangePacer::new(128 * MIB);
+        measure(&mut small, &mut now, &mut bytes, MIB);
+        assert_eq!(small.target(), 4);
+
+        let mut p = RangePacer::new(4096 * MIB);
+        measure(&mut p, &mut now, &mut bytes, 10 * MIB);
+        p.observe(now, bytes, 0, true);
+        assert_eq!(p.target(), 4);
+        measure(&mut p, &mut now, &mut bytes, 10 * MIB);
+        assert_eq!(p.target(), 6);
+        p.observe(now, bytes, 1, false);
+        assert_eq!(p.target(), 4);
+        measure(&mut p, &mut now, &mut bytes, 40 * MIB);
+        assert_eq!(p.target(), 4);
     }
 
     #[tokio::test]

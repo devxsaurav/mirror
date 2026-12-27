@@ -147,7 +147,9 @@ import com.personal.mirror.data.local.SavedPlaybackState
 import com.personal.mirror.data.local.findNextEpisodeInList
 import com.personal.mirror.data.local.resolveNextEpisodeFromApi
 import com.personal.mirror.player.ExternalSubtitleTrack
+import com.personal.mirror.player.NextEpisodePreloader
 import com.personal.mirror.player.PlayRequest
+import com.personal.mirror.player.PlaybackPressure
 import com.personal.mirror.player.SegmentSkipper
 import com.personal.mirror.player.SkipSegmentKind
 import com.personal.mirror.player.StreamRequestGuard
@@ -256,7 +258,7 @@ class TvPlayerActivity : ComponentActivity() {
     private var activeSubCues by mutableStateOf<List<VttCue>>(emptyList())
     private var activeSubLines by mutableStateOf<List<String>>(emptyList())
 
-    private var prefetchedAnimeId: String? = null
+    private val nextPreloader by lazy { NextEpisodePreloader(lifecycleScope) }
 
     private var nextEpisode by mutableStateOf<NextEpisodeRef?>(null)
     private var nextQueue by mutableStateOf<List<EpisodeItem>>(emptyList())
@@ -332,6 +334,7 @@ class TvPlayerActivity : ComponentActivity() {
         player.playbackParameters = PlaybackParameters(playbackSpeed)
         exoPlayer = player
         attachPlayerListener(player)
+        player.addListener(PlaybackPressure.listener(player))
 
         val initialReq = parseIntent(intent)
         val savedSnapshot = restoreSavedState(savedInstanceState)
@@ -458,7 +461,10 @@ class TvPlayerActivity : ComponentActivity() {
                     onSelectSpeed = { applyPlaybackSpeed(it) },
                     onSelectResizeMode = { resizeMode = it },
                     onPlayNextNow = { playNextEpisode() },
-                    onCancelUpNext = { cancelUpNext() },
+                    onCancelUpNext = {
+                        cancelUpNext()
+                        nextPreloader.cancel()
+                    },
                     onOpenOtp = { openInPlayerOtp() },
                     onRetry = { currentRequest?.let { startPlayback(it.copy(startPositionMs = bestKnownPositionMs())) } },
                     onExit = { finish() },
@@ -740,6 +746,7 @@ class TvPlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         app.castController.isPlayerForeground = false
+        nextPreloader.cancel()
         saveProgressNow()
         app.castController.clearPlaybackStatus()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -846,6 +853,8 @@ class TvPlayerActivity : ComponentActivity() {
         seekCommitJob?.cancel()
         bannerJob?.cancel()
         playerViewRef = null
+        nextPreloader.cancel()
+        exoPlayer?.let(PlaybackPressure::release)
         exoPlayer?.release()
         exoPlayer = null
         super.onDestroy()
@@ -1053,17 +1062,7 @@ class TvPlayerActivity : ComponentActivity() {
 
                             if (state != Player.STATE_IDLE) {
                                 val rawPos = player.currentPosition.coerceAtLeast(0L)
-                                if (player.isPlaying && dur > 60000 && dur - rawPos in 5000L..60000L &&
-                                    currentRequest?.ott == Ott.ANIME
-                                ) {
-                                    val nextId = nextEpisode?.contentId
-                                    if (nextId != null && prefetchedAnimeId != nextId) {
-                                        prefetchedAnimeId = nextId
-                                        lifecycleScope.launch {
-                                            runCatching { app.api.resolve(Ott.ANIME, nextId) }
-                                        }
-                                    }
-                                }
+                                if (ticks % 4 == 0) updateNextPreload(player)
                                 if (awaitingInitialSeek && pendingSeekMs > 5_000L) {
                                     val shortVideo = dur in 1L..5_000L
                                     val seekSettled = rawPos >= 2_000L || shortVideo
@@ -1268,6 +1267,12 @@ class TvPlayerActivity : ComponentActivity() {
         }
         publishCastStatus()
 
+        val prepared = if (isRecovery) {
+            nextPreloader.cancel()
+            null
+        } else {
+            nextPreloader.take(preloadKey(req.ott, req.contentId))
+        }
         val requestToken = streamRequestGuard.begin(req.contentId, isAnimeRecovery = false)
         loadJob = lifecycleScope.launch {
             if (req.isSeries) {
@@ -1277,7 +1282,7 @@ class TvPlayerActivity : ComponentActivity() {
             streamRequestGuard.execute(
                 token = requestToken,
                 currentContentId = { currentRequest?.contentId },
-                block = { app.api.resolve(req.ott, req.contentId) },
+                block = { prepared ?: app.api.resolve(req.ott, req.contentId) },
                 onSuccess = { stream ->
                     applyResolvedStream(req, stream)
                 },
@@ -1299,6 +1304,22 @@ class TvPlayerActivity : ComponentActivity() {
                 },
             )
         }
+    }
+
+    private fun preloadKey(ott: Ott, contentId: String) = "${owner.profileId}|$ott|$contentId"
+
+    /** Only resolves ahead: TV keeps no media cache, so no episode data is fetched or written. */
+    private fun updateNextPreload(player: ExoPlayer) {
+        val ott = currentRequest?.ott ?: return
+        if (ott != Ott.ANIME) return nextPreloader.cancel()
+        val nextId = nextEpisode?.contentId?.takeIf { app.prefs.currentTrackPrefs().autoNext }
+        val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+        nextPreloader.update(
+            key = nextId?.let { preloadKey(ott, it) },
+            healthy = player.playWhenReady && player.playbackState == Player.STATE_READY &&
+                NextEpisodePreloader.isHealthyNearEnd(player.currentPosition, dur, player.bufferedPosition),
+            resolve = { app.api.resolve(ott, requireNotNull(nextId)) },
+        )
     }
 
     private val stallTracker = StallTracker()
@@ -1378,7 +1399,9 @@ class TvPlayerActivity : ComponentActivity() {
             streamUrl = stream.url,
             referer = referer,
             userAgent = userAgent,
-            streamHttpClient = app.streamHttpClient,
+            streamHttpClient = if (req.ott == Ott.ANIME) {
+                app.api.animePlaybackClient(app.streamHttpClient, stream)
+            } else app.streamHttpClient,
             mediaCache = null, // Disabled on TV to avoid eMMC wear
             retryCount = app.streamingProfile.minLoadableRetryCount,
             headers = stream.headers,

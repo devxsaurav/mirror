@@ -30,6 +30,7 @@ data class AnimeHttpResponse(
     val code: Int,
     val body: String,
     val cookies: Map<String, String> = emptyMap(),
+    val reuseMs: Long = 0,
 )
 
 /**
@@ -185,7 +186,16 @@ class AnimeHttpClient(
                 throw NetMirrorException.Upstream(code, "Upstream HTTP $code")
             }
             val text = readBoundedBody(resp)
-            AnimeHttpResponse(code = code, body = text, cookies = cookies)
+            // Replaying a redirected master against its original URL would break relative URIs.
+            val cc = resp.cacheControl
+            val reusable = code == 200 && resp.priorResponse == null && resp.header("Set-Cookie") == null &&
+                resp.header("Vary") == null && !cc.noStore && !cc.noCache && !cc.isPrivate
+            val lifetime = if (!reusable) 0L else {
+                val age = resp.header("Age")?.toLongOrNull()?.coerceAtLeast(0) ?: 0L
+                val ttl = cc.maxAgeSeconds.takeIf { it >= 0 }?.toLong() ?: 30L
+                (ttl - age).coerceIn(0L, 30L) * 1000
+            }
+            AnimeHttpResponse(code = code, body = text, cookies = cookies, reuseMs = lifetime)
         }
     }
 

@@ -21,6 +21,9 @@ use crate::anime::{
 };
 use crate::events::NoopEventSink;
 
+#[path = "bench_transfer.rs"]
+mod bench;
+
 const KEY: [u8; 16] = *b"0123456789abcdef";
 
 type Handler = dyn Fn(&str, &HeaderMap, usize) -> Response + Send + Sync;
@@ -120,7 +123,7 @@ impl Rig {
         let proxy = crate::proxy::start_proxy_server(Arc::clone(&client), Arc::clone(&db), images)
             .await
             .unwrap();
-        let mut anime = AnimeService::default();
+        let mut anime = AnimeService::for_client(&client);
         anime.skip_client = None;
         let mut media = Media {
             id: 21,
@@ -295,7 +298,11 @@ async fn expired_links_are_refreshed_without_refetching_finished_segments() {
     assert_eq!(rec.status, "completed", "{}", rec.error);
     assert_eq!(expired.load(Ordering::Relaxed), 1);
     assert_eq!(server.hits("v0.ts"), 1);
-    assert_eq!(server.hits("m.m3u8"), 4, "inspect + plan, then once more to refresh");
+    assert_eq!(
+        server.hits("m.m3u8"),
+        2,
+        "one shared master per epoch, including a fresh one after 403"
+    );
 }
 
 #[tokio::test]
@@ -473,4 +480,84 @@ async fn cancelled_refetch_keeps_the_finished_file() {
     let rec = rig.finish(&id).await;
     assert_eq!(rec.status, "completed");
     assert!(Path::new(&rec.file_path).exists());
+}
+
+#[tokio::test]
+async fn anime_preload_playback_and_download_share_one_complete_segment() {
+    let server = Server::start(|path, _, _| match path {
+        "master.m3u8" => {
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720\nv.m3u8\n"
+                .into_response()
+        }
+        "v.m3u8" => "#EXTM3U\n#EXTINF:4,\ns.ts\n#EXT-X-ENDLIST\n".into_response(),
+        "s.ts" => vec![17u8; 200_000].into_response(),
+        _ => status(404),
+    })
+    .await;
+    let source = hls(&server, "master.m3u8");
+    let rig = Rig::new(vec![("fixture", source.clone())]).await;
+    let proxy = &rig.mgr.proxy;
+    rig.mgr
+        .anime
+        .as_ref()
+        .unwrap()
+        .resolve("21:sub:1")
+        .await
+        .unwrap();
+    let (id, master) = proxy
+        .register_session(crate::proxy::StreamSession::netmirror(
+            Ott::Anime,
+            "21:sub:1".into(),
+            source.url,
+            String::new(),
+        ))
+        .await;
+    let http = rig.mgr.client.http_client();
+    let manifest = http.get(master).send().await.unwrap().text().await.unwrap();
+    assert!(manifest.contains("#EXT-X-STREAM-INF"));
+    let encoded = crate::hls::encode_proxy_url(&format!("{}/s.ts", server.base));
+    let segment = format!("{}/hls/{id}/seg.ts?u={encoded}", proxy.base_url());
+    for _ in 0..2 {
+        let bytes = http
+            .get(&segment)
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_ref(), vec![17u8; 200_000]);
+    }
+    let rec = rig.finish(&rig.enqueue("720p", &[]).await).await;
+    assert_eq!(rec.status, "completed", "{}", rec.error);
+    let dir = Path::new(&rec.file_path).parent().unwrap();
+    assert_eq!(
+        std::fs::read(dir.join("v_00000.ts")).unwrap(),
+        vec![17u8; 200_000]
+    );
+    assert_eq!(server.hits("master.m3u8"), 1);
+    assert_eq!(server.hits("s.ts"), 1);
+}
+
+#[tokio::test]
+async fn encrypted_segments_cross_streaming_boundaries() {
+    let server = Server::start(|p, _, _| match p {
+        "v.m3u8" => "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST\n".into_response(),
+        "k" => KEY.to_vec().into_response(),
+        "a.ts" => encrypt(&vec![8; 65536], 0).into_response(),
+        "b.ts" => encrypt(&vec![9; 131079], 1).into_response(),
+        _ => status(404),
+    }).await;
+    let rig = Rig::new(vec![("enc", hls(&server, "v.m3u8"))]).await;
+    let rec = rig.finish(&rig.enqueue("best", &[]).await).await;
+    assert_eq!(rec.status, "completed", "{}", rec.error);
+    let dir = Path::new(&rec.file_path).parent().unwrap();
+    assert_eq!(
+        std::fs::read(dir.join("v_00000.ts")).unwrap(),
+        vec![8; 65536]
+    );
+    assert_eq!(
+        std::fs::read(dir.join("v_00001.ts")).unwrap(),
+        vec![9; 131079]
+    );
 }

@@ -41,7 +41,19 @@ class AnimeService(
 ) {
     private val race = AnimeRace(http)
 
+    /** Identical resolves running at once: a next-episode prefetch and the playback that follows it. */
+    private val resolving = SingleFlight<Pair<String, Set<String>>, StreamInfo>()
+
+    internal fun observeDelivery(url: String, bytes: Long, elapsedMs: Long) = race.observe(url, bytes, elapsedMs)
+
+    internal fun cachedMaster(stream: StreamInfo): String? {
+        val headers = stream.headers.toMutableMap()
+        if (stream.referer.isNotBlank()) headers["Referer"] = stream.referer
+        return race.manifests.peek(stream.url, headers)
+    }
+
     fun clearCache() {
+        resolving.detach()
         race.clear()
         metadata.clearCache()
         prefixSearch?.clearCache()
@@ -257,7 +269,7 @@ class AnimeService(
                         emptyList()
                     }.filter(::isPlayableStream).map { it.copy(provider = provider.name) }
                     race.record(provider.name, (System.nanoTime() - start) / 1_000_000, found.isNotEmpty())
-                    channel.send(found.map { async { DownloadOffer.inspect(http, it) } }.awaitAll())
+                    channel.send(found.map { async { DownloadOffer.inspect(http, race.manifests, it) } }.awaitAll())
                 }
             }
             var deadline = System.nanoTime() + concurrentTimeoutMs * 1_000_000
@@ -272,7 +284,7 @@ class AnimeService(
             }
             jobs.forEach { it.cancel() }
         }
-        val best = DownloadOffer.best(offers, qualityHeight, parsed.audio)
+        val best = DownloadOffer.best(offers, qualityHeight, parsed.audio, race::rate)
             ?: throw NetMirrorException.SourceUnavailable("No available ${parsed.audio} source for episode ${parsed.episode}")
         return finalizeStream(
             best.stream.withVariantFor(qualityHeight),
@@ -297,10 +309,20 @@ class AnimeService(
                 addAll(excludedProviders)
                 if (afterProvider.isNotEmpty()) add(afterProvider)
             }
-            val stream = if (excluded.isEmpty()) race.cached(rawEpisodeId) else null
-            val winner = stream ?: resolveConcurrent(media, parsed.episode, parsed.audio, excluded)
-            if (stream == null) race.save(rawEpisodeId, winner)
-            winner
+            if (excluded.isEmpty()) {
+                race.cached(rawEpisodeId)?.let { return it }
+            } else {
+                // A recovery supersedes what was cached or is still resolving with fewer exclusions.
+                resolving.detach { (id, other) -> id == rawEpisodeId && other != excluded && excluded.containsAll(other) }
+                race.evict(rawEpisodeId)
+                race.manifests.clear()
+            }
+            resolving.join(rawEpisodeId to excluded) { publish ->
+                // A run that finished between the cache check and here has already answered.
+                (if (excluded.isEmpty()) race.cached(rawEpisodeId) else null)
+                    ?: resolveConcurrent(media, parsed.episode, parsed.audio, excluded)
+                        .also { winner -> publish { race.save(rawEpisodeId, winner) } }
+            }
         } else {
             resolveSequential(media, parsed.episode, parsed.audio, afterProvider, excludedProviders.toSet())
         }

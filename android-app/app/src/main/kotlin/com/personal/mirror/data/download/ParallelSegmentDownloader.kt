@@ -25,6 +25,8 @@ import okhttp3.Response
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -93,8 +95,10 @@ data class DirectMediaResult(
  * - Sanitized headers and cross-origin credential stripping (including redirects)
  * - Smooth EMA throughput calculation and throttled progress callbacks
  */
-class ParallelSegmentDownloader(
+class ParallelSegmentDownloader internal constructor(
     private val http: OkHttpClient = createDownloadHttpClient(),
+    private val segmentCache: SegmentCacheSource? = null,
+    private val budget: DownloadBudget = DownloadBudget.shared,
 ) {
     private fun buildRequest(
         url: String,
@@ -306,7 +310,7 @@ class ParallelSegmentDownloader(
                 rangeHeader = if (resumeOffset > 0L) "bytes=$resumeOffset-" else null,
             )
             var shouldRetryFromStart = false
-            val result = executeCancellable(req) { resp ->
+            val result = budget.withPermit { executeCancellable(req) { resp ->
                 if (resp.code == 403 || resp.code == 410) {
                     throw TokenExpiredDownloadException(resp.code)
                 }
@@ -444,7 +448,7 @@ class ParallelSegmentDownloader(
                 }
                 runCatching { metaFile.delete() }
                 DirectMediaResult(file = target, totalBytes = written)
-            }
+            } }
             if (result != null) return@withContext result
             if (!shouldRetryFromStart) break
             attempt++
@@ -481,17 +485,29 @@ class ParallelSegmentDownloader(
         val written = AtomicLong(done.sumOf { end(it) - it * CHUNK_BYTES })
         val stateLock = Mutex()
         val unsupported = AtomicBoolean(false)
-        val gate = Semaphore(CHUNK_CONNECTIONS)
+        // Starts at CHUNK_CONNECTIONS; the reporter releases held permits while that pays off.
+        val gate = Semaphore(MAX_CHUNK_CONNECTIONS, MAX_CHUNK_CONNECTIONS - CHUNK_CONNECTIONS)
+        val rateLimited = AtomicBoolean(false)
 
         val reporter = launch {
             var last = written.get()
             var smooth = 0L
+            var connections = CHUNK_CONNECTIONS
+            var baselineBps = 0L
+            var ticks = 0
             while (true) {
                 delay(PROGRESS_EMIT_INTERVAL_MS * 2)
                 val now = written.get()
                 val bps = (now - last).coerceAtLeast(0L) * 1000L / (PROGRESS_EMIT_INTERVAL_MS * 2)
                 smooth = if (smooth == 0L) bps else (smooth * 6 + bps * 4) / 10
                 last = now
+                if (++ticks % RAMP_TICKS == 0 &&
+                    shouldAddChunkConnection(smooth, baselineBps, connections, rateLimited.get())
+                ) {
+                    baselineBps = smooth
+                    connections++
+                    gate.release()
+                }
                 onProgress(DirectMediaProgress(now, total, smooth))
             }
         }
@@ -504,7 +520,7 @@ class ParallelSegmentDownloader(
                         ensureActive()
                         if (!checkStorageOk()) throw LowStorageException()
                         try {
-                            executeCancellable(request("bytes=$at-${end(i) - 1}")) { resp ->
+                            budget.withPermit { executeCancellable(request("bytes=$at-${end(i) - 1}")) { resp ->
                                 failForStatus(resp, "media")
                                 if (resp.code != 206 || parseContentRangeStart(resp.header("Content-Range")) != at ||
                                     parseContentRangeTotal(resp.header("Content-Range")) != total
@@ -525,7 +541,7 @@ class ParallelSegmentDownloader(
                                         written.addAndGet(read.toLong())
                                     }
                                 }
-                            }
+                            } }
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (te: TokenExpiredDownloadException) {
@@ -533,6 +549,7 @@ class ParallelSegmentDownloader(
                         } catch (low: LowStorageException) {
                             throw low
                         } catch (e: IOException) {
+                            if (e is RateLimitedException) rateLimited.set(true)
                             if (++attempt >= MAX_SEGMENT_ATTEMPTS) throw e
                             delay(retryDelayMs(e, attempt))
                         }
@@ -624,6 +641,8 @@ class ParallelSegmentDownloader(
         onRefreshUrls: (suspend () -> Pair<List<String>, String>)? = null,
         onRefreshStream: (suspend () -> RefreshedHlsBatch)? = null,
         failedAudioTracksOut: MutableSet<Int>? = null,
+        animeEpisode: String? = null,
+        onDelivery: ((Long, Long) -> Unit)? = null,
         onProgress: (SegmentBatchProgress) -> Unit,
     ): Long = withContext(Dispatchers.IO) {
         if (initialTasks.isEmpty()) return@withContext 0L
@@ -754,6 +773,23 @@ class ParallelSegmentDownloader(
                             var attempt = 0
                             var success = false
                             var lastError: Throwable? = null
+                            // Only clear segments: the cache holds encrypted ones as received.
+                            if (task.keyMethod == "NONE") {
+                                val url = currentUrls.get().getOrNull(task.index) ?: task.url
+                                val key = animeEpisode?.let {
+                                    com.personal.mirror.player.AnimeMediaKey(
+                                        it, currentReferer.get(), userAgent, currentHeaders.get(),
+                                    ).key(url)
+                                }
+                                val cached = if (key != null) copyCachedSegment(key, task) else null
+                                if (cached != null) {
+                                    totalBytes.addAndGet(cached)
+                                    finished(task, cached)
+                                    completedCount.incrementAndGet()
+                                    emitProgressIfDue(force = false)
+                                    return@withPermit
+                                }
+                            }
                             while (attempt < MAX_SEGMENT_ATTEMPTS && !success) {
                                 ensureActive()
                                 if (audioIdx != null && failedAudioTracksOut?.contains(audioIdx) == true) {
@@ -776,20 +812,25 @@ class ParallelSegmentDownloader(
                                 val headers = currentHeaders.get()
                                 val allowedOrigin = currentAuthOrigin.get()
                                 try {
-                                    val written = fetchAndWriteSegment(
-                                        url = segUrl,
-                                        task = task,
-                                        referer = referer,
-                                        userAgent = userAgent,
-                                        extraHeaders = headers,
-                                        authOrigin = allowedOrigin,
-                                        keyCache = keyCache,
-                                        onBytesRead = { delta ->
-                                            totalBytes.addAndGet(delta)
-                                            if (delta > 0L) newlyFetchedBytes.addAndGet(delta)
-                                            emitProgressIfDue(force = false)
-                                        },
-                                    )
+                                    val written = budget.withPermit {
+                                        val started = System.nanoTime()
+                                        fetchAndWriteSegment(
+                                            url = segUrl,
+                                            task = task,
+                                            referer = referer,
+                                            userAgent = userAgent,
+                                            extraHeaders = headers,
+                                            authOrigin = allowedOrigin,
+                                            keyCache = keyCache,
+                                            onBytesRead = { delta ->
+                                                totalBytes.addAndGet(delta)
+                                                if (delta > 0L) newlyFetchedBytes.addAndGet(delta)
+                                                emitProgressIfDue(force = false)
+                                            },
+                                        ).also { bytes ->
+                                            if (audioIdx == null) onDelivery?.invoke(bytes, (System.nanoTime() - started) / 1_000_000)
+                                        }
+                                    }
                                     if (written <= 0L) throw IOException("Empty segment ${task.index}")
                                     consecutiveRefreshFailures.set(0)
                                     finished(task, written)
@@ -871,6 +912,15 @@ class ParallelSegmentDownloader(
         totalBytes.get()
     }
 
+    private suspend fun copyCachedSegment(url: String, task: SegmentDownloadTask): Long? {
+        val cache = segmentCache ?: return null
+        val partFile = File(task.targetFile.parentFile, "${task.targetFile.name}.part")
+        val size = cache.copyTo(url, partFile) ?: return null
+        currentCoroutineContext().ensureActive()
+        if (task.targetFile.exists()) task.targetFile.delete()
+        return if (partFile.renameTo(task.targetFile)) size else null.also { partFile.delete() }
+    }
+
     private suspend fun fetchAndWriteSegment(
         url: String,
         task: SegmentDownloadTask,
@@ -909,20 +959,24 @@ class ParallelSegmentDownloader(
             var received = 0L
             val written: Long = try {
                 if (aesKey != null) {
-                    val encrypted = body.bytes()
-                    ctx.ensureActive()
-                    received = encrypted.size.toLong()
-                    onBytesRead(received)
                     val iv = parseAesIv(task.keyIvHex, task.mediaSequence)
-                    val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(iv))
-                    val decrypted = cipher.doFinal(encrypted)
-                    ctx.ensureActive()
                     BufferedOutputStream(FileOutputStream(partFile), IO_BUFFER_BYTES).use { out ->
-                        out.write(decrypted)
+                        val plainBytes = body.byteStream().use { input ->
+                            decryptAes128CbcStreaming(
+                                input = input,
+                                output = out,
+                                key = aesKey,
+                                iv = iv,
+                                onCiphertext = { n ->
+                                    received += n
+                                    onBytesRead(n.toLong())
+                                },
+                                checkCancelled = { ctx.ensureActive() },
+                            )
+                        }
                         out.flush()
+                        plainBytes
                     }
-                    decrypted.size.toLong()
                 } else {
                     var sum = 0L
                     BufferedOutputStream(FileOutputStream(partFile), IO_BUFFER_BYTES).use { out ->
@@ -1003,6 +1057,8 @@ class ParallelSegmentDownloader(
         const val MAX_SEGMENT_CONNECTIONS = 12
         private const val CHUNK_BYTES = 8L * 1024L * 1024L
         private const val CHUNK_CONNECTIONS = 4
+        private const val MAX_CHUNK_CONNECTIONS = 8
+        private const val RAMP_TICKS = 4
         private const val MAX_RETRY_AFTER_MS = 60_000L
         private const val MAX_TOKEN_REFRESHES = 6
         private const val MAX_CONSECUTIVE_REFRESH_FAILURES = 2
@@ -1025,6 +1081,18 @@ class ParallelSegmentDownloader(
                 .retryOnConnectionFailure(true)
                 .build()
         }
+
+        /**
+         * One more MP4 connection is worth it only if the last one added at least 10% throughput
+         * and the server has not asked us to slow down.
+         */
+        internal fun shouldAddChunkConnection(
+            bps: Long,
+            baselineBps: Long,
+            connections: Int,
+            rateLimited: Boolean,
+        ): Boolean = !rateLimited && connections < MAX_CHUNK_CONNECTIONS &&
+            bps > 0L && bps >= baselineBps + baselineBps / 10
 
         /** Waits as long as the server asks, otherwise backs off a little more each time. */
         internal fun retryDelayMs(error: Throwable?, attempt: Int): Long =
@@ -1067,6 +1135,49 @@ class ParallelSegmentDownloader(
                 .putLong(0L)
                 .putLong(mediaSequence)
                 .array()
+        }
+
+        /**
+         * Decrypts AES-128-CBC (PKCS#5 padding) from [input] into [output] in bounded
+         * chunks, so memory use stays at a few buffers regardless of segment size.
+         * [onCiphertext] receives each ciphertext chunk size as it is consumed, and
+         * [checkCancelled] runs before and after every read so cancellation stops the
+         * stream promptly. Invalid padding or a non-block-aligned length surfaces as
+         * the same BadPaddingException / IllegalBlockSizeException that
+         * `Cipher.doFinal` throws. Returns the number of plaintext bytes written.
+         */
+        internal fun decryptAes128CbcStreaming(
+            input: InputStream,
+            output: OutputStream,
+            key: ByteArray,
+            iv: ByteArray,
+            onCiphertext: (Int) -> Unit = {},
+            checkCancelled: () -> Unit = {},
+        ): Long {
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+            val inBuf = ByteArray(IO_BUFFER_BYTES)
+            // CBC decryption holds back at most one 16-byte block, so a single
+            // update() call never produces more than IO_BUFFER_BYTES + 16 bytes.
+            val outBuf = ByteArray(IO_BUFFER_BYTES + 16)
+            var written = 0L
+            while (true) {
+                checkCancelled()
+                val read = input.read(inBuf)
+                checkCancelled()
+                if (read < 0) break
+                onCiphertext(read)
+                val n = cipher.update(inBuf, 0, read, outBuf)
+                if (n > 0) {
+                    output.write(outBuf, 0, n)
+                    written += n
+                }
+            }
+            checkCancelled()
+            val tail = cipher.doFinal(outBuf, 0)
+            output.write(outBuf, 0, tail)
+            written += tail
+            return written
         }
     }
 }
