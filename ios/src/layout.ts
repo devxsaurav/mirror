@@ -9,6 +9,7 @@ import {
   resolveAnimePreferences,
   switchAnimeEpisodeAudio,
   switchAnimeSeasonAudio,
+  usesPosterArt,
   type ActivePlaybackTarget,
   type AnimeAudioEdition,
   type AnimeProviderInfo,
@@ -198,7 +199,7 @@ export function isPortraitPosterUrl(url: string): boolean {
  */
 export function isVerticalMediaRow(row: Pick<Row, "layout" | "items">): boolean {
   if (row.layout !== "v") return false;
-  return row.items.some((item) => item.ott === "anime" || isPortraitPosterUrl(item.poster));
+  return row.items.some((item) => usesPosterArt(item.ott) || isPortraitPosterUrl(item.poster));
 }
 
 /**

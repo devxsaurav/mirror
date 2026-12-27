@@ -789,7 +789,7 @@ fun TvSearchScreen(
                 Column {
                     Spacer(Modifier.height(6.dp))
                     TvStateMessage(
-                        title = "Search across Netflix, Prime, Hotstar & Anime",
+                        title = "Search across Netflix, Prime, Hotstar, Anime & VegaPlay",
                         subtitle = "Use the QWERTY keyboard above, or search on your phone in Mirror Mobile and tap \"Play on TV\".",
                     )
                 }

@@ -1554,7 +1554,7 @@ fun DetailScreen(
                                     )
                                 }
 
-                                if (!d.isSeries) {
+                                if (!d.isSeries && !d.ott.embeddedOnly) {
                                     Box(
                                         modifier = Modifier
                                             .size(48.dp)
@@ -1633,7 +1633,7 @@ fun DetailScreen(
                                 }
 
                                 // Play on Mirror TV button
-                                Box(
+                                if (!d.ott.embeddedOnly) Box(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(RoundedCornerShape(MirrorDimens.ControlRadius))
@@ -2168,7 +2168,7 @@ fun DetailScreen(
                                             onPauseDownload = { epDownload?.let(onPauseDownload) },
                                             onResumeDownload = { epDownload?.let(onResumeDownload) },
                                             onManageDownload = { onManageDownload(it) },
-                                            onCastClick = if (isTvConnected) {
+                                            onCastClick = if (isTvConnected && !d.ott.embeddedOnly) {
                                                 { playEpisodeItem(ep, cast = true) }
                                             } else {
                                                 null
@@ -2222,7 +2222,7 @@ fun DetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    if (curSeason != null) {
+                                    if (curSeason != null && !d.ott.embeddedOnly) {
                                         Row(
                                             modifier = Modifier
                                                 .defaultMinSize(minHeight = 48.dp)
@@ -2405,7 +2405,7 @@ fun DetailScreen(
                                     progress = episodeProgress[ep.id],
                                     download = epDownload,
                                     downloadMetrics = epMetrics,
-                                    showDownloadAction = d.ott != Ott.ANIME,
+                                    showDownloadAction = d.ott != Ott.ANIME && !d.ott.embeddedOnly,
                                     highlighted = ep.id == highlightedEpisodeId,
                                     onDownloadClick = {
                                         val season = selectedSeason ?: SeasonInfo("", 1, "Season 1", episodes.size)
@@ -2414,7 +2414,7 @@ fun DetailScreen(
                                     onPauseDownload = { epDownload?.let(onPauseDownload) },
                                     onResumeDownload = { epDownload?.let(onResumeDownload) },
                                     onManageDownload = { onManageDownload(it) },
-                                    onCastClick = if (isTvConnected) {
+                                    onCastClick = if (isTvConnected && !d.ott.embeddedOnly) {
                                         {
                                             highlightedEpisodeId = null
                                             val prog = episodeProgress[ep.id]

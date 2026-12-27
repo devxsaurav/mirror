@@ -41,6 +41,7 @@ import {
   getAnimeAudioLabel,
   getReleasedEpisodeCount,
   isAnimeOtt,
+  isVegaOtt,
   isWatchProgressCompleted,
   pickInitialSeasonId,
   remapAnimeEpisodesAudio,
@@ -710,6 +711,9 @@ export function TitleDetailView({
 
   const { detail, trackPref, skipRange } = bundle;
   const isAnime = isAnimeOtt(detail.ott);
+  // VegaPlay only plays in its own page: no files, casting or mpv.
+  const embeddedOnly = isVegaOtt(detail.ott);
+  const canDownload = ffmpegAvailable && !embeddedOnly;
   const pinnedSource = isAnime ? resolveAnimePreferences(settings).provider : "auto";
   const animeSource = pinnedSource === "auto" ? undefined : pinnedSource;
   const activeSeason = findSeasonForSelection(detail.seasons, selectedSeasonId);
@@ -1240,7 +1244,7 @@ export function TitleDetailView({
                   </form>
                 )}
 
-                {ffmpegAvailable && (isAnime ? episodes.length > 1 : detail.seasons.length > 1) && activeSeason && (
+                {canDownload && (isAnime ? episodes.length > 1 : detail.seasons.length > 1) && activeSeason && (
                   <button
                     type="button"
                     disabled={queueingBulk !== null || loadingSeason}
@@ -1495,7 +1499,7 @@ export function TitleDetailView({
                         )}
                       </button>
 
-                      {ffmpegAvailable &&
+                      {canDownload &&
                         !epTarget.offlineDownloadId &&
                         (() => {
                           const epDl = activeDownloadByContent.get(ep.id);
@@ -1581,7 +1585,7 @@ export function TitleDetailView({
                           );
                         })()}
 
-                      <div className="relative">
+                      {!embeddedOnly && <div className="relative">
                         <button
                           ref={(el) => {
                             if (el) episodeMenuTriggerRefs.current.set(ep.id, el);
@@ -1653,7 +1657,7 @@ export function TitleDetailView({
                             </button>
                           )}
                         </OverflowMenu>
-                      </div>
+                      </div>}
                     </div>
                   </div>
                 );
@@ -1798,7 +1802,7 @@ export function TitleDetailView({
                 <span>{inWatchlist ? "In Watchlist" : "Watchlist"}</span>
               </button>
 
-              {ffmpegAvailable &&
+              {canDownload &&
                 (!isAnime || detail.type === "movie") &&
                 (() => {
                   if (detail.type === "movie") {
@@ -1953,7 +1957,7 @@ export function TitleDetailView({
                 })()}
 
               {/* Overflow menu for TV, mpv, and Trailer (audit D9) */}
-              <div className="relative">
+              {(!embeddedOnly || meta?.trailerKey) && <div className="relative">
                 <button
                   ref={heroMenuTriggerRef}
                   type="button"
@@ -1980,7 +1984,7 @@ export function TitleDetailView({
                   ariaLabel="More title actions"
                   align="left"
                 >
-                  <button
+                  {!embeddedOnly && <button
                     type="button"
                     role="menuitem"
                     disabled={isCastingThis}
@@ -2007,8 +2011,8 @@ export function TitleDetailView({
                             ? `Play on ${activeTv.name}`
                             : "Play on TV"}
                     </span>
-                  </button>
-                  {mpvAvailable && (
+                  </button>}
+                  {mpvAvailable && !embeddedOnly && (
                     <button
                       type="button"
                       role="menuitem"
@@ -2045,7 +2049,7 @@ export function TitleDetailView({
                     </a>
                   )}
                 </OverflowMenu>
-              </div>
+              </div>}
             </div>
           </div>
 

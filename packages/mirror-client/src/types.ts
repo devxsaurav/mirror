@@ -1,4 +1,4 @@
-export type Ott = "nf" | "pv" | "hs" | "anime";
+export type Ott = "nf" | "pv" | "hs" | "anime" | "vega";
 
 export type AnimeSkipMode = "manual" | "auto" | "off";
 

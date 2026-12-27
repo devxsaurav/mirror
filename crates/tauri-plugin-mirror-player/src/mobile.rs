@@ -22,6 +22,12 @@ tauri::ios_plugin_binding!(init_plugin_mirror_player);
 
 #[cfg(target_os = "ios")]
 #[derive(Serialize)]
+struct OpenVegaPlayArgs {
+    url: String,
+}
+
+#[cfg(target_os = "ios")]
+#[derive(Serialize)]
 struct PrivacyCoverArgs {
     enabled: bool,
 }
@@ -125,6 +131,22 @@ impl<R: Runtime> MirrorPlayer<R> {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Presents the isolated vegaplay.im web player. `close_async` dismisses it too.
+    pub async fn open_vegaplay_async(&self, url: String) -> Result<()> {
+        #[cfg(target_os = "ios")]
+        {
+            self.handle
+                .run_mobile_plugin_async::<()>("openVegaPlay", OpenVegaPlayArgs { url })
+                .await?;
+            Ok(())
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = url;
+            Err(Error::Unsupported)
+        }
     }
 
     pub async fn set_privacy_cover_async(&self, enabled: bool) -> Result<()> {

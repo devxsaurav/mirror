@@ -2,7 +2,6 @@ package com.personal.mirror.ui.screens
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -71,7 +71,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -195,7 +196,7 @@ fun HomeScreen(
     }
 
     val animePosters = remember(feed) {
-        feed?.rows.orEmpty().flatMap { it.items }
+        feed?.rows.orEmpty().asSequence().flatMap { it.items }
             .filter { it.ott == Ott.ANIME && it.poster.isNotBlank() }
             .associate { it.id to it.poster }
     }
@@ -219,11 +220,7 @@ fun HomeScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MirrorColors.Canvas),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = { load(force = true) },
@@ -235,7 +232,7 @@ fun HomeScreen(
                 contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding() + 24.dp),
             ) {
                 // Hero or shimmer
-                item(key = "hero_${selectedOtt.code}") {
+                item(key = "hero_${selectedOtt.code}", contentType = "hero") {
                     when {
                         loading && feed == null -> HeroShimmer()
                         feed != null && feed!!.slider.isNotEmpty() -> {
@@ -517,6 +514,7 @@ fun HomeScreen(
                 } else {
                     items(
                         items = rows,
+                        contentType = { it.isPortrait },
                         key = { "${selectedOtt.code}_${it.title}_${it.items.firstOrNull()?.id}" },
                     ) { row ->
                         CatalogRowSection(
@@ -604,18 +602,18 @@ private fun TopOttHeader(
             .statusBarsPadding()
             .padding(horizontal = MirrorDimens.ScreenHorizontal, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         val animate = rememberAnimationsEnabled()
         val tabBounds = remember { mutableStateMapOf<Ott, Rect>() }
-        val pill = remember { Animatable(Rect.Zero, Rect.VectorConverter) }
+        val indicator = remember { Animatable(Rect.Zero, Rect.VectorConverter) }
         val target = tabBounds[selectedOtt]
         LaunchedEffect(target, animate) {
             if (target == null) return@LaunchedEffect
-            if (pill.value == Rect.Zero || !animate) {
-                pill.snapTo(target)
+            if (indicator.value == Rect.Zero || !animate) {
+                indicator.snapTo(target)
             } else {
-                pill.animateTo(target, spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow))
+                indicator.animateTo(target, spring(dampingRatio = 1f, stiffness = 550f))
             }
         }
         Box(
@@ -624,30 +622,26 @@ private fun TopOttHeader(
         ) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xCC131317))
-                    .border(0.75.dp, MirrorColors.Hairline, RoundedCornerShape(12.dp))
                     .horizontalScroll(rememberScrollState())
                     .selectableGroup()
-                    .padding(3.dp)
                     .drawBehind {
-                        val bounds = pill.value
-                        drawRoundRect(
-                            color = MirrorColors.ActionPrimaryBg,
-                            topLeft = bounds.topLeft,
-                            size = bounds.size,
-                            cornerRadius = CornerRadius(9.dp.toPx()),
+                        // Read the spring only during drawing so frames skip composition and layout.
+                        val bounds = indicator.value
+                        if (bounds.isEmpty) return@drawBehind
+                        val y = bounds.bottom - 5.dp.toPx()
+                        val halfWidth = bounds.width * 0.29f
+                        drawLine(
+                            color = Color.White,
+                            start = Offset(bounds.center.x - halfWidth, y),
+                            end = Offset(bounds.center.x + halfWidth, y),
+                            strokeWidth = 3.dp.toPx(),
+                            cap = StrokeCap.Round,
                         )
                     },
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Ott.entries.forEach { ott ->
                     val active = ott == selectedOtt
-                    val labelColor by animateColorAsState(
-                        targetValue = if (active) MirrorColors.ActionPrimaryFg else MirrorColors.TextSecondary,
-                        animationSpec = if (animate) tween(180) else snap(),
-                        label = "providerLabel",
-                    )
                     Box(
                         modifier = Modifier
                             .onPlaced { tabBounds[ott] = Rect(it.positionInParent(), it.size.toSize()) }
@@ -657,14 +651,15 @@ private fun TopOttHeader(
                                 role = Role.Tab,
                                 onClick = { onSelectOtt(ott) },
                             )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = ott.displayName.substringBefore(" "),
                             style = MaterialTheme.typography.labelMedium.copy(
-                                color = labelColor,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
                             ),
                             maxLines = 1,
                             softWrap = false,
@@ -676,16 +671,12 @@ private fun TopOttHeader(
 
         IconButton(
             onClick = onOpenSearch,
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(Color(0xCC131317))
-                .border(0.75.dp, MirrorColors.Hairline, CircleShape),
+            modifier = Modifier.size(48.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Search,
                 contentDescription = "Search catalog",
-                tint = MirrorColors.TextPrimary,
+                tint = Color.White,
                 modifier = Modifier.size(21.dp),
             )
         }

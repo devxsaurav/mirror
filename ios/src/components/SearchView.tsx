@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Clock, Search, X } from "lucide-react";
-import type { Ott, SearchItem } from "@mirror/client";
+import { usesPosterArt, type Ott, type SearchItem } from "@mirror/client";
 import { MediaImage, OttBadge, useProviderSearch } from "@mirror/ui";
 import { api } from "../api";
 import { isPortraitPosterUrl } from "../layout";
@@ -19,6 +19,7 @@ const FILTER_CHIPS: { id: Ott | "all"; label: string; fullLabel: string }[] = [
   { id: "pv", label: "Prime", fullLabel: "Prime Video" },
   { id: "hs", label: "Hotstar", fullLabel: "Hotstar" },
   { id: "anime", label: "Anime", fullLabel: "Anime" },
+  { id: "vega", label: "VegaPlay", fullLabel: "VegaPlay" },
 ];
 
 const OTT_NAMES: Record<Ott, string> = {
@@ -26,6 +27,7 @@ const OTT_NAMES: Record<Ott, string> = {
   pv: "Prime Video",
   hs: "Hotstar",
   anime: "Anime",
+  vega: "VegaPlay",
 };
 
 const FOCUS_RING =
@@ -43,7 +45,7 @@ function readRecentSearches(): string[] {
   }
 }
 
-const ALL_OTTS_COUNT = 4;
+const ALL_OTTS_COUNT = 5;
 
 export function formatProviderList(providers: readonly Ott[]): string {
   const names = providers.map((ott) => OTT_NAMES[ott] ?? ott.toUpperCase());
@@ -135,8 +137,8 @@ export function SearchResultsContent({
   onSelectAllPlatforms,
 }: SearchResultsContentProps) {
   const allPortrait =
-    ottFilter === "anime" ||
-    (results.length > 0 && results.every((r) => r.ott === "anime" || isPortraitPosterUrl(r.poster)));
+    usesPosterArt(ottFilter) ||
+    (results.length > 0 && results.every((r) => usesPosterArt(r.ott) || isPortraitPosterUrl(r.poster)));
   const skeletonCount = Math.max(4, columns * 2);
   const isWaiting = loading || pending.length > 0;
   const failedLabel = failed.length > 0 ? getFailedLabel(failed, ottFilter, scopeLabel) : "";
@@ -306,7 +308,7 @@ export function SearchResultsContent({
           style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
         >
           {results.map((item) => {
-            const portrait = item.ott === "anime" || isPortraitPosterUrl(item.poster);
+            const portrait = usesPosterArt(item.ott) || isPortraitPosterUrl(item.poster);
             return (
               <button
                 key={`${item.ott}-${item.id}`}
@@ -347,7 +349,7 @@ export function SearchResultsContent({
           {pending.map((ott) => {
             const cardCount = pending.length === 1 && results.length === 0 ? skeletonCount : columns;
             const providerName = OTT_NAMES[ott] ?? ott.toUpperCase();
-            const providerPortrait = ott === "anime";
+            const providerPortrait = usesPosterArt(ott);
             return (
               <section
                 key={ott}

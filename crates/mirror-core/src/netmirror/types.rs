@@ -7,6 +7,7 @@ pub enum Ott {
     Pv,
     Hs,
     Anime,
+    Vega,
 }
 
 impl Ott {
@@ -16,6 +17,7 @@ impl Ott {
             Ott::Pv => "pv",
             Ott::Hs => "hs",
             Ott::Anime => "anime",
+            Ott::Vega => "vega",
         }
     }
 
@@ -25,6 +27,7 @@ impl Ott {
             Ott::Pv => "Prime Video",
             Ott::Hs => "Hotstar",
             Ott::Anime => "Anime",
+            Ott::Vega => "VegaPlay",
         }
     }
 
@@ -34,6 +37,7 @@ impl Ott {
             "pv" | "prime" | "primevideo" => Some(Ott::Pv),
             "hs" | "hotstar" => Some(Ott::Hs),
             "anime" => Some(Ott::Anime),
+            "vega" | "vegaplay" => Some(Ott::Vega),
             _ => None,
         }
     }
@@ -42,12 +46,17 @@ impl Ott {
         matches!(self, Ott::Anime)
     }
 
+    /// Served by NetMirror itself: token playback, casting and native downloads.
+    pub fn is_netmirror(self) -> bool {
+        matches!(self, Ott::Nf | Ott::Pv | Ott::Hs)
+    }
+
     pub fn netmirror_all() -> [Ott; 3] {
         [Ott::Nf, Ott::Pv, Ott::Hs]
     }
 
-    pub fn all() -> [Ott; 4] {
-        [Ott::Nf, Ott::Pv, Ott::Hs, Ott::Anime]
+    pub fn all() -> [Ott; 5] {
+        [Ott::Nf, Ott::Pv, Ott::Hs, Ott::Anime, Ott::Vega]
     }
 }
 

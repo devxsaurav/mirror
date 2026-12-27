@@ -492,7 +492,7 @@ async fn send_ipc_command(ipc_path: &str, json_line: &str) -> Option<String> {
 /// mpv plays NetMirror's HLS directly and shows its cues early by the stream's start offset,
 /// which more than cancels the lag in the files. This is the delay that puts them on the speech.
 fn netmirror_sub_delay_sec(ott: &str, url: &str) -> Option<f64> {
-    let netmirror = Ott::from_str_opt(ott).is_some_and(|o| !o.is_anime());
+    let netmirror = Ott::from_str_opt(ott).is_some_and(|o| o.is_netmirror());
     if !netmirror || !url.to_ascii_lowercase().contains(".m3u8") {
         return None;
     }

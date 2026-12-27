@@ -79,7 +79,7 @@ object WebVttParser {
      * not to the saved file, so downloads made by older versions are corrected too.
      */
     fun sourceOffsetMs(ott: Ott?): Long = when (ott) {
-        Ott.ANIME, null -> 0L
+        Ott.ANIME, Ott.VEGA, null -> 0L
         else -> -NETMIRROR_LAG_MS
     }
 

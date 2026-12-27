@@ -20,3 +20,4 @@ pub mod resume;
 pub mod telemetry;
 pub mod tracks;
 pub mod updater;
+pub mod vegaplay;

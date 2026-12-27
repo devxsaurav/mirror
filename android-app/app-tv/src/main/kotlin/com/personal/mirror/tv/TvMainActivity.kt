@@ -117,6 +117,7 @@ import com.personal.mirror.data.update.InstallApkResult
 import com.personal.mirror.player.PlayRequest
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.tv.player.TvPlayerActivity
+import com.personal.mirror.tv.player.TvVegaPlayerActivity
 import com.personal.mirror.tv.ui.components.MirrorLogoMark
 import com.personal.mirror.tv.ui.components.TvDiscoveryMoviePreviewDialog
 import com.personal.mirror.tv.ui.components.TvHistoryActionDialog
@@ -305,6 +306,10 @@ private fun TvRoot(viewer: TvViewer) {
     }
 
     fun launchPlayer(req: PlayRequest, bypassTokenGate: Boolean = false, castSessionId: String = "") {
+        if (req.ott.embeddedOnly) {
+            context.startActivity(TvVegaPlayerActivity.createIntent(context, req))
+            return
+        }
         if (!shouldBypassTvTokenGate(req.ott, bypassTokenGate) && app.prefs.currentToken().isBlank()) {
             pendingCastSessionId = castSessionId
             requestOtp(forPlay = req)

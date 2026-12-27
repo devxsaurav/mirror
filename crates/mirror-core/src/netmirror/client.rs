@@ -151,6 +151,7 @@ pub enum NetMirrorError {
 }
 
 pub struct NetMirrorClient {
+    pub(crate) anime_cache: std::sync::Arc<crate::anime::media_cache::MediaCache>,
     config: RwLock<ApiConfig>,
     http: reqwest::Client,
     stream_http: reqwest::Client,
@@ -199,6 +200,7 @@ impl NetMirrorClient {
             .expect("reqwest stream client");
 
         Self {
+            anime_cache: Default::default(),
             config: RwLock::new(config.normalized()),
             http,
             stream_http,
@@ -310,6 +312,9 @@ impl NetMirrorClient {
     }
 
     pub async fn home(&self, ott: Ott) -> Result<Home, NetMirrorError> {
+        if ott == Ott::Vega {
+            return crate::vegaplay::home().await.map_err(NetMirrorError::Upstream);
+        }
         if ott.is_anime() {
             return Err(NetMirrorError::InvalidOtt(ott.as_str().to_string()));
         }
@@ -373,6 +378,9 @@ impl NetMirrorClient {
     }
 
     pub async fn search(&self, ott: Ott, query: &str) -> Result<Vec<SearchItem>, NetMirrorError> {
+        if ott == Ott::Vega {
+            return crate::vegaplay::search(query).await.map_err(NetMirrorError::Upstream);
+        }
         if ott.is_anime() {
             return Err(NetMirrorError::InvalidOtt(ott.as_str().to_string()));
         }
@@ -421,6 +429,9 @@ impl NetMirrorClient {
     }
 
     pub async fn title(&self, ott: Ott, id: &str) -> Result<TitleDetail, NetMirrorError> {
+        if ott == Ott::Vega {
+            return crate::vegaplay::title(id).await.map_err(NetMirrorError::Upstream);
+        }
         if ott.is_anime() {
             return Err(NetMirrorError::InvalidOtt(ott.as_str().to_string()));
         }
@@ -574,6 +585,9 @@ impl NetMirrorClient {
         season_id: &str,
         page: i32,
     ) -> Result<EpisodePage, NetMirrorError> {
+        if ott == Ott::Vega {
+            return crate::vegaplay::season(season_id).await.map_err(NetMirrorError::Upstream);
+        }
         if ott.is_anime() {
             return Err(NetMirrorError::InvalidOtt(ott.as_str().to_string()));
         }
@@ -609,7 +623,7 @@ impl NetMirrorClient {
         content_id: &str,
         usertoken: &str,
     ) -> Result<ResolvedStream, NetMirrorError> {
-        if ott.is_anime() {
+        if !ott.is_netmirror() {
             return Err(NetMirrorError::InvalidOtt(ott.as_str().to_string()));
         }
         if usertoken.trim().is_empty() {

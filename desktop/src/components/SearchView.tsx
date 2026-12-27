@@ -3,10 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { OttBadge, useProviderSearch } from "@mirror/ui";
 import { Clock, CornerDownLeft, Loader2, Play, Search, X } from "lucide-react";
 import { api } from "../api";
+import { usesPosterArt } from "@mirror/client";
 import type { Ott, SearchItem } from "../types";
 import { MediaImage } from "./MediaImage";
 
-export const ALL_OTTS: Ott[] = ["nf", "pv", "hs", "anime"];
+export const ALL_OTTS: Ott[] = ["nf", "pv", "hs", "anime", "vega"];
 export const PALETTE_RESULT_LIMIT = 16;
 
 const FILTERS: { id: "all" | Ott; label: string; short: string }[] = [
@@ -15,6 +16,7 @@ const FILTERS: { id: "all" | Ott; label: string; short: string }[] = [
   { id: "pv", label: "Prime Video", short: "PV" },
   { id: "hs", label: "Hotstar", short: "HS" },
   { id: "anime", label: "Anime", short: "ANI" },
+  { id: "vega", label: "VegaPlay", short: "VP" },
 ];
 
 export interface SearchViewState {
@@ -55,7 +57,7 @@ export function deriveSearchViewState({
     return {
       mode: "idle",
       pendingProviders: [],
-      allPortrait: filter === "anime",
+      allPortrait: usesPosterArt(filter),
       showCount: false,
     };
   }
@@ -70,10 +72,10 @@ export function deriveSearchViewState({
         : [];
 
   const allPortrait =
-    filter === "anime" ||
+    usesPosterArt(filter) ||
     (results.length > 0 &&
-      results.every((r) => r.ott === "anime") &&
-      pendingProviders.every((p) => p === "anime"));
+      results.every((r) => usesPosterArt(r.ott)) &&
+      pendingProviders.every(usesPosterArt));
 
   const showCount =
     results.length > 0 ||
@@ -430,7 +432,7 @@ export function SearchView({
                     src={item.poster}
                     alt={item.title}
                     fallbackLabel={item.title}
-                    className={item.ott === "anime" ? "object-top" : undefined}
+                    className={usesPosterArt(item.ott) ? "object-top" : undefined}
                   />
                   <div className="card-overlay absolute inset-0 bg-black/35 flex items-end justify-end p-2.5">
                     <span className="card-overlay-pill h-7.5 w-7.5 rounded-full bg-[var(--ink-primary)] text-[var(--canvas)] flex items-center justify-center">
@@ -778,7 +780,7 @@ export function SearchPalette({
                             proxyBaseUrl={proxyBaseUrl}
                             src={item.poster}
                             eager
-                            className={item.ott === "anime" ? "object-[50%_20%]" : undefined}
+                            className={usesPosterArt(item.ott) ? "object-[50%_20%]" : undefined}
                           />
                         </div>
                         <span className="flex-1 text-[14px] font-medium truncate">

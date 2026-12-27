@@ -1429,6 +1429,32 @@ pub fn validate_ios_external_url(raw: &str) -> Result<url::Url, String> {
     Ok(parsed)
 }
 
+/// The page handed to the native web player must be exactly `https://vegaplay.im/…`.
+fn validate_vegaplay_url(raw: &str) -> Result<String, String> {
+    let url = url::Url::parse(raw).map_err(|e| format!("invalid VegaPlay URL: {e}"))?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("vegaplay.im")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("VegaPlay URL must be on https://vegaplay.im".into());
+    }
+    Ok(url.into())
+}
+
+#[tauri::command]
+async fn vegaplay_open(
+    app: AppHandle,
+    content_id: String,
+) -> Result<(), String> {
+    let url = mirror_core::vegaplay::player_url(&content_id)?;
+    app.mirror_player()
+        .open_vegaplay_async(validate_vegaplay_url(&url)?)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
     let parsed = validate_ios_external_url(&url)?;
@@ -1558,7 +1584,7 @@ pub fn run() {
             let interrupted_download_ids = collect_interrupted_download_ids(&interrupted_downloads);
             let initial_api_cfg = db.get_settings().map(|s| s.api_config).unwrap_or_default();
             let client = Arc::new(NetMirrorClient::with_api_config(initial_api_cfg));
-            let anime = Arc::new(AnimeService::default());
+            let anime = Arc::new(AnimeService::for_client(&client));
             let images_dir = cache_dir.join("images");
             let images = Arc::new(ImageCache::new(
                 images_dir,
@@ -1909,6 +1935,7 @@ pub fn run() {
             get_system_theme,
             check_for_updates,
             open_external_url,
+            vegaplay_open,
             profiles::profile_state,
             profiles::create_profile,
             profiles::update_profile,
@@ -1953,6 +1980,22 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vegaplay_url_is_limited_to_its_https_origin() {
+        assert!(validate_vegaplay_url("https://vegaplay.im/movie/tt0111161").is_ok());
+        for bad in [
+            "http://vegaplay.im/movie/tt0111161",
+            "https://vegaplay.im.example.com/",
+            "https://www.vegaplay.im/",
+            "https://vegaplay.im@example.com/",
+            "https://user@vegaplay.im/",
+            "https://vegaplay.im:8443/",
+            "javascript:alert(1)",
+        ] {
+            assert!(validate_vegaplay_url(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn ios_capabilities_match_sideload_contract() {

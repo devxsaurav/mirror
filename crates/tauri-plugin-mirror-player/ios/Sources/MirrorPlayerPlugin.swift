@@ -74,6 +74,10 @@ private struct OpenExternalUrlArgs: Decodable {
   let url: String
 }
 
+private struct OpenVegaPlayArgs: Decodable {
+  let url: String
+}
+
 private struct PrivacyCoverArgs: Decodable {
   let enabled: Bool
 }
@@ -664,6 +668,7 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
   private var player: AVPlayer?
   private var playerItem: AVPlayerItem?
   private var playerVC: MirrorPlayerViewController?
+  private var vegaPlayVC: VegaPlayViewController?
 
   private var timeObserverToken: Any?
   private var skipObserverToken: Any?
@@ -946,10 +951,72 @@ class MirrorPlayerPlugin: Plugin, AVPlayerViewControllerDelegate, UIGestureRecog
         return
       }
       self.pendingOpenGeneration &+= 1
-      self.closeActivePlayer(emitEvents: true, animated: true) {
-        invoke.resolve()
+      self.closeVegaPlay(animated: true) {
+        self.closeActivePlayer(emitEvents: true, animated: true) {
+          invoke.resolve()
+        }
       }
     }
+  }
+
+  @objc public func openVegaPlay(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(OpenVegaPlayArgs.self)
+    guard let url = URL(string: args.url), VegaPlayViewController.isAllowedTopLevel(url) else {
+      invoke.reject("Only https://vegaplay.im pages can be opened")
+      return
+    }
+
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else {
+        invoke.reject("Player plugin unavailable")
+        return
+      }
+      self.pendingOpenGeneration &+= 1
+      let generation = self.pendingOpenGeneration
+      self.closeVegaPlay(animated: false) {
+        self.closeActivePlayer(emitEvents: true, animated: false) {
+          self.presentVegaPlay(url: url, invoke: invoke, generation: generation)
+        }
+      }
+    }
+  }
+
+  private func presentVegaPlay(url: URL, invoke: Invoke, generation: UInt64) {
+    guard generation == pendingOpenGeneration else {
+      invoke.reject("Playback launch superseded")
+      return
+    }
+    guard let presenter = resolvePresentingViewController(from: invoke),
+          !presenter.isBeingPresented,
+          !presenter.isBeingDismissed else {
+      invoke.reject("No presenting view controller available")
+      return
+    }
+    let player = VegaPlayViewController(url: url) { [weak self] in
+      self?.closeVegaPlay(animated: true) {}
+    }
+    let navigation = UINavigationController(rootViewController: player)
+    navigation.modalPresentationStyle = .fullScreen
+    navigation.overrideUserInterfaceStyle = .dark
+    vegaPlayVC = player
+    presenter.present(navigation, animated: true) {
+      invoke.resolve()
+    }
+  }
+
+  private func closeVegaPlay(animated: Bool, completion: @escaping () -> Void) {
+    guard let player = vegaPlayVC else {
+      completion()
+      return
+    }
+    vegaPlayVC = nil
+    player.tearDown()
+    // Dismiss from the presenter so WebKit's own fullscreen video goes with it.
+    guard let presenter = player.navigationController?.presentingViewController else {
+      completion()
+      return
+    }
+    presenter.dismiss(animated: animated, completion: completion)
   }
 
   @objc public func setSkipRanges(_ invoke: Invoke) throws {

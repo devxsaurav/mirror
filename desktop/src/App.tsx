@@ -10,6 +10,7 @@ import {
   formatAnimePlaybackError,
   getAnimeAudioFromIds,
   isAnimeOtt,
+  isVegaOtt,
   isWatchProgressCompleted,
   parseEpisodeLabelNumbers,
   patchAnimePreferencesInSettings,
@@ -458,6 +459,22 @@ export function App() {
       forceMpv = false,
       prefetchedSession?: PlaybackSession,
     ) => {
+      if (isVegaOtt(target.ott)) {
+        if (isOffline) {
+          showToast("You're offline — only downloaded titles can be played");
+          return;
+        }
+        try {
+          await api.openVegaPlay(
+            target.contentId,
+            [target.title, target.epLabel].filter(Boolean).join(" · "),
+          );
+        } catch (e) {
+          showToast(viewerError(e, "Couldn’t open the player. Try again."));
+        }
+        return;
+      }
+
       const localDownload = findCompletedDownload(
         target.ott,
         target.contentId,

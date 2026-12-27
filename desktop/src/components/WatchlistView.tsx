@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Bookmark, Play, Trash2 } from "lucide-react";
 import { api } from "../api";
+import { usesPosterArt } from "@mirror/client";
 import type { Ott, WatchlistItem } from "../types";
 import { MediaImage } from "./MediaImage";
 
@@ -55,6 +56,7 @@ export function WatchlistView({
               ["pv", "Prime"],
               ["hs", "Hotstar"],
               ["anime", "Anime"],
+              ["vega", "VegaPlay"],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -82,7 +84,7 @@ export function WatchlistView({
           </div>
           <p className="text-[14px] text-[var(--ink-secondary)]">
             {items.length > 0 && filter !== "all"
-              ? `No ${filter === "nf" ? "Netflix" : filter === "pv" ? "Prime Video" : filter === "hs" ? "Hotstar" : "Anime"} titles in your watchlist.`
+              ? `No ${filter === "nf" ? "Netflix" : filter === "pv" ? "Prime Video" : filter === "hs" ? "Hotstar" : filter === "vega" ? "VegaPlay" : "Anime"} titles in your watchlist.`
               : "No saved titles yet."}
           </p>
           {items.length > 0 && filter !== "all" ? (
@@ -106,7 +108,7 @@ export function WatchlistView({
       ) : (
         <div
           className={`grid gap-3.5 ${
-            filter === "anime"
+            usesPosterArt(filter)
               ? "grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6"
               : "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
           }`}
@@ -124,15 +126,15 @@ export function WatchlistView({
               >
                 <div
                   className={`relative ${
-                    filter === "anime" ? "aspect-[2/3]" : "aspect-video"
+                    usesPosterArt(filter) ? "aspect-[2/3]" : "aspect-video"
                   } overflow-hidden`}
                 >
                   <MediaImage
                     proxyBaseUrl={proxyBaseUrl}
-                    src={item.ott === "anime" && filter !== "anime" ? item.backdrop || item.poster : item.poster || item.backdrop}
+                    src={usesPosterArt(item.ott) && !usesPosterArt(filter) ? item.backdrop || item.poster : item.poster || item.backdrop}
                     alt={item.title}
                     fallbackLabel={item.title}
-                    className={item.ott === "anime" ? "object-top" : undefined}
+                    className={usesPosterArt(item.ott) ? "object-top" : undefined}
                   />
                   <div className="card-overlay absolute inset-0 bg-black/30 flex items-end justify-end p-2.5">
                     <span className="card-overlay-pill h-7.5 w-7.5 rounded-full bg-[var(--ink-primary)] text-[var(--canvas)] flex items-center justify-center">

@@ -24,6 +24,7 @@ import com.personal.mirror.data.local.MirrorDatabase
 import com.personal.mirror.data.telemetry.Telemetry
 import com.personal.mirror.data.update.AppUpdater
 import com.personal.mirror.data.update.UpdateTarget
+import com.personal.mirror.data.vegaplay.VegaPlayCatalog
 import com.personal.mirror.player.PreferIpv4Dns
 import com.personal.mirror.player.StreamingConfig
 import com.personal.mirror.player.StreamingProfile
@@ -86,6 +87,7 @@ class TvMirrorApp : Application(), ImageLoaderFactory {
             tokenProvider = { prefs.currentToken() },
             http = httpClient,
             animeService = AnimeService.createDefault(httpClient),
+            vegaPlay = VegaPlayCatalog(),
         )
         val database = MirrorDatabase(this)
         local = LocalRepository(database)

@@ -73,7 +73,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.personal.mirror.data.api.NetMirrorClient
 import com.personal.mirror.data.api.Ott
 import com.personal.mirror.data.api.SearchItem
@@ -333,7 +332,7 @@ fun SearchScreen(
                     if (recentSearches.isEmpty()) {
                         StateMessageBlock(
                             title = "One search for all four catalogs",
-                            subtitle = "Type at least two letters to search Netflix, Prime Video, Hotstar, and Anime together.",
+                            subtitle = "Type at least two letters to search Netflix, Prime Video, Hotstar, Anime, and VegaPlay together.",
                         )
                     } else {
                         Column(
@@ -689,7 +688,6 @@ private fun SearchProviderCard(
     Column(
         modifier = Modifier
             .width(cardWidth)
-            .clip(shape)
             .posterClick(source, onClick),
     ) {
         Box(
@@ -700,21 +698,14 @@ private fun SearchProviderCard(
                 .background(MirrorColors.Surface2),
         ) {
             if (!usePortraitLayout && item.isPortrait) {
-                AsyncImage(
-                    model = item.poster,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .alpha(0.22f),
-                )
-                AsyncImage(
+                // Fit one decoded portrait into the landscape slot, without a second
+                // cropped request and translucent full-card layer behind it.
+                MirrorImage(
+                    source = source,
                     model = item.poster,
                     contentDescription = item.title,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(vertical = 2.dp),
+                    modifier = Modifier.fillMaxSize().padding(vertical = 2.dp),
                 )
             } else {
                 MirrorImage(

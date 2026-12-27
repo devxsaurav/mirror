@@ -38,6 +38,7 @@ class CollectSearchResultsTest {
                 platforms = listOf(Ott.NF, Ott.PV, Ott.HS, Ott.ANIME),
                 search = { ott ->
                     when (ott) {
+                        Ott.VEGA -> emptyList()
                         Ott.NF -> listOf(item(Ott.NF, "nf1"), item(Ott.NF, "nf2"))
                         Ott.PV -> listOf(item(Ott.PV, "pv1"))
                         Ott.HS -> emptyList()
@@ -83,6 +84,7 @@ class CollectSearchResultsTest {
                 platforms = listOf(Ott.NF, Ott.PV, Ott.HS, Ott.ANIME),
                 search = { ott ->
                     when (ott) {
+                        Ott.VEGA -> emptyList()
                         Ott.NF -> netflixGate.await()
                         Ott.PV -> listOf(item(Ott.PV, "pv1"))
                         Ott.HS -> listOf(item(Ott.HS, "hs1"))
@@ -158,6 +160,7 @@ class CollectSearchResultsTest {
             platforms = listOf(Ott.NF, Ott.PV, Ott.HS, Ott.ANIME),
             search = { ott ->
                 when (ott) {
+                    Ott.VEGA -> emptyList()
                     Ott.NF -> listOf(item(Ott.NF, "nf1"), item(Ott.NF, "nf2"))
                     Ott.PV -> throw IOException("timeout")
                     Ott.HS -> throw NetMirrorException.Upstream(503, "unavailable")

@@ -22,6 +22,7 @@ import com.personal.mirror.data.mal.MalImportRuntime
 import com.personal.mirror.data.telemetry.Telemetry
 import com.personal.mirror.data.update.AppUpdater
 import com.personal.mirror.data.update.UpdateTarget
+import com.personal.mirror.data.vegaplay.VegaPlayCatalog
 import com.personal.mirror.player.PreferIpv4Dns
 import com.personal.mirror.player.StreamingConfig
 import com.personal.mirror.widget.MirrorWidgetUpdater
@@ -79,6 +80,7 @@ class MirrorApp : Application(), ImageLoaderFactory {
             tokenProvider = { prefs.currentToken() },
             http = httpClient,
             animeService = AnimeService.createDefault(httpClient),
+            vegaPlay = VegaPlayCatalog(),
         )
         database = MobileMirrorDatabase(this)
         local = LocalRepository(database)
@@ -105,7 +107,7 @@ class MirrorApp : Application(), ImageLoaderFactory {
         observeWidgetStateChanges()
         observeProfiles()
         relockAfterBackground()
-        if (!BuildConfig.DEBUG) startTelemetry()
+        if (!BuildConfig.DEBUG && BuildConfig.BUILD_TYPE != "performance") startTelemetry()
     }
 
     private fun observeProfiles() {

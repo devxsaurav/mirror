@@ -9,6 +9,7 @@ import {
   getAnimeAudioFromIds,
   getAnimeAudioLabel,
   isAnimeOtt,
+  isVegaOtt,
   MIRROR_EVENTS,
   patchAnimePreferencesInSettings,
   pickInitialSeasonId,
@@ -541,6 +542,17 @@ export function App() {
       pendingUpNextSourceRef.current = null;
       handlingNoTokenRef.current = false;
 
+      if (isVegaOtt(rawTarget.ott)) {
+        try {
+          await api.openVegaPlay(rawTarget.contentId, rawTarget.title);
+        } catch (err) {
+          if (launchSeqRef.current === seq) {
+            showToast(formatUserError(err, "Couldn't open the player. Try again.").summary);
+          }
+        }
+        return;
+      }
+
       const isAnime = isAnimeOtt(rawTarget.ott);
 
       if (!rawTarget.offlineDownloadId && !downloadsLoadedRef.current) {
@@ -602,7 +614,7 @@ export function App() {
         );
       }
     },
-    [ensureDownloadsLoaded, openPlaybackRecovery],
+    [ensureDownloadsLoaded, openPlaybackRecovery, showToast],
   );
 
   const handlePlayHeroNow = useCallback(

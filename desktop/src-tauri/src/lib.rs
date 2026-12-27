@@ -1,3 +1,4 @@
+mod vegaplay;
 #[cfg(desktop)]
 #[cfg(desktop)]
 mod host;
@@ -1488,7 +1489,7 @@ pub fn run() {
         );
         let initial_api_cfg = db.get_settings().map(|s| s.api_config).unwrap_or_default();
         let client = Arc::new(NetMirrorClient::with_api_config(initial_api_cfg));
-        let anime = Arc::new(AnimeService::default());
+        let anime = Arc::new(AnimeService::for_client(&client));
         let images = Arc::new(ImageCache::new(
             cache_dir.join("images"),
             client.stream_client().clone(),
@@ -1632,8 +1633,9 @@ pub fn run() {
             }
         });
 
-    builder
-        .invoke_handler(tauri::generate_handler![
+    fn commands() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
+        tauri::generate_handler![
+            vegaplay::vegaplay_open,
             profiles::profile_state,
             profiles::create_profile,
             profiles::update_profile,
@@ -1737,7 +1739,21 @@ pub fn run() {
             cast_play,
             cast_control,
             cast_sync_token,
-        ])
+        ]
+    }
+    let commands = commands();
+    builder
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                if let Some(player) = window.get_webview_window("vegaplay") {
+                    let _ = player.destroy();
+                }
+            }
+        })
+        .invoke_handler(move |invoke| {
+            // Never expose application commands to the remote player.
+            invoke.message.webview().label() == "main" && commands(invoke)
+        })
         .build(tauri::generate_context!())
         .expect("error while building NetMirror desktop application")
         .run(|app_handle, event| {

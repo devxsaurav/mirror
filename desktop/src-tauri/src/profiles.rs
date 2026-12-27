@@ -6,7 +6,7 @@ use std::sync::Arc;
 use mirror_core::db::{
     AppDb, CreatedProfile, DbError, NewProfile, ProfileState, ProfileSummary, WatchProgress,
 };
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::AppState;
 
@@ -121,7 +121,10 @@ pub async fn recover_profile(
 }
 
 #[tauri::command]
-pub async fn lock_session(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn lock_session(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(player) = app.get_webview_window("vegaplay") {
+        let _ = player.destroy();
+    }
     state.db.lock_session();
     state.recommender.invalidate_shelves_cache();
     Ok(())
@@ -135,10 +138,17 @@ pub async fn app_backgrounded(state: State<'_, AppState>) -> Result<(), String> 
 
 #[tauri::command]
 pub async fn app_foregrounded(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     playback_active: bool,
 ) -> Result<bool, String> {
-    Ok(state.db.app_foregrounded(playback_active))
+    let locked = state.db.app_foregrounded(playback_active);
+    if locked {
+        if let Some(player) = app.get_webview_window("vegaplay") {
+            let _ = player.destroy();
+        }
+    }
+    Ok(locked)
 }
 
 /// Binds later progress saves to the viewer who is unlocked right now.

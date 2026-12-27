@@ -178,7 +178,7 @@ function buildShortcuts(isMac: boolean): [string, string][] {
       : []),
     [`${mod}+ / -`, "Zoom in / out"],
     [`${mod}0`, "Reset zoom"],
-    ["1 / 2 / 3 / 4", "Switch platform"],
+    ["1 – 5", "Switch platform"],
     ["Space / K", "Play or pause"],
     ["← / →", "Seek ±10s"],
     ["J / L", "Seek ±15s"],

@@ -125,6 +125,7 @@ import com.personal.mirror.data.mal.MalImportRuntime
 import com.personal.mirror.data.update.InstallApkResult
 import com.personal.mirror.data.update.UpdateState
 import com.personal.mirror.player.PlayerActivity
+import com.personal.mirror.player.VegaPlayerActivity
 import com.personal.mirror.player.TrackLogic
 import com.personal.mirror.ui.components.CastControlBottomSheet
 import com.personal.mirror.ui.components.CastMiniBar
@@ -607,6 +608,10 @@ private fun MirrorRoot(
     }
 
     fun launchPlayer(req: PlayRequest) {
+        if (req.ott.embeddedOnly) {
+            context.startActivity(VegaPlayerActivity.createIntent(context, req))
+            return
+        }
         // Offline-first & keyless anime: bypass OTP token gate when media is downloaded locally
         // or belongs to a keyless catalog (such as Anime).
         val hasLocalDownload = app.downloads.findCompleted(req.ott, req.contentId) != null
@@ -1039,11 +1044,7 @@ private fun MirrorRoot(
     val navEnterDur = if (animationsEnabled) 180 else 0
     val navExitDur = if (animationsEnabled) 130 else 0
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MirrorColors.Canvas),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalPosterClick provides posterClick) {
         Scaffold(
             modifier = if (overlayOpen) {

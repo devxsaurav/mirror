@@ -911,7 +911,7 @@ async fn resolve_on_mirror(
     }
 
     // 3. Preferred-OTT-first search (1 HTTP call when present on current OTT instead of 3!)
-    let items = if let Some(pref) = Ott::from_str_opt(preferred_ott).filter(|o| !o.is_anime()) {
+    let items = if let Some(pref) = Ott::from_str_opt(preferred_ott).filter(|o| o.is_netmirror()) {
         let pref_items = client.search(pref, &cand.title).await.unwrap_or_default();
         let has_exact_pref = pref_items
             .iter()
@@ -922,7 +922,7 @@ async fn resolve_on_mirror(
             let others: [Ott; 2] = match pref {
                 Ott::Nf => [Ott::Pv, Ott::Hs],
                 Ott::Pv => [Ott::Nf, Ott::Hs],
-                Ott::Hs | Ott::Anime => [Ott::Nf, Ott::Pv],
+                Ott::Hs | Ott::Anime | Ott::Vega => [Ott::Nf, Ott::Pv],
             };
             let (a, b) = tokio::join!(
                 client.search(others[0], &cand.title),

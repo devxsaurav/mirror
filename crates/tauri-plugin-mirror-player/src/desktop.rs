@@ -49,6 +49,10 @@ impl<R: Runtime> MirrorPlayer<R> {
         self.open_external_url(req)
     }
 
+    pub async fn open_vegaplay_async(&self, _url: String) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+
     pub async fn set_privacy_cover_async(&self, _enabled: bool) -> Result<()> {
         Ok(())
     }
