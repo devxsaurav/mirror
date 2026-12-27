@@ -1,114 +1,88 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-25T15:07:55Z",
+  "updatedAt": "2026-12-27T17:39:25Z",
   "clients": {
     "desktop": {
-      "version": "0.5.4",
-      "tag": "v0.5.4",
-      "releaseName": "Mirror v0.5.4",
-      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`, or `Mirror-v*-tv-lite.apk` without Discord Rich Presence\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n## What's Changed\n* Release v0.5.4: downloads, subtitle sync and Discord on TV by @devxsaurav in https://github.com/devxsaurav/mirror/pull/7\n\n## New Contributors\n* @devxsaurav made their first contribution in https://github.com/devxsaurav/mirror/pull/7\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.3...v0.5.4",
-      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.4",
-      "publishedAt": "2026-12-25T15:07:41Z",
+      "version": "0.5.5",
+      "tag": "v0.5.5",
+      "releaseName": "Mirror v0.5.5",
+      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`, or `Mirror-v*-tv-lite.apk` without Discord Rich Presence\n\n**Not available in this release yet:** macOS, iOS / iPadOS. Keep using the previous version on those platforms.\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n## What's Changed\n* Release v0.5.5: profiles, VegaPlay and faster playback by @devxsaurav in https://github.com/devxsaurav/mirror/pull/8\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.4...v0.5.5",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.5",
+      "publishedAt": "2026-12-27T17:38:43Z",
       "assets": [
         {
-          "name": "Mirror-0.5.4-1.x86_64.rpm",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror-0.5.4-1.x86_64.rpm",
-          "size": 10065377,
-          "sha256": "8027d04e63866e4a6bfc4f3d6b0b3b6d0d277c6fd8772d9271dc9552f811f53b"
+          "name": "Mirror-0.5.5-1.x86_64.rpm",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.5/Mirror-0.5.5-1.x86_64.rpm",
+          "size": 10836618,
+          "sha256": "9c95e93108359f14981efd19c414ee3f4af31590bcc8b336318af3253b7d9a47"
         },
         {
-          "name": "Mirror_0.5.4_amd64.AppImage",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror_0.5.4_amd64.AppImage",
-          "size": 87947768,
-          "sha256": "254f32236c814ee8a84f257bfa4af286a69e0819bd98bab6081427cec9806cf3"
+          "name": "Mirror_0.5.5_amd64.AppImage",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.5/Mirror_0.5.5_amd64.AppImage",
+          "size": 88635896,
+          "sha256": "bbe2198e2176cdbd6eed5eaf50b1730c393d5e18e057d1cefbc21fa7ae9b3cf8"
         },
         {
-          "name": "Mirror_0.5.4_amd64.deb",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror_0.5.4_amd64.deb",
-          "size": 10058148,
-          "sha256": "19156a1f7343fbddf8cb33bc485ea0679cd71dcf77af59806e8d02c0a5159709"
+          "name": "Mirror_0.5.5_amd64.deb",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.5/Mirror_0.5.5_amd64.deb",
+          "size": 10832586,
+          "sha256": "c5098e76cb00729aa5ee89a68837461e97133b7cfdf25063569a76a2dd59d133"
         },
         {
-          "name": "Mirror_0.5.4_linux_x64.tar.gz",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror_0.5.4_linux_x64.tar.gz",
-          "size": 9704516,
-          "sha256": "e330b9f88304d0a647c45178e40ac32408f73f95444468a22914fad1728ef92e"
+          "name": "Mirror_0.5.5_linux_x64.tar.gz",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.5/Mirror_0.5.5_linux_x64.tar.gz",
+          "size": 10454012,
+          "sha256": "32c54e3144fe3b3bb0a1302b99f5a2769707f84324d18cd4b4fc8893511fd1d1"
         },
         {
-          "name": "Mirror_0.5.4_universal.dmg",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror_0.5.4_universal.dmg",
-          "size": 18275202,
-          "sha256": "b3c318028b546b79981514e6c10996c39366dde80e797b8f5b7f2bce644f6f05"
+          "name": "Mirror_0.5.5_x64-setup.exe",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.5/Mirror_0.5.5_x64-setup.exe",
+          "size": 37814507,
+          "sha256": "8c679d80654e9d052a923eca2a6e0566ea150ccaaf8225db97f4351528f3f435"
         },
         {
-          "name": "Mirror_0.5.4_x64-setup.exe",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror_0.5.4_x64-setup.exe",
-          "size": 37248355,
-          "sha256": "88c3dbffa6a624417b7f2cd866d66de771e02e0a6938bc566f2f6628e0b2bd3d"
-        },
-        {
-          "name": "Mirror_0.5.4_x64_en-US.msi",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror_0.5.4_x64_en-US.msi",
-          "size": 50917376,
-          "sha256": "8110f1945ee05052c2f58133cb2881db3b2a50b502174c9b958bcd4b83df9f9c"
+          "name": "Mirror_0.5.5_x64_en-US.msi",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.5/Mirror_0.5.5_x64_en-US.msi",
+          "size": 51691520,
+          "sha256": "454a19d1fc31d515d27f3b5f4d1b9da0b3f539553488114b238e8d9d35a4ce12"
         }
-      ],
-      "platforms": {
-        "darwin-aarch64": {
-          "name": "Mirror_0.5.4_universal.app.tar.gz",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror_0.5.4_universal.app.tar.gz",
-          "size": 18178114,
-          "sha256": "31392be47554efa03755331c5b250b8e8aeafb8aa383b9dfa066eaf1da606b36"
-        },
-        "darwin-x86_64": {
-          "name": "Mirror_0.5.4_universal.app.tar.gz",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror_0.5.4_universal.app.tar.gz",
-          "size": 18178114,
-          "sha256": "31392be47554efa03755331c5b250b8e8aeafb8aa383b9dfa066eaf1da606b36"
-        },
-        "darwin-universal": {
-          "name": "Mirror_0.5.4_universal.app.tar.gz",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror_0.5.4_universal.app.tar.gz",
-          "size": 18178114,
-          "sha256": "31392be47554efa03755331c5b250b8e8aeafb8aa383b9dfa066eaf1da606b36"
-        }
-      }
+      ]
     },
     "android": {
-      "version": "0.5.4",
-      "tag": "v0.5.4",
-      "releaseName": "Mirror v0.5.4",
-      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`, or `Mirror-v*-tv-lite.apk` without Discord Rich Presence\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n## What's Changed\n* Release v0.5.4: downloads, subtitle sync and Discord on TV by @devxsaurav in https://github.com/devxsaurav/mirror/pull/7\n\n## New Contributors\n* @devxsaurav made their first contribution in https://github.com/devxsaurav/mirror/pull/7\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.3...v0.5.4",
-      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.4",
-      "publishedAt": "2026-12-25T15:07:41Z",
+      "version": "0.5.5",
+      "tag": "v0.5.5",
+      "releaseName": "Mirror v0.5.5",
+      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`, or `Mirror-v*-tv-lite.apk` without Discord Rich Presence\n\n**Not available in this release yet:** macOS, iOS / iPadOS. Keep using the previous version on those platforms.\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n## What's Changed\n* Release v0.5.5: profiles, VegaPlay and faster playback by @devxsaurav in https://github.com/devxsaurav/mirror/pull/8\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.4...v0.5.5",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.5",
+      "publishedAt": "2026-12-27T17:38:43Z",
       "assets": [
         {
-          "name": "Mirror-v0.5.4-android.apk",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror-v0.5.4-android.apk",
-          "size": 17409198,
-          "sha256": "fc3d3bb62e1d885930ca4a6e4b51aa8d82ba70f638825d355f53a7d7d9bc6fe0"
+          "name": "Mirror-v0.5.5-android.apk",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.5/Mirror-v0.5.5-android.apk",
+          "size": 20756962,
+          "sha256": "bfa0de033305c72a6f3f91621e9de627adea146595b8d6226c37bdabc10aac9b"
         }
       ]
     },
     "tv": {
-      "version": "0.5.4",
-      "tag": "v0.5.4",
-      "releaseName": "Mirror v0.5.4",
-      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **macOS (Universal \u2014 Apple Silicon & Intel):** `*_universal.dmg` (drag to Applications; ad-hoc signed) and `*_universal.app.tar.gz` (in-app updater)\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`, or `Mirror-v*-tv-lite.apk` without Discord Rich Presence\n- **iOS / iPadOS (Sideload):** `Mirror-v*-ios-unsigned.ipa` (sign via AltStore, SideStore, or Sideloadly)\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n## What's Changed\n* Release v0.5.4: downloads, subtitle sync and Discord on TV by @devxsaurav in https://github.com/devxsaurav/mirror/pull/7\n\n## New Contributors\n* @devxsaurav made their first contribution in https://github.com/devxsaurav/mirror/pull/7\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.3...v0.5.4",
-      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.4",
-      "publishedAt": "2026-12-25T15:07:41Z",
+      "version": "0.5.5",
+      "tag": "v0.5.5",
+      "releaseName": "Mirror v0.5.5",
+      "releaseNotes": "### Downloads\n- **Linux:** `.AppImage`, `.deb`, `.rpm`, `*_linux_x64.tar.gz`\n- **Windows:** `*-setup.exe` (NSIS installer with bundled `ffmpeg`) or `.msi`\n- **Android (Mobile):** `Mirror-v*-android.apk`\n- **Android TV:** `Mirror-v*-tv.apk`, or `Mirror-v*-tv-lite.apk` without Discord Rich Presence\n\n**Not available in this release yet:** macOS, iOS / iPadOS. Keep using the previous version on those platforms.\n\n> **Third-Party API Notice:** Mirror is strictly a client (frontend UI, Rust desktop app, and Android APK). All media/catalog APIs are third-party services outside our control; we are not responsible for their availability, content, or operation.\n\n\n## What's Changed\n* Release v0.5.5: profiles, VegaPlay and faster playback by @devxsaurav in https://github.com/devxsaurav/mirror/pull/8\n\n\n**Full Changelog**: https://github.com/devxsaurav/mirror/compare/v0.5.4...v0.5.5",
+      "releaseUrl": "https://github.com/devxsaurav/mirror/releases/tag/v0.5.5",
+      "publishedAt": "2026-12-27T17:38:43Z",
       "assets": [
         {
-          "name": "Mirror-v0.5.4-tv.apk",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror-v0.5.4-tv.apk",
-          "size": 10012698,
-          "sha256": "1398ed48b280f4b70012a85581105ce115f8a2593fcbe6deeb8541c9c6a95b59"
+          "name": "Mirror-v0.5.5-tv.apk",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.5/Mirror-v0.5.5-tv.apk",
+          "size": 11398336,
+          "sha256": "93a33235911fc7b6cdfc20e47bc1a581234db68d953fb8dd781a1b25072c7d83"
         },
         {
-          "name": "Mirror-v0.5.4-tv-lite.apk",
-          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.4/Mirror-v0.5.4-tv-lite.apk",
-          "size": 2774732,
-          "sha256": "12a7bbc2b06fa7cfd78b339576b06eeb87a568d5ffe972eb02a0232f6c63f7ce"
+          "name": "Mirror-v0.5.5-tv-lite.apk",
+          "url": "https://github.com/devxsaurav/mirror/releases/download/v0.5.5/Mirror-v0.5.5-tv-lite.apk",
+          "size": 4176754,
+          "sha256": "ad72739a05976d092bc5ef4d796ce90aa706be11acf8993be3fbd4c8be260ca9"
         }
       ]
     },
