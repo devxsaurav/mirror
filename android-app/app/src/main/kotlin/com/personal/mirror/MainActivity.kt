@@ -539,6 +539,10 @@ private fun MirrorRoot(
         }
     }
 
+    // castToTv is defined below but requestOtp needs to call it; this indirection
+    // avoids a forward reference between the two mutually-recursive local functions.
+    var castToTvHolder: ((PlayRequest) -> Unit)? = null
+
     fun requestOtp(
         forPlay: PlayRequest? = null,
         forCast: PlayRequest? = null,
@@ -561,7 +565,7 @@ private fun MirrorRoot(
                     val toDownload = pendingDownloadAfterOtp
                     pendingDownloadAfterOtp = null
                     if (toCast != null) {
-                        castToTv(toCast)
+                        castToTvHolder?.invoke(toCast)
                     } else if (toPlay != null) {
                         context.startActivity(PlayerActivity.createIntent(context, toPlay))
                     } else if (toDownload != null) {
@@ -627,6 +631,7 @@ private fun MirrorRoot(
                 }
         }
     }
+    castToTvHolder = ::castToTv
 
     fun unlockTvFromMiniBar() {
         val tv = activeTv ?: return
