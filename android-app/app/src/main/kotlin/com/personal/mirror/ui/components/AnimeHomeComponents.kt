@@ -216,7 +216,6 @@ fun AnimePosterCard(
     Column(
         modifier = modifier
             .width(120.dp)
-            .clip(shape)
             .semantics(mergeDescendants = true) { contentDescription = a11yLabel }
             .posterClick(source, onClick),
     ) {

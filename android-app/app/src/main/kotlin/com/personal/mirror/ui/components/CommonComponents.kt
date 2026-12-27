@@ -154,7 +154,6 @@ fun PosterCard(
     Column(
         modifier = modifier
             .width(if (isPortrait) MirrorDimens.PortraitPosterWidth else MirrorDimens.LandscapePosterWidth)
-            .clip(shape)
             .posterClick(source, onClick),
     ) {
         Box(
@@ -482,10 +481,13 @@ internal fun MirrorImage(
 ) {
     val context = LocalContext.current
     val animate = rememberAnimationsEnabled()
-    var loading by remember(model) { mutableStateOf(true) }
+    // A shelf composes several posters per frame. Its card already paints a placeholder.
+    // Keep shimmer and a fade for the hero, without a separate animation per thumbnail.
+    val thumbnail = source != null
+    var loading by remember(model, thumbnail) { mutableStateOf(!thumbnail) }
     var failed by remember(model) { mutableStateOf(false) }
-    val request = remember(context, model, animate) {
-        ImageRequest.Builder(context).data(model).crossfade(if (animate) 220 else 0).build()
+    val request = remember(context, model, animate, thumbnail) {
+        ImageRequest.Builder(context).data(model).crossfade(if (animate && !thumbnail) 160 else 0).build()
     }
     val imageModifier = if (source == null) modifier else modifier.onPlaced { source.coordinates = it }
     Box(imageModifier, contentAlignment = Alignment.Center) {
@@ -521,6 +523,7 @@ internal fun MirrorImage(
 @Composable
 internal fun Modifier.pressScale(source: InteractionSource, pressedScale: Float = 0.96f): Modifier {
     val animate = rememberAnimationsEnabled()
+    if (!animate) return this
     val pressed by source.collectIsPressedAsState()
     val scale = animateFloatAsState(
         targetValue = if (pressed && animate) pressedScale else 1f,

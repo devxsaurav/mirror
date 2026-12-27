@@ -53,11 +53,12 @@ internal fun ProfileEditorScreen(
     profile: Profile?,
     profiles: List<Profile>,
     currentPin: String?,
+    firstRun: Boolean = false,
     onDone: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     BackHandler(onBack = onDone)
-    var name by rememberSaveable { mutableStateOf(profile?.name.orEmpty()) }
+    var name by rememberSaveable { mutableStateOf(if (firstRun) "" else profile?.name.orEmpty()) }
     var avatarId by rememberSaveable {
         mutableStateOf(
             profile?.avatarId
@@ -116,7 +117,7 @@ internal fun ProfileEditorScreen(
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = MirrorColors.TextPrimary)
             }
             Text(
-                if (profile == null) "Add profile" else "Edit profile",
+                if (firstRun) "Create your profile" else if (profile == null) "Add profile" else "Edit profile",
                 style = MaterialTheme.typography.titleLarge,
                 color = MirrorColors.TextPrimary,
                 modifier = Modifier.padding(start = 8.dp).semantics { heading() },
@@ -131,21 +132,40 @@ internal fun ProfileEditorScreen(
                 transitionSpec = { (scaleIn(initialScale = 0.86f) + fadeIn()) togetherWith (scaleOut(targetScale = 1.08f) + fadeOut()) },
                 label = "avatarPreview",
             ) { id -> ProfileAvatar(id, name, 120.dp) }
+            if (firstRun) Text("Your watchlist and history will stay with you.",
+                Modifier.padding(top = 14.dp), color = MirrorColors.TextSecondary, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(20.dp))
             Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(32); error = null },
                     label = { Text("Name") },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MirrorColors.Accent,
+                        focusedLabelColor = MirrorColors.Accent,
+                        unfocusedContainerColor = MirrorColors.Surface1,
+                        focusedContainerColor = MirrorColors.Surface1,
+                    ),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 val suggestions = ProfileAvatars.SUGGESTED_NAMES.filter { s -> profiles.none { it.name.equals(s, ignoreCase = true) } }
-                if (profile == null && suggestions.isNotEmpty()) {
+                if ((firstRun || profile == null) && suggestions.isNotEmpty()) {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         suggestions.forEach { suggestion ->
-                            FilterChip(selected = name == suggestion, onClick = { name = suggestion; error = null }, label = { Text(suggestion) })
+                            FilterChip(
+                                selected = name == suggestion,
+                                onClick = { name = suggestion; error = null },
+                                label = { Text(suggestion, color = LocalContentColor.current) },
+                                shape = RoundedCornerShape(50),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MirrorColors.AccentMuted,
+                                    selectedLabelColor = MirrorColors.Accent,
+                                    labelColor = MirrorColors.TextSecondary,
+                                ),
+                            )
                         }
                     }
                 }
@@ -154,14 +174,16 @@ internal fun ProfileEditorScreen(
                 AvatarChooser(avatarId) { avatarId = it }
                 ImageUrlPicker(onConfirmed = { avatarId = it })
 
-                SectionLabel("Lock")
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .toggleable(wantsPin, role = Role.Switch) { wantsPin = it; pin = ""; pinConfirm = "" },
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MirrorColors.Surface1)
+                        .toggleable(wantsPin, role = Role.Switch) { wantsPin = it; pin = ""; pinConfirm = "" }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(if (locked) "Change PIN" else "Require a PIN", Modifier.weight(1f), color = MirrorColors.TextPrimary)
-                    Switch(checked = wantsPin, onCheckedChange = null)
+                    Switch(checked = wantsPin, onCheckedChange = null, colors = SwitchDefaults.colors(
+                        checkedTrackColor = MirrorColors.Accent, checkedThumbColor = MirrorColors.Canvas,
+                    ))
                 }
                 AnimatedVisibility(wantsPin) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -193,16 +215,12 @@ internal fun ProfileEditorScreen(
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             error?.let { Text(it, color = MirrorColors.Danger, modifier = Modifier.padding(bottom = 8.dp)) }
-            Button(
-                onClick = ::save,
-                enabled = !busy && name.isNotBlank(),
-                modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth().heightIn(min = 48.dp),
-            ) {
-                if (busy) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Text(if (profile == null) "Create profile" else "Save")
-                }
+            ProfileAction(
+                label = if (firstRun || profile == null) "Create profile" else "Save changes",
+                enabled = name.isNotBlank(), busy = busy, onClick = ::save,
+            )
+            if (firstRun) TextButton(onClick = onDone, enabled = !busy) {
+                Text("Keep Main for now", color = MirrorColors.TextSecondary)
             }
         }
     }

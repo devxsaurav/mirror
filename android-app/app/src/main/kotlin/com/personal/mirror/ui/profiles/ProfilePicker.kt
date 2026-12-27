@@ -114,7 +114,7 @@ internal fun ProfilePickerScreen(
             }
         }
         Spacer(Modifier.height(32.dp))
-        TextButton(onClick = onManage) { Text("Manage profiles", color = MirrorColors.TextSecondary) }
+        androidx.compose.material3.OutlinedButton(onClick = onManage) { Text("Manage profiles", color = MirrorColors.TextPrimary) }
     }
 }
 

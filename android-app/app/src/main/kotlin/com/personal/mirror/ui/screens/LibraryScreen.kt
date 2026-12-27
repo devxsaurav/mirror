@@ -740,7 +740,6 @@ private fun BookmarkCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
             .posterClick(source, onClick),
     ) {
         Box(
